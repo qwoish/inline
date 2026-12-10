@@ -60,7 +60,7 @@ static PATTERNS: LazyLock<Vec<Pattern>> = LazyLock::new(|| {
         ),
         p(
             "a password or token",
-            r#"(?i)\b(?:password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|client[_\-]?secret)\b["']?\s*[:=]\s*["']?([^\s"']{8,})"#,
+            r#"(?i)\b(?:password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|client[_\-]?secret)\b["']?\s*[:=]\s*["']?([^\s"']{16,})"#,
             true,
         ),
     ]
@@ -177,6 +177,7 @@ mod tests {
             "Control height comes from the text size; no tall pills with small text inside.",
             "Ask first: anything that spends money, deletes data, or sends or publishes something.",
             "token: see the theme file",
+            "Use the accent token: primary600 for links.",
             "https://claude.ai/artifact/XoPxVBW39Do1jXgpzg8Y3D",
             "id: 01JF2C4DX9M3T8ZKQ0W6R2Y9VB",
         ] {

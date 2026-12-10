@@ -269,6 +269,10 @@ impl Vault {
                     t.push_str(&format!("\n{body}\n"));
                 }
                 if let Some(file) = item.doc.get_str("image") {
+                    // Only a plain file name next to the reference.
+                    if file.contains(['/', '\\']) || file.contains("..") {
+                        return Err(Error::Invalid(format!("{}: bad image name", item.rel)));
+                    }
                     let dir = item.rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
                     let path = self.path(&format!("{dir}/{file}"));
                     let bytes = fs::read(&path).map_err(|e| Error::io(path.display(), e))?;

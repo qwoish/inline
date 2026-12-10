@@ -76,8 +76,42 @@ impl Vault {
             }
         }
         let op = new_id();
-        let mut files = Vec::new();
-        for c in &changes {
+        let mut files: Vec<FileChange> = Vec::new();
+        if let Err(e) = self.apply_changes(&op, &changes, &mut files) {
+            // Put back what this op already changed, so a failed write leaves nothing half done.
+            for f in files.iter().rev() {
+                let path = self.path(&f.path);
+                if f.existed {
+                    let hist = self.path(&format!("{HISTORY}/{op}/{}", f.path));
+                    let _ = fs::copy(&hist, &path);
+                } else {
+                    let _ = fs::remove_file(&path);
+                }
+            }
+            return Err(e);
+        }
+        // 4. The log line.
+        self.append_log(&LogEntry {
+            time: now_rfc3339(),
+            agent: self.agent().to_string(),
+            action: action.to_string(),
+            op: Some(op.clone()),
+            profiles,
+            items,
+            files,
+            undoes,
+            query: None,
+        });
+        Ok(op)
+    }
+
+    fn apply_changes(
+        &self,
+        op: &str,
+        changes: &[Change],
+        files: &mut Vec<FileChange>,
+    ) -> Result<()> {
+        for c in changes {
             if c.rel.split('/').any(|p| p == ".." || p.is_empty()) {
                 return Err(Error::Invalid(format!("bad path {}", c.rel)));
             }
@@ -95,28 +129,19 @@ impl Vault {
                 fs::copy(&path, &hist).map_err(|e| Error::io(path.display(), e))?;
             }
             // 3. Atomic write, or removal.
-            match &c.bytes {
-                Some(bytes) => atomic_write(&path, bytes)?,
-                None => fs::remove_file(&path).map_err(|e| Error::io(path.display(), e))?,
+            let done = match &c.bytes {
+                Some(bytes) => atomic_write(&path, bytes),
+                None => fs::remove_file(&path).map_err(|e| Error::io(path.display(), e)),
+            };
+            if existed || done.is_ok() {
+                files.push(FileChange {
+                    path: c.rel.clone(),
+                    existed,
+                });
             }
-            files.push(FileChange {
-                path: c.rel.clone(),
-                existed,
-            });
+            done?;
         }
-        // 4. The log line.
-        self.append_log(&LogEntry {
-            time: now_rfc3339(),
-            agent: self.agent().to_string(),
-            action: action.to_string(),
-            op: Some(op.clone()),
-            profiles,
-            items,
-            files,
-            undoes,
-            query: None,
-        });
-        Ok(op)
+        Ok(())
     }
 
     /// Logs a read (start, load_profile, search, get). Never fails the caller.
