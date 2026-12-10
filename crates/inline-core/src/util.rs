@@ -1,0 +1,257 @@
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::{Error, Result};
+
+static IDS: Mutex<ulid::Generator> = Mutex::new(ulid::Generator::new());
+
+/// A new ULID. Monotonic within one process, so items created together keep their order.
+pub fn new_id() -> String {
+    let mut g = IDS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(id) = g.generate().ok().map(|u| u.to_string()) {
+        return id;
+    }
+    // The random part overflowed within one millisecond: move to the next one.
+    let later = SystemTime::now() + std::time::Duration::from_millis(1);
+    g.generate_from_datetime(later)
+        .map(|u| u.to_string())
+        .unwrap_or_default()
+}
+
+/// Current UTC time as RFC 3339, to the second: `2026-12-10T19:02:11Z`.
+pub fn now_rfc3339() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    rfc3339(secs)
+}
+
+pub fn rfc3339(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let (y, m, d) = civil_from_days(days);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        (rem / 60) % 60,
+        rem % 60
+    )
+}
+
+/// Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// A short file-name slug: lowercase words joined by `-`, at most 48 characters.
+pub fn slug(text: &str) -> String {
+    let mut out = String::new();
+    for word in text
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+    {
+        let w = word.to_ascii_lowercase();
+        if !out.is_empty() && out.len() + 1 + w.len() > 48 {
+            break;
+        }
+        if !out.is_empty() {
+            out.push('-');
+        }
+        out.push_str(&w[..w.len().min(48)]);
+        if out.len() >= 40 {
+            break;
+        }
+    }
+    if out.is_empty() {
+        "item".to_string()
+    } else {
+        out
+    }
+}
+
+/// Text cut to `max` characters on a word boundary, with an ellipsis when cut.
+pub fn truncate(text: &str, max: usize) -> String {
+    let one_line = one_line(text);
+    if one_line.chars().count() <= max {
+        return one_line;
+    }
+    let cut: String = one_line.chars().take(max).collect();
+    let cut = match cut.rfind(' ') {
+        Some(i) if i > max / 2 => &cut[..i],
+        _ => &cut[..],
+    };
+    format!("{}…", cut.trim_end_matches([',', '.', ';', ':', ' ']))
+}
+
+/// Joins lines into one, collapsing whitespace.
+pub fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Writes a file atomically: a temp file in the same folder, then a rename.
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| Error::Invalid(format!("no parent folder for {}", path.display())))?;
+    fs::create_dir_all(dir).map_err(|e| Error::io(dir.display(), e))?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tmp = dir.join(format!(".{name}.{}.tmp", new_id()));
+    let result = (|| {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, path)
+    })();
+    if let Err(e) = result {
+        let _ = fs::remove_file(&tmp);
+        return Err(Error::io(path.display(), e));
+    }
+    Ok(())
+}
+
+/// Lowercased, backslash-separated, no trailing separator. Used to compare folders on Windows.
+pub fn norm_folder(p: &str) -> String {
+    let mut s = p.trim().replace('/', "\\").to_lowercase();
+    if let Some(rest) = s.strip_prefix("\\\\?\\") {
+        s = rest.to_string();
+    }
+    while s.ends_with('\\') && s.len() > 3 {
+        s.pop();
+    }
+    s
+}
+
+/// True when `cwd` is `folder` or inside it.
+pub fn folder_contains(folder: &str, cwd: &Path) -> bool {
+    let f = norm_folder(folder);
+    let c = norm_folder(&cwd.to_string_lossy());
+    if f.is_empty() {
+        return false;
+    }
+    c == f || c.starts_with(&format!("{}\\", f.trim_end_matches('\\')))
+}
+
+/// Makes a folder path absolute without touching the file system (no `\\?\` prefix).
+pub fn absolute(p: &Path) -> PathBuf {
+    std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// Guesses an image type from its first bytes.
+pub fn image_ext(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some(("png", "image/png"))
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some(("jpg", "image/jpeg"))
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some(("gif", "image/gif"))
+    } else if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some(("webp", "image/webp"))
+    } else {
+        None
+    }
+}
+
+pub fn mime_for_ext(ext: &str) -> &'static str {
+    match ext.to_ascii_lowercase().as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        _ => "application/octet-stream",
+    }
+}
+
+/// A minimal line diff for showing a config change: the common head and tail
+/// are skipped, the changed middle is shown with `-` and `+`.
+pub fn simple_diff(old: &str, new: &str) -> String {
+    let a: Vec<&str> = old.lines().collect();
+    let b: Vec<&str> = new.lines().collect();
+    let mut start = 0;
+    while start < a.len() && start < b.len() && a[start] == b[start] {
+        start += 1;
+    }
+    let mut end_a = a.len();
+    let mut end_b = b.len();
+    while end_a > start && end_b > start && a[end_a - 1] == b[end_b - 1] {
+        end_a -= 1;
+        end_b -= 1;
+    }
+    let mut out = String::new();
+    if start == end_a && start == end_b {
+        return "  (no change)\n".to_string();
+    }
+    out.push_str(&format!("  @@ line {} @@\n", start + 1));
+    for line in &a[start..end_a] {
+        out.push_str(&format!("  - {line}\n"));
+    }
+    for line in &b[start..end_b] {
+        out.push_str(&format!("  + {line}\n"));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates() {
+        assert_eq!(rfc3339(0), "1970-01-01T00:00:00Z");
+        assert_eq!(rfc3339(1_796_929_331), "2026-12-10T19:02:11Z");
+        assert_eq!(rfc3339(951_782_400), "2000-02-29T00:00:00Z");
+    }
+
+    #[test]
+    fn slugs() {
+        assert_eq!(slug("No tall pills, please!"), "no-tall-pills-please");
+        assert_eq!(slug("!!!"), "item");
+        assert!(slug(&"word ".repeat(40)).len() <= 48);
+    }
+
+    #[test]
+    fn folders() {
+        assert!(folder_contains(
+            r"C:\Games\Obby",
+            Path::new(r"c:\games\obby\src")
+        ));
+        assert!(folder_contains(
+            r"C:\Games\Obby\",
+            Path::new(r"C:\Games\Obby")
+        ));
+        assert!(!folder_contains(
+            r"C:\Games\Obby",
+            Path::new(r"C:\Games\Obby2")
+        ));
+    }
+
+    #[test]
+    fn ids_sort_in_creation_order() {
+        let a = new_id();
+        let b = new_id();
+        assert!(a < b);
+        assert_eq!(a.len(), 26);
+    }
+
+    #[test]
+    fn diff_shows_only_the_change() {
+        let d = simple_diff("a\nb\nc\n", "a\nx\nc\n");
+        assert_eq!(d, "  @@ line 2 @@\n  - b\n  + x\n");
+    }
+}

@@ -1,0 +1,188 @@
+//! The text agents receive. Fixed section order, stable sorting, no timestamps:
+//! the same vault always gives the same bytes, so prompt caching works.
+
+use crate::util::one_line;
+use crate::vault::{Item, Level, Profile};
+use crate::{Result, Vault};
+
+/// References and memory show at most this many lines per profile.
+pub const LIST_CAP: usize = 12;
+
+impl Vault {
+    /// Renders a profile as agents receive it.
+    pub fn render(&self, profile: &Profile) -> Result<String> {
+        let mut out = String::new();
+        // A child profile's heading carries its parents: `# UI / Roblox`.
+        let mut titles = Vec::new();
+        let mut prefix = String::new();
+        if let Some((parents, _)) = profile.name.rsplit_once('/') {
+            for seg in parents.split('/') {
+                if !prefix.is_empty() {
+                    prefix.push('/');
+                }
+                prefix.push_str(seg);
+                titles.push(match self.load(&prefix) {
+                    Ok(p) => one_line(&p.title()),
+                    Err(_) => crate::vault::default_title(&prefix),
+                });
+            }
+        }
+        titles.push(one_line(&profile.title()));
+        out.push_str(&format!("# {}\n", titles.join(" / ")));
+        let when = profile.when();
+        if !when.is_empty() {
+            out.push_str(&format!("{}\n", one_line(&when)));
+        }
+
+        let sections = profile.sections();
+        let body = |names: &[&str]| -> Option<String> {
+            sections
+                .iter()
+                .find(|(h, _)| names.iter().any(|n| h.eq_ignore_ascii_case(n)))
+                .map(|(_, c)| c.clone())
+        };
+        let known = [
+            "How to work",
+            "Skills",
+            "Ask first",
+            "Ask the user first",
+            "Ask me first",
+        ];
+
+        // Text before the first heading, if someone wrote some.
+        if let Some(intro) = body(&[""]) {
+            out.push_str(&format!("\n{intro}\n"));
+        }
+        push_section(&mut out, "How to work", body(&["How to work"]));
+
+        for level in Level::ORDER {
+            let lines: Vec<String> = profile
+                .rules
+                .iter()
+                .filter(|r| !r.is_proposed() && r.level() == Some(level))
+                .map(rule_line)
+                .collect();
+            push_lines(&mut out, level.heading(), &lines);
+        }
+
+        push_section(&mut out, "Skills", body(&["Skills"]));
+        push_section(
+            &mut out,
+            "Ask the user first",
+            body(&["Ask first", "Ask the user first", "Ask me first"]),
+        );
+        for (h, c) in &sections {
+            if !h.is_empty() && !known.iter().any(|k| h.eq_ignore_ascii_case(k)) {
+                push_section(&mut out, h, Some(c.clone()));
+            }
+        }
+
+        let refs: Vec<&Item> = profile
+            .references
+            .iter()
+            // A rule's screenshot is reached from the rule's own line.
+            .filter(|r| !r.is_proposed() && r.doc.get_str("rule").is_none())
+            .collect();
+        push_lines(
+            &mut out,
+            "References (fetch with get)",
+            &capped(&refs, reference_line, &profile.name),
+        );
+        let mem: Vec<&Item> = profile.memory.iter().collect();
+        push_lines(
+            &mut out,
+            "Memory",
+            &capped(&mem, memory_line, &profile.name),
+        );
+
+        let children: Vec<String> = if profile.name == "main" {
+            self.profile_names()?
+                .into_iter()
+                .filter(|n| n != "main" && !n.contains('/'))
+                .collect()
+        } else {
+            profile.children.clone()
+        };
+        let mut links = Vec::new();
+        for child in children {
+            if !self.visible(&child) {
+                continue;
+            }
+            let Ok(p) = self.load(&child) else { continue };
+            let when = one_line(&p.when());
+            links.push(if when.is_empty() {
+                format!("- {child}")
+            } else {
+                format!("- {child}: {when}")
+            });
+        }
+        push_lines(&mut out, "Profiles (load with load_profile)", &links);
+        Ok(out)
+    }
+}
+
+fn push_section(out: &mut String, heading: &str, content: Option<String>) {
+    if let Some(c) = content
+        .map(|c| c.trim().to_string())
+        .filter(|c| !c.is_empty())
+    {
+        out.push_str(&format!("\n## {heading}\n{c}\n"));
+    }
+}
+
+fn push_lines(out: &mut String, heading: &str, lines: &[String]) {
+    if !lines.is_empty() {
+        out.push_str(&format!("\n## {heading}\n"));
+        for l in lines {
+            out.push_str(l);
+            out.push('\n');
+        }
+    }
+}
+
+fn rule_line(rule: &Item) -> String {
+    let mut line = format!("- {}", one_line(&rule.text()));
+    if let Some(shot) = rule.doc.get_str("screenshot") {
+        line.push_str(&format!(" (screenshot: get {shot})"));
+    }
+    line
+}
+
+fn reference_line(r: &Item) -> String {
+    let title = one_line(&r.title());
+    let summary = one_line(&r.doc.get_str("summary").unwrap_or_default());
+    let summary = if r.is_external() && !summary.is_empty() {
+        format!("\"{summary}\" (external)")
+    } else {
+        summary
+    };
+    if summary.is_empty() {
+        format!("- {title} (get {})", r.id)
+    } else {
+        format!("- {title}: {summary} (get {})", r.id)
+    }
+}
+
+fn memory_line(m: &Item) -> String {
+    let title = one_line(&m.title());
+    if m.doc.get_str("title").is_some() && !m.text().is_empty() {
+        format!("- {title} (get {})", m.id)
+    } else {
+        format!("- {title}")
+    }
+}
+
+/// The newest `LIST_CAP` items in creation order, then a pointer to search.
+fn capped(items: &[&Item], line: fn(&Item) -> String, profile: &str) -> Vec<String> {
+    let skip = items.len().saturating_sub(LIST_CAP);
+    let mut out: Vec<String> = items[skip..].iter().map(|i| line(i)).collect();
+    if skip > 0 {
+        out.push(format!("- {skip} more: use search with profile={profile}"));
+    }
+    out
+}
+
+/// A rough token count (about 4 characters a token), for budgets.
+pub fn estimate_tokens(text: &str) -> usize {
+    text.chars().count().div_ceil(4)
+}

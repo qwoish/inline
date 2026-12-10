@@ -1,0 +1,537 @@
+//! `inl setup`: connecting AI tools. Every option first builds a [`Plan`] that
+//! shows the exact change; applying it keeps a backup of every file it touches.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::{Value, json};
+
+use crate::util::{atomic_write, now_rfc3339, simple_diff};
+use crate::{Error, Result};
+
+const STOPGAP_START: &str = "<!-- inline:stopgap start";
+const STOPGAP_END: &str = "<!-- inline:stopgap end -->";
+const BLOCK_START: &str = "<!-- inline:start -->";
+const BLOCK_END: &str = "<!-- inline:end -->";
+
+#[derive(Debug, Clone)]
+pub enum Step {
+    /// Replace a file's text (or create it).
+    File {
+        path: PathBuf,
+        old: Option<String>,
+        new: String,
+        why: String,
+    },
+    /// Run a program; `backup` is copied first because the program changes it.
+    Run {
+        program: String,
+        args: Vec<String>,
+        backup: Option<PathBuf>,
+        why: String,
+    },
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Plan {
+    pub steps: Vec<Step>,
+}
+
+impl Plan {
+    pub fn is_empty(&self) -> bool {
+        self.steps.is_empty()
+    }
+
+    /// The exact change, for people to read before saying yes.
+    pub fn describe(&self) -> String {
+        if self.steps.is_empty() {
+            return "Nothing to change: already set up.\n".into();
+        }
+        let mut out = String::new();
+        for (i, step) in self.steps.iter().enumerate() {
+            match step {
+                Step::File {
+                    path,
+                    old,
+                    new,
+                    why,
+                } => {
+                    out.push_str(&format!("{}. {why}\n   {}\n", i + 1, path.display()));
+                    match old {
+                        Some(old) => out.push_str(&indent(&simple_diff(old, new))),
+                        None => {
+                            out.push_str("   (new file)\n");
+                            for l in new.lines() {
+                                out.push_str(&format!("     + {l}\n"));
+                            }
+                        }
+                    }
+                }
+                Step::Run {
+                    program,
+                    args,
+                    backup,
+                    why,
+                } => {
+                    out.push_str(&format!(
+                        "{}. {why}\n   runs: {program} {}\n",
+                        i + 1,
+                        args.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" ")
+                    ));
+                    if let Some(b) = backup {
+                        out.push_str(&format!("   which changes {}\n", b.display()));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Applies every step, keeping a backup of each existing file first.
+    /// Returns one line per step saying what was done.
+    pub fn apply(&self) -> Result<Vec<String>> {
+        let stamp = now_rfc3339().replace([':', '-'], "");
+        let mut done = Vec::new();
+        for step in &self.steps {
+            match step {
+                Step::File { path, new, .. } => {
+                    let note = match backup(path, &stamp)? {
+                        Some(b) => format!("Updated {} (backup: {})", path.display(), b.display()),
+                        None => format!("Created {}", path.display()),
+                    };
+                    atomic_write(path, new.as_bytes())?;
+                    done.push(note);
+                }
+                Step::Run {
+                    program,
+                    args,
+                    backup: file,
+                    ..
+                } => {
+                    let saved = match file {
+                        Some(f) => backup(f, &stamp)?,
+                        None => None,
+                    };
+                    let out = Command::new(program)
+                        .args(args)
+                        .output()
+                        .map_err(|e| Error::io(program, e))?;
+                    if !out.status.success() {
+                        return Err(Error::Invalid(format!(
+                            "{program} {} failed: {}{}",
+                            args.join(" "),
+                            String::from_utf8_lossy(&out.stdout).trim(),
+                            String::from_utf8_lossy(&out.stderr).trim()
+                        )));
+                    }
+                    done.push(match saved {
+                        Some(b) => {
+                            format!("Ran {program} {} (backup: {})", args.join(" "), b.display())
+                        }
+                        None => format!("Ran {program} {}", args.join(" ")),
+                    });
+                }
+            }
+        }
+        Ok(done)
+    }
+}
+
+fn indent(s: &str) -> String {
+    s.lines().map(|l| format!(" {l}\n")).collect()
+}
+
+fn quote(a: &str) -> String {
+    if a.contains(' ') || a.is_empty() {
+        format!("\"{a}\"")
+    } else {
+        a.to_string()
+    }
+}
+
+fn backup(path: &Path, stamp: &str) -> Result<Option<PathBuf>> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let b = path.with_file_name(format!("{name}.inline-backup-{stamp}"));
+    fs::copy(path, &b).map_err(|e| Error::io(path.display(), e))?;
+    Ok(Some(b))
+}
+
+fn read_opt(path: &Path) -> Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(t) => Ok(Some(t)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Error::io(path.display(), e)),
+    }
+}
+
+/// How agents should call `inl`: the bare name when it is on PATH and is this
+/// program, else the full path with forward slashes (works in cmd, PowerShell and bash).
+pub fn inl_command(exe: &Path) -> String {
+    let on_path = std::env::var_os("PATH")
+        .map(|p| {
+            std::env::split_paths(&p).any(|dir| {
+                let candidate = dir.join(exe.file_name().unwrap_or_default());
+                candidate.is_file()
+                    && fs::canonicalize(&candidate).ok() == fs::canonicalize(exe).ok()
+            })
+        })
+        .unwrap_or(false);
+    if on_path {
+        "inl".into()
+    } else {
+        exe.to_string_lossy().replace('\\', "/")
+    }
+}
+
+/// Where Claude Code keeps things, overridable for tests.
+pub struct ClaudePaths {
+    /// `~/.claude`: settings.json and the global CLAUDE.md.
+    pub dir: PathBuf,
+    /// `~/.claude.json`: user-scope MCP servers.
+    pub json: PathBuf,
+}
+
+impl ClaudePaths {
+    pub fn default_paths() -> ClaudePaths {
+        let home = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        ClaudePaths {
+            dir: home.join(".claude"),
+            json: home.join(".claude.json"),
+        }
+    }
+}
+
+fn is_our_hook(h: &Value) -> bool {
+    let cmd = h.get("command").and_then(Value::as_str).unwrap_or("");
+    let file = cmd
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim_matches('"')
+        .to_ascii_lowercase();
+    let is_inl = file == "inl" || file == "inl.exe" || cmd.starts_with("inl ");
+    let args = h
+        .get("args")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default();
+    is_inl && (args.contains("--hook") || cmd.contains("--hook"))
+}
+
+/// Main in context at every session start, `inl mcp` registered at user scope,
+/// and the temporary copy of Main removed from the global CLAUDE.md.
+pub fn claude_code(paths: &ClaudePaths, exe: &Path, register_mcp: bool) -> Result<Plan> {
+    let mut plan = Plan::default();
+    let exe_s = exe.to_string_lossy().into_owned();
+
+    // 1. The SessionStart hook in ~/.claude/settings.json.
+    let settings_path = paths.dir.join("settings.json");
+    let old = read_opt(&settings_path)?;
+    let mut settings: Value = match &old {
+        Some(t) if !t.trim().is_empty() => serde_json::from_str(t)
+            .map_err(|e| Error::Invalid(format!("{}: {e}", settings_path.display())))?,
+        _ => json!({}),
+    };
+    let ours = json!({
+        "hooks": [{
+            "type": "command",
+            "command": exe_s,
+            "args": ["start", "--hook", "--agent", "claude-code"],
+            "timeout": 10
+        }]
+    });
+    let root = settings
+        .as_object_mut()
+        .ok_or_else(|| Error::Invalid("settings.json isn't a JSON object".into()))?;
+    let hooks = root.entry("hooks").or_insert_with(|| json!({}));
+    let hooks = hooks
+        .as_object_mut()
+        .ok_or_else(|| Error::Invalid("settings.json \"hooks\" isn't an object".into()))?;
+    let list = hooks.entry("SessionStart").or_insert_with(|| json!([]));
+    let list = list
+        .as_array_mut()
+        .ok_or_else(|| Error::Invalid("settings.json \"SessionStart\" isn't a list".into()))?;
+    let already = list.iter().any(|g| *g == ours);
+    if !already {
+        list.retain(|g| {
+            !g.get("hooks")
+                .and_then(Value::as_array)
+                .is_some_and(|hs| hs.iter().any(is_our_hook))
+        });
+        list.push(ours);
+        let mut new =
+            serde_json::to_string_pretty(&settings).map_err(|e| Error::Invalid(e.to_string()))?;
+        new.push('\n');
+        plan.steps.push(Step::File {
+            path: settings_path,
+            old,
+            new,
+            why: "Add a SessionStart hook that puts Main into every new Claude Code session."
+                .into(),
+        });
+    }
+
+    // 2. The MCP server, through Claude Code's own CLI.
+    if register_mcp {
+        let current = read_opt(&paths.json)?
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|v| v.get("mcpServers").and_then(|m| m.get("inline")).cloned());
+        let same = current.as_ref().is_some_and(|c| {
+            c.get("command").and_then(Value::as_str) == Some(exe_s.as_str())
+                && c.get("args") == Some(&json!(["mcp"]))
+        });
+        if !same {
+            if current.is_some() {
+                plan.steps.push(Step::Run {
+                    program: "claude".into(),
+                    args: vec![
+                        "mcp".into(),
+                        "remove".into(),
+                        "--scope".into(),
+                        "user".into(),
+                        "inline".into(),
+                    ],
+                    backup: Some(paths.json.clone()),
+                    why: "Remove the old inline MCP server entry.".into(),
+                });
+            }
+            plan.steps.push(Step::Run {
+                program: "claude".into(),
+                args: vec![
+                    "mcp".into(),
+                    "add".into(),
+                    "--scope".into(),
+                    "user".into(),
+                    "inline".into(),
+                    "--".into(),
+                    exe_s.clone(),
+                    "mcp".into(),
+                ],
+                backup: Some(paths.json.clone()),
+                why: "Register `inl mcp` as the user-scope MCP server \"inline\".".into(),
+            });
+        }
+    }
+
+    // 3. Remove the stopgap copy of Main from the global CLAUDE.md.
+    let claude_md = paths.dir.join("CLAUDE.md");
+    if let Some(old) = read_opt(&claude_md)?
+        && let Some(new) = remove_stopgap(&old)
+    {
+        plan.steps.push(Step::File {
+            path: claude_md,
+            old: Some(old),
+            new,
+            why: "Remove the temporary copy of Main, so Main isn't loaded twice.".into(),
+        });
+    }
+    Ok(plan)
+}
+
+/// The text without the stopgap block, or None when there is no block.
+pub fn remove_stopgap(text: &str) -> Option<String> {
+    let start = text.find(STOPGAP_START)?;
+    let end_marker = start + text[start..].find(STOPGAP_END)?;
+    let mut end = end_marker + STOPGAP_END.len();
+    // The rest of the end marker's line, and one blank line after the block.
+    for _ in 0..2 {
+        if text[end..].starts_with("\r\n") {
+            end += 2;
+        } else if text[end..].starts_with('\n') {
+            end += 1;
+        } else {
+            break;
+        }
+    }
+    Some(format!("{}{}", &text[..start], &text[end..]))
+}
+
+/// The block to paste into any MCP tool's settings.
+pub fn mcp_snippet(exe: &Path) -> String {
+    let cmd = match inl_command(exe).as_str() {
+        "inl" => "inl".to_string(),
+        _ => exe.to_string_lossy().into_owned(),
+    };
+    let v = json!({ "mcpServers": { "inline": { "command": cmd, "args": ["mcp"] } } });
+    serde_json::to_string_pretty(&v).unwrap_or_default()
+}
+
+/// The short "run inl start first" block for AGENTS.md.
+pub fn agents_block(inl: &str) -> String {
+    format!(
+        "{BLOCK_START}
+## Inline
+Before any task, run `{inl} start` and follow what it prints. When a profile it lists under Profiles fits the task, run `{inl} load <profile>` first.
+When the user says they like or dislike something and wants it remembered, run `{inl} rule add --profile <profile> --level avoid|prefer|never|always \"<a reusable rule>\" --user-said \"<their words>\"`. For a rule you came up with yourself, leave out --user-said: the user reviews it.
+Never save secrets, credentials or personal data.
+{BLOCK_END}
+"
+    )
+}
+
+/// Writes or replaces the Inline block in `<folder>/AGENTS.md`.
+pub fn agents_md(folder: &Path, exe: &Path) -> Result<Plan> {
+    let path = folder.join("AGENTS.md");
+    let old = read_opt(&path)?;
+    let block = agents_block(&inl_command(exe));
+    let new = match &old {
+        None => block,
+        Some(text) => match (text.find(BLOCK_START), text.find(BLOCK_END)) {
+            (Some(s), Some(e)) if e > s => {
+                let mut end = e + BLOCK_END.len();
+                if text[end..].starts_with("\r\n") {
+                    end += 2;
+                } else if text[end..].starts_with('\n') {
+                    end += 1;
+                }
+                format!("{}{block}{}", &text[..s], &text[end..])
+            }
+            _ => {
+                let sep = if text.is_empty() {
+                    ""
+                } else if text.ends_with("\n\n") {
+                    ""
+                } else if text.ends_with('\n') {
+                    "\n"
+                } else {
+                    "\n\n"
+                };
+                format!("{text}{sep}{block}")
+            }
+        },
+    };
+    let mut plan = Plan::default();
+    if old.as_deref() != Some(new.as_str()) {
+        plan.steps.push(Step::File {
+            path,
+            old,
+            new,
+            why: "Tell agents that read AGENTS.md to run inl start first.".into(),
+        });
+    }
+    Ok(plan)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stopgap_block_is_removed_and_nothing_else() {
+        let text = "Before\n<!-- inline:stopgap start. note -->\n# Main\n- rule\n<!-- inline:stopgap end -->\n\nAfter\n";
+        assert_eq!(remove_stopgap(text).unwrap(), "Before\nAfter\n");
+        assert_eq!(remove_stopgap("no block\n"), None);
+    }
+
+    #[test]
+    fn claude_code_plan_applies_and_is_idempotent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(".claude");
+        fs::create_dir_all(&dir).unwrap();
+        let settings = r#"{
+  "model": "opus",
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"C:\\other\\hook.bat\" stop",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "theme": "dark"
+}
+"#;
+        fs::write(dir.join("settings.json"), settings).unwrap();
+        fs::write(
+            dir.join("CLAUDE.md"),
+            "<!-- inline:stopgap start. x -->\n# Main\n<!-- inline:stopgap end -->\n",
+        )
+        .unwrap();
+        let paths = ClaudePaths {
+            dir: dir.clone(),
+            json: tmp.path().join(".claude.json"),
+        };
+        let exe = Path::new(r"C:\tools\inl.exe");
+        let plan = claude_code(&paths, exe, false).unwrap();
+        assert_eq!(plan.steps.len(), 2);
+        let shown = plan.describe();
+        assert!(shown.contains("SessionStart"), "{shown}");
+        assert!(shown.contains("- # Main"), "{shown}");
+        let done = plan.apply().unwrap();
+        assert!(done[0].contains("backup"));
+
+        let v: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(v["model"], "opus");
+        assert_eq!(v["theme"], "dark");
+        assert_eq!(v["hooks"]["Stop"][0]["hooks"][0]["timeout"], 5);
+        let hook = &v["hooks"]["SessionStart"][0]["hooks"][0];
+        assert_eq!(hook["command"], r"C:\tools\inl.exe");
+        assert_eq!(
+            hook["args"],
+            json!(["start", "--hook", "--agent", "claude-code"])
+        );
+        // Keys stay in their order: the new hook goes after the existing ones.
+        let keys: Vec<_> = v["hooks"].as_object().unwrap().keys().cloned().collect();
+        assert_eq!(keys, ["Stop", "SessionStart"]);
+        assert_eq!(fs::read_to_string(dir.join("CLAUDE.md")).unwrap(), "");
+        let backups = fs::read_dir(&dir)
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .contains("inline-backup")
+            })
+            .count();
+        assert_eq!(backups, 2);
+
+        assert!(claude_code(&paths, exe, false).unwrap().is_empty());
+        // A new exe path replaces our hook rather than adding a second one.
+        let plan = claude_code(&paths, Path::new(r"D:\inl.exe"), false).unwrap();
+        plan.apply().unwrap();
+        let v: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(v["hooks"]["SessionStart"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn agents_md_appends_then_replaces_its_block() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("AGENTS.md"), "# Project\nOwn text.\n").unwrap();
+        let exe = Path::new(r"C:\nowhere\inl.exe");
+        agents_md(tmp.path(), exe).unwrap().apply().unwrap();
+        let text = fs::read_to_string(tmp.path().join("AGENTS.md")).unwrap();
+        assert!(text.starts_with("# Project\nOwn text.\n\n<!-- inline:start -->"));
+        assert!(text.contains("C:/nowhere/inl.exe start"));
+        assert!(agents_md(tmp.path(), exe).unwrap().is_empty());
+        agents_md(tmp.path(), Path::new(r"C:\other\inl.exe"))
+            .unwrap()
+            .apply()
+            .unwrap();
+        let text = fs::read_to_string(tmp.path().join("AGENTS.md")).unwrap();
+        assert_eq!(text.matches("inline:start").count(), 1);
+        assert!(text.contains("C:/other/inl.exe"));
+    }
+}

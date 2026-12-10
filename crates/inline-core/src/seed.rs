@@ -1,0 +1,206 @@
+//! First run: builds the vault from SEED.md (embedded at compile time).
+
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use crate::frontmatter::Doc;
+use crate::ops::{Names, item_doc};
+use crate::store::Change;
+use crate::util::{new_id, now_rfc3339, one_line, slug};
+use crate::vault::{Level, PROFILE_FILE};
+use crate::{Result, Vault};
+
+pub const SEED: &str = include_str!("../../../SEED.md");
+
+static ANNOTATION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\s*\*\([^)]*\)\*").unwrap_or_else(|e| panic!("{e}")));
+static YOU_SAID: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"\s*\*\*You said\*\*\s*"(.*)"\s*$"#).unwrap_or_else(|e| panic!("{e}"))
+});
+
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct SeedProfile {
+    pub name: String,
+    pub title: String,
+    pub when: String,
+    /// Body sections (How to work, Skills, Ask first) with their bullet lines.
+    pub sections: Vec<(String, Vec<String>)>,
+    /// (level, text, user_said)
+    pub rules: Vec<(Level, String, Option<String>)>,
+    /// (title, summary)
+    pub references: Vec<(String, String)>,
+}
+
+/// Splits a bullet into its text and the user's quoted words, dropping
+/// `*(screenshot: ...)*` notes: there are no screenshots yet.
+fn split_bullet(line: &str) -> (String, Option<String>) {
+    let line = ANNOTATION.replace_all(line, "").trim().to_string();
+    match YOU_SAID.captures(&line) {
+        Some(c) => {
+            let quote = c.get(1).map(|m| m.as_str().to_string());
+            let text = line[..c.get(0).map(|m| m.start()).unwrap_or(line.len())]
+                .trim()
+                .to_string();
+            (text, quote)
+        }
+        None => (line, None),
+    }
+}
+
+pub(crate) fn parse(seed: &str) -> Vec<SeedProfile> {
+    let mut out: Vec<SeedProfile> = Vec::new();
+    let mut section = String::new();
+    for raw in seed.lines() {
+        let line = raw.trim_end();
+        if let Some(h) = line.strip_prefix("## ") {
+            let title = h.trim().to_string();
+            out.push(SeedProfile {
+                name: title.to_ascii_lowercase(),
+                title,
+                ..SeedProfile::default()
+            });
+            section.clear();
+            continue;
+        }
+        let Some(p) = out.last_mut() else { continue };
+        if let Some(when) = line.strip_prefix("**When:**") {
+            p.when = when.trim().to_string();
+        } else if let Some(h) = line.strip_prefix("### ") {
+            // "Skills (Claude Code)" -> "Skills"
+            section = h.split(" (").next().unwrap_or(h).trim().to_string();
+        } else if let Some(bullet) = line.strip_prefix("- ") {
+            let (text, said) = split_bullet(bullet);
+            if text.is_empty() {
+                continue;
+            }
+            match section.as_str() {
+                "Dislikes" | "Likes" | "Never" | "Always" => {
+                    let level = match section.as_str() {
+                        "Dislikes" => Level::Avoid,
+                        "Likes" => Level::Prefer,
+                        "Never" => Level::Never,
+                        _ => Level::Always,
+                    };
+                    p.rules.push((level, text, said));
+                }
+                "References" => {
+                    let (title, summary) = text
+                        .split_once(": ")
+                        .map(|(t, s)| (t.trim().to_string(), s.trim().to_string()))
+                        .unwrap_or_else(|| (text.clone(), text.clone()));
+                    p.references.push((title, summary));
+                }
+                "Profiles" | "" => {}
+                other => {
+                    let name = other.to_string();
+                    match p.sections.iter_mut().find(|(h, _)| *h == name) {
+                        Some((_, lines)) => lines.push(text),
+                        None => p.sections.push((name, vec![text])),
+                    }
+                }
+            }
+        }
+    }
+    out.retain(|p| !p.when.is_empty());
+    out
+}
+
+/// Writes the seeded profiles as one operation.
+pub(crate) fn build(vault: &Vault) -> Result<()> {
+    let vault = vault.clone().with_agent("seed");
+    let now = now_rfc3339();
+    let mut changes = Vec::new();
+    let mut items = Vec::new();
+    let mut names = Names::new(&vault);
+    let profiles = parse(SEED);
+    for p in &profiles {
+        let dir = Vault::profile_rel(&p.name);
+        let mut doc = Doc::default();
+        doc.set("title", p.title.clone());
+        doc.set("when", p.when.clone());
+        doc.set("budget", if p.name == "main" { 700u64 } else { 900u64 });
+        let mut body = String::new();
+        for (heading, lines) in &p.sections {
+            if !body.is_empty() {
+                body.push('\n');
+            }
+            body.push_str(&format!("## {heading}\n"));
+            for l in lines {
+                body.push_str(&format!("- {l}\n"));
+            }
+        }
+        doc.body = body;
+        changes.push(Change::write(
+            format!("{dir}/{PROFILE_FILE}"),
+            doc.to_text()?,
+        ));
+
+        for (level, text, said) in &p.rules {
+            let id = new_id();
+            let mut doc = item_doc(&id);
+            doc.set("level", level.as_str());
+            doc.set_opt("user_said", said.as_deref());
+            doc.set("created", now.clone());
+            doc.set("by", "seed");
+            doc.body = format!("{}\n", one_line(text));
+            let rel = names.free(&format!("{dir}/rules"), &slug(text), &["md"]);
+            changes.push(Change::write(format!("{rel}.md"), doc.to_text()?));
+            items.push(id);
+        }
+        for (title, summary) in &p.references {
+            let id = new_id();
+            let mut doc = item_doc(&id);
+            doc.set("title", title.clone());
+            doc.set("summary", summary.clone());
+            doc.set("created", now.clone());
+            doc.set("by", "seed");
+            doc.body = format!("{summary}\n");
+            let rel = names.free(&format!("{dir}/references"), &slug(title), &["md"]);
+            changes.push(Change::write(format!("{rel}.md"), doc.to_text()?));
+            items.push(id);
+        }
+    }
+    vault.commit(
+        "seed",
+        profiles.iter().map(|p| p.name.clone()).collect(),
+        items,
+        changes,
+        None,
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_the_real_seed() {
+        let ps = parse(SEED);
+        let names: Vec<_> = ps.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["main", "ui"]);
+        let main = &ps[0];
+        assert_eq!(main.when, "Every agent reads this first, every session.");
+        let headings: Vec<_> = main.sections.iter().map(|(h, _)| h.as_str()).collect();
+        assert_eq!(headings, ["How to work", "Skills", "Ask first"]);
+        let (_, text, said) = &main.rules[0];
+        assert!(text.starts_with("Inflate plans"));
+        assert!(
+            said.as_deref()
+                .unwrap_or("")
+                .starts_with("this doesn't have to be")
+        );
+        let ui = &ps[1];
+        // The screenshot notes are dropped: there are no screenshots yet.
+        assert!(ui.rules.iter().all(|(_, t, _)| !t.contains("screenshot")));
+        let notes_app = ui
+            .rules
+            .iter()
+            .find(|(_, t, _)| t.contains("notes app"))
+            .unwrap();
+        assert_eq!(notes_app.2.as_deref(), Some("too much like a notes app"));
+        assert_eq!(ui.references.len(), 1);
+        assert_eq!(ui.references[0].0, "Approved Inline mock");
+    }
+}

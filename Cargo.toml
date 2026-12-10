@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = ["crates/inline-core", "crates/inl", "crates/inline-app"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+inline-core = { path = "crates/inline-core" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+yaml_serde = "0.10.7"
+toml = "1.2.3"
+ulid = "3.0.0"
+regex = "1.13.2"
+base64 = "0.23.1"
+clap = { version = "4.6.10", features = ["derive"] }
+rmcp = { version = "3.13.0", features = ["server", "transport-io"] }
+tokio = { version = "1.54.1", features = ["rt", "io-std", "macros"] }
+insta = "1.49.0"
+tempfile = "3.27.0"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"

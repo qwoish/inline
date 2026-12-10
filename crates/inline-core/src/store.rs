@@ -1,0 +1,230 @@
+//! Writes, history, the log and undo.
+//!
+//! Every write: secret check → previous version into `.inline/history/<op>/` →
+//! atomic write → one line in `.inline/log.jsonl`.
+
+use std::fs;
+use std::io::Write;
+
+use serde::{Deserialize, Serialize};
+
+use crate::util::{atomic_write, new_id, now_rfc3339};
+use crate::{Error, Result, Vault};
+
+const LOG: &str = ".inline/log.jsonl";
+const HISTORY: &str = ".inline/history";
+
+/// One file to write (`Some`) or remove (`None`), by vault-relative path.
+pub(crate) struct Change {
+    pub rel: String,
+    pub bytes: Option<Vec<u8>>,
+}
+
+impl Change {
+    pub fn write(rel: impl Into<String>, bytes: impl Into<Vec<u8>>) -> Change {
+        Change {
+            rel: rel.into(),
+            bytes: Some(bytes.into()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FileChange {
+    pub path: String,
+    /// The file existed before, so its previous version is in history.
+    pub existed: bool,
+}
+
+/// One line of `.inline/log.jsonl`: a load or a write.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct LogEntry {
+    pub time: String,
+    pub agent: String,
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub op: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profiles: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<FileChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undoes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+}
+
+impl Vault {
+    /// Applies a set of changes as one operation and returns its op id.
+    pub(crate) fn commit(
+        &self,
+        action: &str,
+        profiles: Vec<String>,
+        items: Vec<String>,
+        changes: Vec<Change>,
+        undoes: Option<String>,
+    ) -> Result<String> {
+        // 1. Secret check on everything that is text.
+        for c in &changes {
+            if let Some(bytes) = &c.bytes
+                && let Ok(text) = std::str::from_utf8(bytes)
+                && let Some(kind) = crate::secrets::find(text)
+            {
+                return Err(Error::Secret(kind));
+            }
+        }
+        let op = new_id();
+        let mut files = Vec::new();
+        for c in &changes {
+            if c.rel.split('/').any(|p| p == ".." || p.is_empty()) {
+                return Err(Error::Invalid(format!("bad path {}", c.rel)));
+            }
+            let path = self.path(&c.rel);
+            let existed = path.is_file();
+            if c.bytes.is_none() && !existed {
+                continue;
+            }
+            // 2. The previous version goes into history.
+            if existed {
+                let hist = self.path(&format!("{HISTORY}/{op}/{}", c.rel));
+                if let Some(dir) = hist.parent() {
+                    fs::create_dir_all(dir).map_err(|e| Error::io(dir.display(), e))?;
+                }
+                fs::copy(&path, &hist).map_err(|e| Error::io(path.display(), e))?;
+            }
+            // 3. Atomic write, or removal.
+            match &c.bytes {
+                Some(bytes) => atomic_write(&path, bytes)?,
+                None => fs::remove_file(&path).map_err(|e| Error::io(path.display(), e))?,
+            }
+            files.push(FileChange {
+                path: c.rel.clone(),
+                existed,
+            });
+        }
+        // 4. The log line.
+        self.append_log(&LogEntry {
+            time: now_rfc3339(),
+            agent: self.agent().to_string(),
+            action: action.to_string(),
+            op: Some(op.clone()),
+            profiles,
+            items,
+            files,
+            undoes,
+            query: None,
+        });
+        Ok(op)
+    }
+
+    /// Logs a read (start, load_profile, search, get). Never fails the caller.
+    pub(crate) fn log_read(
+        &self,
+        action: &str,
+        profiles: Vec<String>,
+        items: Vec<String>,
+        query: Option<String>,
+    ) {
+        self.append_log(&LogEntry {
+            time: now_rfc3339(),
+            agent: self.agent().to_string(),
+            action: action.to_string(),
+            profiles,
+            items,
+            query,
+            ..LogEntry::default()
+        });
+    }
+
+    fn append_log(&self, entry: &LogEntry) {
+        let path = self.path(LOG);
+        let Ok(mut line) = serde_json::to_string(entry) else {
+            return;
+        };
+        line.push('\n');
+        if let Some(dir) = path.parent() {
+            let _ = fs::create_dir_all(dir);
+        }
+        if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {
+            let _ = f.write_all(line.as_bytes());
+        }
+    }
+
+    /// All log entries, oldest first. Lines that don't parse are skipped.
+    pub fn log_entries(&self) -> Result<Vec<LogEntry>> {
+        let path = self.path(LOG);
+        let text = match fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(Error::io(path.display(), e)),
+        };
+        Ok(text
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect())
+    }
+
+    /// Restores the previous version of the files an earlier write changed.
+    /// `target` is an item id (or a 6+ character prefix) or an op id; with none,
+    /// the most recent write that hasn't been undone is undone.
+    pub fn undo(&self, target: Option<&str>) -> Result<crate::UndoResult> {
+        let entries = self.log_entries()?;
+        let undone: Vec<&str> = entries.iter().filter_map(|e| e.undoes.as_deref()).collect();
+        let want = target.map(|t| t.trim().to_ascii_uppercase());
+        let pick = entries.iter().rev().find(|e| {
+            let Some(op) = e.op.as_deref() else {
+                return false;
+            };
+            if e.files.is_empty() || undone.contains(&op) {
+                return false;
+            }
+            match &want {
+                None => e.action != "undo",
+                Some(w) => {
+                    op == w
+                        || (e.action != "undo"
+                            && e.items.iter().any(|i| {
+                                let i = i.to_ascii_uppercase();
+                                i == *w || (w.len() >= 6 && i.starts_with(w.as_str()))
+                            }))
+                }
+            }
+        });
+        let Some(entry) = pick else {
+            return Err(Error::NotFound(match target {
+                Some(t) => format!("No change to {t} that can be undone."),
+                None => "Nothing to undo.".into(),
+            }));
+        };
+        let op = entry.op.clone().unwrap_or_default();
+        let mut changes = Vec::new();
+        for f in entry.files.iter().rev() {
+            if f.existed {
+                let hist = self.path(&format!("{HISTORY}/{op}/{}", f.path));
+                let bytes = fs::read(&hist).map_err(|e| Error::io(hist.display(), e))?;
+                changes.push(Change::write(f.path.clone(), bytes));
+            } else {
+                changes.push(Change {
+                    rel: f.path.clone(),
+                    bytes: None,
+                });
+            }
+        }
+        let new_op = self.commit(
+            "undo",
+            entry.profiles.clone(),
+            entry.items.clone(),
+            changes,
+            Some(op.clone()),
+        )?;
+        Ok(crate::UndoResult {
+            undone_op: op,
+            undone_action: entry.action.clone(),
+            items: entry.items.clone(),
+            files: entry.files.iter().map(|f| f.path.clone()).collect(),
+            op: new_op,
+        })
+    }
+}
