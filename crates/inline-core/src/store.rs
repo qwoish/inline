@@ -171,7 +171,15 @@ impl Vault {
     /// the most recent write that hasn't been undone is undone.
     pub fn undo(&self, target: Option<&str>) -> Result<crate::UndoResult> {
         let entries = self.log_entries()?;
-        let undone: Vec<&str> = entries.iter().filter_map(|e| e.undoes.as_deref()).collect();
+        // An op is undone when an undo that is itself still in effect targets it.
+        // Walking newest first, an undo that was undone (a redo) cancels nothing.
+        let mut undone: Vec<&str> = Vec::new();
+        for e in entries.iter().rev() {
+            let cancelled = e.op.as_deref().is_some_and(|op| undone.contains(&op));
+            if let (false, Some(target)) = (cancelled, e.undoes.as_deref()) {
+                undone.push(target);
+            }
+        }
         let want = target.map(|t| t.trim().to_ascii_uppercase());
         let pick = entries.iter().rev().find(|e| {
             let Some(op) = e.op.as_deref() else {
@@ -181,7 +189,8 @@ impl Vault {
                 return false;
             }
             match &want {
-                None => e.action != "undo",
+                // The first build of the vault is only undone by its op id.
+                None => e.action != "undo" && e.action != "seed",
                 Some(w) => {
                     op == w
                         || (e.action != "undo"

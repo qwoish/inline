@@ -308,7 +308,7 @@ impl Vault {
         let now = now_rfc3339();
         let rule_id = new_id();
         let base = slug(&text);
-        let dir = format!("{}", Vault::profile_rel(&profile.name));
+        let dir = Vault::profile_rel(&profile.name);
         let mut names = Names::new(self);
         let mut changes = Vec::new();
         let mut items = vec![rule_id.clone()];

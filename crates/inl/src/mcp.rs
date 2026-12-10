@@ -259,10 +259,12 @@ impl ServerHandler for Server {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        // The client's name: from initialize, or per request on newer protocol versions.
         let agent = context
             .peer
             .peer_info()
             .map(|i| i.client_info.name.clone())
+            .or_else(|| context.meta.client_info().map(|i| i.name))
             .unwrap_or_else(|| "mcp".into());
         let args = request.arguments.unwrap_or_default();
         let result = match self.run(&agent, &request.name, &args) {

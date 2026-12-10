@@ -266,7 +266,7 @@ pub fn claude_code(paths: &ClaudePaths, exe: &Path, register_mcp: bool) -> Resul
     let list = list
         .as_array_mut()
         .ok_or_else(|| Error::Invalid("settings.json \"SessionStart\" isn't a list".into()))?;
-    let already = list.iter().any(|g| *g == ours);
+    let already = list.contains(&ours);
     if !already {
         list.retain(|g| {
             !g.get("hooks")
@@ -402,9 +402,7 @@ pub fn agents_md(folder: &Path, exe: &Path) -> Result<Plan> {
                 format!("{}{block}{}", &text[..s], &text[end..])
             }
             _ => {
-                let sep = if text.is_empty() {
-                    ""
-                } else if text.ends_with("\n\n") {
+                let sep = if text.is_empty() || text.ends_with("\n\n") {
                     ""
                 } else if text.ends_with('\n') {
                     "\n"

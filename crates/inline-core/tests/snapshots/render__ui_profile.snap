@@ -1,0 +1,47 @@
+---
+source: crates/inline-core/tests/render.rs
+expression: text
+---
+# UI
+Building or changing any interface, visual design, CSS or mockup.
+
+## How to work
+- Mock in HTML first; get a yes on the feel before building for real.
+- Derive sizes from the type scale.
+
+## Dislikes
+- Control height comes from the text size; no tall pills with small text inside. (screenshot: get 01JF2C4E7Q8J5V0R6W3T1Y2K4M)
+
+## Likes
+- A calm, centred single reading column where details open in place.
+
+## Never
+- Text smaller than 12 px.
+
+## Always
+- Use design tokens; no raw px or hex values in views.
+
+## Skills
+- `frontend-design` for any mockup.
+
+## Ask the user first
+- Brand colours: don't invent them.
+
+## References (fetch with get)
+- Approved Inline mock: the calm single-column page (get 01JF2A0000000000000000000R)
+
+## Memory
+- The user's main monitor runs at 150% scaling.
+
+## Workflows
+
+### References, sketch, approval
+When designing a user interface.
+1. Collect relevant reference examples.
+2. Show the user a sketch.
+3. Wait for the user's approval before building the full design.
+
+## Profiles (load with load_profile)
+- ui/roblox: Roblox in-game UI: ScreenGui layout, scale versus offset, gamepad support.
+
+Photos: 1 disliked. Open the few that fit the work, not all.
