@@ -1,20 +1,16 @@
-//! Design tokens for Inline ("Page").
+//! Design tokens for Inline ("Type", the design).
 //!
-//! Every colour, type style, spacing step, radius, proportion-table control size,
-//! and fixed layout dimension from the design lives here.
-//! All visual sizes are expressed in `Rems` (`window.rem_size = 16 px * ui_scale`)
-//! so changing UI scale resizes everything proportionally.
-
-// Complete the design token set.
-#![allow(dead_code)]
+//! Every colour, type style, spacing step, radius, control size, layout size and motion
+//! duration lives here. Sizes are `Rems` (`rem = 16 px × UI scale`), so the UI scale setting
+//! resizes everything proportionally.
 
 use gpui::{
-    BoxShadow, FontFeatures, FontWeight, Hsla, Pixels, Rems, Size, Styled, Window, point, px, rems,
-    rgb, rgba, size,
+    BoxShadow, FontWeight, Hsla, Pixels, Rems, Rgba, Size, Styled, Window, point, px, rems, rgb,
+    rgba, size,
 };
 
 // ---------------------------------------------------------------------------
-// Base scale helpers
+// Scale helpers
 // ---------------------------------------------------------------------------
 
 pub const BASE_REM_PX: f32 = 16.0;
@@ -25,45 +21,48 @@ pub fn r(logical_px: f32) -> Rems {
     rems(logical_px / BASE_REM_PX)
 }
 
-/// Computes `window.rem_size` (`16 px * ui_scale`) for a UI scale (`0.90..=1.50`).
+/// `window.rem_size` for a UI scale (`0.90..=1.50`).
 pub fn rem_size_for_scale(ui_scale: f32) -> Pixels {
-    let clamped = ui_scale.clamp(0.90, 1.50);
-    px(BASE_REM_PX * clamped)
+    px(BASE_REM_PX * ui_scale.clamp(0.90, 1.50))
 }
 
-/// Applies the current UI scale (`0.90..=1.50`) to `window.rem_size`.
+/// Applies the UI scale to `window.rem_size`.
 pub fn apply_ui_scale(window: &mut Window, ui_scale: f32) {
     window.set_rem_size(rem_size_for_scale(ui_scale));
 }
 
-/// Hairline thickness: 1 logical px snapped to whole device pixels (`max(1, floor(scale))`).
+/// Hairline: 1 logical px snapped to whole device pixels (`max(1, floor(scale))`).
 pub fn hairline(window: &Window) -> Pixels {
     let s = window.scale_factor().max(1.0);
     px(s.floor().max(1.0) / s)
 }
 
-/// Default initial window size (1280 × 800, the design).
+/// The window's width in design px (logical px at UI scale 100%), for the layout
+/// breakpoints in the design
+pub fn layout_width(window: &Window) -> f32 {
+    let rem = f32::from(window.rem_size()).max(1.0);
+    f32::from(window.viewport_size().width) / rem * BASE_REM_PX
+}
+
+/// Converts design px into window `Pixels` at the current rem size.
+pub fn to_pixels(window: &Window, logical_px: f32) -> Pixels {
+    window.rem_size() * (logical_px / BASE_REM_PX)
+}
+
 pub fn default_window_size() -> Size<Pixels> {
     size(px(1280.0), px(800.0))
 }
 
-/// Custom window size clamped to at least the minimum window size.
 pub fn window_size(width: f32, height: f32) -> Size<Pixels> {
     size(px(width.max(600.0)), px(height.max(480.0)))
 }
 
-/// Minimum window size (600 × 480, the design).
 pub fn min_window_size() -> Size<Pixels> {
     size(px(600.0), px(480.0))
 }
 
-/// Tabular numerals OpenType feature (`tnum`, the design).
-pub fn tabular_nums() -> FontFeatures {
-    FontFeatures(std::sync::Arc::new(vec![("tnum".to_string(), 1)]))
-}
-
 // ---------------------------------------------------------------------------
-// Typefaces & type styles (the design — the only six)
+// Type: one typeface, four sizes
 // ---------------------------------------------------------------------------
 
 pub const SANS: &str = "IBM Plex Sans";
@@ -95,7 +94,7 @@ impl TextStyleToken {
     }
 }
 
-/// Extension to apply a `TextStyleToken` to any GPUI `Styled` element.
+/// Applies a `TextStyleToken` to any `Styled` element.
 pub trait TextStyled: Styled {
     fn text_token(self, style: TextStyleToken) -> Self {
         self.font_family(style.font)
@@ -107,105 +106,132 @@ pub trait TextStyled: Styled {
 
 impl<T: Styled> TextStyled for T {}
 
-pub const TITLE: TextStyleToken = TextStyleToken {
+/// `small` 13 / 20: tabs, buttons, side headings, descriptions, hints.
+pub const SMALL: TextStyleToken = TextStyleToken {
+    font: SANS,
+    size_px: 13.0,
+    line_px: 20.0,
+    weight: FontWeight::NORMAL,
+};
+pub const SMALL_MEDIUM: TextStyleToken = SMALL.with_weight(FontWeight::MEDIUM);
+pub const SMALL_STRONG: TextStyleToken = SMALL.with_weight(FontWeight::SEMIBOLD);
+
+/// `body` 15 / 22: rules, the "when" line, sentences.
+pub const BODY: TextStyleToken = TextStyleToken {
+    font: SANS,
+    size_px: 15.0,
+    line_px: 22.0,
+    weight: FontWeight::NORMAL,
+};
+pub const BODY_MEDIUM: TextStyleToken = BODY.with_weight(FontWeight::MEDIUM);
+pub const BODY_STRONG: TextStyleToken = BODY.with_weight(FontWeight::SEMIBOLD);
+
+/// `large` 22 / 28: profile card names.
+pub const LARGE: TextStyleToken = TextStyleToken {
+    font: SANS,
+    size_px: 22.0,
+    line_px: 28.0,
+    weight: FontWeight::SEMIBOLD,
+};
+
+/// `large` 22 / 30 at 500: your own words on an opened rule and in Quick capture.
+pub const SAID: TextStyleToken = TextStyleToken {
     font: SANS,
     size_px: 22.0,
     line_px: 30.0,
+    weight: FontWeight::MEDIUM,
+};
+
+/// `display` 34 / 40: page titles.
+pub const DISPLAY: TextStyleToken = TextStyleToken {
+    font: SANS,
+    size_px: 34.0,
+    line_px: 40.0,
     weight: FontWeight::SEMIBOLD,
 };
 
-pub const HEADING: TextStyleToken = TextStyleToken {
-    font: SANS,
-    size_px: 16.0,
-    line_px: 24.0,
-    weight: FontWeight::SEMIBOLD,
-};
-
-pub const READ: TextStyleToken = TextStyleToken {
-    font: SANS,
-    size_px: 15.0,
-    line_px: 24.0,
-    weight: FontWeight::NORMAL,
-};
-
-pub const READ_LEAD: TextStyleToken = READ.with_weight(FontWeight::MEDIUM);
-
-pub const UI: TextStyleToken = TextStyleToken {
-    font: SANS,
-    size_px: 13.0,
-    line_px: 20.0,
-    weight: FontWeight::NORMAL,
-};
-
-pub const UI_MEDIUM: TextStyleToken = UI.with_weight(FontWeight::MEDIUM);
-
-pub const META: TextStyleToken = TextStyleToken {
-    font: SANS,
-    size_px: 12.0,
-    line_px: 16.0,
-    weight: FontWeight::NORMAL,
-};
-
+/// `code` Mono 13 / 22: Agent view only.
 pub const CODE: TextStyleToken = TextStyleToken {
     font: MONO,
     size_px: 13.0,
-    line_px: 20.0,
+    line_px: 22.0,
     weight: FontWeight::NORMAL,
 };
 
-pub const CODE_HEADING: TextStyleToken = CODE.with_weight(FontWeight::MEDIUM);
-
 // ---------------------------------------------------------------------------
-// Spacing (4 px grid, the design)
+// Spacing
 // ---------------------------------------------------------------------------
 
-pub fn s1() -> Rems {
+pub fn s4() -> Rems {
     r(4.0)
 }
-pub fn s2() -> Rems {
+pub fn s8() -> Rems {
     r(8.0)
 }
-pub fn s3() -> Rems {
+pub fn s12() -> Rems {
     r(12.0)
 }
-pub fn s4() -> Rems {
+pub fn s16() -> Rems {
     r(16.0)
 }
-pub fn s5() -> Rems {
+pub fn s20() -> Rems {
+    r(20.0)
+}
+pub fn s24() -> Rems {
     r(24.0)
 }
-pub fn s6() -> Rems {
-    r(36.0)
+pub fn s32() -> Rems {
+    r(32.0)
 }
-pub fn s7() -> Rems {
-    r(40.0)
+pub fn s48() -> Rems {
+    r(48.0)
+}
+pub fn s64() -> Rems {
+    r(64.0)
 }
 
 // ---------------------------------------------------------------------------
 // Radii
 // ---------------------------------------------------------------------------
 
-pub fn r_thumb() -> Rems {
-    r(2.0)
+pub fn r_seg() -> Rems {
+    r(6.0)
+}
+pub fn r_seg_track() -> Rems {
+    r(9.0)
 }
 pub fn r_ctl() -> Rems {
-    r(4.0)
-}
-pub fn r_float() -> Rems {
     r(8.0)
 }
-pub fn r_dot() -> Rems {
-    r(3.0)
+pub fn r_row() -> Rems {
+    r(10.0)
+}
+pub fn r_panel() -> Rems {
+    r(12.0)
+}
+pub fn r_card() -> Rems {
+    r(14.0)
+}
+/// Quick capture is its own window; its panel matches the Windows 11 window corner.
+pub fn r_window() -> Rems {
+    r(8.0)
 }
 
 // ---------------------------------------------------------------------------
 // Motion
 // ---------------------------------------------------------------------------
 
-pub const T_FAST_MS: u64 = 90;
-pub const T_BASE_MS: u64 = 160;
+pub const T_HOVER_MS: u64 = 150;
+pub const T_OPEN_MS: u64 = 240;
+pub const T_CARD_MS: u64 = 300;
+pub const T_PAGE_MS: u64 = 220;
+pub const T_FLOAT_MS: u64 = 160;
+pub const T_PEEK_DELAY_MS: u64 = 100;
+pub const CARD_LEAVE_MS: u64 = 140;
+pub const REMOVE_CONFIRM_MS: u64 = 3000;
+pub const TOAST_MS: u64 = 4000;
 
-/// Returns `Duration::ZERO` when Windows Reduce Motion is active.
+/// Returns `Duration::ZERO` when Windows' Reduce motion is on.
 pub fn motion_duration(ms: u64, reduce_motion: bool) -> std::time::Duration {
     if reduce_motion {
         std::time::Duration::ZERO
@@ -214,15 +240,18 @@ pub fn motion_duration(ms: u64, reduce_motion: bool) -> std::time::Duration {
     }
 }
 
-/// Evaluates `cubic-bezier(0.2, 0.0, 0.0, 1.0)` (the design `ease`).
-pub fn ease_standard(x: f32) -> f32 {
+/// `cubic-bezier(0.2, 0, 0, 1)`.
+pub fn ease(x: f32) -> f32 {
+    if !x.is_finite() {
+        return 1.0;
+    }
     let x = x.clamp(0.0, 1.0);
     if x == 0.0 || x == 1.0 {
         return x;
     }
-    // Solve B_x(t) = x for t via Newton-Raphson (P1x = 0.2, P2x = 0.0).
+    // Solve B_x(t) = x for t by Newton's method (P1x = 0.2, P2x = 0.0).
     let mut t = x;
-    for _ in 0..6 {
+    for _ in 0..8 {
         let u = 1.0 - t;
         let bx = 3.0 * u * u * t * 0.2 + t * t * t;
         let dbx = 3.0 * u * u * 0.2 - 6.0 * u * t * 0.2 + 3.0 * t * t;
@@ -231,147 +260,253 @@ pub fn ease_standard(x: f32) -> f32 {
         }
         t = (t - (bx - x) / dbx).clamp(0.0, 1.0);
     }
-    // Evaluate B_y(t) with P1y = 0.0, P2y = 1.0.
     let u = 1.0 - t;
     3.0 * u * t * t + t * t * t
 }
 
-// ---------------------------------------------------------------------------
-// Proportion table
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ControlSpec {
-    pub height_px: f32,
-    pub text: TextStyleToken,
-    pub icon_px: f32,
-    pub pad_x_px: f32,
-    pub pad_x_bordered_px: f32,
-    pub gap_px: f32,
-    pub radius_px: f32,
+/// Page and mode change: rises 4 px while fading in.
+pub fn page_rise(progress: f32) -> Rems {
+    r(4.0 * (1.0 - progress.clamp(0.0, 1.0)))
 }
 
-impl ControlSpec {
-    #[inline]
-    pub fn height(self) -> Rems {
-        r(self.height_px)
-    }
-    #[inline]
-    pub fn icon(self) -> Rems {
-        r(self.icon_px)
-    }
-    #[inline]
-    pub fn pad_x(self) -> Rems {
-        r(self.pad_x_px)
-    }
-    #[inline]
-    pub fn pad_x_bordered(self) -> Rems {
-        r(self.pad_x_bordered_px)
-    }
-    #[inline]
-    pub fn gap(self) -> Rems {
-        r(self.gap_px)
-    }
-    #[inline]
-    pub fn radius(self) -> Rems {
-        r(self.radius_px)
-    }
+/// Floating things drop 4 px while fading in.
+pub fn float_drop(progress: f32) -> Rems {
+    r(-4.0 * (1.0 - progress.clamp(0.0, 1.0)))
 }
 
-pub const CTL_SM: ControlSpec = ControlSpec {
-    height_px: 24.0,
-    text: UI,
-    icon_px: 12.0,
-    pad_x_px: 6.0,
-    pad_x_bordered_px: 6.0,
-    gap_px: 4.0,
-    radius_px: 4.0,
-};
+// ---------------------------------------------------------------------------
+// Controls
+// ---------------------------------------------------------------------------
 
-pub const CTL_MD: ControlSpec = ControlSpec {
-    height_px: 28.0,
-    text: UI,
-    icon_px: 12.0,
-    pad_x_px: 8.0,
-    pad_x_bordered_px: 12.0,
-    gap_px: 6.0,
-    radius_px: 4.0,
-};
-
-pub const CTL_LG: ControlSpec = ControlSpec {
-    height_px: 36.0,
-    text: READ,
-    icon_px: 16.0,
-    pad_x_px: 16.0,
-    pad_x_bordered_px: 16.0,
-    gap_px: 8.0,
-    radius_px: 4.0,
-};
+pub fn ctl_height() -> Rems {
+    r(30.0)
+}
+pub fn ctl_pad_x() -> Rems {
+    r(12.0)
+}
+pub fn ctl_icon() -> Rems {
+    r(12.0)
+}
+pub fn seg_pad() -> Rems {
+    r(3.0)
+}
+pub fn seg_gap() -> Rems {
+    r(2.0)
+}
+pub fn seg_height() -> Rems {
+    r(24.0)
+}
+pub fn input_pad_y() -> Rems {
+    r(8.0)
+}
+pub fn focus_ring_width() -> Rems {
+    r(2.0)
+}
+pub fn focus_ring_offset() -> Rems {
+    r(2.0)
+}
 
 // ---------------------------------------------------------------------------
-// Fixed layout sizes
+// Layout
 // ---------------------------------------------------------------------------
 
 pub fn top_bar_height() -> Rems {
-    r(44.0)
+    r(48.0)
+}
+pub fn brand_pad_left() -> Rems {
+    r(24.0)
+}
+pub fn brand_gap() -> Rems {
+    r(10.0)
+}
+pub fn brand_mark_width() -> Rems {
+    r(14.0)
+}
+pub fn brand_mark_height() -> Rems {
+    r(16.0)
+}
+pub fn brand_margin_right() -> Rems {
+    r(24.0)
+}
+pub fn tab_pad_x() -> Rems {
+    r(14.0)
+}
+pub fn tab_underline() -> Rems {
+    r(2.0)
+}
+pub fn tab_max_width() -> Rems {
+    r(160.0)
+}
+pub fn tab_chevron_box() -> Rems {
+    r(20.0)
+}
+pub fn search_field_width() -> Rems {
+    r(240.0)
 }
 pub fn caption_btn_width() -> Rems {
     r(46.0)
 }
-pub fn caption_btn_height() -> Rems {
-    r(44.0)
-}
 pub fn caption_icon_size() -> Rems {
     r(10.0)
 }
+/// Below this window width the search field becomes a button and the page padding shrinks.
+pub const NARROW_WIDTH: f32 = 760.0;
 
 pub fn column_max_width() -> Rems {
-    r(688.0)
+    r(1000.0)
 }
-pub fn column_pad_x() -> Rems {
-    r(24.0)
+pub fn page_pad_top() -> Rems {
+    s48()
 }
-pub fn column_pad_top() -> Rems {
-    r(40.0)
+pub fn page_pad_x(narrow: bool) -> Rems {
+    if narrow { r(24.0) } else { r(48.0) }
 }
-pub fn column_pad_bottom() -> Rems {
-    r(96.0)
+pub fn page_pad_bottom() -> Rems {
+    s64()
+}
+pub fn block_gap() -> Rems {
+    r(32.0)
+}
+pub fn heading_gap() -> Rems {
+    r(12.0)
 }
 
-pub fn item_pad_y() -> Rems {
-    r(5.0)
+/// Waiting strip padding: 14 tall, 20 wide.
+pub fn strip_pad_y() -> Rems {
+    r(14.0)
 }
-pub fn item_extend_x() -> Rems {
+pub fn strip_pad_x() -> Rems {
+    r(20.0)
+}
+
+pub fn card_strip_height() -> Rems {
+    r(200.0)
+}
+pub fn card_gap() -> Rems {
+    r(12.0)
+}
+pub fn card_gap_px() -> f32 {
+    12.0
+}
+pub fn card_pad() -> Rems {
+    r(20.0)
+}
+pub fn card_lead_width() -> Rems {
+    r(200.0)
+}
+pub fn card_peek_width() -> Rems {
+    r(240.0)
+}
+pub fn card_col_gap() -> Rems {
+    r(24.0)
+}
+pub fn card_peek_item_pad() -> Rems {
+    r(6.0)
+}
+pub fn card_fade_width() -> Rems {
+    r(28.0)
+}
+pub const CARD_ACTIVE_SHARE: f32 = 2.6;
+pub const CARD_TUCKED_SHARE: f32 = 0.7;
+
+/// Cards per strip row for a column width in design px.
+pub fn cards_per_row(column_width: f32) -> usize {
+    if column_width >= 820.0 {
+        4
+    } else if column_width >= 560.0 {
+        3
+    } else {
+        2
+    }
+}
+
+/// The column width in design px for a window width in design px.
+pub fn column_width_for(window_width: f32) -> f32 {
+    let pad = if window_width < NARROW_WIDTH {
+        24.0
+    } else {
+        48.0
+    };
+    (window_width - 2.0 * pad).clamp(0.0, 1000.0)
+}
+
+pub fn plugin_row_pad_y() -> Rems {
+    r(18.0)
+}
+pub fn plugin_row_pad_x() -> Rems {
+    r(20.0)
+}
+pub fn plugin_name_width() -> Rems {
+    r(120.0)
+}
+
+pub fn sheet_pad_y() -> Rems {
+    r(8.0)
+}
+pub fn sheet_pad_x(narrow: bool) -> Rems {
+    if narrow { r(20.0) } else { r(32.0) }
+}
+pub fn group_pad_y() -> Rems {
+    r(24.0)
+}
+pub fn side_heading_width() -> Rems {
+    r(168.0)
+}
+pub fn side_heading_nudge() -> Rems {
     r(10.0)
+}
+/// Below this sheet width, side headings stack above their rows.
+pub const SHEET_STACK_WIDTH: f32 = 640.0;
+
+pub fn row_pad_y() -> Rems {
+    r(10.0)
+}
+pub fn row_pad_x() -> Rems {
+    r(16.0)
+}
+pub fn opened_pad_top() -> Rems {
+    r(14.0)
+}
+pub fn opened_gap() -> Rems {
+    r(12.0)
+}
+pub fn screenshot_max_width() -> Rems {
+    r(360.0)
+}
+pub fn screenshot_max_height() -> Rems {
+    r(200.0)
 }
 
 pub fn menu_width() -> Rems {
-    r(248.0)
+    r(260.0)
 }
 pub fn menu_pad() -> Rems {
-    r(4.0)
+    r(6.0)
 }
-pub fn menu_top() -> Rems {
-    r(40.0)
-}
-pub fn menu_item_height() -> Rems {
-    r(32.0)
+pub fn menu_row_height() -> Rems {
+    r(34.0)
 }
 pub fn menu_child_indent() -> Rems {
-    r(24.0)
+    r(16.0)
 }
+pub const FLOAT_GAP_PX: f32 = 6.0;
 
 pub fn search_width() -> Rems {
     r(560.0)
 }
-pub fn search_row_height() -> Rems {
-    r(32.0)
+pub fn search_row_pad_y() -> Rems {
+    r(8.0)
 }
-pub fn capture_width() -> Rems {
-    r(600.0)
+pub fn search_max_list_height() -> Rems {
+    r(380.0)
 }
-pub fn capture_max_height() -> Rems {
-    r(420.0)
+
+pub fn toast_height() -> Rems {
+    r(44.0)
+}
+
+pub fn capture_width_px() -> f32 {
+    620.0
 }
 pub fn capture_thumb_width() -> Rems {
     r(160.0)
@@ -380,100 +515,16 @@ pub fn capture_thumb_height() -> Rems {
     r(104.0)
 }
 pub fn capture_footer_height() -> Rems {
-    r(44.0)
+    r(52.0)
 }
 pub fn capture_window_size(ui_scale: f32, has_image: bool) -> Size<Pixels> {
     let k = ui_scale.clamp(0.90, 1.50);
-    let h = if has_image { 184.0 } else { 156.0 };
-    size(px(600.0 * k), px(h * k))
-}
-pub fn search_max_list_height() -> Rems {
-    // Exactly 8 rows (8 * 32 = 256) + top/bottom menu_pad (8) = 264 so rows never half-clip.
-    r(264.0)
-}
-pub fn opened_anim_max_height() -> Rems {
-    r(320.0)
-}
-pub fn float_anim_offset_y(progress: f32) -> Rems {
-    r(-4.0 * (1.0 - progress.clamp(0.0, 1.0)))
-}
-pub fn toast_height() -> Rems {
-    r(44.0)
-}
-
-pub fn thumb_width() -> Rems {
-    r(24.0)
-}
-pub fn thumb_height() -> Rems {
-    r(16.0)
-}
-pub fn thumb_top_offset() -> Rems {
-    // Centres a 16 px thumbnail against the 24 px first text line: (24 - 16) / 2 = 4.
-    r(4.0)
-}
-
-pub fn screenshot_max_width() -> Rems {
-    r(360.0)
-}
-pub fn screenshot_max_height() -> Rems {
-    r(168.0)
-}
-
-pub fn dot_size() -> Rems {
-    r(6.0)
-}
-pub fn dot_offset_left() -> Rems {
-    r(20.0)
-}
-pub fn dot_offset_top() -> Rems {
-    // 5 px row top padding + (24 px first line - 6 px dot) / 2 = 14 px.
-    r(14.0)
-}
-
-pub fn scrollbar_width() -> Rems {
-    r(6.0)
-}
-
-pub fn focus_ring_width() -> Rems {
-    r(2.0)
-}
-pub fn focus_ring_offset() -> Rems {
-    r(2.0)
-}
-
-pub fn agent_underline_height() -> Rems {
-    r(2.0)
-}
-
-pub fn home_row_pad_y() -> Rems {
-    r(12.0)
-}
-pub fn home_row_pad_x() -> Rems {
-    r(16.0)
-}
-pub fn home_card_height() -> Rems {
-    r(160.0)
-}
-pub fn home_card_expanded_left_width() -> Rems {
-    r(216.0)
-}
-pub fn home_card_tucked_width(total_cards: usize) -> Rems {
-    // When 2 cards are shown, give the tucked card enough room to stay legible;
-    // when 3-5 cards are shown, tuck siblings neatly like stacked folder tabs.
-    if total_cards <= 2 {
-        r(148.0)
-    } else if total_cards == 3 {
-        r(88.0)
-    } else {
-        r(64.0)
-    }
-}
-pub fn home_tab_divider_height() -> Rems {
-    r(16.0)
+    let h = if has_image { 204.0 } else { 180.0 };
+    size(px(capture_width_px() * k), px(h * k))
 }
 
 // ---------------------------------------------------------------------------
-// Palettes: Day and Night
+// Palettes: Night and Day
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -483,13 +534,6 @@ pub enum ThemeMode {
 }
 
 impl ThemeMode {
-    pub fn toggle(self) -> Self {
-        match self {
-            ThemeMode::Day => ThemeMode::Night,
-            ThemeMode::Night => ThemeMode::Day,
-        }
-    }
-
     pub fn palette(self) -> Palette {
         match self {
             ThemeMode::Day => Palette::day(),
@@ -501,84 +545,140 @@ impl ThemeMode {
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
     pub mode: ThemeMode,
-    pub bg: Hsla,
-    pub raised: Hsla,
-    pub hover: Hsla,
-    pub border: Hsla,
-    pub border_strong: Hsla,
+    pub shell: Hsla,
+    pub surface: Hsla,
+    pub surface_hi: Hsla,
+    pub lift: Hsla,
+    pub float: Hsla,
+    pub control: Hsla,
+    pub control_hi: Hsla,
+    pub edge: Hsla,
+    pub line: Hsla,
+    pub line_strong: Hsla,
     pub text: Hsla,
-    pub text_muted: Hsla,
-    pub text_faint: Hsla,
+    pub muted: Hsla,
     pub accent: Hsla,
+    pub on_accent: Hsla,
     pub danger: Hsla,
-    pub selection_bg: Hsla,
-    pub selection_fg: Hsla,
-    pub shadow_color: Hsla,
+    shadow_lift: Option<(Hsla, Hsla)>,
+    shadow_float_color: Hsla,
 }
 
 impl Palette {
-    // Character pass lever 2: faint cool slate tint on bg/raised/borders
-    // and richer cobalt accent (#234DF0 Day 5.4:1, #82A0FF Night 7.7:1). Still passes WCAG AA.
-    pub fn day() -> Self {
-        let bg: Hsla = rgb(0xF4F6FA).into();
-        let accent: Hsla = rgb(0x234DF0).into();
-        Self {
-            mode: ThemeMode::Day,
-            bg,
-            raised: rgb(0xFDFEFF).into(),
-            // text (#111318) at 4.5% alpha
-            hover: rgba(0x1113180C).into(),
-            border: rgb(0xDFE4EC).into(),
-            border_strong: rgb(0xC7D0DD).into(),
-            text: rgb(0x111318).into(),
-            text_muted: rgb(0x474F61).into(),
-            text_faint: rgb(0x60687A).into(),
-            accent,
-            danger: rgb(0xC8281C).into(),
-            selection_bg: accent,
-            selection_fg: bg,
-            // rgba(15, 25, 50, 0.12)
-            shadow_color: rgba(0x0F19321F).into(),
-        }
-    }
-
     pub fn night() -> Self {
-        let bg: Hsla = rgb(0x0F1218).into();
-        let accent: Hsla = rgb(0x82A0FF).into();
         Self {
             mode: ThemeMode::Night,
-            bg,
-            raised: rgb(0x181C24).into(),
-            // text (#E6E9F0) at 5% alpha
-            hover: rgba(0xE6E9F00D).into(),
-            border: rgb(0x212733).into(),
-            border_strong: rgb(0x313949).into(),
-            text: rgb(0xE6E9F0).into(),
-            text_muted: rgb(0x9FA7B8).into(),
-            text_faint: rgb(0x838C9E).into(),
-            accent,
-            danger: rgb(0xFF7B72).into(),
-            selection_bg: accent,
-            selection_fg: bg,
-            // rgba(0, 0, 0, 0.45)
-            shadow_color: rgba(0x00000073).into(),
+            shell: rgb(0x0F1012).into(),
+            surface: rgb(0x17191C).into(),
+            surface_hi: rgb(0x1E2125).into(),
+            lift: rgb(0x1E2125).into(),
+            float: rgb(0x1A1C20).into(),
+            control: rgb(0x262A2F).into(),
+            control_hi: rgb(0x30343A).into(),
+            edge: rgba(0xFFFFFF0A).into(),
+            line: rgba(0xFFFFFF10).into(),
+            line_strong: rgba(0xFFFFFF1F).into(),
+            text: rgb(0xE8E9EC).into(),
+            muted: rgb(0x9B9FA8).into(),
+            accent: rgb(0xA3B0FF).into(),
+            on_accent: rgb(0x0F1012).into(),
+            danger: rgb(0xFF8A80).into(),
+            shadow_lift: None,
+            shadow_float_color: rgba(0x00000073).into(),
         }
     }
 
-    /// Floating surface shadow: `0 8 24` scaled by current `rem_size`.
+    pub fn day() -> Self {
+        Self {
+            mode: ThemeMode::Day,
+            shell: rgb(0xECEEF1).into(),
+            surface: rgb(0xFAFBFC).into(),
+            surface_hi: rgb(0xF0F1F4).into(),
+            lift: rgb(0xFFFFFF).into(),
+            float: rgb(0xFFFFFF).into(),
+            control: rgb(0xE4E6EA).into(),
+            control_hi: rgb(0xD9DCE1).into(),
+            edge: rgba(0x10141C14).into(),
+            line: rgba(0x10141C14).into(),
+            line_strong: rgba(0x10141C29).into(),
+            text: rgb(0x15171B).into(),
+            muted: rgb(0x5B606B).into(),
+            accent: rgb(0x3B4FD8).into(),
+            on_accent: rgb(0xFFFFFF).into(),
+            danger: rgb(0xB3302A).into(),
+            shadow_lift: Some((rgba(0x10141C14).into(), rgba(0x10141C0F).into())),
+            shadow_float_color: rgba(0x10141C24).into(),
+        }
+    }
+
+    /// The focus ring colour: `muted`, so the accent keeps its three jobs.
+    pub fn focus(&self) -> Hsla {
+        self.muted
+    }
+
+    /// The widened card's shadow (Day only), scaled by `t` (0 = none, 1 = full).
+    pub fn shadow_lift(&self, window: &Window, t: f32) -> Vec<BoxShadow> {
+        let Some((wide, tight)) = self.shadow_lift else {
+            return Vec::new();
+        };
+        let t = t.clamp(0.0, 1.0);
+        if t <= 0.001 {
+            return Vec::new();
+        }
+        vec![
+            BoxShadow {
+                color: wide.opacity(t),
+                offset: point(px(0.0), to_pixels(window, 4.0)),
+                blur_radius: to_pixels(window, 16.0),
+                spread_radius: px(0.0),
+            },
+            BoxShadow {
+                color: tight.opacity(t),
+                offset: point(px(0.0), to_pixels(window, 1.0)),
+                blur_radius: to_pixels(window, 2.0),
+                spread_radius: px(0.0),
+            },
+        ]
+    }
+
+    /// Floating things: `0 12 32`.
     pub fn shadow_float(&self, window: &Window) -> Vec<BoxShadow> {
-        let rem = window.rem_size();
         vec![BoxShadow {
-            color: self.shadow_color,
-            offset: point(px(0.0), rem * (8.0 / BASE_REM_PX)),
-            blur_radius: rem * (24.0 / BASE_REM_PX),
+            color: self.shadow_float_color,
+            offset: point(px(0.0), to_pixels(window, 12.0)),
+            blur_radius: to_pixels(window, 32.0),
             spread_radius: px(0.0),
         }]
     }
 }
 
+/// Mixes two colours in sRGB: `t = 0` gives `a`, `t = 1` gives `b`.
+pub fn mix(a: Hsla, b: Hsla, t: f32) -> Hsla {
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.0 {
+        return a;
+    }
+    if t >= 1.0 {
+        return b;
+    }
+    let ra = Rgba::from(a);
+    let rb = Rgba::from(b);
+    Rgba {
+        r: ra.r + (rb.r - ra.r) * t,
+        g: ra.g + (rb.g - ra.g) * t,
+        b: ra.b + (rb.b - ra.b) * t,
+        a: ra.a + (rb.a - ra.a) * t,
+    }
+    .into()
+}
+
+/// Linear interpolation for animated values.
+pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t.clamp(0.0, 1.0)
+}
+
 // ---------------------------------------------------------------------------
-// The inbox, and tests that keep the look to its own sizes test
+// The inbox, and tests that keep the look to its own sizes
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
@@ -601,12 +701,9 @@ mod tests {
                 .unwrap_or(&path)
                 .to_string_lossy()
                 .replace('\\', "/");
-
-            // Allowed locations: theme.rs and the components module.
-            if rel == "theme.rs" || rel == "components.rs" || rel.starts_with("components/") {
+            if rel == "theme.rs" || rel.starts_with("components/") {
                 continue;
             }
-
             let content = fs::read_to_string(&path).expect("read source file");
             for (idx, line) in content.lines().enumerate() {
                 let code = strip_line_comment(line);
@@ -624,7 +721,6 @@ mod tests {
                 }
             }
         }
-
         assert!(
             violations.is_empty(),
             "Raw sizes or colours outside theme.rs and components:\n{}",
@@ -633,39 +729,61 @@ mod tests {
     }
 
     #[test]
-    fn type_styles_never_below_12px_and_weights_valid() {
+    fn four_sizes_three_weights_nothing_below_13px() {
         let styles = [
-            TITLE,
-            HEADING,
-            READ,
-            READ_LEAD,
-            UI,
-            UI_MEDIUM,
-            META,
+            SMALL,
+            SMALL_MEDIUM,
+            SMALL_STRONG,
+            BODY,
+            BODY_MEDIUM,
+            BODY_STRONG,
+            LARGE,
+            SAID,
+            DISPLAY,
             CODE,
-            CODE_HEADING,
         ];
         for s in styles {
-            assert!(s.size_px >= 12.0, "text below 12px is banned");
+            assert!(s.size_px >= 13.0, "text below 13px is banned");
             assert!(
-                matches!(
-                    s.weight,
-                    FontWeight::NORMAL | FontWeight::MEDIUM | FontWeight::SEMIBOLD
-                ),
-                "only weights 400, 500, 600 are allowed"
+                [13.0, 15.0, 22.0, 34.0].contains(&s.size_px),
+                "only the four sizes of the design"
             );
+            assert!(matches!(
+                s.weight,
+                FontWeight::NORMAL | FontWeight::MEDIUM | FontWeight::SEMIBOLD
+            ));
+        }
+        assert_eq!(CODE.font, MONO);
+    }
+
+    #[test]
+    fn ease_is_monotonic_and_pinned() {
+        assert_eq!(ease(0.0), 0.0);
+        assert_eq!(ease(1.0), 1.0);
+        let mut prev = 0.0;
+        for i in 1..=100 {
+            let v = ease(i as f32 / 100.0);
+            assert!(v >= prev - 1e-4);
+            prev = v;
         }
     }
 
     #[test]
-    fn proportion_table_matches_design_spec() {
-        assert_eq!(CTL_SM.height_px, 24.0);
-        assert_eq!(CTL_MD.height_px, 28.0);
-        assert_eq!(CTL_LG.height_px, 36.0);
-        assert_eq!(CTL_MD.pad_x_px, 8.0);
-        assert_eq!(CTL_MD.pad_x_bordered_px, 12.0);
-        assert_eq!(CTL_MD.icon_px, 12.0);
-        assert_eq!(CTL_LG.icon_px, 16.0);
+    fn cards_per_row_follows_column_width() {
+        assert_eq!(cards_per_row(column_width_for(1280.0)), 4);
+        assert_eq!(cards_per_row(column_width_for(800.0)), 3);
+        assert_eq!(cards_per_row(column_width_for(600.0)), 2);
+        assert_eq!(cards_per_row(500.0), 2);
+    }
+
+    #[test]
+    fn mix_hits_both_ends() {
+        let a: Hsla = rgb(0x000000).into();
+        let b: Hsla = rgb(0xFFFFFF).into();
+        assert_eq!(mix(a, b, 0.0), a);
+        assert_eq!(mix(a, b, 1.0), b);
+        let mid = Rgba::from(mix(a, b, 0.5));
+        assert!((mid.r - 0.5).abs() < 0.01);
     }
 
     fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -711,7 +829,6 @@ mod tests {
     fn has_hex_colour(code: &str) -> bool {
         let bytes = code.as_bytes();
         for i in 0..bytes.len() {
-            // `0xRRGGBB` or `0xRRGGBBAA`
             if i + 8 <= bytes.len()
                 && bytes[i] == b'0'
                 && (bytes[i + 1] == b'x' || bytes[i + 1] == b'X')
@@ -719,7 +836,6 @@ mod tests {
             {
                 return true;
             }
-            // `#RRGGBB` inside a string literal
             if i + 7 <= bytes.len()
                 && bytes[i] == b'#'
                 && bytes[i + 1..i + 7].iter().all(|b| b.is_ascii_hexdigit())

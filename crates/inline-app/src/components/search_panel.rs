@@ -1,17 +1,18 @@
-//! Search panel (`Ctrl+K`, the design):
-//! `raised` 560 px floating panel at 20% from the top of the window, `lg` input (36 px, `read`),
-//! rows 32 px (`ui` text on left, `Profile · Section` in `text-faint` on right).
+//! Search: a `float` panel dropping from under the search field,
+//! right-aligned with it. A 15 px input, a hint line, then two-line rows: the text, and where
+//! it lives.
 
 use std::rc::Rc;
 
 use gpui::{
-    Animation, AnimationExt, App, ClickEvent, Entity, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    App, Bounds, ClickEvent, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
+    Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder,
 };
 use gpui_component::input::{Input, InputState};
 
-use crate::components::{ClickHandler, focus_ring_overlay};
+use crate::components::profile_menu::{FloatAlign, float_at, float_panel};
+use crate::components::{ClickHandler, motion};
 use crate::theme::{self, Palette, TextStyled};
 
 #[derive(Debug, Clone)]
@@ -29,11 +30,10 @@ type PickHandler = Rc<dyn Fn(&usize, &mut Window, &mut App) + 'static>;
 pub struct SearchPanel {
     palette: Palette,
     input: Entity<InputState>,
+    anchor: Option<Bounds<Pixels>>,
     query_empty: bool,
     rows: Vec<SearchRow>,
     selected: usize,
-    keyboard_focus: bool,
-    reduce_motion: bool,
     on_pick: Option<PickHandler>,
     on_dismiss: Option<ClickHandler>,
 }
@@ -42,20 +42,18 @@ impl SearchPanel {
     pub fn new(
         palette: Palette,
         input: Entity<InputState>,
+        anchor: Option<Bounds<Pixels>>,
         query_empty: bool,
         rows: Vec<SearchRow>,
         selected: usize,
-        keyboard_focus: bool,
-        reduce_motion: bool,
     ) -> Self {
         Self {
             palette,
             input,
+            anchor,
             query_empty,
             rows,
             selected,
-            keyboard_focus,
-            reduce_motion,
             on_pick: None,
             on_dismiss: None,
         }
@@ -73,28 +71,37 @@ impl SearchPanel {
 }
 
 impl RenderOnce for SearchPanel {
-    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pal = self.palette;
         let line = theme::hairline(window);
-        let dur = theme::motion_duration(theme::T_BASE_MS, self.reduce_motion);
-        let ctl_lg = theme::CTL_LG;
+        let max_w = window.viewport_size().width - theme::to_pixels(window, 32.0);
 
-        let input_row = div()
+        let input_block = div()
             .w_full()
-            .h(ctl_lg.height())
-            .px(ctl_lg.pad_x())
+            .px(theme::s16())
+            .pt(theme::s12())
+            .pb(theme::s8())
             .flex()
-            .items_center()
-            .text_token(ctl_lg.text)
-            .text_color(pal.text)
+            .flex_col()
+            .gap(theme::s4())
             .child(
-                div().w_full().child(
-                    Input::new(&self.input)
-                        .appearance(false)
-                        .bordered(false)
-                        .focus_bordered(false)
-                        .p_0(),
-                ),
+                div()
+                    .w_full()
+                    .text_token(theme::BODY)
+                    .text_color(pal.text)
+                    .child(
+                        Input::new(&self.input)
+                            .appearance(false)
+                            .bordered(false)
+                            .focus_bordered(false)
+                            .p_0(),
+                    ),
+            )
+            .child(
+                div()
+                    .text_token(theme::SMALL)
+                    .text_color(pal.muted)
+                    .child("in:ui   is:dislike   by:codex"),
             );
 
         let mut list = div()
@@ -108,49 +115,42 @@ impl RenderOnce for SearchPanel {
 
         if self.rows.is_empty() {
             let msg = if self.query_empty {
-                "Type to search, or filter with in:ui, is:dislike, by:claude-code."
+                "Type to search every profile."
             } else {
-                "No matches."
+                "Nothing matches. Try fewer words, or drop a filter."
             };
             list = list.child(
                 div()
-                    .h(theme::search_row_height())
-                    .flex_shrink_0()
-                    .px(theme::s3())
-                    .flex()
-                    .items_center()
-                    .text_token(theme::UI)
-                    .text_color(pal.text_faint)
+                    .px(theme::s12())
+                    .py(theme::search_row_pad_y())
+                    .text_token(theme::SMALL)
+                    .text_color(pal.muted)
                     .child(msg),
             );
         } else {
             for (idx, row) in self.rows.into_iter().enumerate() {
-                let is_sel = idx == self.selected;
+                let row_id = ElementId::NamedInteger("search-row".into(), idx as u64);
+                let (h, on_hover) = motion::hover(row_id.clone(), window, cx);
+                let h = if idx == self.selected { 1.0 } else { h };
                 let on_pick = self.on_pick.clone();
                 let where_label = if row.section == "Profile" {
-                    "Profile".to_string()
+                    row.profile_title.clone()
                 } else {
                     format!("{} · {}", row.profile_title, row.section)
                 };
-
                 list = list.child(
                     div()
-                        .id(("search-row", idx))
-                        .relative()
+                        .id(row_id)
                         .w_full()
-                        .h(theme::search_row_height())
                         .flex_shrink_0()
-                        .px(theme::s3())
+                        .px(theme::s12())
+                        .py(theme::search_row_pad_y())
                         .rounded(theme::r_ctl())
                         .flex()
-                        .items_center()
-                        .gap(theme::s3())
+                        .flex_col()
                         .cursor_pointer()
-                        .when(is_sel, |el| el.bg(pal.hover))
-                        .hover(move |s| s.bg(pal.hover))
-                        .when(is_sel && self.keyboard_focus, |el| {
-                            el.child(focus_ring_overlay(pal))
-                        })
+                        .bg(theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, h))
+                        .on_hover(on_hover)
                         .when_some(on_pick, |el, cb| {
                             el.on_click(move |_, window, cx| {
                                 cx.stop_propagation();
@@ -159,62 +159,51 @@ impl RenderOnce for SearchPanel {
                         })
                         .child(
                             div()
-                                .flex_1()
-                                .min_w_0()
+                                .w_full()
                                 .overflow_hidden()
-                                .line_clamp(1)
                                 .text_ellipsis()
-                                .text_token(theme::UI)
+                                .whitespace_nowrap()
+                                .text_token(theme::BODY)
                                 .text_color(pal.text)
                                 .child(SharedString::from(row.text)),
                         )
                         .child(
                             div()
-                                .flex_shrink_0()
-                                .text_token(theme::UI)
-                                .text_color(pal.text_faint)
+                                .text_token(theme::SMALL)
+                                .text_color(pal.muted)
                                 .child(SharedString::from(where_label)),
                         ),
                 );
             }
         }
 
-        let panel = div()
+        let panel = float_panel(pal, window)
             .id("search-panel")
-            .w_full()
-            .max_w(theme::search_width())
-            .bg(pal.raised)
-            .border(line)
-            .border_color(pal.border_strong)
-            .rounded(theme::r_float())
-            .overflow_hidden()
-            .shadow(pal.shadow_float(window))
+            .w(theme::search_width())
+            .max_w(max_w)
             .flex()
             .flex_col()
             .on_click(|_, _, cx| cx.stop_propagation())
-            .child(input_row)
-            .child(div().w_full().h(line).bg(pal.border))
-            .child(list)
-            .with_animation(
-                "search-panel-anim",
-                Animation::new(dur).with_easing(theme::ease_standard),
-                |el, delta| el.opacity(delta).mt(theme::float_anim_offset_y(delta)),
-            );
+            .child(input_block)
+            .child(div().w_full().h(line).bg(pal.line))
+            .child(list);
 
-        // Full-window backdrop positioning the panel at ~20% from the top of the window.
-        let top_gap = window.viewport_size().height * 0.20;
+        let placed = float_at(
+            "search-panel-float",
+            self.anchor,
+            FloatAlign::Right,
+            panel.into_any_element(),
+            window,
+            cx,
+        );
+
         div()
             .id("search-backdrop")
             .absolute()
             .inset_0()
-            .flex()
-            .flex_col()
-            .items_center()
-            .px(theme::s4())
-            .pt(top_gap)
             .when_some(self.on_dismiss, |el, f| {
                 el.on_click(move |ev, window, cx| f(ev, window, cx))
             })
-            .child(panel)
+            .child(placed)
     }
 }

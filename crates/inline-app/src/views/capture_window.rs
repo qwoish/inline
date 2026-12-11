@@ -391,7 +391,8 @@ impl Render for CaptureWindow {
                 .on_clear_screenshot(cx.listener(|this, _, _, cx| {
                     this.screenshot = None;
                     cx.notify();
-                })),
+                }))
+                .on_save(cx.listener(|this, _, window, cx| this.save(window, cx))),
             )
     }
 }

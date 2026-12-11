@@ -1,8 +1,10 @@
-//! Main window view (Stage 2B: full editing, Review, Remove, Move, Search, Settings,
-//! live vault watching, Windows theme following, Toast with Undo, and 160 ms motion).
+//! Main window view: Home, profile pages (Rules, Review, Agent view), plugin tabs, Search,
+//! Settings and toasts, in the "Type" look.
 //!
 //! Composes only `crate::components` and `crate::theme`.
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -17,9 +19,11 @@ use inline_core::setup::{self, ClaudePaths};
 use inline_core::{Saved, Vault};
 
 use crate::components::{
-    AgentView, HomePage, InlineEditor, ItemRow, NoticeLine, OpenedItem, PageFrame, PluginTabPage,
-    SearchPanel, SearchRow, SectionBlock, SettingsPage, SettingsViewData, SwitcherMenu, ToastItem,
-    ToastStack, TopBar, TopBarTab, page, sync_component_theme,
+    AgentLine, AgentSheet, Button, ButtonKind, FloatAlign, HomePage, InlineEditor, MotionPrefs,
+    OpenedRule, PageFrame, PageHeader, PluginPage, ProfileMenu, RuleRow, SearchPanel, SearchRow,
+    Segmented, SettingsPage, SettingsViewData, Sheet, SheetGroup, StrHandler, ToastItem,
+    ToastStack, TopBar, TopBarAnchors, TopBarTab, WaitingLine, count_word, dismiss_layer,
+    empty_state, float_at, sentence_case, sync_component_theme,
 };
 use crate::hotkey_tray::HotkeyTrayHandle;
 use crate::model::{HomeModel, PageModel, RowData, RowSource};
@@ -101,7 +105,10 @@ pub struct MainWindow {
     active_page: ActivePage,
     return_page: ActivePage,
     home_focused: Option<usize>,
-    hovered_profile: Option<usize>,
+    /// A card widened as if hovered (`--hover-profile`, for screenshots).
+    pinned_card: Option<usize>,
+    plugin_view: usize,
+    anchors: Rc<TopBarAnchors>,
     history: Vec<String>,
     open_item_id: Option<String>,
     closing_item_id: Option<String>,
@@ -167,6 +174,9 @@ impl MainWindow {
         let windows_dark = platform::windows_prefers_dark();
         let theme_mode = settings.appearance.resolve(windows_dark);
         let reduce_motion = platform::reduce_motion_enabled();
+        cx.set_global(MotionPrefs {
+            reduce: reduce_motion,
+        });
 
         theme::apply_ui_scale(window, settings.ui_scale);
         sync_component_theme(theme_mode.palette(), settings.ui_scale, cx);
@@ -249,7 +259,9 @@ impl MainWindow {
             active_page,
             return_page,
             home_focused: None,
-            hovered_profile: opts.start_hover_profile,
+            pinned_card: opts.start_hover_profile,
+            plugin_view: 0,
+            anchors: Rc::new(TopBarAnchors::default()),
             history: Vec::new(),
             open_item_id,
             closing_item_id: None,
@@ -302,7 +314,7 @@ impl MainWindow {
         let name = self.page.profile_name.clone();
         self.home = HomeModel::load(&self.vault, self.sample_plugins, &self.accepted_plugin_ids);
         self.page = PageModel::load(&self.vault, &name);
-        if self.page.notice.is_none() {
+        if self.page.review_count() == 0 {
             self.review_mode = false;
         }
         if self.search_open {
@@ -344,27 +356,41 @@ impl MainWindow {
         self.closing_item_id = None;
         self.cancel_edit_silent();
         self.home_focused = None;
-        self.hovered_profile = None;
+        self.pinned_card = None;
         self.scroll_handle.set_offset(gpui::Point::default());
         cx.notify();
     }
 
+    /// Sample plugin actions only say what they would run; taking FIX-4 updates the sample so
+    /// the buttons feel live.
     fn handle_plugin_action(&mut self, action_id: &str, command: &str, cx: &mut Context<Self>) {
-        if action_id.starts_with("knock-job-")
-            && !self.accepted_plugin_ids.iter().any(|id| id == action_id)
+        if action_id == "knock-fix-4" && !self.accepted_plugin_ids.iter().any(|id| id == action_id)
         {
             self.accepted_plugin_ids.push(action_id.to_string());
             self.home =
                 HomeModel::load(&self.vault, self.sample_plugins, &self.accepted_plugin_ids);
-            self.push_toast(format!("Ran: {command} (sample)"), None, None, cx);
+            self.push_toast(
+                format!("Sample only. A real Knock would run {command}."),
+                None,
+                None,
+                cx,
+            );
         } else {
-            self.push_toast(format!("Would run: {command} (sample)"), None, None, cx);
+            self.push_toast(
+                format!("Sample only. A real Knock would run {command}."),
+                None,
+                None,
+                cx,
+            );
         }
     }
 
     fn open_plugin(&mut self, plugin_id: &str, cx: &mut Context<Self>) {
         if self.active_page != ActivePage::Plugin(plugin_id.to_string()) {
             self.return_page = self.active_page.clone();
+        }
+        if self.active_page != ActivePage::Plugin(plugin_id.to_string()) {
+            self.plugin_view = 0;
         }
         self.active_page = ActivePage::Plugin(plugin_id.to_string());
         self.menu_open = false;
@@ -412,7 +438,9 @@ impl MainWindow {
         }
         cx.notify();
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(4)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(theme::TOAST_MS))
+                .await;
             let _ = this.update(cx, |view, cx| {
                 view.toasts.retain(|t| t.id != id);
                 cx.notify();
@@ -503,7 +531,7 @@ impl MainWindow {
         cx.notify();
         cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(theme::T_BASE_MS))
+                .timer(Duration::from_millis(theme::T_OPEN_MS))
                 .await;
             let _ = this.update(cx, |view, cx| {
                 if view.closing_item_id.as_deref() == Some(prev_id.as_str()) {
@@ -792,7 +820,9 @@ impl MainWindow {
             cx.notify();
             // Inline confirm expires after 3 s.
             cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(Duration::from_secs(3)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(theme::REMOVE_CONFIRM_MS))
+                    .await;
                 let _ = this.update(cx, |view, cx| {
                     if view.confirm_remove_id.as_deref() == Some(id_owned.as_str()) {
                         view.confirm_remove_id = None;
@@ -900,8 +930,10 @@ impl MainWindow {
         }
     }
 
-    fn toggle_start_at_login(&mut self, cx: &mut Context<Self>) {
-        let next = !self.settings.start_at_login;
+    fn set_start_at_login(&mut self, next: bool, cx: &mut Context<Self>) {
+        if next == self.settings.start_at_login {
+            return;
+        }
         match platform::set_start_at_login(next) {
             Ok(()) => {
                 self.settings.start_at_login = next;
@@ -1140,8 +1172,7 @@ impl MainWindow {
                 ) {
                     self.go_back(cx);
                 } else if self.review_mode {
-                    self.review_mode = false;
-                    cx.notify();
+                    self.toggle_review(cx);
                 } else if self.open_item_id.is_some() {
                     self.close_open_item_animated(cx);
                 } else if self.active_page == ActivePage::Profile {
@@ -1157,14 +1188,7 @@ impl MainWindow {
                         cx.notify();
                     }
                 } else if self.active_page == ActivePage::Home {
-                    let count = self.home.profiles.len();
-                    if count > 0 {
-                        self.home_focused = Some(match self.home_focused {
-                            None => 0,
-                            Some(i) => (i + 1).min(count - 1),
-                        });
-                        cx.notify();
-                    }
+                    self.move_home_focus(key, window, cx);
                 } else if self.active_page == ActivePage::Profile && key == "down" {
                     let count = self.page.flat_rows().len();
                     if count > 0 {
@@ -1185,14 +1209,7 @@ impl MainWindow {
                         cx.notify();
                     }
                 } else if self.active_page == ActivePage::Home {
-                    let count = self.home.profiles.len();
-                    if count > 0 {
-                        self.home_focused = Some(match self.home_focused {
-                            None => 0,
-                            Some(i) => i.saturating_sub(1),
-                        });
-                        cx.notify();
-                    }
+                    self.move_home_focus(key, window, cx);
                 } else if self.active_page == ActivePage::Profile && key == "up" {
                     let count = self.page.flat_rows().len();
                     if count > 0 {
@@ -1211,10 +1228,13 @@ impl MainWindow {
                         self.navigate_to(&entry.name, true, cx);
                     }
                 } else if self.active_page == ActivePage::Home {
-                    if let Some(idx) = self.home_focused
-                        && let Some(prof) = self.home.profiles.get(idx).cloned()
-                    {
-                        self.navigate_to(&prof.name, false, cx);
+                    if let Some(idx) = self.home_focused {
+                        let cards = self.home.cards.len();
+                        if let Some(card) = self.home.cards.get(idx).cloned() {
+                            self.navigate_to(&card.name, false, cx);
+                        } else if let Some(p) = self.home.plugins.get(idx - cards).cloned() {
+                            self.open_plugin(&p.id, cx);
+                        }
                     }
                 } else if self.active_page == ActivePage::AgentView {
                     self.copy_agent_text(cx);
@@ -1233,6 +1253,54 @@ impl MainWindow {
         }
     }
 
+    /// Home keyboard: ←/→ walk every card and plugin in order; ↑/↓ move between card rows
+    /// and down into the plugins.
+    fn move_home_focus(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let cards = self.home.cards.len();
+        let total = cards + self.home.plugins.len();
+        if total == 0 {
+            return;
+        }
+        let per_row = HomePage::per_row(window).max(1);
+        let Some(i) = self.home_focused else {
+            self.home_focused = Some(0);
+            cx.notify();
+            return;
+        };
+        let next = match key {
+            "right" => (i + 1).min(total - 1),
+            "left" => i.saturating_sub(1),
+            "down" if i < cards => {
+                let row = i / per_row;
+                let last_row = cards.saturating_sub(1) / per_row;
+                if row < last_row {
+                    (i + per_row).min(cards - 1)
+                } else if total > cards {
+                    cards
+                } else {
+                    i
+                }
+            }
+            "down" => (i + 1).min(total - 1),
+            "up" if i < cards => i.checked_sub(per_row).unwrap_or(i),
+            "up" if i == cards => (cards.saturating_sub(1) / per_row) * per_row,
+            "up" => i - 1,
+            _ => i,
+        };
+        self.home_focused = Some(next);
+        cx.notify();
+    }
+
+    /// A key for the page as it stands, so the page fade runs when it changes.
+    fn page_key(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        format!("{:?}", self.active_page).hash(&mut h);
+        self.page.profile_name.hash(&mut h);
+        self.review_mode.hash(&mut h);
+        self.plugin_view.hash(&mut h);
+        h.finish()
+    }
+
     fn render_row(
         &self,
         row: &RowData,
@@ -1241,7 +1309,7 @@ impl MainWindow {
     ) -> gpui::AnyElement {
         let pal = self.theme_mode.palette();
 
-        // If this row is currently being edited in place, render the InlineEditor.
+        // A row being edited turns into its editor, same size.
         if let Some(EditTarget::Row { row_id, .. }) = &self.edit_target
             && row_id == &row.id
             && let Some(input) = &self.edit_input
@@ -1284,17 +1352,15 @@ impl MainWindow {
                 });
             let row_id_move_pick = row.id.clone();
 
-            let mut item_el = OpenedItem::new(row.id.clone(), pal, row.details_line.clone())
+            let mut el = OpenedRule::new(row.id.clone(), pal, row.who.clone())
                 .exact_time(row.exact_time.clone())
-                .user_said(row.user_said.clone())
+                .said(row.user_said.clone())
                 .why(row.why.clone())
                 .screenshot(row.screenshot.clone())
                 .actions(row.review_actions(self.review_mode))
                 .can_move(row.can_move())
                 .confirming_remove(self.confirm_remove_id.as_deref() == Some(row.id.as_str()))
                 .move_targets(move_targets)
-                .closing(is_closing)
-                .reduce_motion(self.reduce_motion)
                 .on_edit(cx.listener(move |this, _, window, cx| {
                     this.begin_edit_row(
                         row_id_edit.clone(),
@@ -1312,7 +1378,7 @@ impl MainWindow {
                     }
                     cx.notify();
                 }))
-                .on_move_to(cx.listener(move |this, target, _, cx| {
+                .on_move_to(cx.listener(move |this, target: &str, _, cx| {
                     this.handle_move(&row_id_move_pick, target, cx);
                 }))
                 .on_remove(cx.listener(move |this, _, _, cx| {
@@ -1327,42 +1393,170 @@ impl MainWindow {
                 .on_discard(cx.listener(move |this, _, _, cx| {
                     this.handle_discard(&row_id_discard, cx);
                 }));
-
             if let Some(shot_path) = shot_open {
-                item_el = item_el.on_open_screenshot(cx.listener(move |this, _, _, cx| {
+                el = el.on_open_screenshot(cx.listener(move |this, _, _, cx| {
                     if let Err(e) = platform::open_in_external_editor(&shot_path) {
                         this.push_toast(e, None, None, cx);
                     }
                 }));
             }
-            Some(item_el.into_any_element())
+            Some(el.into_any_element())
         } else {
             None
         };
 
         let link_target = row.link_target.clone();
         let row_id = row.id.clone();
-
-        ItemRow::new(
-            ("item-row", flat_index),
+        RuleRow::new(
+            format!("rule-row-{}", row.id),
             pal,
             row.lead.clone(),
             row.text.clone(),
         )
-        .thumbnail(row.thumbnail.clone())
-        .show_dot(row.needs_review())
+        .open(is_open)
         .focused(is_focused)
-        .opened_body(opened)
+        .opened(opened)
         .on_click(cx.listener(move |this, _, _, cx| {
             this.keyboard_focus = false;
             this.focused_row = Some(flat_index);
             if let Some(target) = &link_target {
                 this.navigate_to(target, true, cx);
-            } else {
+            } else if !this.review_mode {
                 this.toggle_item(&row_id, cx);
             }
         }))
         .into_any_element()
+    }
+
+    fn render_profile(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let pal = self.theme_mode.palette();
+        let agent_view = self.active_page == ActivePage::AgentView;
+        let editing_when = matches!(self.edit_target, Some(EditTarget::When));
+        let when_editor = if editing_when && let Some(input) = &self.edit_input {
+            Some(
+                InlineEditor::new("when-editor", pal, input.clone())
+                    .error(self.edit_error.clone())
+                    .on_save(cx.listener(|this, _, window, cx| this.save_edit(window, cx)))
+                    .on_cancel(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx)))
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
+        let on_edit_when = (!editing_when && !agent_view).then(|| {
+            Box::new(cx.listener(|this, _, window, cx| this.begin_edit_when(window, cx)))
+                as crate::components::ClickHandler
+        });
+
+        let modes = Segmented::new(
+            "profile-modes",
+            vec!["Rules".into(), "Agent view".into()],
+            usize::from(agent_view),
+            pal,
+        )
+        .on_select(cx.listener(|this, i: &usize, _, cx| {
+            this.keyboard_focus = false;
+            let want_agent = *i == 1;
+            if want_agent != (this.active_page == ActivePage::AgentView) {
+                this.toggle_agent_view(cx);
+            }
+        }));
+        let add_rule = Button::new("profile-add-rule", "Add rule", pal)
+            .kind(ButtonKind::Main)
+            .tooltip("Quick capture", Some("Ctrl+N"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.keyboard_focus = false;
+                if let Some(ref cb) = this.on_open_capture {
+                    cb(Some(this.page.profile_name.clone()), cx);
+                }
+            }));
+
+        let mut header = PageHeader::new(pal, self.page.title.clone())
+            .when_editor(when_editor)
+            .on_edit_when(on_edit_when)
+            .trailing(modes)
+            .trailing(add_rule);
+        if !editing_when {
+            header = header.when(self.page.when.clone());
+        }
+        let mut out = vec![header.into_any_element()];
+
+        if let Some(err) = &self.page.load_error {
+            out.push(empty_state(
+                format!("Inline couldn't read this profile: {err}"),
+                pal,
+            ));
+            return out;
+        }
+
+        if agent_view {
+            out.push(
+                AgentLine::new(
+                    pal,
+                    self.page.profile_name.clone(),
+                    self.page.tokens,
+                    self.page.budget,
+                    self.copied,
+                )
+                .focused(self.keyboard_focus && !self.menu_open && !self.search_open)
+                .on_copy(cx.listener(|this, _, _, cx| {
+                    this.keyboard_focus = false;
+                    this.copy_agent_text(cx);
+                }))
+                .into_any_element(),
+            );
+            out.push(AgentSheet::new(pal, self.page.rendered_text.clone()).into_any_element());
+            return out;
+        }
+
+        if self.review_mode {
+            let n = self.page.review_count();
+            let noun = if n == 1 { "new rule" } else { "new rules" };
+            out.push(
+                WaitingLine::new(pal, format!("Reviewing {} {noun}.", count_word(n)), "Done")
+                    .accent(false)
+                    .on_action(cx.listener(|this, _, _, cx| {
+                        this.keyboard_focus = false;
+                        this.toggle_review(cx);
+                    }))
+                    .into_any_element(),
+            );
+        } else if let Some(sentence) = &self.page.waiting {
+            out.push(
+                WaitingLine::new(pal, sentence_case(sentence), "Review them")
+                    .on_action(cx.listener(|this, _, _, cx| {
+                        this.keyboard_focus = false;
+                        this.toggle_review(cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+
+        if self.page.sections.is_empty() {
+            out.push(empty_state(
+                format!(
+                    "Nothing in {} yet. Tell an agent \u{201c}add this as a rule\u{201d}, or use Add rule.",
+                    self.page.title
+                ),
+                pal,
+            ));
+            return out;
+        }
+
+        let mut flat_idx = 0usize;
+        let mut groups = Vec::with_capacity(self.page.sections.len());
+        for sec in &self.page.sections {
+            let mut rows = Vec::with_capacity(sec.rows.len());
+            for row in &sec.rows {
+                if !self.review_mode || row.needs_review() {
+                    rows.push(self.render_row(row, flat_idx, cx));
+                }
+                flat_idx += 1;
+            }
+            groups.push(SheetGroup::new(sec.label.clone(), rows));
+        }
+        out.push(Sheet::new(pal).groups(groups).into_any_element());
+        out
     }
 }
 
@@ -1414,185 +1608,130 @@ impl Focusable for MainWindow {
 }
 
 impl Render for MainWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = self.theme_mode.palette();
-
-        let (crumb_p, crumb_c) = match &self.active_page {
-            ActivePage::Home | ActivePage::Plugin(_) => (String::new(), "Inline".to_string()),
-            ActivePage::Settings => (String::new(), "Settings".to_string()),
-            ActivePage::Profile | ActivePage::AgentView => (
-                self.page.crumb_parents.clone(),
-                self.page.crumb_current.clone(),
-            ),
-        };
-
-        let is_home = self.active_page == ActivePage::Home;
-        let show_agent_view = matches!(
+        let on_profile = matches!(
             self.active_page,
             ActivePage::Profile | ActivePage::AgentView
         );
-        let show_back = self.active_page == ActivePage::Settings;
 
-        // Top-bar tabs appear when plugins declare tabs on Home or plugin tabs.
-        let mut top_tabs = Vec::new();
-        if matches!(self.active_page, ActivePage::Home | ActivePage::Plugin(_)) {
-            let plugin_tabs: Vec<TopBarTab> = self
-                .home
-                .plugins
-                .iter()
-                .filter_map(|p| {
-                    let t = p.tab.as_ref()?;
-                    Some(TopBarTab {
-                        id: p.id.clone(),
-                        label: t.label.clone(),
-                        active: self.active_page == ActivePage::Plugin(p.id.clone()),
-                        attention_dot: p.has_attention(),
-                    })
-                })
-                .collect();
-            if !plugin_tabs.is_empty() {
-                top_tabs.push(TopBarTab {
-                    id: "home".to_string(),
-                    label: "Home".to_string(),
-                    active: is_home,
-                    attention_dot: false,
-                });
-                top_tabs.extend(plugin_tabs);
-            }
-        }
-
-        let mut top_bar = TopBar::new(
-            pal,
-            crumb_p,
-            crumb_c,
-            self.active_page == ActivePage::AgentView,
-        )
-        .show_search(!is_home)
-        .show_agent_view(show_agent_view)
-        .tabs(top_tabs)
-        .on_select_tab(cx.listener(|this, tab_id, _, cx| {
-            this.keyboard_focus = false;
-            if tab_id == "home" {
-                this.go_home(cx);
-            } else {
-                this.open_plugin(tab_id, cx);
-            }
-        }))
-        .on_toggle_menu(cx.listener(|this, _, _, cx| {
-            this.keyboard_focus = false;
-            this.toggle_menu(cx);
-        }))
-        .on_open_search(cx.listener(|this, _, window, cx| {
-            this.keyboard_focus = false;
-            this.open_search(window, cx);
-        }))
-        .on_toggle_agent(cx.listener(|this, _, _, cx| {
-            this.keyboard_focus = false;
-            this.toggle_agent_view(cx);
+        // Tabs: Home, the profile tab (its chevron opens the profile menu), then plugins.
+        let mut tabs = vec![
+            TopBarTab {
+                id: "home".to_string(),
+                label: "Home".to_string(),
+                active: self.active_page == ActivePage::Home,
+                menu: false,
+                focused: false,
+            },
+            TopBarTab {
+                id: "profile".to_string(),
+                label: self.page.title.clone(),
+                active: on_profile,
+                menu: true,
+                focused: false,
+            },
+        ];
+        tabs.extend(self.home.plugins.iter().filter_map(|p| {
+            let t = p.tab.as_ref()?;
+            Some(TopBarTab {
+                id: p.id.clone(),
+                label: t.label.clone(),
+                active: self.active_page == ActivePage::Plugin(p.id.clone()),
+                menu: false,
+                focused: false,
+            })
         }));
-        if show_back {
-            top_bar = top_bar.on_back(cx.listener(|this, _, _, cx| {
-                this.keyboard_focus = false;
-                this.go_back(cx);
-            }));
-        }
 
+        let top_bar = TopBar::new(pal, self.anchors.clone())
+            .tabs(tabs)
+            .settings_open(self.active_page == ActivePage::Settings)
+            .menu_open(self.menu_open)
+            .on_select_tab(cx.listener(|this, tab_id: &str, _, cx| {
+                this.keyboard_focus = false;
+                match tab_id {
+                    "home" => this.go_home(cx),
+                    "profile" => {
+                        let name = this.page.profile_name.clone();
+                        this.active_page = ActivePage::AgentView;
+                        this.navigate_to(&name, false, cx);
+                    }
+                    id => this.open_plugin(id, cx),
+                }
+            }))
+            .on_profile_menu(cx.listener(|this, _, _, cx| {
+                this.keyboard_focus = false;
+                this.toggle_menu(cx);
+            }))
+            .on_search(cx.listener(|this, _, window, cx| {
+                this.keyboard_focus = false;
+                this.open_search(window, cx);
+            }))
+            .on_settings(cx.listener(|this, _, _, cx| {
+                this.keyboard_focus = false;
+                if this.active_page == ActivePage::Settings {
+                    this.go_back(cx);
+                } else {
+                    this.open_settings(cx);
+                }
+            }));
+
+        let frame = PageFrame::new(self.scroll_handle.clone(), self.page_key());
         let content = match &self.active_page {
             ActivePage::Home => {
-                let focused_profile = (self.keyboard_focus && !self.menu_open && !self.search_open)
+                let focused = (self.keyboard_focus && !self.menu_open && !self.search_open)
                     .then_some(self.home_focused)
                     .flatten();
-                let expanded_profile = self.hovered_profile.or(focused_profile);
-                PageFrame::new(self.scroll_handle.clone()).child(
+                let open_profile: StrHandler = Rc::new(cx.listener(|this, name: &str, _, cx| {
+                    this.keyboard_focus = false;
+                    this.navigate_to(name, false, cx);
+                }));
+                let open_plugin: StrHandler = Rc::new(cx.listener(|this, id: &str, _, cx| {
+                    this.keyboard_focus = false;
+                    this.open_plugin(id, cx);
+                }));
+                let review: StrHandler = Rc::new(cx.listener(|this, name: &str, _, cx| {
+                    this.keyboard_focus = false;
+                    this.review_profile_from_home(name, cx);
+                }));
+                frame.child(
                     HomePage::new(
                         pal,
-                        self.home.profiles.clone(),
+                        self.home.waiting.clone(),
+                        self.home.cards.clone(),
                         self.home.plugins.clone(),
-                        self.home.notice.clone(),
-                        self.claude_connected,
-                        self.reduce_motion,
                     )
-                    .expanded_profile(expanded_profile)
-                    .focused_profile(focused_profile)
-                    .on_hover_profile(cx.listener(|this, payload: &(usize, bool), _, cx| {
-                        let (idx, hovered) = *payload;
-                        if hovered {
-                            if this.hovered_profile != Some(idx) {
-                                this.hovered_profile = Some(idx);
-                                cx.notify();
-                            }
-                        } else if this.hovered_profile == Some(idx) {
-                            this.hovered_profile = None;
-                            cx.notify();
-                        }
-                    }))
-                    .on_open_profile(cx.listener(|this, name, _, cx| {
-                        this.keyboard_focus = false;
-                        this.navigate_to(name, false, cx);
-                    }))
-                    .on_open_plugin_tab(cx.listener(|this, id, _, cx| {
-                        this.keyboard_focus = false;
-                        this.open_plugin(id, cx);
-                    }))
-                    .on_plugin_action(cx.listener(|this, payload: &(String, String), _, cx| {
-                        this.keyboard_focus = false;
-                        this.handle_plugin_action(&payload.0, &payload.1, cx);
-                    }))
-                    .on_review_notice(cx.listener(|this, name, _, cx| {
-                        this.keyboard_focus = false;
-                        this.review_profile_from_home(name, cx);
-                    }))
-                    .on_open_search(cx.listener(|this, _, window, cx| {
-                        this.keyboard_focus = false;
-                        this.open_search(window, cx);
-                    }))
-                    .on_open_capture(cx.listener(|this, _, _, cx| {
-                        this.keyboard_focus = false;
-                        if let Some(ref cb) = this.on_open_capture {
-                            cb(None, cx);
-                        }
-                    }))
-                    .on_open_settings(cx.listener(|this, _, _, cx| {
-                        this.keyboard_focus = false;
-                        this.open_settings(cx);
-                    })),
+                    .focused(focused)
+                    .pinned(self.pinned_card)
+                    .on_open_profile(open_profile)
+                    .on_open_plugin(open_plugin)
+                    .on_review(review),
                 )
             }
 
             ActivePage::Plugin(plugin_id) => {
-                let plugin = self
+                match self
                     .home
                     .plugins
                     .iter()
                     .find(|p| &p.id == plugin_id)
-                    .cloned();
-                let mut frame = PageFrame::new(self.scroll_handle.clone());
-                if let Some(p) = plugin {
-                    frame = frame.child(PluginTabPage::new(pal, p).on_action(cx.listener(
-                        |this, payload: &(String, String), _, cx| {
-                            this.keyboard_focus = false;
-                            this.handle_plugin_action(&payload.0, &payload.1, cx);
-                        },
-                    )));
+                    .cloned()
+                {
+                    Some(p) => frame.child(
+                        PluginPage::new(pal, p, self.plugin_view)
+                            .on_view(cx.listener(|this, i: &usize, _, cx| {
+                                this.keyboard_focus = false;
+                                this.plugin_view = *i;
+                                cx.notify();
+                            }))
+                            .on_action(cx.listener(|this, payload: &(String, String), _, cx| {
+                                this.keyboard_focus = false;
+                                this.handle_plugin_action(&payload.0, &payload.1, cx);
+                            })),
+                    ),
+                    None => frame.child(empty_state("This plugin isn't loaded.", pal)),
                 }
-                frame
             }
-
-            ActivePage::AgentView => PageFrame::new(self.scroll_handle.clone()).child(
-                AgentView::new(
-                    pal,
-                    self.page.profile_name.clone(),
-                    self.page.rendered_text.clone(),
-                    self.page.tokens,
-                    self.page.budget,
-                    self.copied,
-                )
-                .copy_focused(self.keyboard_focus && !self.menu_open && !self.search_open)
-                .on_copy(cx.listener(|this, _, _, cx| {
-                    this.keyboard_focus = false;
-                    this.copy_agent_text(cx);
-                })),
-            ),
 
             ActivePage::Settings => {
                 let data = SettingsViewData {
@@ -1606,11 +1745,13 @@ impl Render for MainWindow {
                     claude_preview: self.claude_preview.clone(),
                     claude_error: self.claude_error.clone(),
                 };
-                PageFrame::new(self.scroll_handle.clone()).child(
+                frame.child(
                     SettingsPage::new(pal, data)
-                        .on_hotkey(cx.listener(|this, spec, _, cx| this.change_hotkey(spec, cx)))
-                        .on_toggle_login(cx.listener(|this, _, _, cx| {
-                            this.toggle_start_at_login(cx);
+                        .on_hotkey(
+                            cx.listener(|this, spec: &str, _, cx| this.change_hotkey(spec, cx)),
+                        )
+                        .on_login(cx.listener(|this, on: &bool, _, cx| {
+                            this.set_start_at_login(*on, cx);
                         }))
                         .on_appearance(cx.listener(|this, app: &Appearance, window, cx| {
                             this.set_appearance(*app, window, cx);
@@ -1627,10 +1768,7 @@ impl Render for MainWindow {
                             let paths = ClaudePaths::default_paths();
                             let Some(exe) = find_stable_inl_exe() else {
                                 this.claude_preview = None;
-                                this.claude_error = Some(
-                                    "Install inl first (cargo install --path crates/inl) — Inline won't link Claude Code to a Cargo target folder."
-                                        .to_string(),
-                                );
+                                this.claude_error = Some(INSTALL_INL_FIRST.to_string());
                                 cx.notify();
                                 return;
                             };
@@ -1653,10 +1791,7 @@ impl Render for MainWindow {
                         .on_claude_apply(cx.listener(|this, _, _, cx| {
                             let paths = ClaudePaths::default_paths();
                             let Some(exe) = find_stable_inl_exe() else {
-                                this.claude_error = Some(
-                                    "Install inl first (cargo install --path crates/inl) — Inline won't link Claude Code to a Cargo target folder."
-                                        .to_string(),
-                                );
+                                this.claude_error = Some(INSTALL_INL_FIRST.to_string());
                                 cx.notify();
                                 return;
                             };
@@ -1665,7 +1800,13 @@ impl Render for MainWindow {
                                     this.claude_connected = true;
                                     this.claude_preview = None;
                                     this.claude_error = None;
-                                    this.push_toast("Connected Claude Code".into(), None, None, cx);
+                                    this.push_toast(
+                                        "Claude Code is connected. The old files are in backups."
+                                            .into(),
+                                        None,
+                                        None,
+                                        cx,
+                                    );
                                 }
                                 Err(e) => {
                                     this.claude_error = Some(e.to_string());
@@ -1679,112 +1820,26 @@ impl Render for MainWindow {
                             cx.notify();
                         }))
                         .on_copy_mcp(cx.listener(|this, _, _, cx| {
-                            let exe = setup::claude_code_hook_exe(&ClaudePaths::default_paths())
-                                .filter(|p| !setup::is_cargo_target_path(p))
-                                .or_else(find_stable_inl_exe)
-                                .unwrap_or_else(|| PathBuf::from("inl"));
-                            let snippet = setup::mcp_snippet(&exe);
+                            let snippet = setup::mcp_snippet(&inl_exe_for_snippets());
                             cx.write_to_clipboard(ClipboardItem::new_string(snippet));
-                            this.push_toast("Copied MCP config snippet".into(), None, None, cx);
+                            this.push_toast("Copied the MCP snippet.".into(), None, None, cx);
                         }))
                         .on_copy_agents(cx.listener(|this, _, _, cx| {
-                            let exe = setup::claude_code_hook_exe(&ClaudePaths::default_paths())
-                                .filter(|p| !setup::is_cargo_target_path(p))
-                                .or_else(find_stable_inl_exe)
-                                .unwrap_or_else(|| PathBuf::from("inl"));
-                            let block = setup::agents_block(&setup::inl_command(&exe));
+                            let block =
+                                setup::agents_block(&setup::inl_command(&inl_exe_for_snippets()));
                             cx.write_to_clipboard(ClipboardItem::new_string(block));
-                            this.push_toast("Copied AGENTS.md block".into(), None, None, cx);
+                            this.push_toast("Copied the AGENTS.md block.".into(), None, None, cx);
                         })),
                 )
             }
 
-            ActivePage::Profile => {
-                let editing_when = matches!(self.edit_target, Some(EditTarget::When));
-                let when_editor = if editing_when && let Some(input) = &self.edit_input {
-                    Some(
-                        InlineEditor::new("when-editor", pal, input.clone())
-                            .error(self.edit_error.clone())
-                            .on_save(cx.listener(|this, _, window, cx| this.save_edit(window, cx)))
-                            .on_cancel(
-                                cx.listener(|this, _, window, cx| this.cancel_edit(window, cx)),
-                            )
-                            .into_any_element(),
-                    )
-                } else {
-                    None
-                };
-                let subtitle = if editing_when {
-                    None
-                } else {
-                    Some(self.page.when.clone().into())
-                };
-                let on_edit_when = if editing_when {
-                    None
-                } else {
-                    Some(Box::new(cx.listener(|this, _, window, cx| {
-                        this.begin_edit_when(window, cx);
-                    })) as crate::components::ClickHandler)
-                };
-
-                let mut frame =
-                    PageFrame::new(self.scroll_handle.clone()).child(page::page_header(
-                        self.page.title.clone(),
-                        subtitle,
-                        when_editor,
-                        on_edit_when,
-                        pal,
-                    ));
-
-                if let Some(err) = &self.page.load_error {
-                    frame = frame.child(page::empty_state(err.clone(), pal));
-                } else {
-                    if let Some(notice) = &self.page.notice {
-                        let label = if self.review_mode { "Done" } else { "Review" };
-                        frame = frame.child(
-                            NoticeLine::new(pal, notice.sentence.clone(), label).on_action(
-                                cx.listener(|this, _, _, cx| {
-                                    this.keyboard_focus = false;
-                                    this.toggle_review(cx);
-                                }),
-                            ),
-                        );
-                    }
-
-                    if self.page.sections.is_empty() {
-                        frame = frame.child(page::empty_state(
-                            format!(
-                                "Nothing in {} yet. Tell an agent \"add this as a rule\", or press Ctrl+N.",
-                                self.page.title
-                            ),
-                            pal,
-                        ));
-                    } else {
-                        let mut flat_idx = 0usize;
-                        let mut section_els = Vec::with_capacity(self.page.sections.len());
-                        for sec in &self.page.sections {
-                            let mut rows = Vec::with_capacity(sec.rows.len());
-                            for row in &sec.rows {
-                                rows.push(self.render_row(row, flat_idx, cx));
-                                flat_idx += 1;
-                            }
-                            section_els.push(
-                                SectionBlock::new(sec.label.clone(), pal, rows).into_any_element(),
-                            );
-                        }
-                        frame = frame.children(section_els);
-                    }
-                }
-                frame
-            }
+            ActivePage::Profile | ActivePage::AgentView => frame.children(self.render_profile(cx)),
         };
 
-        let menu_focused = self.keyboard_focus.then_some(self.menu_focused);
         let query_empty = self.search_input.read(cx).value().trim().is_empty();
 
-        // Keep `track_focus` on the content area below `TopBar` rather than the outer root so
-        // GPUI's focus-transfer MouseDown handler never calls `prevent_default()` on `HTCAPTION`
-        // drags/double-clicks in the titlebar. Key events still bubble up to `on_key_down` here.
+        // `track_focus` sits on the content under the top bar, so GPUI's focus handling never
+        // eats the bar's window drags and double-clicks. Keys still bubble to `on_key_down`.
         let body = div()
             .flex_1()
             .min_h_0()
@@ -1795,10 +1850,36 @@ impl Render for MainWindow {
             .track_focus(&self.focus_handle)
             .child(content);
 
+        let menu = self.menu_open.then(|| {
+            let highlighted = self.keyboard_focus.then_some(self.menu_focused);
+            let menu = ProfileMenu::new(pal, self.page.switcher.clone(), highlighted)
+                .on_select(cx.listener(|this, name: &str, _, cx| {
+                    this.keyboard_focus = false;
+                    this.navigate_to(name, true, cx);
+                }))
+                .into_any_element();
+            let placed = float_at(
+                "profile-menu-float",
+                self.anchors.profile_tab.get(),
+                FloatAlign::Left,
+                menu,
+                window,
+                cx,
+            );
+            dismiss_layer(
+                "profile-menu-layer",
+                placed,
+                cx.listener(|this, _, _, cx| {
+                    this.menu_open = false;
+                    cx.notify();
+                }),
+            )
+        });
+
         div()
             .relative()
             .size_full()
-            .bg(pal.bg)
+            .bg(pal.shell)
             .text_color(pal.text)
             .flex()
             .flex_col()
@@ -1806,47 +1887,16 @@ impl Render for MainWindow {
             .on_key_down(cx.listener(Self::on_key_down))
             .child(top_bar)
             .child(body)
-            .when(self.menu_open, |el| {
-                let mut entries = self.page.switcher.clone();
-                if self.active_page != ActivePage::Profile
-                    && self.active_page != ActivePage::AgentView
-                {
-                    for e in &mut entries {
-                        e.is_current = false;
-                    }
-                }
-                el.child(
-                    SwitcherMenu::new(pal, entries, self.reduce_motion)
-                        .home_active(self.active_page == ActivePage::Home)
-                        .focused_index(menu_focused)
-                        .on_go_home(cx.listener(|this, _, _, cx| {
-                            this.keyboard_focus = false;
-                            this.go_home(cx);
-                        }))
-                        .on_select(cx.listener(|this, name, _, cx| {
-                            this.keyboard_focus = false;
-                            this.navigate_to(name, true, cx);
-                        }))
-                        .on_open_settings(cx.listener(|this, _, _, cx| {
-                            this.keyboard_focus = false;
-                            this.open_settings(cx);
-                        }))
-                        .on_dismiss(cx.listener(|this, _, _, cx| {
-                            this.menu_open = false;
-                            cx.notify();
-                        })),
-                )
-            })
+            .when_some(menu, |el, m| el.child(m))
             .when(self.search_open, |el| {
                 el.child(
                     SearchPanel::new(
                         pal,
                         self.search_input.clone(),
+                        self.anchors.search.get(),
                         query_empty,
                         self.search_rows.clone(),
                         self.search_selected,
-                        self.keyboard_focus,
-                        self.reduce_motion,
                     )
                     .on_pick(cx.listener(|this, idx: &usize, window, cx| {
                         this.keyboard_focus = false;
@@ -1859,12 +1909,22 @@ impl Render for MainWindow {
             })
             .when(!self.toasts.is_empty(), |el| {
                 el.child(
-                    ToastStack::new(pal, self.toasts.clone(), self.reduce_motion).on_action(
-                        cx.listener(|this, payload: &(u64, String), _, cx| {
+                    ToastStack::new(pal, self.toasts.clone()).on_action(cx.listener(
+                        |this, payload: &(u64, String), _, cx| {
                             this.handle_toast_undo(payload.0, &payload.1, cx);
-                        }),
-                    ),
+                        },
+                    )),
                 )
             })
     }
+}
+
+const INSTALL_INL_FIRST: &str = "Install inl first (cargo install --path crates/inl). Inline won't point Claude Code at a Cargo target folder.";
+
+/// The `inl` path to put in copied snippets: the hooked one, an installed one, or plain `inl`.
+fn inl_exe_for_snippets() -> PathBuf {
+    setup::claude_code_hook_exe(&ClaudePaths::default_paths())
+        .filter(|p| !setup::is_cargo_target_path(p))
+        .or_else(find_stable_inl_exe)
+        .unwrap_or_else(|| PathBuf::from("inl"))
 }

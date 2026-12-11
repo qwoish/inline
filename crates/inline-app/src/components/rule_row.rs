@@ -1,0 +1,179 @@
+//! A rule row on the sheet: `body` text whose hover animates to
+//! `surface-hi`, opening in place with its details pushed in underneath.
+
+use gpui::{
+    AnyElement, App, ClickEvent, ElementId, FontWeight, HighlightStyle, InteractiveElement,
+    IntoElement, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
+    StyledText, Window, div, prelude::FluentBuilder,
+};
+
+use crate::components::{ClickHandler, focus_ring, motion};
+use crate::theme::{self, Palette, TextStyled};
+
+/// What leads the row's text.
+#[derive(Debug, Clone)]
+pub enum RuleLead {
+    None,
+    /// A skill name or reference title in 500, inline before the rest of the sentence.
+    Strong(String),
+    /// A related profile: its name in 500 on its own line, its "when" sentence under it.
+    Profile(String),
+}
+
+#[derive(IntoElement)]
+pub struct RuleRow {
+    id: SharedString,
+    palette: Palette,
+    lead: RuleLead,
+    text: String,
+    open: bool,
+    focused: bool,
+    on_click: Option<ClickHandler>,
+    opened: Option<AnyElement>,
+}
+
+impl RuleRow {
+    pub fn new(
+        id: impl Into<SharedString>,
+        palette: Palette,
+        lead: RuleLead,
+        text: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            palette,
+            lead,
+            text: text.into(),
+            open: false,
+            focused: false,
+            on_click: None,
+            opened: None,
+        }
+    }
+
+    /// Whether the rule is open (the content passed to `opened` animates in or out).
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = open;
+        self
+    }
+
+    pub fn focused(mut self, focused: bool) -> Self {
+        self.focused = focused;
+        self
+    }
+
+    pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Box::new(f));
+        self
+    }
+
+    /// The opened details, present while the rule is open or closing.
+    pub fn opened(mut self, body: Option<AnyElement>) -> Self {
+        self.opened = body;
+        self
+    }
+}
+
+impl RenderOnce for RuleRow {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let pal = self.palette;
+        let row_id = ElementId::Name(self.id.clone());
+        let (h, on_hover) = motion::hover(row_id.clone(), window, cx);
+        let open_dur = motion::duration(theme::T_OPEN_MS, cx);
+        let open_now = self.open;
+        let (open_state, open_t) = motion::use_tween(
+            ElementId::NamedChild(Box::new(row_id.clone()), "open-bg".into()),
+            || motion::Tween::starting(false, open_now),
+            open_dur,
+            window,
+            cx,
+        );
+        if open_state.read(cx).target() != open_now {
+            open_state.update(cx, |t, _| t.set(open_now, open_dur));
+            window.request_animation_frame();
+        }
+
+        let text: AnyElement = match self.lead {
+            RuleLead::None => div()
+                .text_token(theme::BODY)
+                .text_color(pal.text)
+                .child(SharedString::from(self.text))
+                .into_any_element(),
+            RuleLead::Strong(lead) => {
+                let full = if self.text.is_empty() {
+                    lead.clone()
+                } else {
+                    format!("{lead} {}", self.text)
+                };
+                let strong = HighlightStyle {
+                    font_weight: Some(FontWeight::MEDIUM),
+                    ..Default::default()
+                };
+                div()
+                    .text_token(theme::BODY)
+                    .text_color(pal.text)
+                    .child(StyledText::new(full).with_highlights(vec![(0..lead.len(), strong)]))
+                    .into_any_element()
+            }
+            RuleLead::Profile(name) => div()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .text_token(theme::BODY_MEDIUM)
+                        .text_color(pal.text)
+                        .child(SharedString::from(name)),
+                )
+                .when(!self.text.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .text_token(theme::BODY)
+                            .text_color(pal.muted)
+                            .child(SharedString::from(self.text)),
+                    )
+                })
+                .into_any_element(),
+        };
+
+        let head = div()
+            .id(ElementId::NamedChild(
+                Box::new(row_id.clone()),
+                "head".into(),
+            ))
+            .w_full()
+            .cursor_pointer()
+            .when_some(self.on_click, |el, f| {
+                el.on_click(move |ev, window, cx| f(ev, window, cx))
+            })
+            .child(text);
+
+        let opened = self.opened.map(|body| {
+            motion::reveal(
+                ElementId::NamedChild(Box::new(row_id.clone()), "reveal".into()),
+                self.open,
+                body,
+                window,
+                cx,
+            )
+        });
+
+        div()
+            .id(row_id)
+            .relative()
+            .mx(-theme::row_pad_x())
+            .px(theme::row_pad_x())
+            .py(theme::row_pad_y())
+            .rounded(theme::r_row())
+            .bg(theme::mix(
+                pal.surface_hi.opacity(0.0),
+                pal.surface_hi,
+                h.max(open_t),
+            ))
+            .flex()
+            .flex_col()
+            .on_hover(on_hover)
+            .child(head)
+            .when_some(opened, |el, o| el.child(o))
+            .when(self.focused, |el| el.child(focus_ring(pal, theme::r_row())))
+    }
+}

@@ -1,26 +1,33 @@
-//! Single-column reading page and section heading components.
+//! Page parts: the scrolling column with its page-change
+//! motion, the header with modes and one main button, the sheet with side headings, and the
+//! waiting sentence.
 
 use gpui::{
-    AnyElement, App, InteractiveElement, IntoElement, ParentElement, RenderOnce, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    AnimationExt, AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder,
 };
 use gpui_component::scroll::Scrollbar;
 
-use crate::components::ClickHandler;
+use crate::components::{ClickHandler, Link, LinkTone, motion};
 use crate::theme::{self, Palette, TextStyled};
 
-/// Centred single-column scrollable page container (max 688 px content width, 24 px side padding,
-/// 40 px top padding, 96 px bottom padding) with a 6 px overlay scrollbar.
+/// The centred page column (max 1000) inside a scroll area. `page_key` changes whenever the
+/// page or its mode changes, which replays the fade-and-rise.
 #[derive(IntoElement)]
 pub struct PageFrame {
     scroll_handle: ScrollHandle,
+    page_key: u64,
+    gap: bool,
     children: Vec<AnyElement>,
 }
 
 impl PageFrame {
-    pub fn new(scroll_handle: ScrollHandle) -> Self {
+    pub fn new(scroll_handle: ScrollHandle, page_key: u64) -> Self {
         Self {
             scroll_handle,
+            page_key,
+            gap: true,
             children: Vec::new(),
         }
     }
@@ -37,16 +44,24 @@ impl PageFrame {
 }
 
 impl RenderOnce for PageFrame {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let narrow = theme::layout_width(window) < theme::NARROW_WIDTH;
         let column = div()
+            .relative()
             .w_full()
             .max_w(theme::column_max_width())
             .mx_auto()
-            .pt(theme::column_pad_top())
-            .pb(theme::column_pad_bottom())
+            .pt(theme::page_pad_top())
+            .pb(theme::page_pad_bottom())
             .flex()
             .flex_col()
-            .children(self.children);
+            .when(self.gap, |el| el.gap(theme::block_gap()))
+            .children(self.children)
+            .with_animation(
+                ElementId::NamedInteger("page".into(), self.page_key),
+                motion::animation(theme::T_PAGE_MS, cx),
+                |el, d| el.opacity(d).top(theme::page_rise(d)),
+            );
 
         div()
             .relative()
@@ -59,96 +74,311 @@ impl RenderOnce for PageFrame {
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll_handle)
-                    .px(theme::column_pad_x())
+                    .px(theme::page_pad_x(narrow))
                     .child(column),
             )
             .child(Scrollbar::vertical(&self.scroll_handle))
     }
 }
 
-/// Page title (`title` 22/30 600) + optional "when" line (`read` 15/24 `text_muted`)
-/// or an inline editor when editing the "when" line.
-pub fn page_header(
-    title: impl Into<SharedString>,
-    subtitle: Option<SharedString>,
+/// Title (`display`), the "when" line under it, and on the right the page's modes and its
+/// one main button.
+#[derive(IntoElement)]
+pub struct PageHeader {
+    palette: Palette,
+    title: SharedString,
+    when: Option<SharedString>,
     when_editor: Option<AnyElement>,
     on_edit_when: Option<ClickHandler>,
-    palette: Palette,
-) -> AnyElement {
-    let title = title.into();
-    div()
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .text_token(theme::TITLE)
-                .text_color(palette.text)
-                .child(title),
-        )
-        .when_some(when_editor, |el, ed| {
-            el.child(div().mt(theme::s1()).child(ed))
-        })
-        .when(subtitle.as_ref().is_some_and(|s| !s.is_empty()), |el| {
-            let sub = subtitle.unwrap_or_default();
-            el.child(
-                div()
-                    .id("page-when-line")
-                    .mt(theme::s1())
-                    .text_token(theme::READ)
-                    .text_color(palette.text_muted)
-                    .when(on_edit_when.is_some(), |d| d.cursor_pointer())
-                    .when_some(on_edit_when, |d, f| {
-                        d.on_click(move |ev, window, cx| f(ev, window, cx))
-                    })
-                    .child(sub),
-            )
-        })
-        .into_any_element()
+    trailing: Vec<AnyElement>,
 }
 
-/// A section on the profile page: 36 px above, heading in `ui` 500 `text-muted`
-/// with 4 px below, followed by its item rows.
-#[derive(IntoElement)]
-pub struct SectionBlock {
-    label: SharedString,
-    palette: Palette,
-    rows: Vec<AnyElement>,
-}
-
-impl SectionBlock {
-    pub fn new(label: impl Into<SharedString>, palette: Palette, rows: Vec<AnyElement>) -> Self {
+impl PageHeader {
+    pub fn new(palette: Palette, title: impl Into<SharedString>) -> Self {
         Self {
-            label: label.into(),
             palette,
+            title: title.into(),
+            when: None,
+            when_editor: None,
+            on_edit_when: None,
+            trailing: Vec::new(),
+        }
+    }
+
+    pub fn when(mut self, when: impl Into<SharedString>) -> Self {
+        let w: SharedString = when.into();
+        self.when = (!w.is_empty()).then_some(w);
+        self
+    }
+
+    pub fn when_editor(mut self, editor: Option<AnyElement>) -> Self {
+        self.when_editor = editor;
+        self
+    }
+
+    pub fn on_edit_when(mut self, f: Option<ClickHandler>) -> Self {
+        self.on_edit_when = f;
+        self
+    }
+
+    pub fn trailing(mut self, el: impl IntoElement) -> Self {
+        self.trailing.push(el.into_any_element());
+        self
+    }
+}
+
+impl RenderOnce for PageHeader {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let pal = self.palette;
+        let editable = self.on_edit_when.is_some();
+        let (h, on_hover) = motion::hover("page-when-line", window, cx);
+        let left = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(theme::s4())
+            .child(
+                div()
+                    .text_token(theme::DISPLAY)
+                    .text_color(pal.text)
+                    .child(self.title),
+            )
+            .when_some(self.when_editor, |el, ed| el.child(ed))
+            .when_some(self.when, |el, when| {
+                el.child(
+                    div()
+                        .id("page-when-line")
+                        .text_token(theme::BODY)
+                        .text_color(if editable {
+                            theme::mix(pal.muted, pal.text, h)
+                        } else {
+                            pal.muted
+                        })
+                        .when(editable, |d| d.cursor_text().on_hover(on_hover))
+                        .when_some(self.on_edit_when, |d, f| {
+                            d.on_click(move |ev, window, cx| f(ev, window, cx))
+                        })
+                        .child(when),
+                )
+            });
+
+        div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_end()
+            .justify_between()
+            .gap(theme::s16())
+            .child(left)
+            .when(!self.trailing.is_empty(), |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(theme::s8())
+                        .pb(theme::s4())
+                        .children(self.trailing),
+                )
+            })
+    }
+}
+
+/// One group in a sheet: a side heading and its rows.
+pub struct SheetGroup {
+    pub heading: Option<SharedString>,
+    pub rows: Vec<AnyElement>,
+}
+
+impl SheetGroup {
+    pub fn new(heading: impl Into<SharedString>, rows: Vec<AnyElement>) -> Self {
+        Self {
+            heading: Some(heading.into()),
             rows,
         }
     }
 }
 
-impl RenderOnce for SectionBlock {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        div()
-            .mt(theme::s6())
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .mb(theme::s1())
-                    .text_token(theme::UI_MEDIUM)
-                    .text_color(self.palette.text_muted)
-                    .child(self.label),
-            )
-            .children(self.rows)
+/// The `surface` sheet holding a page's groups, each with its side heading.
+/// Below 640 wide, headings stack above their rows.
+#[derive(IntoElement)]
+pub struct Sheet {
+    palette: Palette,
+    groups: Vec<SheetGroup>,
+}
+
+impl Sheet {
+    pub fn new(palette: Palette) -> Self {
+        Self {
+            palette,
+            groups: Vec::new(),
+        }
+    }
+
+    pub fn group(mut self, group: SheetGroup) -> Self {
+        if !group.rows.is_empty() {
+            self.groups.push(group);
+        }
+        self
+    }
+
+    pub fn groups(mut self, groups: impl IntoIterator<Item = SheetGroup>) -> Self {
+        for g in groups {
+            self = self.group(g);
+        }
+        self
     }
 }
 
-/// Empty state sentence.
+impl RenderOnce for Sheet {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let pal = self.palette;
+        let line = theme::hairline(window);
+        let width = theme::layout_width(window);
+        let narrow = width < theme::NARROW_WIDTH;
+        let sheet_inner = theme::column_width_for(width) - if narrow { 40.0 } else { 64.0 };
+        let stacked = sheet_inner < theme::SHEET_STACK_WIDTH;
+
+        let mut sheet = div()
+            .w_full()
+            .px(theme::sheet_pad_x(narrow))
+            .py(theme::sheet_pad_y())
+            .rounded(theme::r_card())
+            .bg(pal.surface)
+            .border(line)
+            .border_color(pal.edge)
+            .flex()
+            .flex_col();
+
+        for (i, group) in self.groups.into_iter().enumerate() {
+            let heading = group.heading.map(|h| {
+                div()
+                    .text_token(theme::SMALL_STRONG)
+                    .text_color(pal.muted)
+                    .when(!stacked, |el| {
+                        el.w(theme::side_heading_width())
+                            .flex_shrink_0()
+                            .pt(theme::side_heading_nudge())
+                    })
+                    .when(stacked, |el| el.pb(theme::s4()))
+                    .child(h)
+            });
+            let rows = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .children(group.rows);
+            let body = div()
+                .w_full()
+                .py(theme::group_pad_y())
+                .when(i > 0, |el| el.border_t(line).border_color(pal.line))
+                .flex()
+                .when(stacked, |el| el.flex_col())
+                .when(!stacked, |el| el.flex_row().gap(theme::s32()))
+                .when_some(heading, |el, h| el.child(h))
+                .child(rows);
+            sheet = sheet.child(body);
+        }
+        sheet
+    }
+}
+
+/// The one sentence about what's waiting, with its one action. As a strip it
+/// sits on its own `surface`; on a profile page it sits on the page.
+#[derive(IntoElement)]
+pub struct WaitingLine {
+    palette: Palette,
+    sentence: SharedString,
+    action: SharedString,
+    accent: bool,
+    strip: bool,
+    on_action: Option<ClickHandler>,
+}
+
+impl WaitingLine {
+    pub fn new(
+        palette: Palette,
+        sentence: impl Into<SharedString>,
+        action: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            palette,
+            sentence: sentence.into(),
+            action: action.into(),
+            accent: true,
+            strip: false,
+            on_action: None,
+        }
+    }
+
+    /// `Done` in Review is quiet; `Review them` is the accent.
+    pub fn accent(mut self, accent: bool) -> Self {
+        self.accent = accent;
+        self
+    }
+
+    pub fn strip(mut self, strip: bool) -> Self {
+        self.strip = strip;
+        self
+    }
+
+    pub fn on_action(
+        mut self,
+        f: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_action = Some(Box::new(f));
+        self
+    }
+}
+
+impl RenderOnce for WaitingLine {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let pal = self.palette;
+        div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_baseline()
+            .gap_x(theme::s12())
+            .when(self.strip, |el| {
+                el.py(theme::strip_pad_y())
+                    .px(theme::strip_pad_x())
+                    .rounded(theme::r_panel())
+                    .bg(pal.surface)
+                    .border(theme::hairline(window))
+                    .border_color(pal.edge)
+            })
+            .child(
+                div()
+                    .text_token(theme::BODY_MEDIUM)
+                    .text_color(pal.text)
+                    .child(self.sentence),
+            )
+            .child(
+                Link::new(
+                    "waiting-action",
+                    self.action,
+                    if self.accent {
+                        LinkTone::Accent
+                    } else {
+                        LinkTone::Muted
+                    },
+                    pal,
+                )
+                .style(theme::BODY_MEDIUM)
+                .on_click_opt(self.on_action),
+            )
+    }
+}
+
+/// One sentence where the content would be.
 pub fn empty_state(sentence: impl Into<SharedString>, palette: Palette) -> AnyElement {
     let sentence = sentence.into();
     div()
-        .mt(theme::s6())
-        .text_token(theme::READ)
-        .text_color(palette.text_muted)
+        .text_token(theme::BODY)
+        .text_color(palette.muted)
         .child(sentence)
         .into_any_element()
 }

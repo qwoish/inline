@@ -1,43 +1,36 @@
-//! Declarative plugin UI schema.
+//! Declarative plugin UI.
 //!
-//! A plugin describes what to show as pure data (a top-bar tab, an optional section on Home,
-//! rows, status text, and buttons declaring the CLI command they run). Inline renders all of it
-//! with its own design tokens and components, so plugin code never runs inside the app.
-
-use crate::components::ActionTone;
+//! A plugin describes what to show as pure data: one sentence for its row on Home, and a tab
+//! with a title, a sentence, modes, items and buttons that declare the CLI command they run.
+//! Inline draws all of it with its own components, so plugin code
+//! never runs inside the app.
 
 #[derive(Debug, Clone)]
 pub struct PluginActionSpec {
     pub id: String,
     pub label: String,
     pub command: String,
-    pub tone: ActionTone,
+    /// The main button: only on the one item waiting for you, and the tab's header action.
+    pub main: bool,
 }
 
 #[derive(Debug, Clone)]
-pub struct PluginRowSpec {
-    pub id: String,
-    pub lead_code: Option<String>,
+pub struct PluginItemSpec {
+    /// Shown as the item's side heading, e.g. `FIX-4`.
+    pub label: String,
     pub title: String,
     pub detail: Option<String>,
-    pub status: Option<String>,
-    pub attention: bool,
+    /// The one thing waiting for you.
+    pub waiting: bool,
     pub actions: Vec<PluginActionSpec>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PluginSectionStyle {
-    /// Tactile ruled `raised` surface for interactive queues and actionable items.
-    RuledSurface,
-    /// Calm reading rows directly on `bg` for history and command reference.
-    PlainRows,
-}
-
 #[derive(Debug, Clone)]
-pub struct PluginSectionSpec {
-    pub heading: String,
-    pub style: PluginSectionStyle,
-    pub rows: Vec<PluginRowSpec>,
+pub struct PluginViewSpec {
+    pub label: String,
+    pub items: Vec<PluginItemSpec>,
+    /// Said instead of the sheet when there are no items.
+    pub empty: String,
 }
 
 #[derive(Debug, Clone)]
@@ -45,186 +38,150 @@ pub struct PluginTabSpec {
     pub label: String,
     pub subtitle: String,
     pub primary_action: Option<PluginActionSpec>,
-    pub notice_sentence: Option<String>,
-    pub notice_action: Option<PluginActionSpec>,
-    pub sections: Vec<PluginSectionSpec>,
+    pub views: Vec<PluginViewSpec>,
 }
 
 #[derive(Debug, Clone)]
 pub struct PluginUiSpec {
     pub id: String,
     pub name: String,
-    pub command: String,
     pub is_sample: bool,
+    /// One sentence for the plugin's row on Home.
+    pub home_line: String,
     pub tab: Option<PluginTabSpec>,
-    pub home_section: Option<PluginSectionSpec>,
 }
 
-impl PluginUiSpec {
-    pub fn has_attention(&self) -> bool {
-        let home_attn = self
-            .home_section
-            .as_ref()
-            .is_some_and(|s| s.rows.iter().any(|r| r.attention));
-        let tab_attn = self.tab.as_ref().is_some_and(|t| {
-            t.notice_sentence.is_some()
-                || t.sections
-                    .iter()
-                    .any(|s| s.rows.iter().any(|r| r.attention))
-        });
-        home_attn || tab_attn
-    }
-}
-
-/// Builds the sample **Knock** plugin UI spec (enabled only behind `--sample-plugins`).
-/// `accepted_ids` tracks sample handoffs accepted during the session so buttons feel live.
+/// The sample **Knock** plugin (only with `--sample-plugins`). `accepted_ids` records sample
+/// handoffs taken during the session so the buttons feel live.
 pub fn sample_knock_plugin(accepted_ids: &[String]) -> PluginUiSpec {
-    let job1_accepted = accepted_ids.iter().any(|id| id == "knock-job-1");
-    let job2_accepted = accepted_ids.iter().any(|id| id == "knock-job-2");
+    let fix_taken = accepted_ids.iter().any(|id| id == "knock-fix-4");
 
-    let job1_row = PluginRowSpec {
-        id: "knock-job-1".to_string(),
-        lead_code: None,
-        title: "Verify top-bar drag and hotkey toggle on Windows".to_string(),
-        detail: Some("claude-code → antigravity · 4m ago".to_string()),
-        status: Some(if job1_accepted {
-            "Accepted".to_string()
+    let fix = PluginItemSpec {
+        label: "FIX-4".to_string(),
+        title: "Wants the mouse for a UI check in C:\\Work\\shop.".to_string(),
+        detail: Some(if fix_taken {
+            "You handed it over a moment ago.".to_string()
         } else {
-            "Waiting".to_string()
+            "Asked by claude-code two minutes ago. About three minutes.".to_string()
         }),
-        attention: !job1_accepted,
-        actions: if job1_accepted {
+        waiting: !fix_taken,
+        actions: if fix_taken {
             Vec::new()
         } else {
-            vec![PluginActionSpec {
-                id: "knock-job-1".to_string(),
-                label: "Accept".to_string(),
-                command: "knock accept 01J9K4M2".to_string(),
-                tone: ActionTone::Accent,
-            }]
+            vec![
+                PluginActionSpec {
+                    id: "knock-fix-4".to_string(),
+                    label: "Hand it over".to_string(),
+                    command: "knock accept FIX-4".to_string(),
+                    main: true,
+                },
+                PluginActionSpec {
+                    id: "knock-fix-4-later".to_string(),
+                    label: "Not now".to_string(),
+                    command: "knock snooze FIX-4".to_string(),
+                    main: false,
+                },
+            ]
         },
     };
+    let ui2 = PluginItemSpec {
+        label: "UI-2".to_string(),
+        title: "Running visual tests.".to_string(),
+        detail: Some("Antigravity, about two thirds done.".to_string()),
+        waiting: false,
+        actions: Vec::new(),
+    };
+    let doc1 = PluginItemSpec {
+        label: "DOC-1".to_string(),
+        title: "Report ready: REPORT.md.".to_string(),
+        detail: Some("Finished fourteen minutes ago.".to_string()),
+        waiting: false,
+        actions: vec![PluginActionSpec {
+            id: "knock-doc-1-open".to_string(),
+            label: "Open".to_string(),
+            command: "knock open DOC-1".to_string(),
+            main: false,
+        }],
+    };
 
-    let job2_row = PluginRowSpec {
-        id: "knock-job-2".to_string(),
-        lead_code: None,
-        title: "Check 150% and 200% scaling across Settings and Search".to_string(),
-        detail: Some("codex → ui · queued 11m ago".to_string()),
-        status: Some(if job2_accepted {
-            "Accepted".to_string()
-        } else {
-            "Queued".to_string()
-        }),
-        attention: false,
-        actions: if job2_accepted {
-            Vec::new()
-        } else {
-            vec![PluginActionSpec {
-                id: "knock-job-2".to_string(),
-                label: "Accept".to_string(),
-                command: "knock accept 01J9K3R8".to_string(),
-                tone: ActionTone::Muted,
-            }]
+    let recent = vec![
+        PluginItemSpec {
+            label: "LINT-7".to_string(),
+            title: "Ran clippy and the snapshot suite on inline-core.".to_string(),
+            detail: Some("codex, eighteen minutes ago.".to_string()),
+            waiting: false,
+            actions: Vec::new(),
         },
-    };
+        PluginItemSpec {
+            label: "FONT-2".to_string(),
+            title: "Removed the serif title font and updated DESIGN.md.".to_string(),
+            detail: Some("antigravity, forty minutes ago.".to_string()),
+            waiting: false,
+            actions: Vec::new(),
+        },
+    ];
 
-    let done_row = PluginRowSpec {
-        id: "knock-done-1".to_string(),
-        lead_code: None,
-        title: "Run clippy and snapshot suite on inline-core".to_string(),
-        detail: Some("codex · 18m ago".to_string()),
-        status: Some("Done".to_string()),
-        attention: false,
+    let commands = [
+        (
+            "knock send",
+            "Hand a task to another running agent, with its context.",
+        ),
+        (
+            "knock accept",
+            "Take a waiting handoff and load what it needs.",
+        ),
+        (
+            "knock status",
+            "List queued, running and finished handoffs.",
+        ),
+    ]
+    .into_iter()
+    .map(|(cmd, what)| PluginItemSpec {
+        label: cmd.to_string(),
+        title: what.to_string(),
+        detail: None,
+        waiting: false,
         actions: Vec::new(),
-    };
+    })
+    .collect();
 
-    let done_row_2 = PluginRowSpec {
-        id: "knock-done-2".to_string(),
-        lead_code: None,
-        title: "Remove serif font token and update DESIGN.md".to_string(),
-        detail: Some("antigravity · 42m ago".to_string()),
-        status: Some("Done".to_string()),
-        attention: false,
-        actions: Vec::new(),
-    };
-
-    let home_section = PluginSectionSpec {
-        heading: "Knock".to_string(),
-        style: PluginSectionStyle::RuledSurface,
-        rows: vec![job1_row.clone(), done_row.clone()],
-    };
-
-    let tab = PluginTabSpec {
-        label: "Knock".to_string(),
-        subtitle: "Jobs, queues and handoffs between running agents.".to_string(),
-        primary_action: Some(PluginActionSpec {
-            id: "knock-send".to_string(),
-            label: "New handoff".to_string(),
-            command: "knock send".to_string(),
-            tone: ActionTone::Muted,
-        }),
-        notice_sentence: (!job1_accepted)
-            .then(|| "claude-code handed off 1 job 4m ago.".to_string()),
-        notice_action: (!job1_accepted).then(|| PluginActionSpec {
-            id: "knock-job-1".to_string(),
-            label: "Accept".to_string(),
-            command: "knock accept 01J9K4M2".to_string(),
-            tone: ActionTone::Accent,
-        }),
-        sections: vec![
-            PluginSectionSpec {
-                heading: "Queue".to_string(),
-                style: PluginSectionStyle::RuledSurface,
-                rows: vec![job1_row, job2_row],
-            },
-            PluginSectionSpec {
-                heading: "Recent".to_string(),
-                style: PluginSectionStyle::PlainRows,
-                rows: vec![done_row, done_row_2],
-            },
-            PluginSectionSpec {
-                heading: "Commands".to_string(),
-                style: PluginSectionStyle::PlainRows,
-                rows: vec![
-                    PluginRowSpec {
-                        id: "cmd-send".to_string(),
-                        lead_code: Some("knock send".to_string()),
-                        title: "Hand a task off to another running agent with context.".to_string(),
-                        detail: None,
-                        status: None,
-                        attention: false,
-                        actions: Vec::new(),
-                    },
-                    PluginRowSpec {
-                        id: "cmd-accept".to_string(),
-                        lead_code: Some("knock accept".to_string()),
-                        title: "Claim a waiting handoff and load its acceptance criteria."
-                            .to_string(),
-                        detail: None,
-                        status: None,
-                        attention: false,
-                        actions: Vec::new(),
-                    },
-                    PluginRowSpec {
-                        id: "cmd-status".to_string(),
-                        lead_code: Some("knock status".to_string()),
-                        title: "List queued, running, and completed agent handoffs.".to_string(),
-                        detail: None,
-                        status: None,
-                        attention: false,
-                        actions: Vec::new(),
-                    },
-                ],
-            },
-        ],
+    let home_line = if fix_taken {
+        "UI-2 is running visual tests. Nothing is waiting for you.".to_string()
+    } else {
+        "FIX-4 is waiting for the mouse. It needs about three minutes.".to_string()
     };
 
     PluginUiSpec {
         id: "knock".to_string(),
         name: "Knock".to_string(),
-        command: "knock".to_string(),
         is_sample: true,
-        tab: Some(tab),
-        home_section: Some(home_section),
+        home_line,
+        tab: Some(PluginTabSpec {
+            label: "Knock".to_string(),
+            subtitle: "Agents hand work to you, and you hand it back.".to_string(),
+            primary_action: Some(PluginActionSpec {
+                id: "knock-send".to_string(),
+                label: "New handoff".to_string(),
+                command: "knock send".to_string(),
+                main: true,
+            }),
+            views: vec![
+                PluginViewSpec {
+                    label: "Queue".to_string(),
+                    items: vec![fix, ui2, doc1],
+                    empty: "Nothing queued.".to_string(),
+                },
+                PluginViewSpec {
+                    label: "Recent".to_string(),
+                    items: recent,
+                    empty: "Nothing finished yet.".to_string(),
+                },
+                PluginViewSpec {
+                    label: "Commands".to_string(),
+                    items: commands,
+                    empty: String::new(),
+                },
+            ],
+        }),
     }
 }

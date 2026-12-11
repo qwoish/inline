@@ -1,17 +1,17 @@
-//! Settings page rendered in the same reading column.
-//!
-//! Sections: General (hotkey, start at login), Appearance (Day / Night / Follow Windows;
-//! UI scale 90–150%), Vault (folder), AI tools (Claude Code with inline diff preview before
-//! writing, plus MCP snippet and AGENTS.md block).
+//! Settings: a page like a profile. One sheet with side headings General,
+//! Appearance, Vault and AI tools; each setting is its label, a sentence, and its control
+//! directly under them, all from one left edge.
 
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    AnyElement, App, ClickEvent, IntoElement, ParentElement, RenderOnce, SharedString, Styled,
+    Window, div, prelude::FluentBuilder,
 };
 
-use crate::components::{ActionTone, ClickHandler, SectionBlock, secondary_button, text_action};
+use crate::components::{
+    Button, ButtonKind, ClickHandler, PageHeader, Segmented, Sheet, SheetGroup,
+};
 use crate::settings::{Appearance, HOTKEY_PRESETS};
 use crate::theme::{self, Palette, TextStyled};
 
@@ -31,13 +31,26 @@ pub struct SettingsViewData {
 type StrHandler = Rc<dyn Fn(&str, &mut Window, &mut App) + 'static>;
 type AppearanceHandler = Rc<dyn Fn(&Appearance, &mut Window, &mut App) + 'static>;
 type ScaleHandler = Rc<dyn Fn(&f32, &mut Window, &mut App) + 'static>;
+type BoolHandler = Rc<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
+
+const THEMES: [Appearance; 3] = [
+    Appearance::FollowWindows,
+    Appearance::Day,
+    Appearance::Night,
+];
+const SCALES: [(&str, f32); 4] = [
+    ("90%", 0.90),
+    ("100%", 1.00),
+    ("125%", 1.25),
+    ("150%", 1.50),
+];
 
 #[derive(IntoElement)]
 pub struct SettingsPage {
     palette: Palette,
     data: SettingsViewData,
     on_hotkey: Option<StrHandler>,
-    on_toggle_login: Option<ClickHandler>,
+    on_login: Option<BoolHandler>,
     on_appearance: Option<AppearanceHandler>,
     on_scale: Option<ScaleHandler>,
     on_open_vault: Option<ClickHandler>,
@@ -48,13 +61,22 @@ pub struct SettingsPage {
     on_copy_agents: Option<ClickHandler>,
 }
 
+macro_rules! click_setter {
+    ($name:ident) => {
+        pub fn $name(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+            self.$name = Some(Box::new(f));
+            self
+        }
+    };
+}
+
 impl SettingsPage {
     pub fn new(palette: Palette, data: SettingsViewData) -> Self {
         Self {
             palette,
             data,
             on_hotkey: None,
-            on_toggle_login: None,
+            on_login: None,
             on_appearance: None,
             on_scale: None,
             on_open_vault: None,
@@ -71,11 +93,8 @@ impl SettingsPage {
         self
     }
 
-    pub fn on_toggle_login(
-        mut self,
-        f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_toggle_login = Some(Box::new(f));
+    pub fn on_login(mut self, f: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_login = Some(Rc::new(f));
         self
     }
 
@@ -92,420 +111,277 @@ impl SettingsPage {
         self
     }
 
-    pub fn on_open_vault(
-        mut self,
-        f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_open_vault = Some(Box::new(f));
-        self
-    }
-
-    pub fn on_claude_preview(
-        mut self,
-        f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_claude_preview = Some(Box::new(f));
-        self
-    }
-
-    pub fn on_claude_apply(
-        mut self,
-        f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_claude_apply = Some(Box::new(f));
-        self
-    }
-
-    pub fn on_claude_cancel(
-        mut self,
-        f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_claude_cancel = Some(Box::new(f));
-        self
-    }
-
-    pub fn on_copy_mcp(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.on_copy_mcp = Some(Box::new(f));
-        self
-    }
-
-    pub fn on_copy_agents(
-        mut self,
-        f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_copy_agents = Some(Box::new(f));
-        self
-    }
+    click_setter!(on_open_vault);
+    click_setter!(on_claude_preview);
+    click_setter!(on_claude_apply);
+    click_setter!(on_claude_cancel);
+    click_setter!(on_copy_mcp);
+    click_setter!(on_copy_agents);
 }
 
 impl RenderOnce for SettingsPage {
     fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let pal = self.palette;
-        let line = theme::hairline(window);
+        let d = self.data;
 
-        // --- General ---
-        let mut hk_controls = div().flex().items_center().flex_wrap().gap(theme::s1());
-        for (i, preset) in HOTKEY_PRESETS.iter().enumerate() {
-            let active = self.data.hotkey.eq_ignore_ascii_case(preset);
-            let on_hk = self.on_hotkey.clone();
-            let preset_str = *preset;
-            hk_controls = hk_controls.child(small_choice_btn(
-                ("set-hk", i),
-                preset_str,
-                active,
-                pal,
-                window,
-                on_hk.map(|cb| {
-                    Box::new(move |_: &ClickEvent, w: &mut Window, cx: &mut App| {
-                        cb(preset_str, w, cx);
-                    }) as ClickHandler
-                }),
-            ));
-        }
-        let hk_desc = self
-            .data
+        // General
+        let hk_selected = HOTKEY_PRESETS
+            .iter()
+            .position(|p| d.hotkey.eq_ignore_ascii_case(p))
+            .unwrap_or(usize::MAX);
+        let on_hk = self.on_hotkey.clone();
+        let hotkey = Segmented::new(
+            "set-hotkey",
+            HOTKEY_PRESETS
+                .iter()
+                .map(|p| SharedString::from(*p))
+                .collect(),
+            hk_selected,
+            pal,
+        )
+        .on_select(move |i, w, cx| {
+            if let (Some(cb), Some(p)) = (on_hk.as_ref(), HOTKEY_PRESETS.get(*i)) {
+                cb(p, w, cx);
+            }
+        });
+        let hk_sentence = d
             .hotkey_error
             .clone()
             .unwrap_or_else(|| "Shows or hides Inline from any app.".to_string());
-        let hk_desc_danger = self.data.hotkey_error.is_some();
 
-        let login_btn = small_choice_btn(
+        let on_login = self.on_login.clone();
+        let login = Segmented::new(
             "set-login",
-            if self.data.start_at_login {
-                "On"
-            } else {
-                "Off"
-            },
-            self.data.start_at_login,
+            vec!["Off".into(), "On".into()],
+            usize::from(d.start_at_login),
             pal,
-            window,
-            self.on_toggle_login,
-        );
+        )
+        .on_select(move |i, w, cx| {
+            if let Some(cb) = on_login.as_ref() {
+                cb(&(*i == 1), w, cx);
+            }
+        });
 
-        let general = SectionBlock::new(
-            "General",
+        // Appearance
+        let on_app = self.on_appearance.clone();
+        let theme_ctl = Segmented::new(
+            "set-theme",
+            THEMES
+                .iter()
+                .map(|m| SharedString::from(m.label()))
+                .collect(),
+            THEMES.iter().position(|m| *m == d.appearance).unwrap_or(0),
             pal,
-            vec![
-                settings_row(
-                    "Hotkey",
-                    &hk_desc,
-                    hk_desc_danger,
-                    hk_controls.into_any_element(),
-                    pal,
-                ),
-                settings_row(
-                    "Start at login",
-                    "Keep Inline in the tray when Windows starts.",
-                    false,
-                    login_btn,
-                    pal,
-                ),
-            ],
-        );
-
-        // --- Appearance ---
-        let modes = [
-            Appearance::Day,
-            Appearance::Night,
-            Appearance::FollowWindows,
-        ];
-        let mut theme_controls = div().flex().items_center().gap(theme::s1());
-        for (i, mode) in modes.iter().enumerate() {
-            let active = self.data.appearance == *mode;
-            let on_app = self.on_appearance.clone();
-            let m = *mode;
-            theme_controls = theme_controls.child(small_choice_btn(
-                ("set-theme", i),
-                m.label(),
-                active,
-                pal,
-                window,
-                on_app.map(|cb| {
-                    Box::new(move |_: &ClickEvent, w: &mut Window, cx: &mut App| cb(&m, w, cx))
-                        as ClickHandler
-                }),
-            ));
-        }
-
-        let scales: [(&str, f32); 4] = [
-            ("90%", 0.90),
-            ("100%", 1.00),
-            ("125%", 1.25),
-            ("150%", 1.50),
-        ];
-        let mut scale_controls = div().flex().items_center().gap(theme::s1());
-        for (i, (label, val)) in scales.iter().enumerate() {
-            let active = (self.data.ui_scale - *val).abs() < 0.03;
-            let on_sc = self.on_scale.clone();
-            let v = *val;
-            scale_controls = scale_controls.child(small_choice_btn(
-                ("set-scale", i),
-                label,
-                active,
-                pal,
-                window,
-                on_sc.map(|cb| {
-                    Box::new(move |_: &ClickEvent, w: &mut Window, cx: &mut App| cb(&v, w, cx))
-                        as ClickHandler
-                }),
-            ));
-        }
-
-        let appearance = SectionBlock::new(
-            "Appearance",
+        )
+        .on_select(move |i, w, cx| {
+            if let (Some(cb), Some(m)) = (on_app.as_ref(), THEMES.get(*i)) {
+                cb(m, w, cx);
+            }
+        });
+        let on_sc = self.on_scale.clone();
+        let scale_ctl = Segmented::new(
+            "set-scale",
+            SCALES.iter().map(|(l, _)| SharedString::from(*l)).collect(),
+            SCALES
+                .iter()
+                .position(|(_, v)| (d.ui_scale - v).abs() < 0.03)
+                .unwrap_or(usize::MAX),
             pal,
-            vec![
-                settings_row(
-                    "Theme",
-                    "Day, Night, or follow Windows.",
-                    false,
-                    theme_controls.into_any_element(),
-                    pal,
-                ),
-                settings_row(
-                    "UI scale",
-                    "Scales text, spacing and controls proportionally.",
-                    false,
-                    scale_controls.into_any_element(),
-                    pal,
-                ),
-            ],
-        );
+        )
+        .on_select(move |i, w, cx| {
+            if let (Some(cb), Some((_, v))) = (on_sc.as_ref(), SCALES.get(*i)) {
+                cb(v, w, cx);
+            }
+        });
 
-        // --- Vault ---
-        let vault_open_btn = small_choice_btn(
-            "set-open-vault",
-            "Open folder",
-            false,
-            pal,
-            window,
-            self.on_open_vault,
-        );
-        let vault_sec = SectionBlock::new(
-            "Vault",
-            pal,
-            vec![settings_row(
-                "Vault folder",
-                &self.data.vault_path,
-                false,
-                vault_open_btn,
-                pal,
-            )],
-        );
+        // Vault
+        let vault =
+            Button::new("set-open-vault", "Open folder", pal).on_click_opt(self.on_open_vault);
 
-        // --- AI tools ---
-        let claude_right: AnyElement = if self.data.claude_connected {
+        // AI tools
+        let claude_control: AnyElement = if d.claude_connected {
             div()
-                .text_token(theme::UI)
-                .text_color(pal.text_muted)
+                .text_token(theme::SMALL_MEDIUM)
+                .text_color(pal.muted)
                 .child("Connected")
                 .into_any_element()
+        } else if let Some(preview) = d.claude_preview.clone() {
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(theme::s12())
+                .child(
+                    div()
+                        .w_full()
+                        .p(theme::s12())
+                        .rounded(theme::r_ctl())
+                        .bg(pal.shell)
+                        .border(theme::hairline(window))
+                        .border_color(pal.line)
+                        .text_token(theme::CODE)
+                        .text_color(pal.text)
+                        .child(SharedString::from(preview)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(theme::s8())
+                        .child(
+                            Button::new("set-claude-apply", "Apply with backups", pal)
+                                .kind(ButtonKind::Main)
+                                .on_click_opt(self.on_claude_apply),
+                        )
+                        .child(
+                            Button::new("set-claude-cancel", "Cancel", pal)
+                                .kind(ButtonKind::Quiet)
+                                .on_click_opt(self.on_claude_cancel),
+                        ),
+                )
+                .into_any_element()
         } else {
-            secondary_button(
-                "set-claude-connect",
-                "Connect…",
-                pal,
-                window,
-                false,
-                self.on_claude_preview,
-            )
+            Button::new("set-claude-connect", "Connect…", pal)
+                .on_click_opt(self.on_claude_preview)
+                .into_any_element()
+        };
+        let claude_sentence = if d.claude_connected {
+            "Inline loads at session start and Claude Code can call it."
+        } else if d.claude_preview.is_some() {
+            "This is the exact change. Nothing is written until you apply it, and the old files are kept."
+        } else {
+            "Adds a session-start hook and the inline server. You see the change first."
         };
 
-        let mut ai_rows = vec![settings_row(
-            "Claude Code",
-            "SessionStart hook and user-scope MCP server.",
-            false,
-            claude_right,
+        let general = SheetGroup::new(
+            "General",
+            vec![
+                setting(
+                    pal,
+                    "Hotkey",
+                    &hk_sentence,
+                    d.hotkey_error.is_some(),
+                    hotkey.into_any_element(),
+                ),
+                setting(
+                    pal,
+                    "Start at login",
+                    "Keeps Inline in the tray when Windows starts.",
+                    false,
+                    login.into_any_element(),
+                ),
+            ],
+        );
+        let appearance = SheetGroup::new(
+            "Appearance",
+            vec![
+                setting(
+                    pal,
+                    "Theme",
+                    "Follows Windows unless you pick Day or Night.",
+                    false,
+                    theme_ctl.into_any_element(),
+                ),
+                setting(
+                    pal,
+                    "UI scale",
+                    "Scales text, spacing and controls together. Ctrl+= and Ctrl+- work too.",
+                    false,
+                    scale_ctl.into_any_element(),
+                ),
+            ],
+        );
+        let vault_group = SheetGroup::new(
+            "Vault",
+            vec![setting(
+                pal,
+                "Vault folder",
+                &d.vault_path,
+                false,
+                vault.into_any_element(),
+            )],
+        );
+        let mut ai_rows = vec![setting(
             pal,
+            "Claude Code",
+            claude_sentence,
+            false,
+            claude_control,
         )];
-
-        if let Some(preview) = self.data.claude_preview {
+        if let Some(err) = d.claude_error {
             ai_rows.push(
                 div()
-                    .mt(theme::s1())
-                    .mb(theme::s3())
-                    .p(theme::s3())
-                    .bg(pal.raised)
-                    .border(line)
-                    .border_color(pal.border_strong)
-                    .rounded(theme::r_ctl())
-                    .flex()
-                    .flex_col()
-                    .gap(theme::s2())
-                    .child(
-                        div()
-                            .text_token(theme::CODE)
-                            .text_color(pal.text_muted)
-                            .child(SharedString::from(preview)),
-                    )
-                    .when_some(self.data.claude_error, |el, err| {
-                        el.child(
-                            div()
-                                .text_token(theme::UI)
-                                .text_color(pal.danger)
-                                .child(SharedString::from(err)),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(theme::s4())
-                            .child(text_action(
-                                "set-claude-apply",
-                                "Apply with backups",
-                                ActionTone::Accent,
-                                pal,
-                                false,
-                                self.on_claude_apply,
-                            ))
-                            .child(text_action(
-                                "set-claude-cancel",
-                                "Cancel",
-                                ActionTone::Muted,
-                                pal,
-                                false,
-                                self.on_claude_cancel,
-                            )),
-                    )
-                    .into_any_element(),
-            );
-        } else if let Some(err) = self.data.claude_error {
-            ai_rows.push(
-                div()
-                    .pb(theme::s2())
-                    .text_token(theme::UI)
+                    .pb(theme::s12())
+                    .text_token(theme::SMALL)
                     .text_color(pal.danger)
                     .child(SharedString::from(err))
                     .into_any_element(),
             );
         }
-
-        ai_rows.push(settings_row(
+        ai_rows.push(setting(
+            pal,
             "MCP clients",
-            "Paste the inline server entry into any MCP-capable tool.",
+            "The inline server entry, for any tool that speaks MCP.",
             false,
-            secondary_button(
-                "set-copy-mcp",
-                "Copy snippet",
-                pal,
-                window,
-                false,
-                self.on_copy_mcp,
-            ),
-            pal,
+            Button::new("set-copy-mcp", "Copy snippet", pal)
+                .on_click_opt(self.on_copy_mcp)
+                .into_any_element(),
         ));
-        ai_rows.push(settings_row(
+        ai_rows.push(setting(
+            pal,
             "AGENTS.md",
-            "Instruction block for agents that run shell commands.",
+            "An instruction block for agents that run shell commands.",
             false,
-            secondary_button(
-                "set-copy-agents",
-                "Copy block",
-                pal,
-                window,
-                false,
-                self.on_copy_agents,
-            ),
-            pal,
+            Button::new("set-copy-agents", "Copy block", pal)
+                .on_click_opt(self.on_copy_agents)
+                .into_any_element(),
         ));
-
-        let ai_tools = SectionBlock::new("AI tools", pal, ai_rows);
+        let ai = SheetGroup::new("AI tools", ai_rows);
 
         div()
+            .w_full()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .text_token(theme::TITLE)
-                    .text_color(pal.text)
-                    .child("Settings"),
-            )
-            .child(
-                div()
-                    .mt(theme::s1())
-                    .text_token(theme::READ)
-                    .text_color(pal.text_muted)
-                    .child("Saved to settings.toml."),
-            )
-            .child(general)
-            .child(appearance)
-            .child(vault_sec)
-            .child(ai_tools)
+            .gap(theme::block_gap())
+            .child(PageHeader::new(pal, "Settings").when("Saved to settings.toml."))
+            .child(Sheet::new(pal).groups([general, appearance, vault_group, ai]))
     }
 }
 
-fn settings_row(
-    label: &str,
-    description: &str,
-    description_danger: bool,
-    control: AnyElement,
+/// Label (`body`), sentence (`small` `muted`), and the control under them.
+fn setting(
     pal: Palette,
+    label: &str,
+    sentence: &str,
+    sentence_danger: bool,
+    control: AnyElement,
 ) -> AnyElement {
     div()
-        .py(theme::s2())
+        .w_full()
+        .py(theme::s12())
         .flex()
-        .items_start()
-        .justify_between()
-        .gap(theme::s4())
+        .flex_col()
         .child(
             div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .text_token(theme::READ)
-                        .text_color(pal.text)
-                        .child(SharedString::from(label.to_string())),
-                )
-                .child(
-                    div()
-                        .text_token(theme::UI)
-                        .text_color(if description_danger {
-                            pal.danger
-                        } else {
-                            pal.text_muted
-                        })
-                        .child(SharedString::from(description.to_string())),
-                ),
+                .text_token(theme::BODY_MEDIUM)
+                .text_color(pal.text)
+                .child(SharedString::from(label.to_string())),
         )
-        .child(div().flex_shrink_0().pt(theme::s1()).child(control))
-        .into_any_element()
-}
-
-fn small_choice_btn(
-    id: impl Into<gpui::ElementId>,
-    label: &str,
-    active: bool,
-    pal: Palette,
-    window: &Window,
-    on_click: Option<ClickHandler>,
-) -> AnyElement {
-    let spec = theme::CTL_SM;
-    div()
-        .id(id)
-        .h(spec.height())
-        .px(theme::s2())
-        .rounded(spec.radius())
-        .border(theme::hairline(window))
-        .border_color(if active {
-            pal.accent
-        } else {
-            pal.border_strong
-        })
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .whitespace_nowrap()
-        .text_token(if active { theme::UI_MEDIUM } else { spec.text })
-        .text_color(if active { pal.accent } else { pal.text })
-        .hover(move |s| s.bg(pal.hover))
-        .when_some(on_click, |el, f| {
-            el.on_click(move |ev, window, cx| f(ev, window, cx))
-        })
-        .child(SharedString::from(label.to_string()))
+        .child(
+            div()
+                .text_token(theme::SMALL)
+                .text_color(if sentence_danger {
+                    pal.danger
+                } else {
+                    pal.muted
+                })
+                .child(SharedString::from(sentence.to_string())),
+        )
+        .child(
+            div()
+                .mt(theme::s12())
+                .flex()
+                .when(true, |el| el.child(control)),
+        )
         .into_any_element()
 }

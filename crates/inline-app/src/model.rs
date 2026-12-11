@@ -6,14 +6,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use inline_core::{Item, Level, Profile, Vault, estimate_tokens};
 
-use crate::components::{HomeNoticeData, HomeProfileEntry, ItemLead, ReviewActions, SwitcherEntry};
+use crate::components::{
+    CardEntry, ReviewActions, RuleLead, SwitcherEntry, WaitingData, count_word, sentence_case,
+};
 use crate::plugin_ui::{PluginUiSpec, sample_knock_plugin};
 
 #[derive(Debug, Clone)]
 pub struct HomeModel {
-    pub profiles: Vec<HomeProfileEntry>,
+    pub cards: Vec<CardEntry>,
     pub plugins: Vec<PluginUiSpec>,
-    pub notice: Option<HomeNoticeData>,
+    pub waiting: Option<WaitingData>,
 }
 
 impl HomeModel {
@@ -22,9 +24,7 @@ impl HomeModel {
         include_sample_plugins: bool,
         accepted_plugin_ids: &[String],
     ) -> Self {
-        let now_secs = now_unix_secs();
         let all_names = vault.profile_names().unwrap_or_default();
-        let all_links = vault.links().unwrap_or_default();
         let mut titles: HashMap<String, String> = HashMap::new();
         let mut loaded = Vec::with_capacity(all_names.len());
         for name in &all_names {
@@ -34,107 +34,22 @@ impl HomeModel {
             }
         }
 
-        let mut profiles = Vec::with_capacity(loaded.len());
-        let mut notice: Option<HomeNoticeData> = None;
-
-        for p in &loaded {
-            let has_new = profile_has_reviewable(p);
-            let prof_notice = build_notice(p, now_secs).map(|n| n.sentence);
-            if notice.is_none() {
-                notice = build_home_notice(p, now_secs);
-            }
-            let parent_label = p.name.rsplit_once('/').map(|(parent_path, _)| {
-                let mut segs = Vec::new();
-                let mut acc = String::new();
-                for seg in parent_path.split('/') {
-                    if !acc.is_empty() {
-                        acc.push('/');
-                    }
-                    acc.push_str(seg);
-                    segs.push(titles.get(&acc).cloned().unwrap_or_else(|| seg.to_string()));
+        let cards = loaded
+            .iter()
+            .map(|p| {
+                let title = p.title();
+                CardEntry {
+                    name: p.name.clone(),
+                    parent_prefix: parent_prefix(&p.name, &titles),
+                    when: p.when(),
+                    peek: peek_lines(p, 3),
+                    empty_peek: format!(
+                        "Nothing here yet. Rules you add while working on {title} land here."
+                    ),
+                    title,
                 }
-                format!("{} /", segs.join(" / "))
-            });
-
-            let mut linked_profiles: Vec<String> = Vec::new();
-            for other in &loaded {
-                if p.name == "main" {
-                    if other.name != "main" && !other.name.contains('/') {
-                        linked_profiles.push(other.title());
-                    }
-                } else {
-                    let prefix = format!("{}/", p.name);
-                    if let Some(rest) = other.name.strip_prefix(&prefix)
-                        && !rest.contains('/')
-                    {
-                        linked_profiles.push(other.title());
-                    }
-                }
-            }
-
-            let mut linked_folders: Vec<String> = all_links
-                .iter()
-                .filter(|l| l.profiles.iter().any(|n| n == &p.name))
-                .map(|l| short_folder_name(&l.folder))
-                .collect();
-            for locked in p.lock() {
-                let short = short_folder_name(&locked);
-                if !linked_folders.contains(&short) {
-                    linked_folders.push(short);
-                }
-            }
-
-            let links_line = if !linked_profiles.is_empty() && !linked_folders.is_empty() {
-                Some(format!(
-                    "{} · {}",
-                    linked_profiles.join(", "),
-                    linked_folders.join(", ")
-                ))
-            } else if !linked_profiles.is_empty() {
-                Some(linked_profiles.join(", "))
-            } else if !linked_folders.is_empty() {
-                Some(linked_folders.join(", "))
-            } else if p.name != "main" {
-                Some(
-                    parent_label
-                        .as_deref()
-                        .map(|s| s.trim_end_matches(" /").to_string())
-                        .unwrap_or_else(|| "Main".to_string()),
-                )
-            } else {
-                None
-            };
-            let links_label = if !linked_profiles.is_empty() || !linked_folders.is_empty() {
-                "Links to"
-            } else {
-                "Under"
-            };
-
-            let sections_summary = summarize_profile_sections(p);
-            let rendered = vault.render(p).unwrap_or_default();
-            let tokens = estimate_tokens(&rendered);
-            let budget = p.budget();
-            let over_budget = budget.is_some_and(|b| tokens as u64 > b);
-            let token_line = match budget {
-                Some(b) => format!("{tokens} of {b} tokens"),
-                None => format!("{tokens} tokens"),
-            };
-
-            profiles.push(HomeProfileEntry {
-                name: p.name.clone(),
-                parent_label,
-                title: p.title(),
-                when: p.when(),
-                is_main: p.name == "main",
-                has_new,
-                links_label: links_label.to_string(),
-                links_line,
-                sections_summary,
-                token_line,
-                over_budget,
-                notice_line: prof_notice,
-            });
-        }
+            })
+            .collect();
 
         let mut plugins = Vec::new();
         if include_sample_plugins {
@@ -142,75 +57,115 @@ impl HomeModel {
         }
 
         Self {
-            profiles,
+            cards,
             plugins,
-            notice,
+            waiting: build_home_waiting(&loaded),
         }
     }
 }
 
-fn short_folder_name(path: &str) -> String {
-    let trimmed = path.trim_end_matches(['/', '\\']);
-    trimmed
-        .rsplit(['/', '\\'])
-        .next()
-        .filter(|s| !s.is_empty())
-        .unwrap_or(path)
-        .to_string()
+/// `UI / ` for `ui/roblox`: every ancestor's title, then a slash.
+fn parent_prefix(name: &str, titles: &HashMap<String, String>) -> Option<String> {
+    let (parent_path, _) = name.rsplit_once('/')?;
+    let mut segs = Vec::new();
+    let mut acc = String::new();
+    for seg in parent_path.split('/') {
+        if !acc.is_empty() {
+            acc.push('/');
+        }
+        acc.push_str(seg);
+        segs.push(titles.get(&acc).cloned().unwrap_or_else(|| seg.to_string()));
+    }
+    Some(format!("{} / ", segs.join(" / ")))
 }
 
-fn summarize_profile_sections(profile: &Profile) -> String {
-    let mut names: Vec<&'static str> = Vec::new();
-    let body_sections = profile.sections();
-    let has_body = |candidates: &[&str]| {
-        body_sections.iter().any(|(h, c)| {
-            candidates.iter().any(|n| h.eq_ignore_ascii_case(n)) && !c.trim().is_empty()
-        })
+/// The first few lines a card peeks at: rules in the order agents get them, then the How to
+/// work bullets, references and memory, so every profile with content shows something.
+fn peek_lines(profile: &Profile, n: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for level in Level::ORDER {
+        out.extend(
+            profile
+                .rules
+                .iter()
+                .filter(|r| r.level() == Some(level))
+                .map(Item::text),
+        );
+    }
+    if out.len() < n {
+        let sections = profile.sections();
+        if let Some((_, content)) = sections
+            .iter()
+            .find(|(h, _)| h.eq_ignore_ascii_case("How to work"))
+        {
+            out.extend(parse_bullets(content));
+        }
+    }
+    if out.len() < n {
+        out.extend(
+            profile
+                .references
+                .iter()
+                .filter(|r| r.doc.get_str("rule").is_none())
+                .map(Item::title),
+        );
+    }
+    if out.len() < n {
+        out.extend(profile.memory.iter().map(Item::title));
+    }
+    out.retain(|s| !s.trim().is_empty());
+    out.truncate(n);
+    out
+}
+
+/// "Three new rules from claude-code in UI." across every profile.
+fn build_home_waiting(profiles: &[Profile]) -> Option<WaitingData> {
+    let mut first: Option<String> = None;
+    let mut places: Vec<String> = Vec::new();
+    let mut items: Vec<&Item> = Vec::new();
+    for p in profiles {
+        let waiting: Vec<&Item> = p.items().filter(|i| i.needs_review()).collect();
+        if waiting.is_empty() {
+            continue;
+        }
+        first.get_or_insert_with(|| p.name.clone());
+        places.push(p.title());
+        items.extend(waiting);
+    }
+    let profile_name = first?;
+    let place = match places.as_slice() {
+        [one] => one.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [a, b, rest @ ..] => format!("{a}, {b} and {} more", count_word(rest.len())),
+        [] => return None,
     };
-    if has_body(&["How to work"]) {
-        names.push("How to work");
-    }
-    if profile
-        .rules
+    Some(WaitingData {
+        profile_name,
+        sentence: format!("{} in {place}.", waiting_phrase(&items)),
+    })
+}
+
+/// "Three new rules from claude-code": counts in words, the agent named when there is one.
+fn waiting_phrase(items: &[&Item]) -> String {
+    let n = items.len();
+    let all_rules = items.iter().all(|i| i.level().is_some());
+    let noun = match (all_rules, n) {
+        (true, 1) => "new rule",
+        (true, _) => "new rules",
+        (false, 1) => "new item",
+        (false, _) => "new items",
+    };
+    let mut agents: Vec<String> = items
         .iter()
-        .any(|r| r.level() == Some(Level::Avoid))
-    {
-        names.push("Dislikes");
-    }
-    if profile
-        .rules
-        .iter()
-        .any(|r| r.level() == Some(Level::Prefer))
-    {
-        names.push("Likes");
-    }
-    if profile
-        .rules
-        .iter()
-        .any(|r| r.level() == Some(Level::Never))
-    {
-        names.push("Never");
-    }
-    if profile
-        .rules
-        .iter()
-        .any(|r| r.level() == Some(Level::Always))
-    {
-        names.push("Always");
-    }
-    if has_body(&["Skills"]) {
-        names.push("Skills");
-    }
-    if has_body(&["Ask first", "Ask the user first", "Ask me first"]) {
-        names.push("Ask me first");
-    }
-    if !profile.references.is_empty() {
-        names.push("References");
-    }
-    if !profile.memory.is_empty() {
-        names.push("Memory");
-    }
-    names.join(" · ")
+        .map(|i| display_author(i.doc.get_str("by")))
+        .collect();
+    agents.sort();
+    agents.dedup();
+    let from = match agents.as_slice() {
+        [one] if one != "you" => one.clone(),
+        _ => "agents".to_string(),
+    };
+    sentence_case(&format!("{} {noun} from {from}", count_word(n)))
 }
 
 #[derive(Debug, Clone)]
@@ -219,20 +174,14 @@ pub struct PageModel {
     pub profile_path: PathBuf,
     pub title: String,
     pub when: String,
-    pub crumb_parents: String,
-    pub crumb_current: String,
-    pub notice: Option<NoticeData>,
+    /// "Three new rules from claude-code." when something waits for review.
+    pub waiting: Option<String>,
     pub sections: Vec<SectionData>,
     pub switcher: Vec<SwitcherEntry>,
     pub rendered_text: String,
     pub tokens: usize,
     pub budget: Option<u64>,
     pub load_error: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct NoticeData {
-    pub sentence: String,
 }
 
 #[derive(Debug, Clone)]
@@ -261,15 +210,16 @@ pub enum RowSource {
 pub struct RowData {
     pub id: String,
     pub source: RowSource,
-    pub lead: ItemLead,
+    pub lead: RuleLead,
     pub text: String,
     /// Raw editable text when `Edit` is invoked (e.g. full bullet for Skills, text for Rules).
     pub edit_text: String,
-    pub thumbnail: Option<PathBuf>,
     pub screenshot: Option<PathBuf>,
     pub is_new: bool,
     pub is_proposed: bool,
-    pub details_line: String,
+    /// Who and when, as a sentence: "claude-code added this two hours ago, with a screenshot."
+    pub who: String,
+    /// The exact time, shown on hover over `who`.
     pub exact_time: Option<String>,
     pub user_said: Option<String>,
     pub why: Option<String>,
@@ -312,20 +262,14 @@ impl PageModel {
         let now_secs = now_unix_secs();
         let all_names = vault.profile_names().unwrap_or_default();
 
-        let mut titles: HashMap<String, String> = HashMap::new();
         let mut switcher = Vec::with_capacity(all_names.len());
         for name in &all_names {
             if let Ok(p) = vault.load(name) {
-                let title = p.title();
-                let has_new = profile_has_reviewable(&p);
-                titles.insert(name.clone(), title.clone());
-                let depth = name.matches('/').count();
                 switcher.push(SwitcherEntry {
                     name: name.clone(),
-                    title,
-                    depth,
+                    title: p.title(),
+                    depth: name.matches('/').count(),
                     is_current: name == profile_name,
-                    has_new,
                 });
             }
         }
@@ -342,9 +286,7 @@ impl PageModel {
                     profile_path,
                     title: profile_name.to_string(),
                     when: String::new(),
-                    crumb_parents: String::new(),
-                    crumb_current: profile_name.to_string(),
-                    notice: None,
+                    waiting: None,
                     sections: Vec::new(),
                     switcher,
                     rendered_text: String::new(),
@@ -358,20 +300,18 @@ impl PageModel {
         let rendered_text = vault.render(&profile).unwrap_or_default();
         let tokens = estimate_tokens(&rendered_text);
         let budget = profile.budget();
-        let (crumb_parents, crumb_current) = build_crumbs(&profile, &titles);
-
         let ref_images = collect_reference_images(vault, &profile);
         let sections = build_sections(vault, &profile, &profile_path, &ref_images, now_secs);
-        let notice = build_notice(&profile, now_secs);
+        let waiting_items: Vec<&Item> = profile.items().filter(|i| i.needs_review()).collect();
+        let waiting =
+            (!waiting_items.is_empty()).then(|| format!("{}.", waiting_phrase(&waiting_items)));
 
         Self {
             profile_name: profile.name.clone(),
             profile_path,
             title: profile.title(),
             when: profile.when(),
-            crumb_parents,
-            crumb_current,
-            notice,
+            waiting,
             sections,
             switcher,
             rendered_text,
@@ -385,32 +325,11 @@ impl PageModel {
     pub fn flat_rows(&self) -> Vec<&RowData> {
         self.sections.iter().flat_map(|s| s.rows.iter()).collect()
     }
-}
 
-fn build_crumbs(profile: &Profile, titles: &HashMap<String, String>) -> (String, String) {
-    let cur_title = profile.title();
-    if profile.name == "main" {
-        return (String::new(), cur_title);
+    /// How many rows wait for review.
+    pub fn review_count(&self) -> usize {
+        self.flat_rows().iter().filter(|r| r.needs_review()).count()
     }
-    let mut parents = vec![
-        titles
-            .get("main")
-            .cloned()
-            .unwrap_or_else(|| "Main".to_string()),
-    ];
-    let mut prefix = String::new();
-    if let Some((parent_path, _)) = profile.name.rsplit_once('/') {
-        for seg in parent_path.split('/') {
-            if !prefix.is_empty() {
-                prefix.push('/');
-            }
-            prefix.push_str(seg);
-            if let Some(t) = titles.get(&prefix) {
-                parents.push(t.clone());
-            }
-        }
-    }
-    (format!("{} / ", parents.join(" / ")), cur_title)
 }
 
 fn collect_reference_images(vault: &Vault, profile: &Profile) -> HashMap<String, PathBuf> {
@@ -437,6 +356,53 @@ fn resolve_item_image(vault: &Vault, item: &Item) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
+/// What every bullet row of one profile shares.
+struct BulletCtx<'a> {
+    profile: &'a Profile,
+    profile_path: &'a std::path::Path,
+    who: &'a str,
+}
+
+/// A bullet row from `profile.md`.
+fn bullet_row(
+    ctx: &BulletCtx,
+    section: &str,
+    key: &str,
+    index: usize,
+    lead: RuleLead,
+    text: String,
+    edit_text: String,
+) -> RowData {
+    let BulletCtx {
+        profile,
+        profile_path,
+        who,
+    } = *ctx;
+    RowData {
+        id: format!("{}-{key}-{index}", profile.name),
+        source: RowSource::ProfileBullet {
+            profile: profile.name.clone(),
+            section: section.to_string(),
+            index,
+            file_path: profile_path.to_path_buf(),
+        },
+        lead,
+        text,
+        edit_text,
+        screenshot: None,
+        is_new: false,
+        is_proposed: false,
+        who: who.to_string(),
+        exact_time: profile
+            .doc
+            .get_str("created")
+            .and_then(|c| format_exact(&c)),
+        user_said: None,
+        why: None,
+        link_target: None,
+    }
+}
+
 fn build_sections(
     vault: &Vault,
     profile: &Profile,
@@ -453,39 +419,30 @@ fn build_sections(
             .find(|(h, _)| names.iter().any(|n| h.eq_ignore_ascii_case(n)))
             .map(|(_, c)| c.as_str())
     };
-    let profile_meta = profile_body_details(profile, now_secs);
+    let profile_who = profile_who(profile, now_secs);
+    let ctx = BulletCtx {
+        profile,
+        profile_path,
+        who: &profile_who,
+    };
+    let plain_bullets = |section: &str, key: &str, content: &str| -> Vec<RowData> {
+        parse_bullets(content)
+            .into_iter()
+            .enumerate()
+            .map(|(i, text)| bullet_row(&ctx, section, key, i, RuleLead::None, text.clone(), text))
+            .collect()
+    };
 
     // 1. How to work
     if let Some(content) = find_body(&["How to work"]) {
-        let rows = parse_bullets(content)
-            .into_iter()
-            .enumerate()
-            .map(|(i, text)| RowData {
-                id: format!("{}-how-{i}", profile.name),
-                source: RowSource::ProfileBullet {
-                    profile: profile.name.clone(),
-                    section: "How to work".into(),
-                    index: i,
-                    file_path: profile_path.to_path_buf(),
-                },
-                lead: ItemLead::None,
-                edit_text: text.clone(),
-                text,
-                thumbnail: None,
-                screenshot: None,
-                is_new: false,
-                is_proposed: false,
-                details_line: profile_meta.clone(),
-                exact_time: profile.doc.get_str("created"),
-                user_said: None,
-                why: None,
-                link_target: None,
-            })
-            .collect::<Vec<_>>();
-        push_if_non_empty(&mut sections, "How to work", rows);
+        push_if_non_empty(
+            &mut sections,
+            "How to work",
+            plain_bullets("How to work", "how", content),
+        );
     }
 
-    // 2-5. Dislikes, Likes, Never, Always (exact Level::ORDER from inline-core and the design)
+    // 2-5. Dislikes, Likes, Never, Always (exact Level::ORDER from inline-core)
     for level in Level::ORDER {
         let rows: Vec<RowData> = profile
             .rules
@@ -503,31 +460,12 @@ fn build_sections(
             .enumerate()
             .map(|(i, line)| {
                 let (skill, rest) = split_skill_bullet(&line);
-                RowData {
-                    id: format!("{}-skill-{i}", profile.name),
-                    source: RowSource::ProfileBullet {
-                        profile: profile.name.clone(),
-                        section: "Skills".into(),
-                        index: i,
-                        file_path: profile_path.to_path_buf(),
-                    },
-                    lead: if skill.is_empty() {
-                        ItemLead::None
-                    } else {
-                        ItemLead::Skill(skill)
-                    },
-                    edit_text: line,
-                    text: rest,
-                    thumbnail: None,
-                    screenshot: None,
-                    is_new: false,
-                    is_proposed: false,
-                    details_line: profile_meta.clone(),
-                    exact_time: profile.doc.get_str("created"),
-                    user_said: None,
-                    why: None,
-                    link_target: None,
-                }
+                let lead = if skill.is_empty() {
+                    RuleLead::None
+                } else {
+                    RuleLead::Strong(skill)
+                };
+                bullet_row(&ctx, "Skills", "skill", i, lead, rest, line)
             })
             .collect::<Vec<_>>();
         push_if_non_empty(&mut sections, "Skills", rows);
@@ -535,32 +473,11 @@ fn build_sections(
 
     // 7. Ask me first
     if let Some(content) = find_body(&["Ask first", "Ask the user first", "Ask me first"]) {
-        let rows = parse_bullets(content)
-            .into_iter()
-            .enumerate()
-            .map(|(i, text)| RowData {
-                id: format!("{}-ask-{i}", profile.name),
-                source: RowSource::ProfileBullet {
-                    profile: profile.name.clone(),
-                    section: "Ask me first".into(),
-                    index: i,
-                    file_path: profile_path.to_path_buf(),
-                },
-                lead: ItemLead::None,
-                edit_text: text.clone(),
-                text,
-                thumbnail: None,
-                screenshot: None,
-                is_new: false,
-                is_proposed: false,
-                details_line: profile_meta.clone(),
-                exact_time: profile.doc.get_str("created"),
-                user_said: None,
-                why: None,
-                link_target: None,
-            })
-            .collect::<Vec<_>>();
-        push_if_non_empty(&mut sections, "Ask me first", rows);
+        push_if_non_empty(
+            &mut sections,
+            "Ask me first",
+            plain_bullets("Ask me first", "ask", content),
+        );
     }
 
     // Extra custom sections in profile.md
@@ -573,31 +490,7 @@ fn build_sections(
     ];
     for (heading, content) in &body_sections {
         if !heading.is_empty() && !known.iter().any(|k| heading.eq_ignore_ascii_case(k)) {
-            let rows = parse_bullets(content)
-                .into_iter()
-                .enumerate()
-                .map(|(i, text)| RowData {
-                    id: format!("{}-extra-{heading}-{i}", profile.name),
-                    source: RowSource::ProfileBullet {
-                        profile: profile.name.clone(),
-                        section: heading.clone(),
-                        index: i,
-                        file_path: profile_path.to_path_buf(),
-                    },
-                    lead: ItemLead::None,
-                    edit_text: text.clone(),
-                    text,
-                    thumbnail: None,
-                    screenshot: None,
-                    is_new: false,
-                    is_proposed: false,
-                    details_line: profile_meta.clone(),
-                    exact_time: profile.doc.get_str("created"),
-                    user_said: None,
-                    why: None,
-                    link_target: None,
-                })
-                .collect::<Vec<_>>();
+            let rows = plain_bullets(heading, &format!("extra-{heading}"), content);
             push_if_non_empty(&mut sections, heading, rows);
         }
     }
@@ -639,14 +532,13 @@ fn build_sections(
                 source: RowSource::ProfileLink {
                     target: child_name.clone(),
                 },
-                lead: ItemLead::ProfileLink(child.title()),
+                lead: RuleLead::Profile(child.title()),
                 edit_text: when.clone(),
                 text: when,
-                thumbnail: None,
                 screenshot: None,
                 is_new: false,
                 is_proposed: false,
-                details_line: String::new(),
+                who: String::new(),
                 exact_time: None,
                 user_said: None,
                 why: None,
@@ -679,32 +571,27 @@ fn build_rule_row(
     ref_images: &HashMap<String, PathBuf>,
     now_secs: u64,
 ) -> RowData {
-    let shot_id = rule.doc.get_str("screenshot");
-    let shot_path = shot_id
+    let shot_path = rule
+        .doc
+        .get_str("screenshot")
         .as_deref()
         .and_then(|id| ref_images.get(id))
         .cloned();
-    let has_shot = shot_id.is_some();
-    let is_proposed = rule.is_proposed();
-    let is_new = rule.is_new();
     let text = rule.text();
-
-    let details_line = format_item_details(rule, has_shot, is_proposed, now_secs);
     RowData {
         id: rule.id.clone(),
         source: RowSource::Item {
             id: rule.id.clone(),
             file_path: vault.item_file_path(rule),
         },
-        lead: ItemLead::None,
+        lead: RuleLead::None,
         edit_text: text.clone(),
         text,
-        thumbnail: shot_path.clone(),
+        who: item_who(rule, shot_path.is_some(), now_secs),
         screenshot: shot_path,
-        is_new,
-        is_proposed,
-        details_line,
-        exact_time: rule.doc.get_str("created"),
+        is_new: rule.is_new(),
+        is_proposed: rule.is_proposed(),
+        exact_time: rule.doc.get_str("created").and_then(|c| format_exact(&c)),
         user_said: rule.doc.get_str("user_said"),
         why: rule.doc.get_str("why"),
         link_target: None,
@@ -720,37 +607,27 @@ fn build_reference_row(
     let title = item.title();
     let summary = item.doc.get_str("summary").unwrap_or_default();
     let body = item.text();
-    let extra_body = if !body.is_empty() && body != summary {
-        Some(body)
-    } else {
-        None
-    };
+    let extra_body = (!body.is_empty() && body != summary).then_some(body);
     let img_path = ref_images.get(&item.id).cloned();
-    let has_img = img_path.is_some();
-    let is_proposed = item.is_proposed();
-    let is_new = item.is_new();
-    let details_line = format_item_details(item, has_img, is_proposed, now_secs);
     let edit_text = if summary.is_empty() {
         title.clone()
     } else {
         summary.clone()
     };
-
     RowData {
         id: item.id.clone(),
         source: RowSource::Item {
             id: item.id.clone(),
             file_path: vault.item_file_path(item),
         },
-        lead: ItemLead::Reference(title),
+        lead: RuleLead::Strong(title),
         edit_text,
         text: summary,
-        thumbnail: img_path.clone(),
+        who: item_who(item, img_path.is_some(), now_secs),
         screenshot: img_path,
-        is_new,
-        is_proposed,
-        details_line,
-        exact_time: item.doc.get_str("created"),
+        is_new: item.is_new(),
+        is_proposed: item.is_proposed(),
+        exact_time: item.doc.get_str("created").and_then(|c| format_exact(&c)),
         user_said: None,
         why: extra_body,
         link_target: None,
@@ -761,30 +638,21 @@ fn build_memory_row(vault: &Vault, item: &Item, now_secs: u64) -> RowData {
     let has_title = item.doc.get_str("title").is_some();
     let body = item.text();
     let title = item.title();
-    let extra_body = if has_title && !body.is_empty() && body != title {
-        Some(body)
-    } else {
-        None
-    };
-    let is_proposed = item.is_proposed();
-    let is_new = item.is_new();
-    let details_line = format_item_details(item, false, is_proposed, now_secs);
-
+    let extra_body = (has_title && !body.is_empty() && body != title).then_some(body);
     RowData {
         id: item.id.clone(),
         source: RowSource::Item {
             id: item.id.clone(),
             file_path: vault.item_file_path(item),
         },
-        lead: ItemLead::None,
+        lead: RuleLead::None,
         edit_text: title.clone(),
         text: title,
-        thumbnail: None,
+        who: item_who(item, false, now_secs),
         screenshot: None,
-        is_new,
-        is_proposed,
-        details_line,
-        exact_time: item.doc.get_str("created"),
+        is_new: item.is_new(),
+        is_proposed: item.is_proposed(),
+        exact_time: item.doc.get_str("created").and_then(|c| format_exact(&c)),
         user_said: None,
         why: extra_body,
         link_target: None,
@@ -801,132 +669,62 @@ fn display_author(by: Option<String>) -> String {
     }
 }
 
-fn profile_body_details(profile: &Profile, now_secs: u64) -> String {
-    let mut parts = Vec::new();
-    let by = display_author(profile.doc.get_str("by"));
-    parts.push(format!("Added by {by}"));
-    if let Some(created) = profile.doc.get_str("created")
-        && let Some(age) = format_age(&created, now_secs)
-    {
-        parts.push(age);
-    }
-    parts.push("profile.md".to_string());
-    parts.join(" · ")
+fn is_seed(by: Option<&str>) -> bool {
+    by.map(str::trim) == Some("seed")
 }
 
-fn format_item_details(item: &Item, has_shot: bool, is_proposed: bool, now_secs: u64) -> String {
-    let by = display_author(item.doc.get_str("by"));
-    let verb = if is_proposed {
-        "Suggested by"
+/// "claude-code added this two hours ago, with a screenshot."
+fn item_who(item: &Item, has_shot: bool, now_secs: u64) -> String {
+    let by_raw = item.doc.get_str("by");
+    if is_seed(by_raw.as_deref()) && !item.needs_review() {
+        return "From when you set Inline up.".to_string();
+    }
+    let by = display_author(by_raw);
+    let verb = if item.is_proposed() {
+        "suggested this"
     } else {
-        "Added by"
+        "added this"
     };
-    let mut parts = vec![format!("{verb} {by}")];
-    if let Some(created) = item.doc.get_str("created")
-        && let Some(age) = format_age(&created, now_secs)
+    let mut s = if by == "you" {
+        format!("You {verb}")
+    } else {
+        format!("{by} {verb}")
+    };
+    if let Some(age) = item
+        .doc
+        .get_str("created")
+        .and_then(|c| format_age(&c, now_secs))
     {
-        parts.push(age);
+        s.push(' ');
+        s.push_str(&age);
     }
     if has_shot {
-        parts.push("screenshot attached".to_string());
+        s.push_str(", with a screenshot");
     }
+    s.push('.');
     if item.is_external() {
-        parts.push("external source".to_string());
+        s.push_str(" It comes from an outside source.");
     }
-    parts.join(" · ")
+    s
 }
 
-fn profile_has_reviewable(profile: &Profile) -> bool {
-    profile.items().any(Item::needs_review)
-}
-
-/// Builds at most one notice line per page.
-fn build_notice(profile: &Profile, now_secs: u64) -> Option<NoticeData> {
-    let proposed: Vec<&Item> = profile.rules.iter().filter(|r| r.is_proposed()).collect();
-    let new_items: Vec<&Item> = profile.rules.iter().filter(|r| r.is_new()).collect();
-
-    if !new_items.is_empty() {
-        let latest = new_items.last()?;
-        let agent = display_author(latest.doc.get_str("by"));
-        let n = new_items.len();
-        let kind_word = uniform_level_noun(&new_items, n);
-        let age = latest
-            .doc
-            .get_str("created")
-            .and_then(|c| format_age(&c, now_secs))
-            .unwrap_or_else(|| "just now".into());
-        return Some(NoticeData {
-            sentence: format!("{agent} added {n} {kind_word} {age}."),
-        });
+/// Who wrote a profile.md bullet.
+fn profile_who(profile: &Profile, now_secs: u64) -> String {
+    let by_raw = profile.doc.get_str("by");
+    if by_raw.is_none() || is_seed(by_raw.as_deref()) {
+        return "From when you set Inline up.".to_string();
     }
-
-    if !proposed.is_empty() {
-        let latest = proposed.last()?;
-        let agent = display_author(latest.doc.get_str("by"));
-        let n = proposed.len();
-        let word = if n == 1 { "rule" } else { "rules" };
-        return Some(NoticeData {
-            sentence: format!("{agent} suggests {n} {word}."),
-        });
-    }
-
-    None
-}
-
-fn build_home_notice(profile: &Profile, now_secs: u64) -> Option<HomeNoticeData> {
-    let proposed: Vec<&Item> = profile.rules.iter().filter(|r| r.is_proposed()).collect();
-    let new_items: Vec<&Item> = profile.rules.iter().filter(|r| r.is_new()).collect();
-    let title = profile.title();
-
-    if !new_items.is_empty() {
-        let latest = new_items.last()?;
-        let agent = display_author(latest.doc.get_str("by"));
-        let n = new_items.len();
-        let kind_word = uniform_level_noun(&new_items, n);
-        let age = latest
-            .doc
-            .get_str("created")
-            .and_then(|c| format_age(&c, now_secs))
-            .unwrap_or_else(|| "just now".into());
-        return Some(HomeNoticeData {
-            profile_name: profile.name.clone(),
-            sentence: format!("{agent} added {n} {kind_word} in {title} {age}."),
-        });
-    }
-
-    if !proposed.is_empty() {
-        let latest = proposed.last()?;
-        let agent = display_author(latest.doc.get_str("by"));
-        let n = proposed.len();
-        let word = if n == 1 { "rule" } else { "rules" };
-        return Some(HomeNoticeData {
-            profile_name: profile.name.clone(),
-            sentence: format!("{agent} suggests {n} {word} in {title}."),
-        });
-    }
-
-    None
-}
-
-fn uniform_level_noun(items: &[&Item], count: usize) -> &'static str {
-    let first = items.first().and_then(|i| i.level());
-    let all_same = first.is_some() && items.iter().all(|i| i.level() == first);
-    if all_same {
-        match (first, count) {
-            (Some(Level::Avoid), 1) => "dislike",
-            (Some(Level::Avoid), _) => "dislikes",
-            (Some(Level::Prefer), 1) => "like",
-            (Some(Level::Prefer), _) => "likes",
-            (Some(Level::Never), 1) => "never rule",
-            (Some(Level::Never), _) => "never rules",
-            (Some(Level::Always), 1) => "always rule",
-            (Some(Level::Always), _) => "always rules",
-            _ => "rules",
-        }
-    } else if count == 1 {
-        "rule"
+    let by = display_author(by_raw);
+    let age = profile
+        .doc
+        .get_str("created")
+        .and_then(|c| format_age(&c, now_secs))
+        .map(|a| format!(" {a}"))
+        .unwrap_or_default();
+    if by == "you" {
+        format!("You wrote this in profile.md{age}.")
     } else {
-        "rules"
+        format!("{by} wrote this in profile.md{age}.")
     }
 }
 
@@ -1004,21 +802,53 @@ fn now_unix_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// Natural age formatting: `just now`, `5m ago`, `4h ago`, `2d ago`, `3w ago`.
+/// Age in words: `just now`, `five minutes ago`, `two hours ago`,
+/// `yesterday`, `three days ago`, `two weeks ago`, `four months ago`.
 pub fn format_age(rfc3339: &str, now_secs: u64) -> Option<String> {
     let ts = parse_rfc3339_secs(rfc3339)?;
     let diff = now_secs.saturating_sub(ts);
+    let unit = |n: u64, one: &str, many: &str| {
+        let word = count_word(n as usize);
+        if n == 1 {
+            format!("{word} {one} ago")
+        } else {
+            format!("{word} {many} ago")
+        }
+    };
     Some(if diff < 60 {
         "just now".to_string()
     } else if diff < 3600 {
-        format!("{}m ago", diff / 60)
+        unit(diff / 60, "minute", "minutes")
     } else if diff < 86_400 {
-        format!("{}h ago", diff / 3600)
+        unit(diff / 3600, "hour", "hours")
+    } else if diff < 2 * 86_400 {
+        "yesterday".to_string()
     } else if diff < 14 * 86_400 {
-        format!("{}d ago", diff / 86_400)
+        unit(diff / 86_400, "day", "days")
+    } else if diff < 60 * 86_400 {
+        unit(diff / (7 * 86_400), "week", "weeks")
+    } else if diff < 365 * 86_400 {
+        unit(diff / (30 * 86_400), "month", "months")
     } else {
-        format!("{}w ago", diff / (7 * 86_400))
+        unit(diff / (365 * 86_400), "year", "years")
     })
+}
+
+/// The exact time for a tooltip: `10 Dec 2026, 19:02 UTC`.
+pub fn format_exact(rfc3339: &str) -> Option<String> {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let s = rfc3339.trim();
+    parse_rfc3339_secs(s)?;
+    let y = s.get(0..4)?;
+    let m: usize = s.get(5..7)?.parse().ok()?;
+    let d: u32 = s.get(8..10)?.parse().ok()?;
+    let hm = s.get(11..16)?;
+    Some(format!(
+        "{d} {} {y}, {hm} UTC",
+        MONTHS.get(m.checked_sub(1)?)?
+    ))
 }
 
 /// Parses UTC RFC 3339 timestamps (`YYYY-MM-DDTHH:MM:SSZ`) into Unix seconds.
@@ -1063,25 +893,17 @@ mod tests {
             Some(1_796_929_331)
         );
         let base = 1_796_929_331;
+        let age = |d: u64| format_age("2026-12-10T19:02:11Z", base + d);
+        assert_eq!(age(20).as_deref(), Some("just now"));
+        assert_eq!(age(300).as_deref(), Some("five minutes ago"));
+        assert_eq!(age(3600).as_deref(), Some("one hour ago"));
+        assert_eq!(age(2 * 3600).as_deref(), Some("two hours ago"));
+        assert_eq!(age(30 * 3600).as_deref(), Some("yesterday"));
+        assert_eq!(age(5 * 86_400).as_deref(), Some("five days ago"));
+        assert_eq!(age(21 * 86_400).as_deref(), Some("three weeks ago"));
         assert_eq!(
-            format_age("2026-12-10T19:02:11Z", base + 20).as_deref(),
-            Some("just now")
-        );
-        assert_eq!(
-            format_age("2026-12-10T19:02:11Z", base + 300).as_deref(),
-            Some("5m ago")
-        );
-        assert_eq!(
-            format_age("2026-12-10T19:02:11Z", base + 4 * 3600).as_deref(),
-            Some("4h ago")
-        );
-        assert_eq!(
-            format_age("2026-12-10T19:02:11Z", base + 5 * 86_400).as_deref(),
-            Some("5d ago")
-        );
-        assert_eq!(
-            format_age("2026-12-10T19:02:11Z", base + 21 * 86_400).as_deref(),
-            Some("3w ago")
+            format_exact("2026-12-10T19:02:11Z").as_deref(),
+            Some("10 Dec 2026, 19:02 UTC")
         );
     }
 
@@ -1150,27 +972,37 @@ mod tests {
                 "Related profiles",
             ]
         );
-        // Seeded rule displays "Added by you", never "Added by seed".
+        // Seeded rules read as part of setting Inline up; agent rules name the agent.
         let seeded_dislike = &ui_page.sections[1].rows[0];
-        assert!(seeded_dislike.details_line.starts_with("Added by you"));
+        assert_eq!(seeded_dislike.who, "From when you set Inline up.");
+        let agent_rule = ui_page.sections[1]
+            .rows
+            .iter()
+            .find(|r| r.is_new)
+            .expect("agent rule");
+        assert!(agent_rule.who.starts_with("claude-code added this"));
 
-        let notice = ui_page.notice.as_ref().expect("notice line");
-        assert!(notice.sentence.contains("claude-code added 1 dislike"));
+        assert_eq!(
+            ui_page.waiting.as_deref(),
+            Some("One new rule from claude-code.")
+        );
         let tree: Vec<(&str, usize, bool)> = ui_page
             .switcher
             .iter()
-            .map(|e| (e.name.as_str(), e.depth, e.has_new))
+            .map(|e| (e.name.as_str(), e.depth, e.is_current))
             .collect();
         assert_eq!(
             tree,
-            vec![("main", 0, false), ("ui", 0, true), ("ui/roblox", 1, true)]
+            vec![("main", 0, false), ("ui", 0, true), ("ui/roblox", 1, false)]
         );
         let raw_profile = vault.load("ui").unwrap();
         assert_eq!(ui_page.rendered_text, vault.render(&raw_profile).unwrap());
 
         let child_page = PageModel::load(&vault, "ui/roblox");
-        let child_notice = child_page.notice.as_ref().expect("proposed notice");
-        assert_eq!(child_notice.sentence, "claude-code suggests 1 rule.");
+        assert_eq!(
+            child_page.waiting.as_deref(),
+            Some("One new rule from claude-code.")
+        );
         let proposed_row = child_page.flat_rows()[0];
         assert!(proposed_row.is_proposed);
         assert_eq!(
@@ -1180,19 +1012,26 @@ mod tests {
 
         let home_plain = HomeModel::load(&vault, false, &[]);
         assert!(home_plain.plugins.is_empty());
-        assert_eq!(home_plain.profiles.len(), 3);
-        assert!(home_plain.profiles[0].is_main);
-        assert_eq!(home_plain.profiles[0].links_line.as_deref(), Some("UI"));
-        assert_eq!(home_plain.profiles[2].parent_label.as_deref(), Some("UI /"));
-        let home_notice = home_plain.notice.as_ref().expect("cross-vault notice");
-        assert_eq!(home_notice.profile_name, "ui");
-        assert!(home_notice.sentence.contains("in UI"));
+        assert_eq!(home_plain.cards.len(), 3);
+        assert_eq!(home_plain.cards[0].name, "main");
+        assert_eq!(home_plain.cards[2].parent_prefix.as_deref(), Some("UI / "));
+        assert_eq!(
+            home_plain.cards[2].peek,
+            vec!["Use Offset for top-level layout.".to_string()]
+        );
+        assert!(home_plain.cards[1].peek.len() <= 3);
+        let waiting = home_plain.waiting.as_ref().expect("cross-vault waiting");
+        assert_eq!(waiting.profile_name, "ui");
+        assert_eq!(
+            waiting.sentence,
+            "Two new rules from claude-code in UI and Roblox UI."
+        );
 
         let home_with_sample = HomeModel::load(&vault, true, &[]);
         assert_eq!(home_with_sample.plugins.len(), 1);
         assert_eq!(home_with_sample.plugins[0].id, "knock");
         assert!(home_with_sample.plugins[0].is_sample);
         assert!(home_with_sample.plugins[0].tab.is_some());
-        assert!(home_with_sample.plugins[0].home_section.is_some());
+        assert!(home_with_sample.plugins[0].home_line.contains("FIX-4"));
     }
 }

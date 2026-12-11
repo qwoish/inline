@@ -1,18 +1,17 @@
-//! Quick Capture floating panel:
-//! 600 wide, `raised`, `r-float`, `border-strong`, clipboard screenshot outlined in `accent`,
-//! `heading` 16/24 title input, `read` 15/24 muted why input, 44 px footer with `Save as` and `in`.
+//! Quick capture: your words as the title, set large; the why under it; a
+//! clipboard screenshot framed in `line-strong`; a footer with `Save as`, `in` and `Save`.
 
 use std::path::PathBuf;
 
 use gpui::{
-    App, ClickEvent, Entity, InteractiveElement, IntoElement, ObjectFit, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img,
+    App, ClickEvent, ElementId, Entity, InteractiveElement, IntoElement, ObjectFit, ParentElement,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img,
     prelude::FluentBuilder, svg,
 };
 use gpui_component::input::{Input, InputState};
 
 use crate::assets;
-use crate::components::ClickHandler;
+use crate::components::{Button, ButtonKind, ClickHandler, motion};
 use crate::theme::{self, Palette, TextStyled};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +63,7 @@ pub struct CapturePanelView {
     on_cycle_kind: Option<ClickHandler>,
     on_cycle_profile: Option<ClickHandler>,
     on_clear_screenshot: Option<ClickHandler>,
+    on_save: Option<ClickHandler>,
 }
 
 impl CapturePanelView {
@@ -85,6 +85,7 @@ impl CapturePanelView {
             on_cycle_kind: None,
             on_cycle_profile: None,
             on_clear_screenshot: None,
+            on_save: None,
         }
     }
 
@@ -121,32 +122,83 @@ impl CapturePanelView {
         self.on_clear_screenshot = Some(Box::new(f));
         self
     }
+
+    pub fn on_save(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_save = Some(Box::new(f));
+        self
+    }
+}
+
+/// A footer choice: a `muted` word, the value in `text` 500, and a chevron. Clicking cycles.
+fn choice(
+    id: &'static str,
+    word: &'static str,
+    value: SharedString,
+    pal: Palette,
+    on_click: Option<ClickHandler>,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement {
+    let (h, on_hover) = motion::hover(ElementId::Name(id.into()), window, cx);
+    div()
+        .id(id)
+        .h(theme::ctl_height())
+        .px(theme::s8())
+        .rounded(theme::r_ctl())
+        .flex()
+        .items_center()
+        .gap(theme::s4())
+        .cursor_pointer()
+        .whitespace_nowrap()
+        .bg(theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, h))
+        .on_hover(on_hover)
+        .when_some(on_click, |el, f| {
+            el.on_click(move |ev, window, cx| f(ev, window, cx))
+        })
+        .child(
+            div()
+                .text_token(theme::SMALL)
+                .text_color(pal.muted)
+                .child(word),
+        )
+        .child(
+            div()
+                .text_token(theme::SMALL_MEDIUM)
+                .text_color(pal.text)
+                .child(value),
+        )
+        .child(
+            svg()
+                .path(assets::CHEVRON_DOWN)
+                .size(theme::ctl_icon())
+                .text_color(pal.muted),
+        )
 }
 
 impl RenderOnce for CapturePanelView {
-    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pal = self.palette;
         let line = theme::hairline(window);
-        let ctl = theme::CTL_MD;
 
         let body = div()
             .flex_1()
             .min_h_0()
-            .p(theme::s4())
+            .px(theme::s20())
+            .pt(theme::s20())
+            .pb(theme::s16())
             .flex()
             .items_start()
-            .gap(theme::s4())
+            .gap(theme::s16())
             .when_some(self.screenshot, |el, shot_path| {
                 el.child(
                     div()
                         .id("capture-screenshot-thumb")
-                        .relative()
                         .flex_shrink_0()
                         .w(theme::capture_thumb_width())
                         .h(theme::capture_thumb_height())
                         .rounded(theme::r_ctl())
-                        .border(theme::focus_ring_width())
-                        .border_color(pal.accent)
+                        .border(line)
+                        .border_color(pal.line_strong)
                         .overflow_hidden()
                         .cursor_pointer()
                         .when_some(self.on_clear_screenshot, |thumb, f| {
@@ -161,8 +213,9 @@ impl RenderOnce for CapturePanelView {
                     .min_w_0()
                     .flex()
                     .flex_col()
+                    .gap(theme::s4())
                     .child(
-                        div().text_token(theme::HEADING).text_color(pal.text).child(
+                        div().text_token(theme::SAID).text_color(pal.text).child(
                             Input::new(&self.title_input)
                                 .appearance(false)
                                 .bordered(false)
@@ -171,128 +224,74 @@ impl RenderOnce for CapturePanelView {
                         ),
                     )
                     .child(
-                        div()
-                            .mt(theme::s1())
-                            .text_token(theme::READ)
-                            .text_color(pal.text_muted)
-                            .child(
-                                Input::new(&self.why_input)
-                                    .appearance(false)
-                                    .bordered(false)
-                                    .focus_bordered(false)
-                                    .p_0(),
-                            ),
+                        div().text_token(theme::BODY).text_color(pal.muted).child(
+                            Input::new(&self.why_input)
+                                .appearance(false)
+                                .bordered(false)
+                                .focus_bordered(false)
+                                .p_0(),
+                        ),
                     )
                     .when_some(self.error, |el, err| {
                         el.child(
                             div()
-                                .mt(theme::s2())
-                                .text_token(theme::UI)
+                                .mt(theme::s4())
+                                .text_token(theme::SMALL)
                                 .text_color(pal.danger)
                                 .child(SharedString::from(err)),
                         )
                     }),
             );
 
-        let save_as_btn = div()
-            .id("capture-save-as")
-            .h(ctl.height())
-            .px(ctl.pad_x())
-            .rounded(ctl.radius())
-            .flex()
-            .items_center()
-            .gap(theme::s1())
-            .cursor_pointer()
-            .whitespace_nowrap()
-            .hover(move |s| s.bg(pal.hover))
-            .when_some(self.on_cycle_kind, |el, f| {
-                el.on_click(move |ev, window, cx| f(ev, window, cx))
-            })
-            .child(
-                div()
-                    .text_token(ctl.text)
-                    .text_color(pal.text_faint)
-                    .child("Save as"),
-            )
-            .child(
-                div()
-                    .text_token(theme::UI_MEDIUM)
-                    .text_color(pal.text)
-                    .child(self.kind.label()),
-            )
-            .child(
-                svg()
-                    .path(assets::CHEVRON_DOWN)
-                    .size(ctl.icon())
-                    .text_color(pal.text_faint),
-            );
-
-        let profile_btn = div()
-            .id("capture-in-profile")
-            .h(ctl.height())
-            .px(ctl.pad_x())
-            .rounded(ctl.radius())
-            .flex()
-            .items_center()
-            .gap(theme::s1())
-            .cursor_pointer()
-            .whitespace_nowrap()
-            .hover(move |s| s.bg(pal.hover))
-            .when_some(self.on_cycle_profile, |el, f| {
-                el.on_click(move |ev, window, cx| f(ev, window, cx))
-            })
-            .child(
-                div()
-                    .text_token(ctl.text)
-                    .text_color(pal.text_faint)
-                    .child("in"),
-            )
-            .child(
-                div()
-                    .text_token(theme::UI_MEDIUM)
-                    .text_color(pal.text)
-                    .child(self.profile_title),
-            )
-            .child(
-                svg()
-                    .path(assets::CHEVRON_DOWN)
-                    .size(ctl.icon())
-                    .text_color(pal.text_faint),
-            );
-
         let footer = div()
             .w_full()
             .h(theme::capture_footer_height())
-            .px(theme::s2())
+            .pl(theme::s12())
+            .pr(theme::s12())
             .border_t(line)
-            .border_color(pal.border)
+            .border_color(pal.line)
             .flex()
             .items_center()
-            .gap(theme::s1())
+            .gap(theme::s4())
             .whitespace_nowrap()
-            .child(save_as_btn)
-            .child(profile_btn)
+            .child(choice(
+                "capture-save-as",
+                "Save as",
+                self.kind.label().into(),
+                pal,
+                self.on_cycle_kind,
+                window,
+                cx,
+            ))
+            .child(choice(
+                "capture-in-profile",
+                "in",
+                self.profile_title,
+                pal,
+                self.on_cycle_profile,
+                window,
+                cx,
+            ))
             .child(div().flex_1())
             .child(
                 div()
-                    .pr(theme::s2())
-                    .flex()
-                    .items_center()
-                    .gap(theme::s1())
-                    .text_token(theme::UI)
-                    .text_color(pal.text_faint)
-                    .child(div().text_color(pal.text_muted).child("Enter"))
-                    .child("to save ·")
-                    .child(div().text_color(pal.text_muted).child("Esc"))
-                    .child("to close"),
+                    .mr(theme::s12())
+                    .text_token(theme::SMALL)
+                    .text_color(pal.muted)
+                    .child("Esc to close"),
+            )
+            .child(
+                Button::new("capture-save", "Save", pal)
+                    .kind(ButtonKind::Main)
+                    .on_click_opt(self.on_save),
             );
 
         div()
             .size_full()
-            .bg(pal.raised)
+            .bg(pal.float)
             .border(line)
-            .border_color(pal.border_strong)
-            .rounded(theme::r_float())
+            .border_color(pal.line_strong)
+            .rounded(theme::r_window())
             .flex()
             .flex_col()
             .overflow_hidden()

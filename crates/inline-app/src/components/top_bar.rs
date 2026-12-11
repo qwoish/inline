@@ -1,65 +1,64 @@
-//! Slim 44 px top bar with profile switcher, Search, Agent view, and Windows caption buttons
-//!.
+//! The quiet 48 px top bar: brand, tabs (Home, the profile tab with its
+//! menu chevron, one per plugin), the search field, a quiet Settings button and the Windows
+//! caption buttons. Every empty part drags the window.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    App, ClickEvent, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, WindowControlArea, div, prelude::FluentBuilder,
-    svg,
+    App, Bounds, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, WindowControlArea,
+    canvas, div, prelude::FluentBuilder, svg,
 };
 
 use crate::assets;
-use crate::components::tooltip_view;
+use crate::components::{
+    Button, ButtonKind, ClickHandler, StrHandler, focus_ring, motion, tooltip_view,
+};
 use crate::theme::{self, Palette, TextStyled};
 
-type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
-type TabClickHandler = Rc<dyn Fn(&str, &mut Window, &mut App) + 'static>;
+/// Where the profile tab and the search field sit, so their floats can drop from under them.
+#[derive(Default)]
+pub struct TopBarAnchors {
+    pub profile_tab: Cell<Option<Bounds<Pixels>>>,
+    pub search: Cell<Option<Bounds<Pixels>>>,
+}
 
 #[derive(Debug, Clone)]
 pub struct TopBarTab {
     pub id: String,
     pub label: String,
     pub active: bool,
-    pub attention_dot: bool,
+    /// The profile tab: ends in a chevron that opens the profile menu.
+    pub menu: bool,
+    pub focused: bool,
 }
 
 #[derive(IntoElement)]
 pub struct TopBar {
     palette: Palette,
-    crumb_parents: SharedString,
-    crumb_current: SharedString,
-    agent_view_on: bool,
-    show_search: bool,
-    show_agent_view: bool,
     tabs: Vec<TopBarTab>,
-    on_select_tab: Option<TabClickHandler>,
-    on_back: Option<ClickHandler>,
-    on_toggle_menu: Option<ClickHandler>,
-    on_open_search: Option<ClickHandler>,
-    on_toggle_agent: Option<ClickHandler>,
+    settings_open: bool,
+    menu_open: bool,
+    anchors: Rc<TopBarAnchors>,
+    on_select_tab: Option<StrHandler>,
+    on_profile_menu: Option<ClickHandler>,
+    on_search: Option<ClickHandler>,
+    on_settings: Option<ClickHandler>,
 }
 
 impl TopBar {
-    pub fn new(
-        palette: Palette,
-        crumb_parents: impl Into<SharedString>,
-        crumb_current: impl Into<SharedString>,
-        agent_view_on: bool,
-    ) -> Self {
+    pub fn new(palette: Palette, anchors: Rc<TopBarAnchors>) -> Self {
         Self {
             palette,
-            crumb_parents: crumb_parents.into(),
-            crumb_current: crumb_current.into(),
-            agent_view_on,
-            show_search: true,
-            show_agent_view: true,
             tabs: Vec::new(),
+            settings_open: false,
+            menu_open: false,
+            anchors,
             on_select_tab: None,
-            on_back: None,
-            on_toggle_menu: None,
-            on_open_search: None,
-            on_toggle_agent: None,
+            on_profile_menu: None,
+            on_search: None,
+            on_settings: None,
         }
     }
 
@@ -68,200 +67,233 @@ impl TopBar {
         self
     }
 
+    pub fn settings_open(mut self, open: bool) -> Self {
+        self.settings_open = open;
+        self
+    }
+
+    pub fn menu_open(mut self, open: bool) -> Self {
+        self.menu_open = open;
+        self
+    }
+
     pub fn on_select_tab(mut self, f: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
         self.on_select_tab = Some(Rc::new(f));
         self
     }
 
-    pub fn show_search(mut self, show: bool) -> Self {
-        self.show_search = show;
-        self
-    }
-
-    pub fn show_agent_view(mut self, show: bool) -> Self {
-        self.show_agent_view = show;
-        self
-    }
-
-    pub fn on_back(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.on_back = Some(Box::new(f));
-        self
-    }
-
-    pub fn on_toggle_menu(
+    pub fn on_profile_menu(
         mut self,
         f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.on_toggle_menu = Some(Box::new(f));
+        self.on_profile_menu = Some(Box::new(f));
         self
     }
 
-    pub fn on_open_search(
-        mut self,
-        f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_open_search = Some(Box::new(f));
+    pub fn on_search(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_search = Some(Box::new(f));
         self
     }
 
-    pub fn on_toggle_agent(
-        mut self,
-        f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_toggle_agent = Some(Box::new(f));
+    pub fn on_settings(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_settings = Some(Box::new(f));
         self
     }
 }
 
+fn recorder(cell: impl Fn(Bounds<Pixels>) + 'static) -> impl IntoElement {
+    canvas(move |bounds, _, _| cell(bounds), |_, _, _, _| {})
+        .absolute()
+        .size_full()
+}
+
 impl RenderOnce for TopBar {
-    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pal = self.palette;
-        let ctl = theme::CTL_MD;
         let is_maximized = window.is_maximized();
+        let narrow = theme::layout_width(window) < theme::NARROW_WIDTH;
+        let line = theme::hairline(window);
 
-        let back_btn = self.on_back.map(|on_back| {
-            div()
-                .id("top-bar-back")
-                .occlude()
-                .w(ctl.height())
-                .h(ctl.height())
-                .rounded(ctl.radius())
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(move |s| s.bg(pal.hover))
-                .tooltip(move |_window, cx| tooltip_view("Back", Some("Esc"), pal, cx))
-                .on_click(move |ev, window, cx| on_back(ev, window, cx))
-                .child(
-                    svg()
-                        .path(assets::ARROW_LEFT)
-                        .size(ctl.icon())
-                        .text_color(pal.text_muted),
-                )
-        });
-
-        let switcher = div()
-            .id("top-bar-switcher")
-            .occlude()
-            .relative()
+        let brand = div()
             .flex()
+            .flex_shrink_0()
             .items_center()
-            .gap(ctl.gap())
-            .h(ctl.height())
-            .px(ctl.pad_x())
-            .rounded(ctl.radius())
-            .cursor_pointer()
-            .whitespace_nowrap()
-            .hover(move |s| s.bg(pal.hover))
-            .tooltip(move |_window, cx| tooltip_view("Switch profile", Some("Ctrl+P"), pal, cx))
-            .when_some(self.on_toggle_menu, |el, f| {
-                el.on_click(move |ev, window, cx| f(ev, window, cx))
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .when(!self.crumb_parents.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .text_token(ctl.text)
-                                .text_color(pal.text_muted)
-                                .child(self.crumb_parents),
-                        )
-                    })
-                    .child(
-                        div()
-                            .text_token(theme::UI_MEDIUM)
-                            .text_color(pal.text)
-                            .child(self.crumb_current),
-                    ),
-            )
+            .gap(theme::brand_gap())
+            .mr(theme::brand_margin_right())
+            .text_token(theme::BODY_STRONG)
+            .text_color(pal.text)
             .child(
                 svg()
-                    .path(assets::CHEVRON_DOWN)
-                    .size(ctl.icon())
-                    .text_color(pal.text_faint)
-                    .flex_shrink_0(),
-            );
-
-        let search_btn = div()
-            .id("top-bar-search")
-            .occlude()
-            .flex()
-            .items_center()
-            .gap(theme::s1())
-            .h(ctl.height())
-            .px(ctl.pad_x())
-            .rounded(ctl.radius())
-            .cursor_pointer()
-            .whitespace_nowrap()
-            .hover(move |s| s.bg(pal.hover))
-            .tooltip(move |_window, cx| tooltip_view("Search vault", Some("Ctrl+K"), pal, cx))
-            .when_some(self.on_open_search, |el, f| {
-                el.on_click(move |ev, window, cx| f(ev, window, cx))
-            })
-            .child(
-                div()
-                    .text_token(ctl.text)
-                    .text_color(pal.text_muted)
-                    .child("Search"),
+                    .path(assets::MARK)
+                    .w(theme::brand_mark_width())
+                    .h(theme::brand_mark_height())
+                    .text_color(pal.text),
             )
-            .child(
-                div()
-                    .text_token(ctl.text)
-                    .text_color(pal.text_faint)
-                    .child("Ctrl K"),
-            );
+            .child("Inline");
 
-        let agent_btn = div()
-            .id("top-bar-agent-view")
-            .occlude()
-            .relative()
-            .flex()
-            .items_center()
-            .h(ctl.height())
-            .px(ctl.pad_x())
-            .when(!self.agent_view_on, |el| el.rounded(ctl.radius()))
-            .cursor_pointer()
-            .whitespace_nowrap()
-            .text_token(ctl.text)
-            .text_color(if self.agent_view_on {
+        let mut tabs = div().flex().items_center().h_full().min_w_0();
+        for (idx, tab) in self.tabs.into_iter().enumerate() {
+            let tab_el_id = ElementId::NamedInteger("top-bar-tab".into(), idx as u64);
+            let (h, on_hover) = motion::hover(tab_el_id.clone(), window, cx);
+            let u = motion::follow(
+                ElementId::NamedInteger("top-bar-underline".into(), idx as u64),
+                tab.active,
+                theme::T_HOVER_MS,
+                window,
+                cx,
+            );
+            let on_tab = self.on_select_tab.clone();
+            let id = tab.id.clone();
+            let color = if tab.active {
                 pal.text
             } else {
-                pal.text_muted
-            })
-            .hover(move |s| s.bg(pal.hover))
-            .tooltip(move |_window, cx| {
-                tooltip_view("What agents receive", Some("Ctrl+B"), pal, cx)
-            })
-            .when_some(self.on_toggle_agent, |el, f| {
-                el.on_click(move |ev, window, cx| f(ev, window, cx))
-            })
-            .child("Agent view")
-            .when(self.agent_view_on, |el| {
-                el.child(
+                theme::mix(pal.muted, pal.text, h)
+            };
+            let label = div()
+                .min_w_0()
+                .max_w(theme::tab_max_width())
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .child(SharedString::from(tab.label));
+            let mut el = div()
+                .id(tab_el_id)
+                .occlude()
+                .relative()
+                .h_full()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .px(theme::tab_pad_x())
+                .cursor_pointer()
+                .text_token(theme::SMALL_MEDIUM)
+                .text_color(color)
+                .on_hover(on_hover)
+                .when_some(on_tab, |el, cb| {
+                    el.on_click(move |_, window, cx| cb(&id, window, cx))
+                })
+                .child(label);
+            if tab.menu {
+                let anchors = self.anchors.clone();
+                el = el.child(recorder(move |b| anchors.profile_tab.set(Some(b))));
+                let on_menu = self.on_profile_menu.take();
+                let (ch, on_ch_hover) = motion::hover("top-bar-profile-chevron", window, cx);
+                let open = self.menu_open;
+                el = el.pr(theme::s4()).child(
+                    div()
+                        .id("top-bar-profile-chevron")
+                        .ml(theme::s4())
+                        .size(theme::tab_chevron_box())
+                        .flex_shrink_0()
+                        .rounded(theme::r_seg())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(theme::mix(
+                            pal.surface_hi.opacity(0.0),
+                            pal.surface_hi,
+                            if open { 1.0 } else { ch },
+                        ))
+                        .on_hover(on_ch_hover)
+                        .tooltip(move |_, cx| {
+                            tooltip_view("Switch profile", Some("Ctrl+P"), pal, cx)
+                        })
+                        .when_some(on_menu, |el, f| {
+                            el.on_click(move |ev, window, cx| {
+                                cx.stop_propagation();
+                                f(ev, window, cx)
+                            })
+                        })
+                        .child(
+                            svg()
+                                .path(assets::CHEVRON_DOWN)
+                                .size(theme::ctl_icon())
+                                .text_color(theme::mix(
+                                    pal.muted,
+                                    pal.text,
+                                    ch.max(if open { 1.0 } else { 0.0 }),
+                                )),
+                        ),
+                );
+            }
+            el = el
+                .child(
                     div()
                         .absolute()
+                        .left(theme::tab_pad_x())
+                        .right(theme::tab_pad_x())
                         .bottom_0()
-                        .left_0()
-                        .right_0()
-                        .h(theme::agent_underline_height())
-                        .bg(pal.accent),
+                        .h(theme::tab_underline())
+                        .bg(pal.accent)
+                        .opacity(u),
                 )
-            });
+                .when(tab.focused, |el| el.child(focus_ring(pal, theme::r_ctl())));
+            tabs = tabs.child(el);
+        }
+
+        let search: gpui::AnyElement = if narrow {
+            Button::new("top-bar-search", "Search", pal)
+                .kind(ButtonKind::Quiet)
+                .occlude()
+                .tooltip("Search", Some("Ctrl+K"))
+                .on_click_opt(self.on_search)
+                .into_any_element()
+        } else {
+            let (h, on_hover) = motion::hover("top-bar-search-field", window, cx);
+            let anchors = self.anchors.clone();
+            div()
+                .id("top-bar-search-field")
+                .occlude()
+                .relative()
+                .w(theme::search_field_width())
+                .h(theme::ctl_height())
+                .px(theme::ctl_pad_x())
+                .flex()
+                .items_center()
+                .gap(theme::s8())
+                .rounded(theme::r_ctl())
+                .bg(pal.surface)
+                .border(line)
+                .border_color(theme::mix(pal.edge, pal.line_strong, h))
+                .cursor_text()
+                .text_token(theme::SMALL)
+                .text_color(pal.muted)
+                .on_hover(on_hover)
+                .when_some(self.on_search, |el, f| {
+                    el.on_click(move |ev, window, cx| f(ev, window, cx))
+                })
+                .child(recorder(move |b| anchors.search.set(Some(b))))
+                .child(
+                    svg()
+                        .path(assets::SEARCH)
+                        .size(theme::ctl_icon())
+                        .text_color(pal.muted),
+                )
+                .child(div().flex_1().child("Search"))
+                .child("Ctrl K")
+                .into_any_element()
+        };
+
+        let settings = Button::new("top-bar-settings", "Settings", pal)
+            .kind(ButtonKind::Quiet)
+            .selected(self.settings_open)
+            .occlude()
+            .tooltip("Settings", Some("Ctrl+,"))
+            .on_click_opt(self.on_settings);
 
         let caption_buttons = div()
             .flex()
             .items_center()
             .h_full()
-            .ml(theme::s2())
+            .ml(theme::s12())
             .flex_shrink_0()
             .child(caption_btn(
                 "caption-min",
                 assets::CAPTION_MIN,
                 WindowControlArea::Min,
                 pal,
+                window,
+                cx,
             ))
             .child(caption_btn(
                 "caption-max",
@@ -272,84 +304,28 @@ impl RenderOnce for TopBar {
                 },
                 WindowControlArea::Max,
                 pal,
+                window,
+                cx,
             ))
             .child(caption_btn(
                 "caption-close",
                 assets::CAPTION_CLOSE,
                 WindowControlArea::Close,
                 pal,
+                window,
+                cx,
             ));
 
-        // Drag surface covers every empty pixel of the top bar, leaving the top 4 px
-        // free when windowed so Windows' native HTTOP resize border keeps working.
+        // Every empty pixel drags the window, leaving the top 4 px free when windowed so the
+        // native resize border keeps working.
         let drag_backdrop = div()
             .absolute()
             .left_0()
             .right_0()
             .bottom_0()
             .when(is_maximized, |el| el.top_0())
-            .when(!is_maximized, |el| el.top(theme::s1()))
+            .when(!is_maximized, |el| el.top(theme::s4()))
             .window_control_area(WindowControlArea::Drag);
-
-        let line = theme::hairline(window);
-        let tab_strip = if self.tabs.is_empty() {
-            None
-        } else {
-            let mut strip = div().flex().items_center().gap(theme::s1()).child(
-                div()
-                    .w(line)
-                    .h(theme::home_tab_divider_height())
-                    .mx(theme::s1())
-                    .bg(pal.border),
-            );
-            for (idx, tab) in self.tabs.into_iter().enumerate() {
-                let on_tab = self.on_select_tab.clone();
-                let tab_id = tab.id;
-                let active = tab.active;
-                let tab_btn = div()
-                    .id(("top-bar-tab", idx))
-                    .occlude()
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .gap(theme::s2())
-                    .h(ctl.height())
-                    .px(ctl.pad_x())
-                    .when(!active, |el| el.rounded(ctl.radius()))
-                    .cursor_pointer()
-                    .whitespace_nowrap()
-                    .text_token(if active { theme::UI_MEDIUM } else { ctl.text })
-                    .text_color(if active { pal.text } else { pal.text_muted })
-                    .hover(move |s| s.bg(pal.hover))
-                    .when_some(on_tab, |el, cb| {
-                        el.on_click(move |_, window, cx| cb(&tab_id, window, cx))
-                    })
-                    .child(SharedString::from(tab.label))
-                    .when(tab.attention_dot, |el| {
-                        el.child(
-                            div()
-                                .w(theme::dot_size())
-                                .h(theme::dot_size())
-                                .rounded(theme::r_dot())
-                                .bg(pal.accent)
-                                .flex_shrink_0(),
-                        )
-                    })
-                    .when(active, |el| {
-                        el.child(
-                            div()
-                                .absolute()
-                                .bottom_0()
-                                .left_0()
-                                .right_0()
-                                .h(theme::agent_underline_height())
-                                .bg(pal.accent),
-                        )
-                    });
-                strip = strip.child(tab_btn);
-            }
-            Some(strip)
-        };
 
         div()
             .relative()
@@ -358,17 +334,22 @@ impl RenderOnce for TopBar {
             .flex_shrink_0()
             .flex()
             .items_center()
-            .gap(theme::s1())
-            .pl(theme::s3())
-            .bg(pal.bg)
+            .pl(theme::brand_pad_left())
+            .bg(pal.shell)
+            .border_b(line)
+            .border_color(pal.line)
             .child(drag_backdrop)
-            .when_some(back_btn, |el, btn| el.child(btn))
-            .child(switcher)
-            .when_some(tab_strip, |el, strip| el.child(strip))
-            // Spacer pushing right-hand controls to the edge.
+            .child(brand)
+            .child(tabs)
             .child(div().flex_1().h_full())
-            .when(self.show_search, |el| el.child(search_btn))
-            .when(self.show_agent_view, |el| el.child(agent_btn))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(theme::s8())
+                    .child(search)
+                    .child(settings),
+            )
             .child(caption_buttons)
     }
 }
@@ -378,22 +359,25 @@ fn caption_btn(
     icon_path: &'static str,
     area: WindowControlArea,
     pal: Palette,
+    window: &mut Window,
+    cx: &mut App,
 ) -> impl IntoElement {
+    let (h, on_hover) = motion::hover(id, window, cx);
     div()
         .id(id)
         .occlude()
         .w(theme::caption_btn_width())
-        .h(theme::caption_btn_height())
+        .h_full()
         .flex()
         .items_center()
         .justify_center()
         .window_control_area(area)
-        .cursor_pointer()
-        .hover(move |s| s.bg(pal.hover))
+        .bg(theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, h))
+        .on_hover(on_hover)
         .child(
             svg()
                 .path(icon_path)
                 .size(theme::caption_icon_size())
-                .text_color(pal.text_muted),
+                .text_color(theme::mix(pal.muted, pal.text, h)),
         )
 }
