@@ -753,10 +753,7 @@ impl Vault {
         let target = self.load(&target_name)?;
         let (item, related) = self.item_with_screenshot(id)?;
         if item.profile == target.name {
-            return Err(Error::Invalid(format!(
-                "Already in {}.",
-                target.title()
-            )));
+            return Err(Error::Invalid(format!("Already in {}.", target.title())));
         }
         let target_dir = Vault::profile_rel(&target.name);
         let mut names = Names::new(self);
@@ -773,11 +770,12 @@ impl Vault {
             {
                 let old_img_rel = format!("{old_dir}/{img_file}");
                 let ext = img_file.rsplit('.').next().unwrap_or("png");
-                let stem = names.free(&format!("{target_dir}/{}", i.kind.dir()), &base, &["md", ext]);
-                let new_img_name = format!(
-                    "{}.{ext}",
-                    stem.rsplit('/').next().unwrap_or(&stem)
+                let stem = names.free(
+                    &format!("{target_dir}/{}", i.kind.dir()),
+                    &base,
+                    &["md", ext],
                 );
+                let new_img_name = format!("{}.{ext}", stem.rsplit('/').next().unwrap_or(&stem));
                 let mut moved_doc = i.doc.clone();
                 moved_doc.set("image", new_img_name);
                 if let Ok(bytes) = fs::read(self.path(&old_img_rel)) {

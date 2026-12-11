@@ -7,6 +7,7 @@ use gpui::{App, AssetSource, Result, SharedString};
 const SANS_400: &[u8] = include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf");
 const SANS_500: &[u8] = include_bytes!("../assets/fonts/IBMPlexSans-Medium.ttf");
 const SANS_600: &[u8] = include_bytes!("../assets/fonts/IBMPlexSans-SemiBold.ttf");
+const SERIF_600: &[u8] = include_bytes!("../assets/fonts/IBMPlexSerif-SemiBold.ttf");
 const MONO_400: &[u8] = include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf");
 const MONO_500: &[u8] = include_bytes!("../assets/fonts/IBMPlexMono-Medium.ttf");
 
@@ -60,6 +61,7 @@ pub fn register_fonts(cx: &App) -> Result<()> {
         Cow::Borrowed(SANS_400),
         Cow::Borrowed(SANS_500),
         Cow::Borrowed(SANS_600),
+        Cow::Borrowed(SERIF_600),
         Cow::Borrowed(MONO_400),
         Cow::Borrowed(MONO_500),
     ])

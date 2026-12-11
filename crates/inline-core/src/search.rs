@@ -261,7 +261,11 @@ impl Vault {
 
             for (c, author) in cands {
                 if let Some(want_by) = &by_filter {
-                    let norm_author = if author == "seed" { "you" } else { author.as_str() };
+                    let norm_author = if author == "seed" {
+                        "you"
+                    } else {
+                        author.as_str()
+                    };
                     if !norm_author.contains(want_by.as_str()) && !author.contains(want_by.as_str())
                     {
                         continue;

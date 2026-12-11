@@ -1,9 +1,11 @@
 //! Agent view: replaces the profile page inside the exact same
 //! reading column with what agents receive, the token sentence, and a `Copy text` button.
 
+use std::ops::Range;
+
 use gpui::{
-    App, ClickEvent, HighlightStyle, IntoElement, ParentElement, RenderOnce, SharedString, Styled,
-    StyledText, Window, div, font,
+    App, ClickEvent, HighlightStyle, IntoElement, ParentElement, RenderOnce, Styled, StyledText,
+    Window, div, font,
 };
 
 use crate::components::secondary_button;
@@ -118,18 +120,20 @@ impl RenderOnce for AgentView {
             if raw_line.is_empty() {
                 code_block = code_block.child(div().h(theme::CODE.line()));
             } else if raw_line.starts_with("# ") || raw_line.starts_with("## ") {
+                let highlights = heading_highlights(raw_line, pal);
                 code_block = code_block.child(
                     div()
                         .text_token(theme::CODE_HEADING)
                         .text_color(pal.text)
-                        .child(SharedString::from(raw_line.to_string())),
+                        .child(StyledText::new(raw_line.to_string()).with_highlights(highlights)),
                 );
             } else {
+                let highlights = body_highlights(raw_line, pal);
                 code_block = code_block.child(
                     div()
                         .text_token(theme::CODE)
                         .text_color(pal.text_muted)
-                        .child(SharedString::from(raw_line.to_string())),
+                        .child(StyledText::new(raw_line.to_string()).with_highlights(highlights)),
                 );
             }
         }
@@ -155,5 +159,96 @@ impl RenderOnce for AgentView {
                 self.copy_focused,
                 self.on_copy,
             )))
+    }
+}
+
+/// Character pass: quiet Markdown heading markers (`# `, `## `) and parenthetical
+/// hints (`(fetch with get)`) in `text_faint` so the rendered prompt scans without adding chrome.
+fn heading_highlights(line: &str, pal: Palette) -> Vec<(Range<usize>, HighlightStyle)> {
+    let faint = HighlightStyle {
+        color: Some(pal.text_faint),
+        ..Default::default()
+    };
+    let mut out = Vec::new();
+    let prefix_len = if line.starts_with("## ") {
+        3
+    } else if line.starts_with("# ") {
+        2
+    } else {
+        0
+    };
+    if prefix_len > 0 {
+        out.push((0..prefix_len, faint));
+    }
+    if let Some(idx) = line.rfind(" (")
+        && line.ends_with(')')
+        && idx >= prefix_len
+    {
+        out.push((idx + 1..line.len(), faint));
+    }
+    out
+}
+
+/// Character pass: quiet bullet markers (`- `) and trailing `(screenshot: get …)`
+/// or `(get …)` references in `text_faint`, while giving the rule text itself full `text` ink.
+fn body_highlights(line: &str, pal: Palette) -> Vec<(Range<usize>, HighlightStyle)> {
+    let faint = HighlightStyle {
+        color: Some(pal.text_faint),
+        ..Default::default()
+    };
+    let ink = HighlightStyle {
+        color: Some(pal.text),
+        ..Default::default()
+    };
+    let mut out = Vec::new();
+    let Some(rest) = line.strip_prefix("- ") else {
+        return out;
+    };
+    out.push((0..2, faint));
+    let tail_start = trailing_ref_start(line);
+    let body_end = tail_start.unwrap_or(line.len());
+    if !rest.is_empty() && body_end > 2 {
+        out.push((2..body_end, ink));
+    }
+    if let Some(start) = tail_start {
+        out.push((start..line.len(), faint));
+    }
+    out
+}
+
+fn trailing_ref_start(line: &str) -> Option<usize> {
+    if !line.ends_with(')') {
+        return None;
+    }
+    for marker in [" (screenshot: get ", " (get ", " — get "] {
+        if let Some(idx) = line.rfind(marker) {
+            return Some(idx + 1);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn heading_highlights_mark_prefix_and_hint() {
+        let pal = Palette::day();
+        let h = heading_highlights("## References (fetch with get)", pal);
+        assert_eq!(h.len(), 2);
+        assert_eq!(h[0].0, 0..3);
+        assert_eq!(h[1].0, 14..30);
+    }
+
+    #[test]
+    fn body_highlights_separate_marker_text_and_ref() {
+        let pal = Palette::day();
+        let line = "- No tall pills (screenshot: get 01ARZ3NDEKTSV4RRFFQ69G5FAV)";
+        let h = body_highlights(line, pal);
+        assert_eq!(h.len(), 3);
+        assert_eq!(h[0].0, 0..2);
+        assert_eq!(h[1].0, 2..16);
+        assert_eq!(h[2].0, 16..line.len());
     }
 }

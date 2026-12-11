@@ -474,7 +474,10 @@ fn edit_profile_when_and_bullets_and_filtered_search() {
     // Filtered search: in:ui is:dislike by:you
     let hits = v.search_filtered("in:ui is:dislike pill").unwrap();
     assert!(!hits.is_empty());
-    assert!(hits.iter().all(|h| h.profile == "ui" && h.section == "Dislikes"));
+    assert!(
+        hits.iter()
+            .all(|h| h.profile == "ui" && h.section == "Dislikes")
+    );
     let by_hits = v.search_filtered("by:you notes").unwrap();
     assert!(!by_hits.is_empty());
 }

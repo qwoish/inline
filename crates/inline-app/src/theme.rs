@@ -68,6 +68,7 @@ pub fn tabular_nums() -> FontFeatures {
 // ---------------------------------------------------------------------------
 
 pub const SANS: &str = "IBM Plex Sans";
+pub const SERIF: &str = "IBM Plex Serif";
 pub const MONO: &str = "IBM Plex Mono";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -108,10 +109,11 @@ pub trait TextStyled: Styled {
 
 impl<T: Styled> TextStyled for T {}
 
+// Character pass lever 1: IBM Plex Serif 600 at 26/34 for `title` only.
 pub const TITLE: TextStyleToken = TextStyleToken {
-    font: SANS,
-    size_px: 22.0,
-    line_px: 30.0,
+    font: SERIF,
+    size_px: 26.0,
+    line_px: 34.0,
     weight: FontWeight::SEMIBOLD,
 };
 
@@ -492,20 +494,22 @@ pub struct Palette {
 }
 
 impl Palette {
+    // Character pass lever 2: faint cool slate tint on bg/raised/borders
+    // and richer cobalt accent (#234DF0 Day 5.4:1, #82A0FF Night 7.7:1). Still passes WCAG AA.
     pub fn day() -> Self {
-        let bg: Hsla = rgb(0xF6F7F9).into();
-        let accent: Hsla = rgb(0x2F5BFF).into();
+        let bg: Hsla = rgb(0xF4F6FA).into();
+        let accent: Hsla = rgb(0x234DF0).into();
         Self {
             mode: ThemeMode::Day,
             bg,
-            raised: rgb(0xFFFFFF).into(),
-            // text (#111318) at 4.5% alpha (0x0B ≈ 11.475 / 255)
+            raised: rgb(0xFDFEFF).into(),
+            // text (#111318) at 4.5% alpha
             hover: rgba(0x1113180C).into(),
-            border: rgb(0xE3E6EB).into(),
-            border_strong: rgb(0xCDD2DA).into(),
+            border: rgb(0xDFE4EC).into(),
+            border_strong: rgb(0xC7D0DD).into(),
             text: rgb(0x111318).into(),
-            text_muted: rgb(0x4B5160).into(),
-            text_faint: rgb(0x646B78).into(),
+            text_muted: rgb(0x474F61).into(),
+            text_faint: rgb(0x60687A).into(),
             accent,
             danger: rgb(0xC8281C).into(),
             success: rgb(0x1F7A4D).into(),
@@ -517,19 +521,19 @@ impl Palette {
     }
 
     pub fn night() -> Self {
-        let bg: Hsla = rgb(0x111317).into();
-        let accent: Hsla = rgb(0x8EA6FF).into();
+        let bg: Hsla = rgb(0x0F1218).into();
+        let accent: Hsla = rgb(0x82A0FF).into();
         Self {
             mode: ThemeMode::Night,
             bg,
-            raised: rgb(0x1A1D22).into(),
-            // text (#E6E8EC) at 5% alpha (0x0D ≈ 12.75 / 255)
-            hover: rgba(0xE6E8EC0D).into(),
-            border: rgb(0x24282F).into(),
-            border_strong: rgb(0x343943).into(),
-            text: rgb(0xE6E8EC).into(),
-            text_muted: rgb(0xA1A7B2).into(),
-            text_faint: rgb(0x868D98).into(),
+            raised: rgb(0x181C24).into(),
+            // text (#E6E9F0) at 5% alpha
+            hover: rgba(0xE6E9F00D).into(),
+            border: rgb(0x212733).into(),
+            border_strong: rgb(0x313949).into(),
+            text: rgb(0xE6E9F0).into(),
+            text_muted: rgb(0x9FA7B8).into(),
+            text_faint: rgb(0x838C9E).into(),
             accent,
             danger: rgb(0xFF7B72).into(),
             success: rgb(0x5CC08A).into(),
