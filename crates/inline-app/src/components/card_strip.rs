@@ -276,7 +276,9 @@ impl RenderOnce for CardStrip {
                 .justify_between()
                 .child(name)
                 .child(
+                    // Wraps inside the card rather than being cut at its edge.
                     div()
+                        .w(px(name_w))
                         .text_token(theme::SMALL)
                         .text_color(pal.muted)
                         .line_clamp(3)

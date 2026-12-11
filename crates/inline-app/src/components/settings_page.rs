@@ -508,6 +508,8 @@ fn hotkey_control(c: HotkeyControl, pal: Palette, window: &mut Window, cx: &mut 
     };
 
     div()
+        .w_full()
+        .min_w_0()
         .flex()
         .flex_col()
         .gap(theme::s8())
@@ -535,6 +537,7 @@ fn hotkey_control(c: HotkeyControl, pal: Palette, window: &mut Window, cx: &mut 
         .when_some(note, |el, (text, color)| {
             el.child(
                 div()
+                    .w_full()
                     .text_token(theme::SMALL)
                     .text_color(color)
                     .child(SharedString::from(text)),
