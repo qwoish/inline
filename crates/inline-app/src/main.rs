@@ -7,6 +7,7 @@ mod components;
 mod hotkey_tray;
 mod model;
 mod platform;
+mod plugin_ui;
 mod settings;
 mod theme;
 mod views;
@@ -74,6 +75,20 @@ fn parse_args() -> CliArgs {
             }
             "--home" => launch.start_home = true,
             "--sample-plugins" => launch.sample_plugins = true,
+            "--hover-profile" => {
+                if let Some(i) = args.next()
+                    && let Ok(idx) = i.parse::<usize>()
+                {
+                    launch.start_home = true;
+                    launch.start_hover_profile = Some(idx);
+                }
+            }
+            "--plugin-tab" => {
+                if let Some(id) = args.next() {
+                    launch.start_plugin_tab = Some(id);
+                    launch.sample_plugins = true;
+                }
+            }
             "--theme" => {
                 if let Some(t) = args.next() {
                     let app = if t.eq_ignore_ascii_case("night") || t.eq_ignore_ascii_case("dark") {

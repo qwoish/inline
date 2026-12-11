@@ -26,7 +26,7 @@ use crate::theme::{self, Palette, TextStyled, ThemeMode};
 
 pub use agent_view::AgentView;
 pub use capture_panel::{CaptureKind, CapturePanelView};
-pub use home_page::{HomeNoticeData, HomePage, HomeProfileEntry, PluginPage, PluginSummary};
+pub use home_page::{HomeNoticeData, HomePage, HomeProfileEntry, PluginTabPage};
 pub use inline_editor::InlineEditor;
 pub use item_row::{ItemLead, ItemRow};
 pub use notice::NoticeLine;
@@ -36,7 +36,7 @@ pub use search_panel::{SearchPanel, SearchRow};
 pub use settings_page::{SettingsPage, SettingsViewData};
 pub use switcher_menu::{SwitcherEntry, SwitcherMenu};
 pub use toast::{ToastItem, ToastStack};
-pub use top_bar::TopBar;
+pub use top_bar::{TopBar, TopBarTab};
 
 /// Syncs `gpui_component::Theme` scrollbar, font family, base colors, and `font_size`
 /// (which `gpui_component::Root::render` applies to `window.set_rem_size`) with our palette & UI scale.

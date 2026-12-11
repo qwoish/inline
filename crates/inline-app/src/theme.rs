@@ -67,7 +67,6 @@ pub fn tabular_nums() -> FontFeatures {
 // ---------------------------------------------------------------------------
 
 pub const SANS: &str = "IBM Plex Sans";
-pub const SERIF: &str = "IBM Plex Serif";
 pub const MONO: &str = "IBM Plex Mono";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -108,11 +107,10 @@ pub trait TextStyled: Styled {
 
 impl<T: Styled> TextStyled for T {}
 
-// Character pass lever 1: IBM Plex Serif 600 at 26/34 for `title` only.
 pub const TITLE: TextStyleToken = TextStyleToken {
-    font: SERIF,
-    size_px: 26.0,
-    line_px: 34.0,
+    font: SANS,
+    size_px: 22.0,
+    line_px: 30.0,
     weight: FontWeight::SEMIBOLD,
 };
 
@@ -447,16 +445,30 @@ pub fn agent_underline_height() -> Rems {
     r(2.0)
 }
 
-pub fn home_brand_bar_width() -> Rems {
-    r(3.0)
-}
-pub fn home_brand_bar_height() -> Rems {
-    r(22.0)
-}
 pub fn home_row_pad_y() -> Rems {
     r(12.0)
 }
 pub fn home_row_pad_x() -> Rems {
+    r(16.0)
+}
+pub fn home_card_height() -> Rems {
+    r(160.0)
+}
+pub fn home_card_expanded_left_width() -> Rems {
+    r(216.0)
+}
+pub fn home_card_tucked_width(total_cards: usize) -> Rems {
+    // When 2 cards are shown, give the tucked card enough room to stay legible;
+    // when 3-5 cards are shown, tuck siblings neatly like stacked folder tabs.
+    if total_cards <= 2 {
+        r(148.0)
+    } else if total_cards == 3 {
+        r(88.0)
+    } else {
+        r(64.0)
+    }
+}
+pub fn home_tab_divider_height() -> Rems {
     r(16.0)
 }
 

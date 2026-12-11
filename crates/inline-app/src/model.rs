@@ -6,21 +6,25 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use inline_core::{Item, Level, Profile, Vault, estimate_tokens};
 
-use crate::components::{
-    HomeNoticeData, HomeProfileEntry, ItemLead, PluginSummary, ReviewActions, SwitcherEntry,
-};
+use crate::components::{HomeNoticeData, HomeProfileEntry, ItemLead, ReviewActions, SwitcherEntry};
+use crate::plugin_ui::{PluginUiSpec, sample_knock_plugin};
 
 #[derive(Debug, Clone)]
 pub struct HomeModel {
     pub profiles: Vec<HomeProfileEntry>,
-    pub plugins: Vec<PluginSummary>,
+    pub plugins: Vec<PluginUiSpec>,
     pub notice: Option<HomeNoticeData>,
 }
 
 impl HomeModel {
-    pub fn load(vault: &Vault, include_sample_plugins: bool) -> Self {
+    pub fn load(
+        vault: &Vault,
+        include_sample_plugins: bool,
+        accepted_plugin_ids: &[String],
+    ) -> Self {
         let now_secs = now_unix_secs();
         let all_names = vault.profile_names().unwrap_or_default();
+        let all_links = vault.links().unwrap_or_default();
         let mut titles: HashMap<String, String> = HashMap::new();
         let mut loaded = Vec::with_capacity(all_names.len());
         for name in &all_names {
@@ -35,6 +39,7 @@ impl HomeModel {
 
         for p in &loaded {
             let has_new = profile_has_reviewable(p);
+            let prof_notice = build_notice(p, now_secs).map(|n| n.sentence);
             if notice.is_none() {
                 notice = build_home_notice(p, now_secs);
             }
@@ -50,6 +55,71 @@ impl HomeModel {
                 }
                 format!("{} /", segs.join(" / "))
             });
+
+            let mut linked_profiles: Vec<String> = Vec::new();
+            for other in &loaded {
+                if p.name == "main" {
+                    if other.name != "main" && !other.name.contains('/') {
+                        linked_profiles.push(other.title());
+                    }
+                } else {
+                    let prefix = format!("{}/", p.name);
+                    if let Some(rest) = other.name.strip_prefix(&prefix)
+                        && !rest.contains('/')
+                    {
+                        linked_profiles.push(other.title());
+                    }
+                }
+            }
+
+            let mut linked_folders: Vec<String> = all_links
+                .iter()
+                .filter(|l| l.profiles.iter().any(|n| n == &p.name))
+                .map(|l| short_folder_name(&l.folder))
+                .collect();
+            for locked in p.lock() {
+                let short = short_folder_name(&locked);
+                if !linked_folders.contains(&short) {
+                    linked_folders.push(short);
+                }
+            }
+
+            let links_line = if !linked_profiles.is_empty() && !linked_folders.is_empty() {
+                Some(format!(
+                    "{} · {}",
+                    linked_profiles.join(", "),
+                    linked_folders.join(", ")
+                ))
+            } else if !linked_profiles.is_empty() {
+                Some(linked_profiles.join(", "))
+            } else if !linked_folders.is_empty() {
+                Some(linked_folders.join(", "))
+            } else if p.name != "main" {
+                Some(
+                    parent_label
+                        .as_deref()
+                        .map(|s| s.trim_end_matches(" /").to_string())
+                        .unwrap_or_else(|| "Main".to_string()),
+                )
+            } else {
+                None
+            };
+            let links_label = if !linked_profiles.is_empty() || !linked_folders.is_empty() {
+                "Links to"
+            } else {
+                "Under"
+            };
+
+            let sections_summary = summarize_profile_sections(p);
+            let rendered = vault.render(p).unwrap_or_default();
+            let tokens = estimate_tokens(&rendered);
+            let budget = p.budget();
+            let over_budget = budget.is_some_and(|b| tokens as u64 > b);
+            let token_line = match budget {
+                Some(b) => format!("{tokens} of {b} tokens"),
+                None => format!("{tokens} tokens"),
+            };
+
             profiles.push(HomeProfileEntry {
                 name: p.name.clone(),
                 parent_label,
@@ -57,26 +127,18 @@ impl HomeModel {
                 when: p.when(),
                 is_main: p.name == "main",
                 has_new,
+                links_label: links_label.to_string(),
+                links_line,
+                sections_summary,
+                token_line,
+                over_budget,
+                notice_line: prof_notice,
             });
         }
 
         let mut plugins = Vec::new();
         if include_sample_plugins {
-            plugins.push(PluginSummary {
-                id: "knock".to_string(),
-                name: "Knock".to_string(),
-                command: "knock".to_string(),
-                when: "Jobs, queues and handoffs between running agents.".to_string(),
-                usage: vec![
-                    "Hand a task off to another running agent with context and acceptance criteria."
-                        .to_string(),
-                    "Queue follow-up work while a session is busy, and check status from any terminal."
-                        .to_string(),
-                    "Inspect completed handoffs without copying transcripts between tools."
-                        .to_string(),
-                ],
-                is_sample: true,
-            });
+            plugins.push(sample_knock_plugin(accepted_plugin_ids));
         }
 
         Self {
@@ -85,10 +147,70 @@ impl HomeModel {
             notice,
         }
     }
+}
 
-    pub fn total_items(&self) -> usize {
-        self.profiles.len() + self.plugins.len()
+fn short_folder_name(path: &str) -> String {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(path)
+        .to_string()
+}
+
+fn summarize_profile_sections(profile: &Profile) -> String {
+    let mut names: Vec<&'static str> = Vec::new();
+    let body_sections = profile.sections();
+    let has_body = |candidates: &[&str]| {
+        body_sections.iter().any(|(h, c)| {
+            candidates.iter().any(|n| h.eq_ignore_ascii_case(n)) && !c.trim().is_empty()
+        })
+    };
+    if has_body(&["How to work"]) {
+        names.push("How to work");
     }
+    if profile
+        .rules
+        .iter()
+        .any(|r| r.level() == Some(Level::Avoid))
+    {
+        names.push("Dislikes");
+    }
+    if profile
+        .rules
+        .iter()
+        .any(|r| r.level() == Some(Level::Prefer))
+    {
+        names.push("Likes");
+    }
+    if profile
+        .rules
+        .iter()
+        .any(|r| r.level() == Some(Level::Never))
+    {
+        names.push("Never");
+    }
+    if profile
+        .rules
+        .iter()
+        .any(|r| r.level() == Some(Level::Always))
+    {
+        names.push("Always");
+    }
+    if has_body(&["Skills"]) {
+        names.push("Skills");
+    }
+    if has_body(&["Ask first", "Ask the user first", "Ask me first"]) {
+        names.push("Ask me first");
+    }
+    if !profile.references.is_empty() {
+        names.push("References");
+    }
+    if !profile.memory.is_empty() {
+        names.push("Memory");
+    }
+    names.join(" · ")
 }
 
 #[derive(Debug, Clone)]
@@ -1056,18 +1178,21 @@ mod tests {
             ReviewActions::ReviewProposed
         );
 
-        let home_plain = HomeModel::load(&vault, false);
+        let home_plain = HomeModel::load(&vault, false, &[]);
         assert!(home_plain.plugins.is_empty());
         assert_eq!(home_plain.profiles.len(), 3);
         assert!(home_plain.profiles[0].is_main);
+        assert_eq!(home_plain.profiles[0].links_line.as_deref(), Some("UI"));
         assert_eq!(home_plain.profiles[2].parent_label.as_deref(), Some("UI /"));
         let home_notice = home_plain.notice.as_ref().expect("cross-vault notice");
         assert_eq!(home_notice.profile_name, "ui");
         assert!(home_notice.sentence.contains("in UI"));
 
-        let home_with_sample = HomeModel::load(&vault, true);
+        let home_with_sample = HomeModel::load(&vault, true, &[]);
         assert_eq!(home_with_sample.plugins.len(), 1);
         assert_eq!(home_with_sample.plugins[0].id, "knock");
         assert!(home_with_sample.plugins[0].is_sample);
+        assert!(home_with_sample.plugins[0].tab.is_some());
+        assert!(home_with_sample.plugins[0].home_section.is_some());
     }
 }

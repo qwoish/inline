@@ -1,6 +1,8 @@
 //! Slim 44 px top bar with profile switcher, Search, Agent view, and Windows caption buttons
 //!.
 
+use std::rc::Rc;
+
 use gpui::{
     App, ClickEvent, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
     StatefulInteractiveElement, Styled, Window, WindowControlArea, div, prelude::FluentBuilder,
@@ -12,6 +14,15 @@ use crate::components::tooltip_view;
 use crate::theme::{self, Palette, TextStyled};
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+type TabClickHandler = Rc<dyn Fn(&str, &mut Window, &mut App) + 'static>;
+
+#[derive(Debug, Clone)]
+pub struct TopBarTab {
+    pub id: String,
+    pub label: String,
+    pub active: bool,
+    pub attention_dot: bool,
+}
 
 #[derive(IntoElement)]
 pub struct TopBar {
@@ -21,6 +32,8 @@ pub struct TopBar {
     agent_view_on: bool,
     show_search: bool,
     show_agent_view: bool,
+    tabs: Vec<TopBarTab>,
+    on_select_tab: Option<TabClickHandler>,
     on_back: Option<ClickHandler>,
     on_toggle_menu: Option<ClickHandler>,
     on_open_search: Option<ClickHandler>,
@@ -41,11 +54,23 @@ impl TopBar {
             agent_view_on,
             show_search: true,
             show_agent_view: true,
+            tabs: Vec::new(),
+            on_select_tab: None,
             on_back: None,
             on_toggle_menu: None,
             on_open_search: None,
             on_toggle_agent: None,
         }
+    }
+
+    pub fn tabs(mut self, tabs: Vec<TopBarTab>) -> Self {
+        self.tabs = tabs;
+        self
+    }
+
+    pub fn on_select_tab(mut self, f: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
+        self.on_select_tab = Some(Rc::new(f));
+        self
     }
 
     pub fn show_search(mut self, show: bool) -> Self {
@@ -266,6 +291,66 @@ impl RenderOnce for TopBar {
             .when(!is_maximized, |el| el.top(theme::s1()))
             .window_control_area(WindowControlArea::Drag);
 
+        let line = theme::hairline(window);
+        let tab_strip = if self.tabs.is_empty() {
+            None
+        } else {
+            let mut strip = div().flex().items_center().gap(theme::s1()).child(
+                div()
+                    .w(line)
+                    .h(theme::home_tab_divider_height())
+                    .mx(theme::s1())
+                    .bg(pal.border),
+            );
+            for (idx, tab) in self.tabs.into_iter().enumerate() {
+                let on_tab = self.on_select_tab.clone();
+                let tab_id = tab.id;
+                let active = tab.active;
+                let tab_btn = div()
+                    .id(("top-bar-tab", idx))
+                    .occlude()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(theme::s2())
+                    .h(ctl.height())
+                    .px(ctl.pad_x())
+                    .when(!active, |el| el.rounded(ctl.radius()))
+                    .cursor_pointer()
+                    .whitespace_nowrap()
+                    .text_token(if active { theme::UI_MEDIUM } else { ctl.text })
+                    .text_color(if active { pal.text } else { pal.text_muted })
+                    .hover(move |s| s.bg(pal.hover))
+                    .when_some(on_tab, |el, cb| {
+                        el.on_click(move |_, window, cx| cb(&tab_id, window, cx))
+                    })
+                    .child(SharedString::from(tab.label))
+                    .when(tab.attention_dot, |el| {
+                        el.child(
+                            div()
+                                .w(theme::dot_size())
+                                .h(theme::dot_size())
+                                .rounded(theme::r_dot())
+                                .bg(pal.accent)
+                                .flex_shrink_0(),
+                        )
+                    })
+                    .when(active, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left_0()
+                                .right_0()
+                                .h(theme::agent_underline_height())
+                                .bg(pal.accent),
+                        )
+                    });
+                strip = strip.child(tab_btn);
+            }
+            Some(strip)
+        };
+
         div()
             .relative()
             .w_full()
@@ -279,6 +364,7 @@ impl RenderOnce for TopBar {
             .child(drag_backdrop)
             .when_some(back_btn, |el, btn| el.child(btn))
             .child(switcher)
+            .when_some(tab_strip, |el, strip| el.child(strip))
             // Spacer pushing right-hand controls to the edge.
             .child(div().flex_1().h_full())
             .when(self.show_search, |el| el.child(search_btn))
