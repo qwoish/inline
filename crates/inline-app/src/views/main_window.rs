@@ -261,13 +261,10 @@ impl MainWindow {
             ActivePage::Profile
         };
 
-        let hotkey_notes = [
-            hotkey_handle
-                .as_ref()
-                .and_then(|h| h.initial_error.clone())
-                .map(HotkeyNote::error),
-            None,
-        ];
+        let hotkey_notes = hotkey_handle
+            .as_ref()
+            .map(|h| h.initial_errors.clone().map(|e| e.map(HotkeyNote::error)))
+            .unwrap_or_default();
         let claude_connected = check_claude_connected();
 
         let focus_handle = cx.focus_handle();
@@ -979,7 +976,15 @@ impl MainWindow {
             let _ = h.set(HotkeySlot::Show, None);
             let _ = h.set(HotkeySlot::Snip, None);
         }
-        platform::start_key_capture(hwnd, self.event_tx.clone());
+        if !platform::start_key_capture(hwnd, self.event_tx.clone()) {
+            platform::stop_key_capture(hwnd);
+            self.resume_hotkeys();
+            self.hotkey_notes[note_index(slot)] = Some(HotkeyNote::error(
+                "Inline couldn't listen for keys. Try again.".to_string(),
+            ));
+            cx.notify();
+            return;
+        }
         self.recording = Some(slot);
         self.hotkey_notes[note_index(slot)] = None;
         cx.notify();

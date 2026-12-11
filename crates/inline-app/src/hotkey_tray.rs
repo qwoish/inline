@@ -82,7 +82,8 @@ pub struct ThreadOptions {
 pub struct HotkeyTrayHandle {
     thread_id: u32,
     cmd_tx: mpsc::Sender<Cmd>,
-    pub initial_error: Option<String>,
+    /// Why a hotkey didn't register at startup, one per slot (Show, then Snip).
+    pub initial_errors: [Option<String>; 2],
 }
 
 const WM_INLINE_CMD: u32 = WM_APP + 2;
@@ -96,7 +97,7 @@ thread_local! {
 
 impl HotkeyTrayHandle {
     /// Spawns the Win32 thread. Never fails startup if a hotkey is already taken; instead
-    /// records `initial_error` so Settings can explain what happened.
+    /// records `initial_errors` so Settings can explain what happened.
     pub fn spawn(
         show: String,
         snip: Option<String>,
@@ -104,7 +105,7 @@ impl HotkeyTrayHandle {
         event_tx: async_channel::Sender<AppEvent>,
     ) -> Self {
         let (tid_tx, tid_rx) = mpsc::channel();
-        let (status_tx, status_rx) = mpsc::channel::<Option<String>>();
+        let (status_tx, status_rx) = mpsc::channel::<[Option<String>; 2]>();
         let (cmd_tx, cmd_rx) = mpsc::channel::<Cmd>();
 
         thread::spawn(move || {
@@ -113,13 +114,15 @@ impl HotkeyTrayHandle {
             let _ = tid_tx.send(tid);
 
             let mut hotkeys = Hotkeys::new(opts.hotkeys);
-            let mut init_err = hotkeys.error.clone();
-            if init_err.is_none() {
-                if let Err(e) = hotkeys.set(HotkeySlot::Show, Some(&show)) {
-                    init_err = Some(format!("{e} Record another below."));
-                }
-                if let Err(e) = hotkeys.set(HotkeySlot::Snip, snip.as_deref()) {
-                    init_err.get_or_insert(format!("{e} Record another below."));
+            let mut init_errs: [Option<String>; 2] = [hotkeys.error.clone(), None];
+            if init_errs[0].is_none() {
+                for (slot, spec) in [
+                    (HotkeySlot::Show, Some(show.as_str())),
+                    (HotkeySlot::Snip, snip.as_deref()),
+                ] {
+                    if let Err(e) = hotkeys.set(slot, spec) {
+                        init_errs[slot.index()] = Some(format!("{e} Record another below."));
+                    }
                 }
             }
 
@@ -127,7 +130,7 @@ impl HotkeyTrayHandle {
             SNIP.with(|s| *s.borrow_mut() = Some((event_tx.clone(), None)));
             let listener = create_listener_window();
 
-            let _ = status_tx.send(init_err);
+            let _ = status_tx.send(init_errs);
 
             let hk_rx = GlobalHotKeyEvent::receiver();
             let tray_rx = TrayIconEvent::receiver();
@@ -185,11 +188,11 @@ impl HotkeyTrayHandle {
         });
 
         let thread_id = tid_rx.recv().unwrap_or(0);
-        let initial_error = status_rx.recv().ok().flatten();
+        let initial_errors = status_rx.recv().unwrap_or_default();
         Self {
             thread_id,
             cmd_tx,
-            initial_error,
+            initial_errors,
         }
     }
 
@@ -405,6 +408,8 @@ fn snip_listen(listener: Option<HWND>, seq: Option<u32>) {
     }
 }
 
+// Unsafe because Windows calls it as the listener window's procedure with raw arguments; it
+// only reads them and hands the rest to DefWindowProcW.
 unsafe extern "system" fn listener_proc(
     hwnd: HWND,
     msg: u32,
@@ -480,7 +485,7 @@ mod tests {
             },
             tx,
         );
-        assert_eq!(handle.initial_error, None);
+        assert_eq!(handle.initial_errors, [None, None]);
         let other = GlobalHotKeyManager::new().unwrap();
         let rare = keys::parse(RARE).unwrap().to_global();
         assert!(other.register(rare).is_err(), "Inline holds the key");

@@ -71,6 +71,8 @@ struct SnipWait {
     /// Another app (the snip overlay) has been in front since the snip started, so Inline
     /// coming to the front again means you came back.
     left: bool,
+    /// Started from the panel's Snip button, so a cancelled snip shows the panel again.
+    from_panel: bool,
 }
 
 pub struct CaptureWindow {
@@ -170,7 +172,7 @@ impl CaptureWindow {
         let focus_handle = cx.focus_handle();
         if init.start_snip {
             cx.defer_in(window, |this: &mut Self, window, cx| {
-                this.start_snip(window, cx)
+                this.start_snip(false, window, cx)
             });
         }
 
@@ -274,10 +276,11 @@ impl CaptureWindow {
 
     /// Snip first: hides the panel, opens Windows' snip overlay and waits for the snip to
     /// reach the clipboard (on the hotkey thread). Quick capture then opens with it attached.
-    /// Gives up after 30 s, or when you come back to Inline without snipping.
-    pub fn start_snip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Gives up after 30 s, or when you come back to Inline without snipping. Snipping again
+    /// while one waits starts afresh, so an abandoned snip never blocks the next.
+    pub fn start_snip(&mut self, from_panel: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.snip.is_some() {
-            return;
+            self.stop_snip();
         }
         let Some(hotkeys) = self.hotkeys.clone() else {
             self.error = Some("Snip needs Inline running in the tray.".into());
@@ -298,6 +301,7 @@ impl CaptureWindow {
             seq,
             started: Instant::now(),
             left: false,
+            from_panel,
         });
         self.error = None;
         if self.launch_screenclip
@@ -342,7 +346,11 @@ impl CaptureWindow {
         if platform::clipboard_sequence() != wait.seq && platform::clipboard_has_image() {
             self.finish_snip(window, cx);
         } else {
+            let from_panel = wait.from_panel;
             self.stop_snip();
+            if from_panel {
+                self.reveal(window, cx);
+            }
         }
         false
     }
@@ -564,7 +572,7 @@ impl Render for CaptureWindow {
                     this.screenshot = None;
                     cx.notify();
                 }))
-                .on_snip(cx.listener(|this, _, window, cx| this.start_snip(window, cx)))
+                .on_snip(cx.listener(|this, _, window, cx| this.start_snip(true, window, cx)))
                 .on_save(cx.listener(|this, _, window, cx| this.save(window, cx))),
             )
     }

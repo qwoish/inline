@@ -77,9 +77,21 @@ fn clipboard_sequence_number() -> u32 {
 }
 
 /// Reads the image a snip just put on the clipboard. Each snip gets its own preview file,
-/// because GPUI caches images by path.
+/// because GPUI caches images by path. Older snip files are removed, since the new snip
+/// replaces whatever the panel held.
 pub fn read_snip(seq: u32) -> Option<CapturedImage> {
-    read_clipboard_image(&format!("inline-snip-{seq}.png"))
+    let name = format!("inline-snip-{seq}.png");
+    let img = read_clipboard_image(&name)?;
+    if let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) {
+        for entry in entries.flatten() {
+            let file = entry.file_name();
+            let file = file.to_string_lossy();
+            if file.starts_with("inline-snip-") && file.ends_with(".png") && file != name {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    Some(img)
 }
 
 fn read_clipboard_image(preview_name: &str) -> Option<CapturedImage> {

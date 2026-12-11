@@ -501,6 +501,8 @@ fn current_mods() -> Mods {
     }
 }
 
+// Unsafe because Windows calls it as a window procedure (SetWindowSubclass) with raw
+// arguments; it only reads them and hands the rest to DefSubclassProc.
 unsafe extern "system" fn key_capture_proc(
     hwnd: HWND,
     msg: u32,

@@ -475,7 +475,9 @@ fn main() {
                     AppEvent::HotkeyPressed(HotkeySlot::Snip) => {
                         if let Some(cap_h) = capture_window {
                             let _ = cx.update(|cx| {
-                                with_capture(cap_h, cx, |c, window, cx| c.start_snip(window, cx))
+                                with_capture(cap_h, cx, |c, window, cx| {
+                                    c.start_snip(false, window, cx)
+                                })
                             });
                         }
                     }
