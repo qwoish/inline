@@ -126,6 +126,10 @@ enum RuleCmd {
         #[arg(long)]
         screenshot: Option<PathBuf>,
     },
+    /// Approve a proposed rule, so agents see it.
+    Keep { id: String },
+    /// Drop a proposed rule and its screenshot. `inl undo` can bring it back.
+    Discard { id: String },
 }
 
 #[derive(Subcommand)]
@@ -348,6 +352,26 @@ fn run(cli: Cli) -> Result<(), Error> {
                     "{} Id {}. Undo with: inl undo {}",
                     saved.message, saved.id, saved.id
                 );
+            }
+        }
+        Cmd::Rule {
+            cmd: RuleCmd::Keep { id },
+        } => {
+            let r = open()?.keep(&id)?;
+            if json {
+                print_json(&r)?;
+            } else {
+                println!("{} {}", r.message, r.id);
+            }
+        }
+        Cmd::Rule {
+            cmd: RuleCmd::Discard { id },
+        } => {
+            let r = open()?.discard(&id)?;
+            if json {
+                print_json(&r)?;
+            } else {
+                println!("{} {}. Undo with: inl undo {}", r.message, r.id, r.id);
             }
         }
         Cmd::Save {

@@ -573,30 +573,82 @@ impl Vault {
         Ok(out)
     }
 
-    /// Approves a proposed rule (and its screenshot), so agents see it.
-    /// Rewrites only the `status` key; other keys and the body are kept.
-    pub fn keep(&self, id: &str) -> Result<()> {
+    /// A proposed item and its screenshot reference, for Keep and Discard.
+    fn proposed_with_screenshot(&self, id: &str) -> Result<(Item, Vec<Item>)> {
         let item = self.find_item(id)?;
-        let mut changes = Vec::new();
-        let mut items = vec![item.id.clone()];
-        let mut related: Vec<Item> = vec![item.clone()];
+        if !item.is_proposed() {
+            return Err(Error::Invalid(format!(
+                "{} isn't waiting for review.",
+                item.id
+            )));
+        }
+        let mut related = vec![item.clone()];
         if let Some(shot) = item.doc.get_str("screenshot")
             && let Ok(s) = self.find_item(&shot)
         {
-            items.push(s.id.clone());
             related.push(s);
         }
+        Ok((item, related))
+    }
+
+    fn reviewed(&self, item: &Item, message: String) -> Saved {
+        Saved {
+            kind: match item.kind {
+                Kind::Rule => "rule",
+                Kind::Reference => "reference",
+                Kind::Memory => "memory",
+            }
+            .into(),
+            id: item.id.clone(),
+            profile: item.profile.clone(),
+            path: self.path(&item.rel).to_string_lossy().into_owned(),
+            status: None,
+            screenshot: item.doc.get_str("screenshot"),
+            message,
+        }
+    }
+
+    /// Approves a proposed rule (and its screenshot), so agents see it.
+    /// Rewrites only the `status` key; other keys and the body are kept.
+    pub fn keep(&self, id: &str) -> Result<Saved> {
+        let (item, related) = self.proposed_with_screenshot(id)?;
+        let items = related.iter().map(|i| i.id.clone()).collect();
+        let mut changes = Vec::new();
         for mut i in related {
             if i.is_proposed() {
                 i.doc.remove("status");
                 changes.push(Change::write(i.rel.clone(), i.doc.to_text()?));
             }
         }
-        if changes.is_empty() {
-            return Err(Error::Invalid("That item isn't waiting for review.".into()));
-        }
         self.commit("keep", vec![item.profile.clone()], items, changes, None)?;
-        Ok(())
+        let msg = format!("Kept. Agents that load {} see it now.", item.profile);
+        Ok(self.reviewed(&item, msg))
+    }
+
+    /// Drops a proposed rule and its screenshot. The files go to history, so undo can restore them.
+    pub fn discard(&self, id: &str) -> Result<Saved> {
+        let (item, related) = self.proposed_with_screenshot(id)?;
+        let items = related.iter().map(|i| i.id.clone()).collect();
+        let mut changes = Vec::new();
+        for i in &related {
+            if let Some(file) = i.doc.get_str("image")
+                && !file.contains(['/', '\\'])
+                && !file.contains("..")
+                && let Some((dir, _)) = i.rel.rsplit_once('/')
+            {
+                changes.push(Change {
+                    rel: format!("{dir}/{file}"),
+                    bytes: None,
+                });
+            }
+            changes.push(Change {
+                rel: i.rel.clone(),
+                bytes: None,
+            });
+        }
+        self.commit("discard", vec![item.profile.clone()], items, changes, None)?;
+        let msg = "Discarded.".to_string();
+        Ok(self.reviewed(&item, msg))
     }
 }
 
