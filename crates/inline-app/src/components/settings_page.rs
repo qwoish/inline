@@ -5,20 +5,43 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, IntoElement, ParentElement, RenderOnce, SharedString, Styled,
-    Window, div, prelude::FluentBuilder,
+    AnyElement, App, ClickEvent, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 
 use crate::components::{
-    Button, ButtonKind, ClickHandler, PageHeader, Segmented, Sheet, SheetGroup,
+    Button, ButtonKind, ClickHandler, PageHeader, Segmented, Sheet, SheetGroup, motion,
+    tooltip_view,
 };
-use crate::settings::{Appearance, HOTKEY_PRESETS};
+use crate::hotkey_tray::HotkeySlot;
+use crate::settings::Appearance;
 use crate::theme::{self, Palette, TextStyled};
+
+/// A sentence under a hotkey recorder: a warning in `text`, or an error in `danger`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HotkeyNote {
+    pub text: String,
+    pub error: bool,
+}
+
+impl HotkeyNote {
+    pub fn warning(text: String) -> Self {
+        Self { text, error: false }
+    }
+
+    pub fn error(text: String) -> Self {
+        Self { text, error: true }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct SettingsViewData {
     pub hotkey: String,
-    pub hotkey_error: Option<String>,
+    pub snip_hotkey: Option<String>,
+    /// The recorder that's listening for a key, if any.
+    pub recording: Option<HotkeySlot>,
+    /// Notes under the Show and Snip recorders.
+    pub hotkey_notes: [Option<HotkeyNote>; 2],
     pub start_at_login: bool,
     pub appearance: Appearance,
     pub ui_scale: f32,
@@ -28,7 +51,7 @@ pub struct SettingsViewData {
     pub claude_error: Option<String>,
 }
 
-type StrHandler = Rc<dyn Fn(&str, &mut Window, &mut App) + 'static>;
+type SlotHandler = Rc<dyn Fn(&HotkeySlot, &mut Window, &mut App) + 'static>;
 type AppearanceHandler = Rc<dyn Fn(&Appearance, &mut Window, &mut App) + 'static>;
 type ScaleHandler = Rc<dyn Fn(&f32, &mut Window, &mut App) + 'static>;
 type BoolHandler = Rc<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
@@ -49,7 +72,9 @@ const SCALES: [(&str, f32); 4] = [
 pub struct SettingsPage {
     palette: Palette,
     data: SettingsViewData,
-    on_hotkey: Option<StrHandler>,
+    on_record: Option<SlotHandler>,
+    on_cancel_record: Option<ClickHandler>,
+    on_snip_off: Option<ClickHandler>,
     on_login: Option<BoolHandler>,
     on_appearance: Option<AppearanceHandler>,
     on_scale: Option<ScaleHandler>,
@@ -75,7 +100,9 @@ impl SettingsPage {
         Self {
             palette,
             data,
-            on_hotkey: None,
+            on_record: None,
+            on_cancel_record: None,
+            on_snip_off: None,
             on_login: None,
             on_appearance: None,
             on_scale: None,
@@ -88,8 +115,9 @@ impl SettingsPage {
         }
     }
 
-    pub fn on_hotkey(mut self, f: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
-        self.on_hotkey = Some(Rc::new(f));
+    /// Clicking a recorder starts (or, clicked again, cancels) recording that hotkey.
+    pub fn on_record(mut self, f: impl Fn(&HotkeySlot, &mut Window, &mut App) + 'static) -> Self {
+        self.on_record = Some(Rc::new(f));
         self
     }
 
@@ -111,6 +139,8 @@ impl SettingsPage {
         self
     }
 
+    click_setter!(on_cancel_record);
+    click_setter!(on_snip_off);
     click_setter!(on_open_vault);
     click_setter!(on_claude_preview);
     click_setter!(on_claude_apply);
@@ -120,34 +150,44 @@ impl SettingsPage {
 }
 
 impl RenderOnce for SettingsPage {
-    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pal = self.palette;
         let d = self.data;
 
-        // General
-        let hk_selected = HOTKEY_PRESETS
-            .iter()
-            .position(|p| d.hotkey.eq_ignore_ascii_case(p))
-            .unwrap_or(usize::MAX);
-        let on_hk = self.on_hotkey.clone();
-        let hotkey = Segmented::new(
-            "set-hotkey",
-            HOTKEY_PRESETS
-                .iter()
-                .map(|p| SharedString::from(*p))
-                .collect(),
-            hk_selected,
+        // General: one recorder per hotkey. Only one Cancel exists at a time, so it moves to
+        // whichever recorder is listening.
+        let mut cancel = self.on_cancel_record;
+        let [show_note, snip_note] = d.hotkey_notes.clone();
+        let show_recording = d.recording == Some(HotkeySlot::Show);
+        let snip_recording = d.recording == Some(HotkeySlot::Snip);
+        let show_ctl = hotkey_control(
+            HotkeyControl {
+                slot: HotkeySlot::Show,
+                value: Some(d.hotkey.clone()),
+                recording: show_recording,
+                note: show_note,
+                on_record: self.on_record.clone(),
+                on_cancel: if show_recording { cancel.take() } else { None },
+                on_off: None,
+            },
             pal,
-        )
-        .on_select(move |i, w, cx| {
-            if let (Some(cb), Some(p)) = (on_hk.as_ref(), HOTKEY_PRESETS.get(*i)) {
-                cb(p, w, cx);
-            }
-        });
-        let hk_sentence = d
-            .hotkey_error
-            .clone()
-            .unwrap_or_else(|| "Shows or hides Inline from any app.".to_string());
+            window,
+            cx,
+        );
+        let snip_ctl = hotkey_control(
+            HotkeyControl {
+                slot: HotkeySlot::Snip,
+                value: d.snip_hotkey.clone(),
+                recording: snip_recording,
+                note: snip_note,
+                on_record: self.on_record.clone(),
+                on_cancel: if snip_recording { cancel.take() } else { None },
+                on_off: self.on_snip_off,
+            },
+            pal,
+            window,
+            cx,
+        );
 
         let on_login = self.on_login.clone();
         let login = Segmented::new(
@@ -259,9 +299,16 @@ impl RenderOnce for SettingsPage {
                 setting(
                     pal,
                     "Hotkey",
-                    &hk_sentence,
-                    d.hotkey_error.is_some(),
-                    hotkey.into_any_element(),
+                    "Shows or hides Inline from any app. Click it, then press any key or combination.",
+                    false,
+                    show_ctl,
+                ),
+                setting(
+                    pal,
+                    "Snip hotkey",
+                    "Snips part of the screen, then opens Quick capture with the snip attached.",
+                    false,
+                    snip_ctl,
                 ),
                 setting(
                     pal,
@@ -383,5 +430,115 @@ fn setting(
                 .flex()
                 .when(true, |el| el.child(control)),
         )
+        .into_any_element()
+}
+
+struct HotkeyControl {
+    slot: HotkeySlot,
+    value: Option<String>,
+    recording: bool,
+    note: Option<HotkeyNote>,
+    on_record: Option<SlotHandler>,
+    on_cancel: Option<ClickHandler>,
+    on_off: Option<ClickHandler>,
+}
+
+/// A hotkey recorder: a field showing the key (or `Off`) that listens when clicked, with
+/// `Cancel` while listening and `Turn off` for an optional hotkey, then one sentence under it
+/// when there's something to say.
+fn hotkey_control(c: HotkeyControl, pal: Palette, window: &mut Window, cx: &mut App) -> AnyElement {
+    let id = match c.slot {
+        HotkeySlot::Show => "set-hotkey",
+        HotkeySlot::Snip => "set-snip-hotkey",
+    };
+    let (h, on_hover) = motion::hover(id, window, cx);
+    let line = theme::hairline(window);
+    let slot = c.slot;
+    let label: SharedString = if c.recording {
+        "Press a key or combination".into()
+    } else {
+        c.value.clone().unwrap_or_else(|| "Off".into()).into()
+    };
+    let label_color = if c.recording || c.value.is_some() {
+        pal.text
+    } else {
+        pal.muted
+    };
+    let field = div()
+        .id(id)
+        .h(theme::ctl_height())
+        .min_w(theme::hotkey_field_width())
+        .px(theme::ctl_pad_x())
+        .flex()
+        .items_center()
+        .rounded(theme::r_ctl())
+        .bg(if c.recording {
+            pal.surface_hi
+        } else {
+            pal.surface
+        })
+        .border(line)
+        .border_color(if c.recording {
+            pal.line_strong
+        } else {
+            theme::mix(pal.edge, pal.line_strong, h)
+        })
+        .cursor_pointer()
+        .whitespace_nowrap()
+        .text_token(theme::SMALL_MEDIUM)
+        .text_color(label_color)
+        .on_hover(on_hover)
+        .when(!c.recording, |el| {
+            el.tooltip(move |_, cx| tooltip_view("Click, then press a key", None, pal, cx))
+        })
+        .when_some(c.on_record, |el, f| {
+            el.on_click(move |_, window, cx| f(&slot, window, cx))
+        })
+        .child(label);
+
+    let show_off = !c.recording && c.value.is_some() && c.on_off.is_some();
+    let note: Option<(String, gpui::Hsla)> = if c.recording {
+        Some((
+            "Your hotkeys are paused until you press a key.".into(),
+            pal.muted,
+        ))
+    } else {
+        c.note
+            .map(|n| (n.text, if n.error { pal.danger } else { pal.text }))
+    };
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(theme::s8())
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(theme::s8())
+                .child(field)
+                .when(c.recording, |el| {
+                    el.child(
+                        Button::new(SharedString::from(format!("{id}-cancel")), "Cancel", pal)
+                            .kind(ButtonKind::Quiet)
+                            .on_click_opt(c.on_cancel),
+                    )
+                })
+                .when(show_off, |el| {
+                    el.child(
+                        Button::new(SharedString::from(format!("{id}-off")), "Turn off", pal)
+                            .kind(ButtonKind::Quiet)
+                            .on_click_opt(c.on_off),
+                    )
+                }),
+        )
+        .when_some(note, |el, (text, color)| {
+            el.child(
+                div()
+                    .text_token(theme::SMALL)
+                    .text_color(color)
+                    .child(SharedString::from(text)),
+            )
+        })
         .into_any_element()
 }

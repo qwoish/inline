@@ -5,6 +5,7 @@ mod assets;
 mod clipboard;
 mod components;
 mod hotkey_tray;
+mod keys;
 mod model;
 mod platform;
 mod plugin_ui;
@@ -23,7 +24,7 @@ use gpui_component::Root;
 use inline_core::Vault;
 
 use crate::clipboard::ClipboardTracker;
-use crate::hotkey_tray::{AppEvent, HotkeyTrayHandle};
+use crate::hotkey_tray::{AppEvent, HotkeySlot, HotkeyTrayHandle, ThreadOptions};
 use crate::platform::SingleInstanceGuard;
 use crate::settings::{AppSettings, Appearance};
 use crate::views::capture_window::{CaptureInit, CaptureWindow};
@@ -144,6 +145,19 @@ fn parse_args() -> CliArgs {
             }
             "--settings" => launch.start_settings_open = true,
             "--review" => launch.start_review = true,
+            "--record-hotkey" => {
+                launch.start_settings_open = true;
+                launch.start_recording = true;
+            }
+            "--press-hotkey" => {
+                if let Some(k) = args.next() {
+                    launch.start_settings_open = true;
+                    launch.start_recording = true;
+                    launch.press_hotkey = Some(k);
+                }
+            }
+            "--snip" => capture_init.start_snip = true,
+            "--no-screenclip" => capture_init.launch_screenclip = false,
             "--allow-multiple" => allow_multiple = true,
             "--no-tray" => no_tray = true,
             "--offscreen" => offscreen = true,
@@ -220,14 +234,17 @@ fn main() {
     };
 
     let (event_tx, event_rx) = async_channel::unbounded::<AppEvent>();
-    let hotkey_handle = if cli.no_tray {
-        None
-    } else {
-        Some(Rc::new(HotkeyTrayHandle::spawn(
-            settings.hotkey.clone(),
-            event_tx.clone(),
-        )))
-    };
+    // The thread always runs, because the snip listens on it. Test runs (`--no-tray`) get no
+    // tray icon and never register global hotkeys.
+    let hotkey_handle = Some(Rc::new(HotkeyTrayHandle::spawn(
+        settings.hotkey.clone(),
+        settings.snip_hotkey.clone(),
+        ThreadOptions {
+            tray: !cli.no_tray,
+            hotkeys: !cli.no_tray,
+        },
+        event_tx.clone(),
+    )));
     let _watcher = if cli.standalone_capture {
         None
     } else {
@@ -273,7 +290,9 @@ fn main() {
             let mut cap_init = cli.capture_init;
             cap_init.theme_mode = mode;
             cap_init.ui_scale = scale;
-            let _ = cx.open_window(opts, move |window, cx| {
+            cap_init.offscreen = offscreen;
+            cap_init.hotkeys = hotkey_handle.clone();
+            let cap = cx.open_window(opts, move |window, cx| {
                 if offscreen {
                     show_window_offscreen(window, sz, cx);
                 }
@@ -281,6 +300,19 @@ fn main() {
                     cx.new(|cx| CaptureWindow::new(vault, clipboard, cap_init, None, window, cx));
                 cx.new(|cx| Root::new(view, window, cx))
             });
+            // The snip listener's answer reaches the standalone window too.
+            if let Ok(cap_h) = cap {
+                cx.spawn(async move |cx| {
+                    while let Ok(ev) = event_rx.recv().await {
+                        if let AppEvent::SnipReady = ev {
+                            let _ = cx.update(|cx| {
+                                with_capture(cap_h, cx, |c, window, cx| c.finish_snip(window, cx))
+                            });
+                        }
+                    }
+                })
+                .detach();
+            }
             if !cli.offscreen {
                 cx.activate(true);
             }
@@ -329,6 +361,8 @@ fn main() {
             Rc::new(std::cell::RefCell::new(None));
         let main_for_cap = Rc::clone(&main_entity_slot);
 
+        let hk_for_capture = hotkey_handle.clone();
+        let launch_screenclip = cli.capture_init.launch_screenclip;
         let capture_window = cx
             .open_window(cap_opts, {
                 let vault = vault.clone();
@@ -346,6 +380,8 @@ fn main() {
                             CaptureInit {
                                 theme_mode: init_mode,
                                 ui_scale: init_scale,
+                                hotkeys: hk_for_capture,
+                                launch_screenclip,
                                 ..Default::default()
                             },
                             Some(on_saved),
@@ -399,6 +435,7 @@ fn main() {
                         settings,
                         settings_path,
                         hotkey_handle: hk_for_main,
+                        event_tx: event_tx.clone(),
                         launch: cli.launch,
                         on_appearance_changed: Some(on_appearance_changed),
                         on_open_capture: Some(on_open_capture),
@@ -423,7 +460,7 @@ fn main() {
         cx.spawn(async move |cx| {
             while let Ok(ev) = event_rx.recv().await {
                 match ev {
-                    AppEvent::HotkeyPressed { pressed_at } => {
+                    AppEvent::HotkeyPressed(HotkeySlot::Show) => {
                         let _ = cx.update(|cx| {
                             if let Some(hwnd) = main_hwnd_slot.get() {
                                 let shown = platform::toggle_main_window(hwnd);
@@ -432,8 +469,30 @@ fn main() {
                                         window.activate_window();
                                     });
                                 }
-                                let _ = pressed_at;
                             }
+                        });
+                    }
+                    AppEvent::HotkeyPressed(HotkeySlot::Snip) => {
+                        if let Some(cap_h) = capture_window {
+                            let _ = cx.update(|cx| {
+                                with_capture(cap_h, cx, |c, window, cx| c.start_snip(window, cx))
+                            });
+                        }
+                    }
+                    AppEvent::SnipReady => {
+                        if let Some(cap_h) = capture_window {
+                            let _ = cx.update(|cx| {
+                                with_capture(cap_h, cx, |c, window, cx| c.finish_snip(window, cx))
+                            });
+                        }
+                    }
+                    AppEvent::KeyRecorded { vk, mods } => {
+                        let _ = cx.update(|cx| {
+                            let _ = main_window.update(cx, |root, _window, cx| {
+                                if let Ok(main_ent) = root.view().clone().downcast::<MainWindow>() {
+                                    main_ent.update(cx, |m, cx| m.on_key_recorded(vk, mods, cx));
+                                }
+                            });
                         });
                     }
                     AppEvent::TrayCapture => {
@@ -497,6 +556,19 @@ fn main() {
 
         if !cli.minimized && !cli.offscreen {
             cx.activate(true);
+        }
+    });
+}
+
+/// Runs `f` on the Quick capture view inside its window.
+fn with_capture(
+    cap_h: gpui::WindowHandle<Root>,
+    cx: &mut App,
+    f: impl FnOnce(&mut CaptureWindow, &mut gpui::Window, &mut gpui::Context<CaptureWindow>),
+) {
+    let _ = cap_h.update(cx, |root, window, cx| {
+        if let Ok(cap_ent) = root.view().clone().downcast::<CaptureWindow>() {
+            cap_ent.update(cx, |c, cx| f(c, window, cx));
         }
     });
 }

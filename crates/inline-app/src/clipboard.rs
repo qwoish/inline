@@ -37,7 +37,7 @@ impl ClipboardTracker {
                 let seq = clipboard_sequence_number();
                 if seq != last_seq {
                     last_seq = seq;
-                    if let Some(img) = read_clipboard_image()
+                    if let Some(img) = read_clipboard_image("inline-capture-preview.png")
                         && let Ok(mut guard) = slot.lock()
                     {
                         *guard = Some(img);
@@ -76,7 +76,13 @@ fn clipboard_sequence_number() -> u32 {
     unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() }
 }
 
-fn read_clipboard_image() -> Option<CapturedImage> {
+/// Reads the image a snip just put on the clipboard. Each snip gets its own preview file,
+/// because GPUI caches images by path.
+pub fn read_snip(seq: u32) -> Option<CapturedImage> {
+    read_clipboard_image(&format!("inline-snip-{seq}.png"))
+}
+
+fn read_clipboard_image(preview_name: &str) -> Option<CapturedImage> {
     let mut cb = arboard::Clipboard::new().ok()?;
     let img = cb.get_image().ok()?;
     let rgba = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(
@@ -87,7 +93,7 @@ fn read_clipboard_image() -> Option<CapturedImage> {
     let mut png_bytes = Vec::new();
     rgba.write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
         .ok()?;
-    let preview_path = std::env::temp_dir().join("inline-capture-preview.png");
+    let preview_path = std::env::temp_dir().join(preview_name);
     std::fs::write(&preview_path, &png_bytes).ok()?;
     Some(CapturedImage {
         png_bytes,

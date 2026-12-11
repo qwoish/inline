@@ -313,6 +313,10 @@ pub fn focus_ring_offset() -> Rems {
 pub fn top_bar_height() -> Rems {
     r(48.0)
 }
+/// The hotkey recorder in Settings: wide enough for "Press a key or combination".
+pub fn hotkey_field_width() -> Rems {
+    r(220.0)
+}
 pub fn brand_pad_left() -> Rems {
     r(24.0)
 }

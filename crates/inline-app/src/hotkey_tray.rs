@@ -1,28 +1,62 @@
-//! Dedicated Win32 message-loop thread owning `global-hotkey` and `tray-icon`.
+//! Dedicated Win32 message-loop thread owning `global-hotkey`, `tray-icon` and the snip
+//! clipboard listener.
 //!
 //! Communicates with the GPUI main thread over an `async_channel` for instant wakeup (< 5 ms).
 
+use std::cell::RefCell;
 use std::sync::mpsc;
 use std::thread;
-use std::time::Instant;
 
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::DataExchange::{
+    AddClipboardFormatListener, RemoveClipboardFormatListener,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, MSG, PostThreadMessageW, TranslateMessage, WM_APP, WM_HOTKEY,
-    WM_QUIT,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, HWND_MESSAGE,
+    MSG, PostThreadMessageW, RegisterClassW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_APP, WM_CLIPBOARDUPDATE, WM_HOTKEY, WM_QUIT, WNDCLASSW,
 };
+use windows::core::{PCWSTR, w};
 
-use crate::settings::parse_hotkey;
+use crate::keys::{self, Mods};
+use crate::platform;
 
-/// Events sent from background threads (hotkey, tray, vault watcher) to the GPUI app.
+/// Which of Inline's global hotkeys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HotkeySlot {
+    /// Shows or hides Inline.
+    Show,
+    /// Snips part of the screen, then opens Quick capture with it.
+    Snip,
+}
+
+impl HotkeySlot {
+    fn index(self) -> usize {
+        match self {
+            HotkeySlot::Show => 0,
+            HotkeySlot::Snip => 1,
+        }
+    }
+}
+
+/// Events sent from background threads (hotkey, tray, snip listener, vault watcher) and the
+/// hotkey recorder to the GPUI app.
 #[derive(Debug, Clone)]
 pub enum AppEvent {
-    HotkeyPressed { pressed_at: Instant },
+    HotkeyPressed(HotkeySlot),
+    /// A key pressed while Settings records a hotkey (platform::start_key_capture).
+    KeyRecorded {
+        vk: u16,
+        mods: Mods,
+    },
+    /// A new image reached the clipboard while a snip was running.
+    SnipReady,
     TrayOpen,
     TrayCapture,
     TraySettings,
@@ -30,87 +64,88 @@ pub enum AppEvent {
     VaultChanged,
 }
 
-enum HotkeyCmd {
-    Rebind(String, mpsc::Sender<Result<(), String>>),
+enum Cmd {
+    Set(HotkeySlot, Option<String>, mpsc::Sender<Result<(), String>>),
+    SnipStart(u32),
+    SnipStop,
+}
+
+/// What the thread does besides listening for snips.
+#[derive(Debug, Clone, Copy)]
+pub struct ThreadOptions {
+    /// Shows the tray icon and its menu.
+    pub tray: bool,
+    /// Registers global hotkeys. Off for test runs, so they never take a key from the desktop.
+    pub hotkeys: bool,
 }
 
 pub struct HotkeyTrayHandle {
     thread_id: u32,
-    cmd_tx: mpsc::Sender<HotkeyCmd>,
+    cmd_tx: mpsc::Sender<Cmd>,
     pub initial_error: Option<String>,
 }
 
+const WM_INLINE_CMD: u32 = WM_APP + 2;
+
+thread_local! {
+    /// The snip listener's state on the hotkey thread: where to send `SnipReady`, and the
+    /// clipboard sequence number when the snip started (None when no snip is running).
+    static SNIP: RefCell<Option<(async_channel::Sender<AppEvent>, Option<u32>)>> =
+        const { RefCell::new(None) };
+}
+
 impl HotkeyTrayHandle {
-    /// Spawns the Win32 hotkey + tray thread. Never fails startup if a hotkey is already taken;
-    /// instead records `initial_error` so Settings can explain what happened.
-    pub fn spawn(hotkey_spec: String, event_tx: async_channel::Sender<AppEvent>) -> Self {
+    /// Spawns the Win32 thread. Never fails startup if a hotkey is already taken; instead
+    /// records `initial_error` so Settings can explain what happened.
+    pub fn spawn(
+        show: String,
+        snip: Option<String>,
+        opts: ThreadOptions,
+        event_tx: async_channel::Sender<AppEvent>,
+    ) -> Self {
         let (tid_tx, tid_rx) = mpsc::channel();
         let (status_tx, status_rx) = mpsc::channel::<Option<String>>();
-        let (cmd_tx, cmd_rx) = mpsc::channel::<HotkeyCmd>();
+        let (cmd_tx, cmd_rx) = mpsc::channel::<Cmd>();
 
         thread::spawn(move || {
             // SAFETY: Win32 GetCurrentThreadId on current thread.
             let tid = unsafe { GetCurrentThreadId() };
             let _ = tid_tx.send(tid);
 
-            let manager = GlobalHotKeyManager::new().ok();
-            let mut active_hotkey: Option<HotKey> = None;
-            let mut init_err: Option<String> = None;
-
-            if let Some(ref mgr) = manager {
-                match parse_hotkey(&hotkey_spec) {
-                    Ok(hk) => match mgr.register(hk) {
-                        Ok(()) => active_hotkey = Some(hk),
-                        Err(e) => {
-                            init_err = Some(format!(
-                                "{hotkey_spec} is already used by another app ({e}). Pick another shortcut in Settings."
-                            ));
-                        }
-                    },
-                    Err(e) => init_err = Some(e),
+            let mut hotkeys = Hotkeys::new(opts.hotkeys);
+            let mut init_err = hotkeys.error.clone();
+            if init_err.is_none() {
+                if let Err(e) = hotkeys.set(HotkeySlot::Show, Some(&show)) {
+                    init_err = Some(format!("{e} Record another below."));
                 }
-            } else {
-                init_err = Some("Could not start the Windows hotkey manager.".into());
+                if let Err(e) = hotkeys.set(HotkeySlot::Snip, snip.as_deref()) {
+                    init_err.get_or_insert(format!("{e} Record another below."));
+                }
             }
 
-            let menu = Menu::new();
-            let item_open = MenuItem::new("Open Inline", true, None);
-            let item_capture = MenuItem::new("Quick capture", true, None);
-            let item_settings = MenuItem::new("Settings", true, None);
-            let item_quit = MenuItem::new("Quit", true, None);
-            let id_open = item_open.id().clone();
-            let id_capture = item_capture.id().clone();
-            let id_settings = item_settings.id().clone();
-            let id_quit = item_quit.id().clone();
-
-            let _ = menu.append(&item_open);
-            let _ = menu.append(&item_capture);
-            let _ = menu.append(&item_settings);
-            let _ = menu.append(&item_quit);
-
-            let _tray = make_tray_icon().and_then(|icon| {
-                TrayIconBuilder::new()
-                    .with_tooltip("Inline")
-                    .with_icon(icon)
-                    .with_menu(Box::new(menu))
-                    .build()
-                    .ok()
-            });
+            let tray = opts.tray.then(TrayMenu::new).flatten();
+            SNIP.with(|s| *s.borrow_mut() = Some((event_tx.clone(), None)));
+            let listener = create_listener_window();
 
             let _ = status_tx.send(init_err);
 
             let hk_rx = GlobalHotKeyEvent::receiver();
-            let menu_rx = MenuEvent::receiver();
             let tray_rx = TrayIconEvent::receiver();
 
             let mut msg = MSG::default();
-            // SAFETY: Dedicated Win32 message loop for the thread that created global-hotkey and tray-icon.
+            // SAFETY: Dedicated Win32 message loop for the thread that created global-hotkey,
+            // tray-icon and the listener window.
             unsafe {
-                while GetMessageW(&mut msg, Some(HWND::default()), 0, 0).as_bool() {
-                    if msg.message == WM_APP + 2 {
-                        while let Ok(HotkeyCmd::Rebind(spec, reply)) = cmd_rx.try_recv() {
-                            let res = rebind_hotkey(manager.as_ref(), &mut active_hotkey, &spec);
-                            let _ = reply.send(res);
+                while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    if msg.message == WM_INLINE_CMD {
+                        while let Ok(cmd) = cmd_rx.try_recv() {
+                            match cmd {
+                                Cmd::Set(slot, spec, reply) => {
+                                    let _ = reply.send(hotkeys.set(slot, spec.as_deref()));
+                                }
+                                Cmd::SnipStart(seq) => snip_listen(listener, Some(seq)),
+                                Cmd::SnipStop => snip_listen(listener, None),
+                            }
                         }
                         continue;
                     }
@@ -119,25 +154,16 @@ impl HotkeyTrayHandle {
 
                     if msg.message == WM_HOTKEY {
                         while let Ok(ev) = hk_rx.try_recv() {
-                            if ev.state == HotKeyState::Pressed
-                                && active_hotkey.is_some_and(|hk| hk.id() == ev.id)
-                            {
-                                let _ = event_tx.send_blocking(AppEvent::HotkeyPressed {
-                                    pressed_at: Instant::now(),
-                                });
+                            if ev.state != HotKeyState::Pressed {
+                                continue;
+                            }
+                            if let Some(slot) = hotkeys.slot_of(ev.id) {
+                                let _ = event_tx.send_blocking(AppEvent::HotkeyPressed(slot));
                             }
                         }
                     }
-                    while let Ok(ev) = menu_rx.try_recv() {
-                        if ev.id == id_open {
-                            let _ = event_tx.send_blocking(AppEvent::TrayOpen);
-                        } else if ev.id == id_capture {
-                            let _ = event_tx.send_blocking(AppEvent::TrayCapture);
-                        } else if ev.id == id_settings {
-                            let _ = event_tx.send_blocking(AppEvent::TraySettings);
-                        } else if ev.id == id_quit {
-                            let _ = event_tx.send_blocking(AppEvent::TrayQuit);
-                        }
+                    if let Some(ref t) = tray {
+                        t.forward(&event_tx);
                     }
                     while let Ok(ev) = tray_rx.try_recv() {
                         if let TrayIconEvent::Click {
@@ -150,11 +176,12 @@ impl HotkeyTrayHandle {
                         }
                     }
                 }
+                if let Some(hwnd) = listener {
+                    let _ = RemoveClipboardFormatListener(hwnd);
+                    let _ = DestroyWindow(hwnd);
+                }
             }
-
-            if let (Some(mgr), Some(hk)) = (manager.as_ref(), active_hotkey) {
-                let _ = mgr.unregister(hk);
-            }
+            hotkeys.clear();
         });
 
         let thread_id = tid_rx.recv().unwrap_or(0);
@@ -166,20 +193,36 @@ impl HotkeyTrayHandle {
         }
     }
 
-    /// Rebinds the global hotkey live when changed in Settings.
-    pub fn rebind(&self, spec: String) -> Result<(), String> {
-        let (tx, rx) = mpsc::channel();
+    fn post(&self, cmd: Cmd) -> Result<(), String> {
         self.cmd_tx
-            .send(HotkeyCmd::Rebind(spec, tx))
-            .map_err(|_| "Hotkey thread is not running.".to_string())?;
+            .send(cmd)
+            .map_err(|_| "The hotkey thread isn't running.".to_string())?;
         if self.thread_id != 0 {
-            // SAFETY: Waking our own background Win32 thread with custom WM_APP+2 message.
+            // SAFETY: Waking our own background Win32 thread with a custom WM_APP message.
             unsafe {
-                let _ = PostThreadMessageW(self.thread_id, WM_APP + 2, WPARAM(0), LPARAM(0));
+                let _ = PostThreadMessageW(self.thread_id, WM_INLINE_CMD, WPARAM(0), LPARAM(0));
             }
         }
+        Ok(())
+    }
+
+    /// Registers `spec` for `slot`, replacing what it had. `None` leaves the slot empty (the
+    /// recorder pauses hotkeys this way). On an error the slot is left empty.
+    pub fn set(&self, slot: HotkeySlot, spec: Option<String>) -> Result<(), String> {
+        let (tx, rx) = mpsc::channel();
+        self.post(Cmd::Set(slot, spec, tx))?;
         rx.recv()
-            .map_err(|_| "Hotkey thread did not respond.".to_string())?
+            .map_err(|_| "The hotkey thread didn't answer.".to_string())?
+    }
+
+    /// Starts listening for a new clipboard image; `seq` is the clipboard's sequence number
+    /// when the snip started, so the image already there doesn't count.
+    pub fn snip_start(&self, seq: u32) {
+        let _ = self.post(Cmd::SnipStart(seq));
+    }
+
+    pub fn snip_stop(&self) {
+        let _ = self.post(Cmd::SnipStop);
     }
 
     pub fn shutdown(&self) {
@@ -192,24 +235,208 @@ impl HotkeyTrayHandle {
     }
 }
 
-fn rebind_hotkey(
-    manager: Option<&GlobalHotKeyManager>,
-    active: &mut Option<HotKey>,
-    spec: &str,
-) -> Result<(), String> {
-    let mgr = manager.ok_or_else(|| "Windows hotkey manager unavailable.".to_string())?;
-    let next = parse_hotkey(spec)?;
-    if let Some(old) = *active {
-        let _ = mgr.unregister(old);
-        *active = None;
-    }
-    match mgr.register(next) {
-        Ok(()) => {
-            *active = Some(next);
-            Ok(())
+/// The registered hotkeys, one per slot.
+struct Hotkeys {
+    manager: Option<GlobalHotKeyManager>,
+    enabled: bool,
+    error: Option<String>,
+    active: [Option<HotKey>; 2],
+}
+
+impl Hotkeys {
+    fn new(enabled: bool) -> Self {
+        let (manager, error) = if enabled {
+            match GlobalHotKeyManager::new() {
+                Ok(m) => (Some(m), None),
+                Err(e) => (None, Some(format!("Windows hotkeys didn't start ({e})."))),
+            }
+        } else {
+            (None, None)
+        };
+        Self {
+            manager,
+            enabled,
+            error,
+            active: [None, None],
         }
-        Err(e) => Err(format!("{spec} is already used by another app ({e}).")),
     }
+
+    fn set(&mut self, slot: HotkeySlot, spec: Option<&str>) -> Result<(), String> {
+        if !self.enabled {
+            return Ok(());
+        }
+        let Some(ref mgr) = self.manager else {
+            return Err(self
+                .error
+                .clone()
+                .unwrap_or_else(|| "Windows hotkeys aren't running.".into()));
+        };
+        if let Some(old) = self.active[slot.index()].take() {
+            let _ = mgr.unregister(old);
+        }
+        let Some(spec) = spec else {
+            return Ok(());
+        };
+        let hk = keys::parse(spec)?.to_global();
+        match mgr.register(hk) {
+            Ok(()) => {
+                self.active[slot.index()] = Some(hk);
+                Ok(())
+            }
+            Err(global_hotkey::Error::AlreadyRegistered(_)) => {
+                Err(format!("{spec} is already taken by another app."))
+            }
+            Err(e) => Err(format!("Windows wouldn't register {spec} ({e}).")),
+        }
+    }
+
+    fn slot_of(&self, id: u32) -> Option<HotkeySlot> {
+        [HotkeySlot::Show, HotkeySlot::Snip]
+            .into_iter()
+            .find(|s| self.active[s.index()].is_some_and(|hk| hk.id() == id))
+    }
+
+    fn clear(&mut self) {
+        if let Some(ref mgr) = self.manager {
+            for hk in self.active.iter_mut().filter_map(Option::take) {
+                let _ = mgr.unregister(hk);
+            }
+        }
+    }
+}
+
+struct TrayMenu {
+    _icon: tray_icon::TrayIcon,
+    ids: [(tray_icon::menu::MenuId, fn() -> AppEvent); 4],
+}
+
+impl TrayMenu {
+    fn new() -> Option<Self> {
+        let menu = Menu::new();
+        let open = MenuItem::new("Open Inline", true, None);
+        let capture = MenuItem::new("Quick capture", true, None);
+        let settings = MenuItem::new("Settings", true, None);
+        let quit = MenuItem::new("Quit", true, None);
+        for item in [&open, &capture, &settings, &quit] {
+            let _ = menu.append(item);
+        }
+        let icon = TrayIconBuilder::new()
+            .with_tooltip("Inline")
+            .with_icon(make_tray_icon()?)
+            .with_menu(Box::new(menu))
+            .build()
+            .ok()?;
+        Some(Self {
+            _icon: icon,
+            ids: [
+                (open.id().clone(), || AppEvent::TrayOpen),
+                (capture.id().clone(), || AppEvent::TrayCapture),
+                (settings.id().clone(), || AppEvent::TraySettings),
+                (quit.id().clone(), || AppEvent::TrayQuit),
+            ],
+        })
+    }
+
+    fn forward(&self, event_tx: &async_channel::Sender<AppEvent>) {
+        while let Ok(ev) = MenuEvent::receiver().try_recv() {
+            if let Some((_, make)) = self.ids.iter().find(|(id, _)| *id == ev.id) {
+                let _ = event_tx.send_blocking(make());
+            }
+        }
+    }
+}
+
+/// A message-only window on this thread, so `AddClipboardFormatListener` has somewhere to send
+/// `WM_CLIPBOARDUPDATE`.
+fn create_listener_window() -> Option<HWND> {
+    let class = w!("InlineSnipListener");
+    // SAFETY: Registering a window class and creating a message-only window owned by this
+    // thread; the class name is a static wide string and the procedure is `listener_proc`.
+    unsafe {
+        let module = GetModuleHandleW(None).ok()?;
+        let instance = HINSTANCE(module.0);
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(listener_proc),
+            hInstance: instance,
+            lpszClassName: class,
+            ..Default::default()
+        };
+        // 0 means the class exists already (a second thread in tests), which is fine.
+        let _ = RegisterClassW(&wc);
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            class,
+            PCWSTR::null(),
+            WINDOW_STYLE(0),
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            Some(instance),
+            None,
+        )
+        .ok()
+    }
+}
+
+/// Starts (`Some(seq)`) or stops (`None`) listening for a new clipboard image.
+fn snip_listen(listener: Option<HWND>, seq: Option<u32>) {
+    let Some(hwnd) = listener else {
+        return;
+    };
+    let was = SNIP.with(|s| {
+        let mut s = s.borrow_mut();
+        let slot = s.as_mut().map(|(_, st)| st);
+        slot.and_then(|st| std::mem::replace(st, seq))
+    });
+    // SAFETY: Adding or removing our own message-only window as a clipboard listener.
+    unsafe {
+        match (was.is_some(), seq.is_some()) {
+            (false, true) => {
+                let _ = AddClipboardFormatListener(hwnd);
+            }
+            (true, false) => {
+                let _ = RemoveClipboardFormatListener(hwnd);
+            }
+            _ => {}
+        }
+    }
+}
+
+unsafe extern "system" fn listener_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_CLIPBOARDUPDATE {
+        let (seq, image) = (
+            platform::clipboard_sequence(),
+            platform::clipboard_has_image(),
+        );
+        let ready = SNIP.with(|s| {
+            let mut s = s.borrow_mut();
+            match s.as_mut() {
+                Some((tx, st)) if st.is_some_and(|start| start != seq) && image => {
+                    *st = None;
+                    Some(tx.clone())
+                }
+                _ => None,
+            }
+        });
+        if let Some(tx) = ready {
+            // SAFETY: Removing our own listener window after the snip arrived.
+            unsafe {
+                let _ = RemoveClipboardFormatListener(hwnd);
+            }
+            let _ = tx.try_send(AppEvent::SnipReady);
+        }
+        return LRESULT(0);
+    }
+    // SAFETY: Default handling for every other message to our own window.
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
 fn make_tray_icon() -> Option<Icon> {
@@ -232,4 +459,65 @@ fn make_tray_icon() -> Option<Icon> {
         }
     }
     Icon::from_rgba(rgba, size as u32, size as u32).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A combination nobody presses, so the test can't take a key the user uses.
+    const RARE: &str = "Ctrl+Alt+Shift+F23";
+
+    #[test]
+    fn pausing_frees_the_key_and_a_taken_key_is_refused() {
+        let (tx, _rx) = async_channel::unbounded();
+        let handle = HotkeyTrayHandle::spawn(
+            RARE.into(),
+            None,
+            ThreadOptions {
+                tray: false,
+                hotkeys: true,
+            },
+            tx,
+        );
+        assert_eq!(handle.initial_error, None);
+        let other = GlobalHotKeyManager::new().unwrap();
+        let rare = keys::parse(RARE).unwrap().to_global();
+        assert!(other.register(rare).is_err(), "Inline holds the key");
+
+        // Paused while recording: someone else can have it.
+        handle.set(HotkeySlot::Show, None).unwrap();
+        other.register(rare).unwrap();
+
+        // Now it's taken, and Inline says so plainly.
+        let err = handle.set(HotkeySlot::Show, Some(RARE.into())).unwrap_err();
+        assert_eq!(err, format!("{RARE} is already taken by another app."));
+
+        other.unregister(rare).unwrap();
+        handle.set(HotkeySlot::Show, Some(RARE.into())).unwrap();
+        handle.set(HotkeySlot::Show, None).unwrap();
+        handle.shutdown();
+    }
+
+    #[test]
+    fn test_runs_never_register_hotkeys() {
+        // Its own combination, so the two tests can run at once.
+        const RARE: &str = "Ctrl+Alt+Shift+F22";
+        let (tx, _rx) = async_channel::unbounded();
+        let handle = HotkeyTrayHandle::spawn(
+            RARE.into(),
+            None,
+            ThreadOptions {
+                tray: false,
+                hotkeys: false,
+            },
+            tx,
+        );
+        let other = GlobalHotKeyManager::new().unwrap();
+        let rare = keys::parse(RARE).unwrap().to_global();
+        other.register(rare).unwrap();
+        assert_eq!(handle.set(HotkeySlot::Show, Some(RARE.into())), Ok(()));
+        other.unregister(rare).unwrap();
+        handle.shutdown();
+    }
 }

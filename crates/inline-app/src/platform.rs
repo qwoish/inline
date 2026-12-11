@@ -1,6 +1,8 @@
 //! Windows platform integration: system theme detection, Reduce motion, single instance,
-//! start-at-login registry key, monitor-under-cursor positioning, and external editor launch.
+//! start-at-login registry key, monitor-under-cursor positioning, external editor launch, the
+//! hotkey recorder's key capture and the snip's helpers.
 
+use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
@@ -9,12 +11,15 @@ use std::process::Command;
 use gpui::Window;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, POINT,
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, RDW_INTERNALPAINT,
     RedrawWindow,
+};
+use windows::Win32::System::DataExchange::{
+    GetClipboardSequenceNumber, IsClipboardFormatAvailable, RegisterClipboardFormatW,
 };
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_SZ, RegCloseKey, RegDeleteValueW,
@@ -24,15 +29,25 @@ use windows::Win32::System::Threading::{
     AttachThreadInput, CreateMutexW, GetCurrentThreadId, OpenProcess,
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU,
+    VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SNAPSHOT,
+};
+use windows::Win32::UI::Shell::{
+    DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass, ShellExecuteW,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, FindWindowW, GWL_EXSTYLE, GetCursorPos, GetForegroundWindow,
     GetWindowLongPtrW, GetWindowThreadProcessId, HWND_BOTTOM, HWND_TOPMOST, IsIconic,
     IsWindowVisible, SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL,
     SWP_NOACTIVATE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, SystemParametersInfoW, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    ShowWindow, SystemParametersInfoW, WM_CHAR, WM_DEADCHAR, WM_KEYDOWN, WM_KEYUP, WM_SYSCHAR,
+    WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
-use windows::core::{BOOL, PCWSTR, PWSTR};
+use windows::core::{BOOL, PCWSTR, PWSTR, w};
+
+use crate::hotkey_tray::AppEvent;
+use crate::keys::Mods;
 
 fn wide(s: &str) -> Vec<u16> {
     OsStr::new(s)
@@ -112,6 +127,15 @@ pub fn show_and_focus_window(raw_hwnd: isize) {
         } else if !IsWindowVisible(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_SHOW);
         }
+    }
+    bring_to_front(hwnd);
+}
+
+/// Brings our window to the front, attaching thread input briefly only if Windows blocks
+/// `SetForegroundWindow` because another app is in front (after a snip, for example).
+fn bring_to_front(hwnd: HWND) {
+    // SAFETY: Focusing our own window; the input attachment is undone straight away.
+    unsafe {
         let _ = BringWindowToTop(hwnd);
         if !SetForegroundWindow(hwnd).as_bool() {
             let fg = GetForegroundWindow();
@@ -198,8 +222,8 @@ pub fn show_capture_on_cursor_monitor(raw_hwnd: isize, width_px: i32, height_px:
             SWP_SHOWWINDOW,
         );
         let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = SetForegroundWindow(hwnd);
     }
+    bring_to_front(hwnd);
 }
 
 /// Shows a hidden window for an `--offscreen` screenshot run without it ever appearing on
@@ -416,4 +440,155 @@ pub fn reveal_in_explorer(folder: &Path) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("Could not open Explorer: {e}"))
+}
+
+// ---- Hotkey recorder -----------------------------------------------------------------------
+
+thread_local! {
+    /// Where the next recorded key goes. Taken by the first key, so only one is sent.
+    static KEY_CAPTURE: RefCell<Option<async_channel::Sender<AppEvent>>> =
+        const { RefCell::new(None) };
+}
+
+const KEY_CAPTURE_ID: usize = 0x1E_2E;
+
+/// Catches the next key pressed in our window, before GPUI sees it, and sends its Windows
+/// virtual-key code (`AppEvent::KeyRecorded`). GPUI's own key events drop keys such as Pause
+/// and ScrollLock and turn Shift+1 into "!", so the recorder reads the raw key instead.
+/// Modifier keys pass through; a bare modifier is never recorded. Call on the window's thread.
+pub fn start_key_capture(raw_hwnd: isize, tx: async_channel::Sender<AppEvent>) -> bool {
+    KEY_CAPTURE.with(|k| *k.borrow_mut() = Some(tx));
+    let hwnd = HWND(raw_hwnd as *mut _);
+    // SAFETY: Subclassing our own GPUI window on its own thread; `key_capture_proc` forwards
+    // everything it doesn't handle to `DefSubclassProc`.
+    unsafe { SetWindowSubclass(hwnd, Some(key_capture_proc), KEY_CAPTURE_ID, 0).as_bool() }
+}
+
+pub fn stop_key_capture(raw_hwnd: isize) {
+    KEY_CAPTURE.with(|k| *k.borrow_mut() = None);
+    let hwnd = HWND(raw_hwnd as *mut _);
+    // SAFETY: Removing the subclass `start_key_capture` added to our own window.
+    unsafe {
+        let _ = RemoveWindowSubclass(hwnd, Some(key_capture_proc), KEY_CAPTURE_ID);
+    }
+}
+
+const MODIFIER_KEYS: [VIRTUAL_KEY; 11] = [
+    VK_SHIFT,
+    VK_CONTROL,
+    VK_MENU,
+    VK_LSHIFT,
+    VK_RSHIFT,
+    VK_LCONTROL,
+    VK_RCONTROL,
+    VK_LMENU,
+    VK_RMENU,
+    VK_LWIN,
+    VK_RWIN,
+];
+
+fn key_is_down(vk: VIRTUAL_KEY) -> bool {
+    // SAFETY: Reads this thread's keyboard state for one key.
+    unsafe { GetKeyState(i32::from(vk.0)) < 0 }
+}
+
+fn current_mods() -> Mods {
+    Mods {
+        ctrl: key_is_down(VK_CONTROL),
+        alt: key_is_down(VK_MENU),
+        shift: key_is_down(VK_SHIFT),
+        win: key_is_down(VK_LWIN) || key_is_down(VK_RWIN),
+    }
+}
+
+unsafe extern "system" fn key_capture_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    match msg {
+        WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => {
+            let vk = VIRTUAL_KEY(wparam.0 as u16);
+            if MODIFIER_KEYS.contains(&vk) {
+                // SAFETY: Passing modifier keys on to GPUI unchanged.
+                return unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+            }
+            let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+            // Windows sends PrintScreen only as a key going up.
+            if (down || vk == VK_SNAPSHOT)
+                && let Some(tx) = KEY_CAPTURE.with(|k| k.borrow_mut().take())
+            {
+                let _ = tx.try_send(AppEvent::KeyRecorded {
+                    vk: vk.0,
+                    mods: current_mods(),
+                });
+            }
+            LRESULT(0)
+        }
+        // No characters reach a text field while recording.
+        WM_CHAR | WM_SYSCHAR | WM_DEADCHAR | WM_SYSDEADCHAR => LRESULT(0),
+        // SAFETY: Everything else goes on to GPUI's window procedure.
+        _ => unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) },
+    }
+}
+
+// ---- Snip ----------------------------------------------------------------------------------
+
+/// The clipboard's sequence number; it changes whenever anything is copied.
+pub fn clipboard_sequence() -> u32 {
+    // SAFETY: Standard Win32 GetClipboardSequenceNumber, thread-safe and lock-free.
+    unsafe { GetClipboardSequenceNumber() }
+}
+
+/// Whether the clipboard holds an image: a DIB, a bitmap, or the "PNG" format Snipping Tool
+/// and browsers add.
+pub fn clipboard_has_image() -> bool {
+    // Standard clipboard format ids (winuser.h): CF_BITMAP 2, CF_DIB 8, CF_DIBV5 17.
+    const STANDARD: [u32; 3] = [8, 17, 2];
+    // SAFETY: Format queries only; the clipboard isn't opened.
+    unsafe {
+        STANDARD
+            .iter()
+            .any(|&f| IsClipboardFormatAvailable(f).is_ok())
+            || IsClipboardFormatAvailable(RegisterClipboardFormatW(w!("PNG"))).is_ok()
+    }
+}
+
+/// Opens Windows' own snip overlay (`ms-screenclip:`), which copies the snip to the clipboard.
+pub fn launch_screenclip() -> Result<(), String> {
+    let op = wide("open");
+    let uri = wide("ms-screenclip:");
+    // SAFETY: Standard ShellExecuteW "open" on Windows' screen-clip URI.
+    let res = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(op.as_ptr()),
+            PCWSTR(uri.as_ptr()),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
+    if (res.0 as isize) <= 32 {
+        Err("Windows couldn't open the snip tool.".into())
+    } else {
+        Ok(())
+    }
+}
+
+/// Whether the window in front belongs to Inline (the main window or Quick capture).
+pub fn foreground_is_ours() -> bool {
+    // SAFETY: Read-only query of the foreground window's process id.
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return false;
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(fg, Some(&mut pid));
+        pid == std::process::id()
+    }
 }

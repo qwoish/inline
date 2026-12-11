@@ -40,7 +40,7 @@ pub use plugin_page::PluginPage;
 pub use profile_menu::{FloatAlign, ProfileMenu, SwitcherEntry, dismiss_layer, float_at};
 pub use rule_row::{RuleLead, RuleRow};
 pub use search_panel::{SearchPanel, SearchRow};
-pub use settings_page::{SettingsPage, SettingsViewData};
+pub use settings_page::{HotkeyNote, SettingsPage, SettingsViewData};
 pub use toast::{ToastItem, ToastStack};
 pub use top_bar::{TopBar, TopBarAnchors, TopBarTab};
 

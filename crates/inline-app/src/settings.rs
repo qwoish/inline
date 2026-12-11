@@ -3,7 +3,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use serde::{Deserialize, Serialize};
 
 use crate::theme::ThemeMode;
@@ -46,7 +45,10 @@ impl Appearance {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
+    /// Shows or hides Inline. Any key or combination (keys.rs).
     pub hotkey: String,
+    /// Snips part of the screen, then opens Quick capture with it. Off until you record one.
+    pub snip_hotkey: Option<String>,
     pub appearance: Appearance,
     pub ui_scale: f32,
     pub start_at_login: bool,
@@ -57,6 +59,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             hotkey: DEFAULT_HOTKEY.to_string(),
+            snip_hotkey: None,
             appearance: Appearance::FollowWindows,
             ui_scale: 1.0,
             start_at_login: false,
@@ -83,6 +86,7 @@ impl AppSettings {
         if s.hotkey.trim().is_empty() {
             s.hotkey = DEFAULT_HOTKEY.to_string();
         }
+        s.snip_hotkey = s.snip_hotkey.filter(|h| !h.trim().is_empty());
         s
     }
 
@@ -100,82 +104,9 @@ impl AppSettings {
     }
 }
 
-/// Parses a human-readable hotkey string such as `"Ctrl+Alt+Space"` or `"Ctrl+Shift+I"`.
-pub fn parse_hotkey(spec: &str) -> Result<HotKey, String> {
-    let mut mods = Modifiers::empty();
-    let mut code: Option<Code> = None;
-
-    for raw in spec.split('+').map(str::trim).filter(|s| !s.is_empty()) {
-        match raw.to_ascii_lowercase().as_str() {
-            "ctrl" | "control" => mods |= Modifiers::CONTROL,
-            "alt" => mods |= Modifiers::ALT,
-            "shift" => mods |= Modifiers::SHIFT,
-            "win" | "super" | "meta" => mods |= Modifiers::META,
-            "space" => code = Some(Code::Space),
-            "enter" | "return" => code = Some(Code::Enter),
-            "tab" => code = Some(Code::Tab),
-            "a" => code = Some(Code::KeyA),
-            "b" => code = Some(Code::KeyB),
-            "c" => code = Some(Code::KeyC),
-            "d" => code = Some(Code::KeyD),
-            "e" => code = Some(Code::KeyE),
-            "f" => code = Some(Code::KeyF),
-            "g" => code = Some(Code::KeyG),
-            "h" => code = Some(Code::KeyH),
-            "i" => code = Some(Code::KeyI),
-            "j" => code = Some(Code::KeyJ),
-            "k" => code = Some(Code::KeyK),
-            "l" => code = Some(Code::KeyL),
-            "m" => code = Some(Code::KeyM),
-            "n" => code = Some(Code::KeyN),
-            "o" => code = Some(Code::KeyO),
-            "p" => code = Some(Code::KeyP),
-            "q" => code = Some(Code::KeyQ),
-            "r" => code = Some(Code::KeyR),
-            "s" => code = Some(Code::KeyS),
-            "t" => code = Some(Code::KeyT),
-            "u" => code = Some(Code::KeyU),
-            "v" => code = Some(Code::KeyV),
-            "w" => code = Some(Code::KeyW),
-            "x" => code = Some(Code::KeyX),
-            "y" => code = Some(Code::KeyY),
-            "z" => code = Some(Code::KeyZ),
-            other => return Err(format!("Unknown key \"{other}\" in hotkey \"{spec}\".")),
-        }
-    }
-
-    let Some(key) = code else {
-        return Err(format!(
-            "Hotkey \"{spec}\" needs a main key (like Space or I)."
-        ));
-    };
-    if mods.is_empty() {
-        return Err("Hotkey needs at least one modifier (Ctrl, Alt or Shift).".into());
-    }
-    Ok(HotKey::new(Some(mods), key))
-}
-
-/// Curated preset hotkeys offered in Settings › General.
-pub const HOTKEY_PRESETS: [&str; 4] = [
-    "Ctrl+Alt+Space",
-    "Ctrl+Shift+Space",
-    "Alt+Shift+Space",
-    "Ctrl+Alt+I",
-];
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parses_valid_hotkeys_and_rejects_bad_ones() {
-        for preset in HOTKEY_PRESETS {
-            assert!(parse_hotkey(preset).is_ok(), "failed on {preset}");
-        }
-        assert!(parse_hotkey("Space").is_err());
-        assert!(parse_hotkey("Ctrl+Alt").is_err());
-        assert!(parse_hotkey("Ctrl+UnknownKey").is_err());
-    }
 
     #[test]
     fn settings_round_trip() {
@@ -183,6 +114,7 @@ mod tests {
         let path = dir.path().join("settings.toml");
         let s = AppSettings {
             hotkey: "Ctrl+Shift+Space".into(),
+            snip_hotkey: Some("F13".into()),
             appearance: Appearance::Night,
             ui_scale: 1.25,
             start_at_login: true,
@@ -191,9 +123,30 @@ mod tests {
         s.save(&path).unwrap();
         let loaded = AppSettings::load(&path);
         assert_eq!(loaded.hotkey, "Ctrl+Shift+Space");
+        assert_eq!(loaded.snip_hotkey.as_deref(), Some("F13"));
         assert_eq!(loaded.appearance, Appearance::Night);
         assert!((loaded.ui_scale - 1.25).abs() < 0.001);
         assert!(loaded.start_at_login);
         assert_eq!(loaded.vault.as_deref(), Some(r"C:\vault"));
+    }
+}
+
+#[cfg(test)]
+mod old_files {
+    use super::*;
+
+    #[test]
+    fn a_settings_file_from_before_2e_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        fs::write(
+            &path,
+            "hotkey = \"Ctrl+Alt+I\"\nappearance = \"night\"\nui_scale = 1.0\nstart_at_login = false\n",
+        )
+        .unwrap();
+        let loaded = AppSettings::load(&path);
+        assert_eq!(loaded.hotkey, "Ctrl+Alt+I");
+        assert_eq!(loaded.snip_hotkey, None);
+        assert_eq!(loaded.appearance, Appearance::Night);
     }
 }

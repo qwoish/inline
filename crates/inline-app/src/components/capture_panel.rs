@@ -1,5 +1,6 @@
 //! Quick capture: your words as the title, set large; the why under it; a
-//! clipboard screenshot framed in `line-strong`; a footer with `Save as`, `in` and `Save`.
+//! clipboard screenshot framed in `line-strong`; a footer with `Snip`, `Save as`, `in` and
+//! `Save`.
 
 use std::path::PathBuf;
 
@@ -63,6 +64,7 @@ pub struct CapturePanelView {
     on_cycle_kind: Option<ClickHandler>,
     on_cycle_profile: Option<ClickHandler>,
     on_clear_screenshot: Option<ClickHandler>,
+    on_snip: Option<ClickHandler>,
     on_save: Option<ClickHandler>,
 }
 
@@ -85,6 +87,7 @@ impl CapturePanelView {
             on_cycle_kind: None,
             on_cycle_profile: None,
             on_clear_screenshot: None,
+            on_snip: None,
             on_save: None,
         }
     }
@@ -120,6 +123,11 @@ impl CapturePanelView {
         f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_clear_screenshot = Some(Box::new(f));
+        self
+    }
+
+    pub fn on_snip(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_snip = Some(Box::new(f));
         self
     }
 
@@ -245,6 +253,12 @@ impl RenderOnce for CapturePanelView {
             .items_center()
             .gap(theme::s4())
             .whitespace_nowrap()
+            .child(
+                Button::new("capture-snip", "Snip", pal)
+                    .kind(ButtonKind::Quiet)
+                    .tooltip("Snip part of the screen and attach it", None)
+                    .on_click_opt(self.on_snip),
+            )
             .child(choice(
                 "capture-save-as",
                 "Save as",
