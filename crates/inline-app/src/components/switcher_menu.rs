@@ -29,8 +29,10 @@ type SelectHandler = Rc<dyn Fn(&str, &mut Window, &mut App) + 'static>;
 pub struct SwitcherMenu {
     palette: Palette,
     entries: Vec<SwitcherEntry>,
+    is_home: bool,
     focused_index: Option<usize>,
     reduce_motion: bool,
+    on_go_home: Option<ClickHandler>,
     on_select: Option<SelectHandler>,
     on_open_settings: Option<ClickHandler>,
     on_dismiss: Option<ClickHandler>,
@@ -41,12 +43,24 @@ impl SwitcherMenu {
         Self {
             palette,
             entries,
+            is_home: false,
             focused_index: None,
             reduce_motion,
+            on_go_home: None,
             on_select: None,
             on_open_settings: None,
             on_dismiss: None,
         }
+    }
+
+    pub fn home_active(mut self, active: bool) -> Self {
+        self.is_home = active;
+        self
+    }
+
+    pub fn on_go_home(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_go_home = Some(Box::new(f));
+        self
     }
 
     pub fn focused_index(mut self, index: Option<usize>) -> Self {
@@ -94,6 +108,45 @@ impl RenderOnce for SwitcherMenu {
             .flex()
             .flex_col()
             .on_click(|_, _, cx| cx.stop_propagation());
+
+        if let Some(on_go_home) = self.on_go_home {
+            let is_home = self.is_home;
+            panel = panel
+                .child(
+                    div()
+                        .id("switcher-home")
+                        .w_full()
+                        .h(theme::menu_item_height())
+                        .px(theme::s2())
+                        .rounded(theme::r_ctl())
+                        .flex()
+                        .items_center()
+                        .gap(theme::s2())
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(pal.hover))
+                        .on_click(move |ev, window, cx| {
+                            cx.stop_propagation();
+                            on_go_home(ev, window, cx);
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_token(if is_home { theme::UI_MEDIUM } else { theme::UI })
+                                .text_color(if is_home { pal.text } else { pal.text_muted })
+                                .child("Home"),
+                        )
+                        .when(is_home, |el| {
+                            el.child(
+                                svg()
+                                    .path(assets::CHECK)
+                                    .size(theme::CTL_MD.icon())
+                                    .text_color(pal.text_muted)
+                                    .flex_shrink_0(),
+                            )
+                        }),
+                )
+                .child(div().w_full().h(line).my(theme::s1()).bg(pal.border));
+        }
 
         for (idx, entry) in self.entries.into_iter().enumerate() {
             let is_focused = self.focused_index == Some(idx);

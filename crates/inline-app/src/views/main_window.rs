@@ -17,12 +17,12 @@ use inline_core::setup::{self, ClaudePaths};
 use inline_core::{Saved, Vault};
 
 use crate::components::{
-    AgentView, InlineEditor, ItemRow, NoticeLine, OpenedItem, PageFrame, SearchPanel, SearchRow,
-    SectionBlock, SettingsPage, SettingsViewData, SwitcherMenu, ToastItem, ToastStack, TopBar,
-    page, sync_component_theme,
+    AgentView, HomePage, InlineEditor, ItemRow, NoticeLine, OpenedItem, PageFrame, PluginPage,
+    SearchPanel, SearchRow, SectionBlock, SettingsPage, SettingsViewData, SwitcherMenu, ToastItem,
+    ToastStack, TopBar, page, sync_component_theme,
 };
 use crate::hotkey_tray::HotkeyTrayHandle;
-use crate::model::{PageModel, RowData, RowSource};
+use crate::model::{HomeModel, PageModel, RowData, RowSource};
 use crate::platform;
 use crate::settings::{AppSettings, Appearance};
 use crate::theme::{self, ThemeMode};
@@ -32,6 +32,8 @@ const SCALE_STEPS: [f32; 4] = [0.90, 1.0, 1.25, 1.5];
 #[derive(Debug, Clone)]
 pub struct LaunchOptions {
     pub profile: String,
+    pub start_home: bool,
+    pub sample_plugins: bool,
     pub appearance_override: Option<Appearance>,
     pub scale_override: Option<f32>,
     pub open_index: Option<usize>,
@@ -47,6 +49,8 @@ impl Default for LaunchOptions {
     fn default() -> Self {
         Self {
             profile: "main".to_string(),
+            start_home: true,
+            sample_plugins: false,
             appearance_override: None,
             scale_override: None,
             open_index: None,
@@ -62,7 +66,9 @@ impl Default for LaunchOptions {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ActivePage {
+    Home,
     Profile,
+    Plugin(String),
     AgentView,
     Settings,
 }
@@ -84,8 +90,12 @@ pub struct MainWindow {
     hotkey_error: Option<String>,
     on_appearance_changed: Option<AppearanceSyncCallback>,
     on_open_capture: Option<OpenCaptureCallback>,
+    sample_plugins: bool,
+    home: HomeModel,
     page: PageModel,
     active_page: ActivePage,
+    return_page: ActivePage,
+    home_focused: Option<usize>,
     history: Vec<String>,
     open_item_id: Option<String>,
     closing_item_id: Option<String>,
@@ -155,6 +165,7 @@ impl MainWindow {
         theme::apply_ui_scale(window, settings.ui_scale);
         sync_component_theme(theme_mode.palette(), settings.ui_scale, cx);
 
+        let home = HomeModel::load(&vault, opts.sample_plugins);
         let page = PageModel::load(&vault, &opts.profile);
         let open_item_id = opts.open_index.and_then(|idx| {
             page.flat_rows()
@@ -194,6 +205,17 @@ impl MainWindow {
             ActivePage::Settings
         } else if opts.start_agent_view {
             ActivePage::AgentView
+        } else if opts.start_home
+            && opts.open_index.is_none()
+            && opts.start_edit_index.is_none()
+            && !opts.start_search_open
+        {
+            ActivePage::Home
+        } else {
+            ActivePage::Profile
+        };
+        let return_page = if opts.start_home {
+            ActivePage::Home
         } else {
             ActivePage::Profile
         };
@@ -212,8 +234,12 @@ impl MainWindow {
             hotkey_error,
             on_appearance_changed,
             on_open_capture,
+            sample_plugins: opts.sample_plugins,
+            home,
             page,
             active_page,
+            return_page,
+            home_focused: None,
             history: Vec::new(),
             open_item_id,
             closing_item_id: None,
@@ -261,9 +287,10 @@ impl MainWindow {
         this
     }
 
-    /// Reloads the current profile from disk (called by live vault watcher or after Capture saves).
+    /// Reloads Home and the current profile from disk (called by live vault watcher or after Capture saves).
     pub fn reload_from_vault(&mut self, cx: &mut Context<Self>) {
         let name = self.page.profile_name.clone();
+        self.home = HomeModel::load(&self.vault, self.sample_plugins);
         self.page = PageModel::load(&self.vault, &name);
         if self.page.notice.is_none() {
             self.review_mode = false;
@@ -286,11 +313,45 @@ impl MainWindow {
     }
 
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {
+        if self.active_page != ActivePage::Settings {
+            self.return_page = self.active_page.clone();
+        }
         self.active_page = ActivePage::Settings;
         self.menu_open = false;
         self.search_open = false;
         self.claude_connected = check_claude_connected();
         self.scroll_handle.set_offset(gpui::Point::default());
+        cx.notify();
+    }
+
+    fn go_home(&mut self, cx: &mut Context<Self>) {
+        self.home = HomeModel::load(&self.vault, self.sample_plugins);
+        self.active_page = ActivePage::Home;
+        self.menu_open = false;
+        self.search_open = false;
+        self.review_mode = false;
+        self.open_item_id = None;
+        self.closing_item_id = None;
+        self.cancel_edit_silent();
+        self.home_focused = None;
+        self.scroll_handle.set_offset(gpui::Point::default());
+        cx.notify();
+    }
+
+    fn open_plugin(&mut self, plugin_id: &str, cx: &mut Context<Self>) {
+        if self.active_page != ActivePage::Plugin(plugin_id.to_string()) {
+            self.return_page = self.active_page.clone();
+        }
+        self.active_page = ActivePage::Plugin(plugin_id.to_string());
+        self.menu_open = false;
+        self.search_open = false;
+        self.scroll_handle.set_offset(gpui::Point::default());
+        cx.notify();
+    }
+
+    fn review_profile_from_home(&mut self, profile_name: &str, cx: &mut Context<Self>) {
+        self.navigate_to(profile_name, false, cx);
+        self.review_mode = true;
         cx.notify();
     }
 
@@ -368,13 +429,28 @@ impl MainWindow {
     }
 
     fn go_back(&mut self, cx: &mut Context<Self>) {
-        if self.active_page != ActivePage::Profile {
-            self.active_page = ActivePage::Profile;
-            cx.notify();
-            return;
+        match self.active_page {
+            ActivePage::Settings | ActivePage::Plugin(_) => {
+                let target = match self.return_page {
+                    ActivePage::Home => ActivePage::Home,
+                    _ => ActivePage::Profile,
+                };
+                self.active_page = target;
+                cx.notify();
+                return;
+            }
+            ActivePage::AgentView => {
+                self.active_page = ActivePage::Profile;
+                cx.notify();
+                return;
+            }
+            ActivePage::Home => return,
+            ActivePage::Profile => {}
         }
         if let Some(prev) = self.history.pop() {
             self.navigate_to(&prev, false, cx);
+        } else {
+            self.go_home(cx);
         }
     }
 
@@ -941,13 +1017,22 @@ impl MainWindow {
                 }
                 "n" | "N" => {
                     if let Some(ref cb) = self.on_open_capture {
-                        cb(Some(self.page.profile_name.clone()), cx);
+                        let preferred = if self.active_page == ActivePage::Home {
+                            None
+                        } else {
+                            Some(self.page.profile_name.clone())
+                        };
+                        cb(preferred, cx);
                     }
                     return;
                 }
                 "b" | "B" => {
-                    self.keyboard_focus = true;
-                    self.toggle_agent_view(cx);
+                    if self.active_page == ActivePage::Profile
+                        || self.active_page == ActivePage::AgentView
+                    {
+                        self.keyboard_focus = true;
+                        self.toggle_agent_view(cx);
+                    }
                     return;
                 }
                 "p" | "P" => {
@@ -1025,15 +1110,17 @@ impl MainWindow {
                 if self.menu_open {
                     self.menu_open = false;
                     cx.notify();
-                } else if self.active_page != ActivePage::Profile {
-                    self.active_page = ActivePage::Profile;
-                    cx.notify();
+                } else if matches!(
+                    self.active_page,
+                    ActivePage::Settings | ActivePage::Plugin(_) | ActivePage::AgentView
+                ) {
+                    self.go_back(cx);
                 } else if self.review_mode {
                     self.review_mode = false;
                     cx.notify();
                 } else if self.open_item_id.is_some() {
                     self.close_open_item_animated(cx);
-                } else {
+                } else if self.active_page == ActivePage::Profile {
                     self.go_back(cx);
                 }
             }
@@ -1043,6 +1130,15 @@ impl MainWindow {
                     let count = self.page.switcher.len();
                     if count > 0 {
                         self.menu_focused = (self.menu_focused + 1) % count;
+                        cx.notify();
+                    }
+                } else if self.active_page == ActivePage::Home {
+                    let count = self.home.total_items();
+                    if count > 0 {
+                        self.home_focused = Some(match self.home_focused {
+                            None => 0,
+                            Some(i) => (i + 1).min(count - 1),
+                        });
                         cx.notify();
                     }
                 } else if self.active_page == ActivePage::Profile {
@@ -1064,6 +1160,15 @@ impl MainWindow {
                         self.menu_focused = (self.menu_focused + count - 1) % count;
                         cx.notify();
                     }
+                } else if self.active_page == ActivePage::Home {
+                    let count = self.home.total_items();
+                    if count > 0 {
+                        self.home_focused = Some(match self.home_focused {
+                            None => 0,
+                            Some(i) => i.saturating_sub(1),
+                        });
+                        cx.notify();
+                    }
                 } else if self.active_page == ActivePage::Profile {
                     let count = self.page.flat_rows().len();
                     if count > 0 {
@@ -1080,6 +1185,19 @@ impl MainWindow {
                 if self.menu_open {
                     if let Some(entry) = self.page.switcher.get(self.menu_focused).cloned() {
                         self.navigate_to(&entry.name, true, cx);
+                    }
+                } else if self.active_page == ActivePage::Home {
+                    if let Some(idx) = self.home_focused {
+                        if let Some(prof) = self.home.profiles.get(idx).cloned() {
+                            self.navigate_to(&prof.name, false, cx);
+                        } else if let Some(plug) = self
+                            .home
+                            .plugins
+                            .get(idx.saturating_sub(self.home.profiles.len()))
+                            .cloned()
+                        {
+                            self.open_plugin(&plug.id, cx);
+                        }
                     }
                 } else if self.active_page == ActivePage::AgentView {
                     self.copy_agent_text(cx);
@@ -1282,19 +1400,34 @@ impl Render for MainWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = self.theme_mode.palette();
 
-        let (crumb_parents, crumb_current) = if self.active_page == ActivePage::Settings {
-            ("Settings".to_string(), String::new())
-        } else {
-            (
+        let (crumb_p, crumb_c) = match &self.active_page {
+            ActivePage::Home => (String::new(), "Inline".to_string()),
+            ActivePage::Settings => (String::new(), "Settings".to_string()),
+            ActivePage::Plugin(id) => {
+                let name = self
+                    .home
+                    .plugins
+                    .iter()
+                    .find(|p| &p.id == id)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_else(|| id.clone());
+                (String::new(), name)
+            }
+            ActivePage::Profile | ActivePage::AgentView => (
                 self.page.crumb_parents.clone(),
                 self.page.crumb_current.clone(),
-            )
+            ),
         };
-        let (crumb_p, crumb_c) = if crumb_current.is_empty() {
-            (String::new(), crumb_parents)
-        } else {
-            (crumb_parents, crumb_current)
-        };
+
+        let is_home = self.active_page == ActivePage::Home;
+        let show_agent_view = matches!(
+            self.active_page,
+            ActivePage::Profile | ActivePage::AgentView
+        );
+        let show_back = matches!(
+            self.active_page,
+            ActivePage::Settings | ActivePage::Plugin(_)
+        );
 
         let mut top_bar = TopBar::new(
             pal,
@@ -1302,6 +1435,8 @@ impl Render for MainWindow {
             crumb_c,
             self.active_page == ActivePage::AgentView,
         )
+        .show_search(!is_home)
+        .show_agent_view(show_agent_view)
         .on_toggle_menu(cx.listener(|this, _, _, cx| {
             this.keyboard_focus = false;
             this.toggle_menu(cx);
@@ -1314,14 +1449,70 @@ impl Render for MainWindow {
             this.keyboard_focus = false;
             this.toggle_agent_view(cx);
         }));
-        if self.active_page == ActivePage::Settings {
+        if show_back {
             top_bar = top_bar.on_back(cx.listener(|this, _, _, cx| {
                 this.keyboard_focus = false;
                 this.go_back(cx);
             }));
         }
 
-        let content = match self.active_page {
+        let content = match &self.active_page {
+            ActivePage::Home => {
+                let home_focused = (self.keyboard_focus && !self.menu_open && !self.search_open)
+                    .then_some(self.home_focused)
+                    .flatten();
+                PageFrame::new(self.scroll_handle.clone()).child(
+                    HomePage::new(
+                        pal,
+                        self.home.profiles.clone(),
+                        self.home.plugins.clone(),
+                        self.home.notice.clone(),
+                        self.claude_connected,
+                    )
+                    .focused_index(home_focused)
+                    .on_open_profile(cx.listener(|this, name, _, cx| {
+                        this.keyboard_focus = false;
+                        this.navigate_to(name, false, cx);
+                    }))
+                    .on_open_plugin(cx.listener(|this, id, _, cx| {
+                        this.keyboard_focus = false;
+                        this.open_plugin(id, cx);
+                    }))
+                    .on_review_notice(cx.listener(|this, name, _, cx| {
+                        this.keyboard_focus = false;
+                        this.review_profile_from_home(name, cx);
+                    }))
+                    .on_open_search(cx.listener(|this, _, window, cx| {
+                        this.keyboard_focus = false;
+                        this.open_search(window, cx);
+                    }))
+                    .on_open_capture(cx.listener(|this, _, _, cx| {
+                        this.keyboard_focus = false;
+                        if let Some(ref cb) = this.on_open_capture {
+                            cb(None, cx);
+                        }
+                    }))
+                    .on_open_settings(cx.listener(|this, _, _, cx| {
+                        this.keyboard_focus = false;
+                        this.open_settings(cx);
+                    })),
+                )
+            }
+
+            ActivePage::Plugin(plugin_id) => {
+                let plugin = self
+                    .home
+                    .plugins
+                    .iter()
+                    .find(|p| &p.id == plugin_id)
+                    .cloned();
+                let mut frame = PageFrame::new(self.scroll_handle.clone());
+                if let Some(p) = plugin {
+                    frame = frame.child(PluginPage::new(pal, p));
+                }
+                frame
+            }
+
             ActivePage::AgentView => PageFrame::new(self.scroll_handle.clone()).child(
                 AgentView::new(
                     pal,
@@ -1551,9 +1742,22 @@ impl Render for MainWindow {
             .child(top_bar)
             .child(body)
             .when(self.menu_open, |el| {
+                let mut entries = self.page.switcher.clone();
+                if self.active_page != ActivePage::Profile
+                    && self.active_page != ActivePage::AgentView
+                {
+                    for e in &mut entries {
+                        e.is_current = false;
+                    }
+                }
                 el.child(
-                    SwitcherMenu::new(pal, self.page.switcher.clone(), self.reduce_motion)
+                    SwitcherMenu::new(pal, entries, self.reduce_motion)
+                        .home_active(self.active_page == ActivePage::Home)
                         .focused_index(menu_focused)
+                        .on_go_home(cx.listener(|this, _, _, cx| {
+                            this.keyboard_focus = false;
+                            this.go_home(cx);
+                        }))
                         .on_select(cx.listener(|this, name, _, cx| {
                             this.keyboard_focus = false;
                             this.navigate_to(name, true, cx);

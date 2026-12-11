@@ -19,6 +19,8 @@ pub struct TopBar {
     crumb_parents: SharedString,
     crumb_current: SharedString,
     agent_view_on: bool,
+    show_search: bool,
+    show_agent_view: bool,
     on_back: Option<ClickHandler>,
     on_toggle_menu: Option<ClickHandler>,
     on_open_search: Option<ClickHandler>,
@@ -37,11 +39,23 @@ impl TopBar {
             crumb_parents: crumb_parents.into(),
             crumb_current: crumb_current.into(),
             agent_view_on,
+            show_search: true,
+            show_agent_view: true,
             on_back: None,
             on_toggle_menu: None,
             on_open_search: None,
             on_toggle_agent: None,
         }
+    }
+
+    pub fn show_search(mut self, show: bool) -> Self {
+        self.show_search = show;
+        self
+    }
+
+    pub fn show_agent_view(mut self, show: bool) -> Self {
+        self.show_agent_view = show;
+        self
     }
 
     pub fn on_back(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
@@ -267,8 +281,8 @@ impl RenderOnce for TopBar {
             .child(switcher)
             // Spacer pushing right-hand controls to the edge.
             .child(div().flex_1().h_full())
-            .child(search_btn)
-            .child(agent_btn)
+            .when(self.show_search, |el| el.child(search_btn))
+            .when(self.show_agent_view, |el| el.child(agent_btn))
             .child(caption_buttons)
     }
 }

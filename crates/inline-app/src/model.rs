@@ -6,7 +6,90 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use inline_core::{Item, Level, Profile, Vault, estimate_tokens};
 
-use crate::components::{ItemLead, ReviewActions, SwitcherEntry};
+use crate::components::{
+    HomeNoticeData, HomeProfileEntry, ItemLead, PluginSummary, ReviewActions, SwitcherEntry,
+};
+
+#[derive(Debug, Clone)]
+pub struct HomeModel {
+    pub profiles: Vec<HomeProfileEntry>,
+    pub plugins: Vec<PluginSummary>,
+    pub notice: Option<HomeNoticeData>,
+}
+
+impl HomeModel {
+    pub fn load(vault: &Vault, include_sample_plugins: bool) -> Self {
+        let now_secs = now_unix_secs();
+        let all_names = vault.profile_names().unwrap_or_default();
+        let mut titles: HashMap<String, String> = HashMap::new();
+        let mut loaded = Vec::with_capacity(all_names.len());
+        for name in &all_names {
+            if let Ok(p) = vault.load(name) {
+                titles.insert(name.clone(), p.title());
+                loaded.push(p);
+            }
+        }
+
+        let mut profiles = Vec::with_capacity(loaded.len());
+        let mut notice: Option<HomeNoticeData> = None;
+
+        for p in &loaded {
+            let has_new = profile_has_reviewable(p);
+            if notice.is_none() {
+                notice = build_home_notice(p, now_secs);
+            }
+            let parent_label = p.name.rsplit_once('/').map(|(parent_path, _)| {
+                let mut segs = Vec::new();
+                let mut acc = String::new();
+                for seg in parent_path.split('/') {
+                    if !acc.is_empty() {
+                        acc.push('/');
+                    }
+                    acc.push_str(seg);
+                    segs.push(titles.get(&acc).cloned().unwrap_or_else(|| seg.to_string()));
+                }
+                format!("{} /", segs.join(" / "))
+            });
+            profiles.push(HomeProfileEntry {
+                name: p.name.clone(),
+                parent_label,
+                title: p.title(),
+                when: p.when(),
+                is_main: p.name == "main",
+                has_new,
+            });
+        }
+
+        let mut plugins = Vec::new();
+        if include_sample_plugins {
+            plugins.push(PluginSummary {
+                id: "knock".to_string(),
+                name: "Knock".to_string(),
+                command: "knock".to_string(),
+                when: "Jobs, queues and handoffs between running agents.".to_string(),
+                usage: vec![
+                    "Hand a task off to another running agent with context and acceptance criteria."
+                        .to_string(),
+                    "Queue follow-up work while a session is busy, and check status from any terminal."
+                        .to_string(),
+                    "Inspect completed handoffs without copying transcripts between tools."
+                        .to_string(),
+                ],
+                is_sample: true,
+            });
+        }
+
+        Self {
+            profiles,
+            plugins,
+            notice,
+        }
+    }
+
+    pub fn total_items(&self) -> usize {
+        self.profiles.len() + self.plugins.len()
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct PageModel {
@@ -668,6 +751,41 @@ fn build_notice(profile: &Profile, now_secs: u64) -> Option<NoticeData> {
     None
 }
 
+fn build_home_notice(profile: &Profile, now_secs: u64) -> Option<HomeNoticeData> {
+    let proposed: Vec<&Item> = profile.rules.iter().filter(|r| r.is_proposed()).collect();
+    let new_items: Vec<&Item> = profile.rules.iter().filter(|r| r.is_new()).collect();
+    let title = profile.title();
+
+    if !new_items.is_empty() {
+        let latest = new_items.last()?;
+        let agent = display_author(latest.doc.get_str("by"));
+        let n = new_items.len();
+        let kind_word = uniform_level_noun(&new_items, n);
+        let age = latest
+            .doc
+            .get_str("created")
+            .and_then(|c| format_age(&c, now_secs))
+            .unwrap_or_else(|| "just now".into());
+        return Some(HomeNoticeData {
+            profile_name: profile.name.clone(),
+            sentence: format!("{agent} added {n} {kind_word} in {title} {age}."),
+        });
+    }
+
+    if !proposed.is_empty() {
+        let latest = proposed.last()?;
+        let agent = display_author(latest.doc.get_str("by"));
+        let n = proposed.len();
+        let word = if n == 1 { "rule" } else { "rules" };
+        return Some(HomeNoticeData {
+            profile_name: profile.name.clone(),
+            sentence: format!("{agent} suggests {n} {word} in {title}."),
+        });
+    }
+
+    None
+}
+
 fn uniform_level_noun(items: &[&Item], count: usize) -> &'static str {
     let first = items.first().and_then(|i| i.level());
     let all_same = first.is_some() && items.iter().all(|i| i.level() == first);
@@ -937,5 +1055,19 @@ mod tests {
             proposed_row.review_actions(true),
             ReviewActions::ReviewProposed
         );
+
+        let home_plain = HomeModel::load(&vault, false);
+        assert!(home_plain.plugins.is_empty());
+        assert_eq!(home_plain.profiles.len(), 3);
+        assert!(home_plain.profiles[0].is_main);
+        assert_eq!(home_plain.profiles[2].parent_label.as_deref(), Some("UI /"));
+        let home_notice = home_plain.notice.as_ref().expect("cross-vault notice");
+        assert_eq!(home_notice.profile_name, "ui");
+        assert!(home_notice.sentence.contains("in UI"));
+
+        let home_with_sample = HomeModel::load(&vault, true);
+        assert_eq!(home_with_sample.plugins.len(), 1);
+        assert_eq!(home_with_sample.plugins[0].id, "knock");
+        assert!(home_with_sample.plugins[0].is_sample);
     }
 }

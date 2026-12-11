@@ -447,6 +447,19 @@ pub fn agent_underline_height() -> Rems {
     r(2.0)
 }
 
+pub fn home_brand_bar_width() -> Rems {
+    r(3.0)
+}
+pub fn home_brand_bar_height() -> Rems {
+    r(22.0)
+}
+pub fn home_row_pad_y() -> Rems {
+    r(12.0)
+}
+pub fn home_row_pad_x() -> Rems {
+    r(16.0)
+}
+
 // ---------------------------------------------------------------------------
 // Palettes: Day and Night
 // ---------------------------------------------------------------------------

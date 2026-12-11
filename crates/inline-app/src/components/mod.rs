@@ -4,6 +4,7 @@
 
 pub mod agent_view;
 pub mod capture_panel;
+pub mod home_page;
 pub mod inline_editor;
 pub mod item_row;
 pub mod notice;
@@ -25,6 +26,7 @@ use crate::theme::{self, Palette, TextStyled, ThemeMode};
 
 pub use agent_view::AgentView;
 pub use capture_panel::{CaptureKind, CapturePanelView};
+pub use home_page::{HomeNoticeData, HomePage, HomeProfileEntry, PluginPage, PluginSummary};
 pub use inline_editor::InlineEditor;
 pub use item_row::{ItemLead, ItemRow};
 pub use notice::NoticeLine;

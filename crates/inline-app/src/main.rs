@@ -68,9 +68,12 @@ fn parse_args() -> CliArgs {
             "--profile" => {
                 if let Some(p) = args.next() {
                     launch.profile = p.clone();
+                    launch.start_home = false;
                     capture_init.initial_profile = Some(p);
                 }
             }
+            "--home" => launch.start_home = true,
+            "--sample-plugins" => launch.sample_plugins = true,
             "--theme" => {
                 if let Some(t) = args.next() {
                     let app = if t.eq_ignore_ascii_case("night") || t.eq_ignore_ascii_case("dark") {
