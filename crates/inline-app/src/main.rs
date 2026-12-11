@@ -1,24 +1,43 @@
-//! Inline desktop app (Stage 2A: read-only screens).
+//! Inline's desktop app (editing, Review, Remove, Search, Capture, Tray, Settings,
+//! live vault watching, single instance, start at login).
 
 mod assets;
+mod clipboard;
 mod components;
+mod hotkey_tray;
 mod model;
+mod platform;
+mod settings;
 mod theme;
 mod views;
+mod watcher;
 
 use std::path::PathBuf;
+use std::rc::Rc;
 
-use gpui::{App, AppContext, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions};
+use gpui::{
+    App, AppContext, Application, Bounds, TitlebarOptions, WindowBounds, WindowKind, WindowOptions,
+};
 use gpui_component::Root;
 use inline_core::Vault;
 
-use crate::theme::ThemeMode;
-use crate::views::main_window::{LaunchOptions, MainWindow};
+use crate::clipboard::ClipboardTracker;
+use crate::hotkey_tray::{AppEvent, HotkeyTrayHandle};
+use crate::platform::SingleInstanceGuard;
+use crate::settings::{AppSettings, Appearance};
+use crate::views::capture_window::{CaptureInit, CaptureWindow};
+use crate::views::main_window::{LaunchOptions, MainWindow, MainWindowInit};
+use crate::watcher::VaultWatcher;
 
 struct CliArgs {
     vault: Option<PathBuf>,
     launch: LaunchOptions,
     window_size: Option<(f32, f32)>,
+    allow_multiple: bool,
+    no_tray: bool,
+    minimized: bool,
+    standalone_capture: bool,
+    capture_init: CaptureInit,
 }
 
 fn parse_args() -> CliArgs {
@@ -26,6 +45,11 @@ fn parse_args() -> CliArgs {
     let mut vault = None;
     let mut launch = LaunchOptions::default();
     let mut window_size = None;
+    let mut allow_multiple = false;
+    let mut no_tray = false;
+    let mut minimized = false;
+    let mut standalone_capture = false;
+    let mut capture_init = CaptureInit::default();
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -36,24 +60,27 @@ fn parse_args() -> CliArgs {
             }
             "--profile" => {
                 if let Some(p) = args.next() {
-                    launch.profile = p;
+                    launch.profile = p.clone();
+                    capture_init.initial_profile = Some(p);
                 }
             }
             "--theme" => {
                 if let Some(t) = args.next() {
-                    launch.theme_mode =
-                        if t.eq_ignore_ascii_case("night") || t.eq_ignore_ascii_case("dark") {
-                            ThemeMode::Night
-                        } else {
-                            ThemeMode::Day
-                        };
+                    let app = if t.eq_ignore_ascii_case("night") || t.eq_ignore_ascii_case("dark") {
+                        Appearance::Night
+                    } else if t.eq_ignore_ascii_case("follow") {
+                        Appearance::FollowWindows
+                    } else {
+                        Appearance::Day
+                    };
+                    launch.appearance_override = Some(app);
                 }
             }
             "--scale" => {
                 if let Some(s) = args.next()
                     && let Ok(val) = s.trim_end_matches('%').parse::<f32>()
                 {
-                    launch.ui_scale = if val > 10.0 { val / 100.0 } else { val };
+                    launch.scale_override = Some(if val > 10.0 { val / 100.0 } else { val });
                 }
             }
             "--open" => {
@@ -61,6 +88,13 @@ fn parse_args() -> CliArgs {
                     && let Ok(idx) = i.parse::<usize>()
                 {
                     launch.open_index = Some(idx);
+                }
+            }
+            "--edit" => {
+                if let Some(i) = args.next()
+                    && let Ok(idx) = i.parse::<usize>()
+                {
+                    launch.start_edit_index = Some(idx);
                 }
             }
             "--size" => {
@@ -71,11 +105,40 @@ fn parse_args() -> CliArgs {
                     window_size = Some((w, h));
                 }
             }
-            "--menu" => {
-                launch.start_menu_open = true;
+            "--menu" => launch.start_menu_open = true,
+            "--agent-view" => launch.start_agent_view = true,
+            "--search" => launch.start_search_open = true,
+            "--search-query" => {
+                if let Some(q) = args.next() {
+                    launch.start_search_open = true;
+                    launch.start_search_query = Some(q);
+                }
             }
-            "--agent-view" => {
-                launch.start_agent_view = true;
+            "--settings" => launch.start_settings_open = true,
+            "--allow-multiple" => allow_multiple = true,
+            "--no-tray" => no_tray = true,
+            "--minimized" => minimized = true,
+            "--capture" => {
+                standalone_capture = true;
+                capture_init.standalone = true;
+                allow_multiple = true;
+                no_tray = true;
+            }
+            "--capture-title" => {
+                if let Some(t) = args.next() {
+                    capture_init.initial_title = Some(t);
+                }
+            }
+            "--capture-why" => {
+                if let Some(w) = args.next() {
+                    capture_init.initial_why = Some(w);
+                }
+            }
+            "--capture-image" => {
+                if let Some(p) = args.next() {
+                    capture_init.initial_image =
+                        ClipboardTracker::from_file(std::path::Path::new(&p));
+                }
             }
             _ => {}
         }
@@ -85,18 +148,60 @@ fn parse_args() -> CliArgs {
         vault,
         launch,
         window_size,
+        allow_multiple,
+        no_tray,
+        minimized,
+        standalone_capture,
+        capture_init,
     }
 }
 
 fn main() {
     let cli = parse_args();
-    let root = cli.vault.unwrap_or_else(Vault::default_root);
-    let vault = match Vault::open(root) {
+
+    // Single-instance check. Bypassable with `--allow-multiple` for isolated tests.
+    let _instance_guard = if cli.allow_multiple {
+        None
+    } else {
+        match SingleInstanceGuard::acquire() {
+            Some(g) => Some(g),
+            None => return,
+        }
+    };
+
+    let settings_path = AppSettings::default_path();
+    let settings = AppSettings::load(&settings_path);
+    let root = cli
+        .vault
+        .or_else(|| settings.vault.as_ref().map(PathBuf::from))
+        .unwrap_or_else(Vault::default_root);
+
+    let vault = match Vault::open(&root) {
         Ok(v) => v.with_agent("app"),
         Err(e) => {
             eprintln!("Inline couldn't open the vault: {e}");
             std::process::exit(1);
         }
+    };
+
+    let (event_tx, event_rx) = async_channel::unbounded::<AppEvent>();
+    let hotkey_handle = if cli.no_tray {
+        None
+    } else {
+        Some(Rc::new(HotkeyTrayHandle::spawn(
+            settings.hotkey.clone(),
+            event_tx.clone(),
+        )))
+    };
+    let _watcher = if cli.standalone_capture {
+        None
+    } else {
+        Some(VaultWatcher::spawn(root.clone(), event_tx.clone()))
+    };
+    let clipboard = if cli.standalone_capture {
+        ClipboardTracker::default()
+    } else {
+        ClipboardTracker::start()
     };
 
     let app = Application::new().with_assets(assets::InlineAssets);
@@ -106,14 +211,48 @@ fn main() {
             eprintln!("Warning: failed to register embedded IBM Plex fonts: {e}");
         }
 
+        // Standalone Capture window mode (used for deterministic screenshot capture & testing).
+        if cli.standalone_capture {
+            let appearance = cli
+                .launch
+                .appearance_override
+                .unwrap_or(settings.appearance);
+            let mode = appearance.resolve(platform::windows_prefers_dark());
+            let scale = cli.launch.scale_override.unwrap_or(settings.ui_scale);
+            let has_img = cli.capture_init.initial_image.is_some();
+            let sz = theme::capture_window_size(scale, has_img);
+            let bounds = Bounds::centered(None, sz, cx);
+            let opts = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                kind: WindowKind::PopUp,
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Inline Capture".into()),
+                    appears_transparent: true,
+                    traffic_light_position: None,
+                }),
+                ..Default::default()
+            };
+            let mut cap_init = cli.capture_init;
+            cap_init.theme_mode = mode;
+            cap_init.ui_scale = scale;
+            let _ = cx.open_window(opts, move |window, cx| {
+                let view =
+                    cx.new(|cx| CaptureWindow::new(vault, clipboard, cap_init, None, window, cx));
+                cx.new(|cx| Root::new(view, window, cx))
+            });
+            cx.activate(true);
+            return;
+        }
+
         let initial_size = match cli.window_size {
             Some((w, h)) => theme::window_size(w, h),
             None => theme::default_window_size(),
         };
-        let bounds = Bounds::centered(None, initial_size, cx);
-        let opts = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+        let main_bounds = Bounds::centered(None, initial_size, cx);
+        let main_opts = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(main_bounds)),
             window_min_size: Some(theme::min_window_size()),
+            show: !cli.minimized,
             titlebar: Some(TitlebarOptions {
                 title: Some("Inline".into()),
                 appears_transparent: true,
@@ -122,14 +261,185 @@ fn main() {
             ..Default::default()
         };
 
-        let launch = cli.launch;
-        if let Err(e) = cx.open_window(opts, move |window, cx| {
-            let view = cx.new(|cx| MainWindow::new(vault, launch, window, cx));
+        // Pre-warm hidden Capture PopUp window (starts hidden via `show: false`, ~2 ms reveal).
+        let init_appearance = cli
+            .launch
+            .appearance_override
+            .unwrap_or(settings.appearance);
+        let init_mode = init_appearance.resolve(platform::windows_prefers_dark());
+        let init_scale = cli.launch.scale_override.unwrap_or(settings.ui_scale);
+        let cap_bounds = Bounds::centered(None, theme::capture_window_size(init_scale, true), cx);
+        let cap_opts = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(cap_bounds)),
+            kind: WindowKind::PopUp,
+            show: false,
+            titlebar: Some(TitlebarOptions {
+                title: Some("Inline Capture".into()),
+                appears_transparent: true,
+                traffic_light_position: None,
+            }),
+            ..Default::default()
+        };
+
+        let main_entity_slot: Rc<std::cell::RefCell<Option<gpui::Entity<MainWindow>>>> =
+            Rc::new(std::cell::RefCell::new(None));
+        let main_for_cap = Rc::clone(&main_entity_slot);
+
+        let capture_window = cx
+            .open_window(cap_opts, {
+                let vault = vault.clone();
+                let clipboard = clipboard.clone();
+                move |window, cx| {
+                    let on_saved = Rc::new(move |saved, cx: &mut App| {
+                        if let Some(main_ent) = main_for_cap.borrow().as_ref() {
+                            main_ent.update(cx, |m, cx| m.on_capture_saved(saved, cx));
+                        }
+                    });
+                    let cap_view = cx.new(|cx| {
+                        CaptureWindow::new(
+                            vault,
+                            clipboard,
+                            CaptureInit {
+                                theme_mode: init_mode,
+                                ui_scale: init_scale,
+                                ..Default::default()
+                            },
+                            Some(on_saved),
+                            window,
+                            cx,
+                        )
+                    });
+                    cx.new(|cx| Root::new(cap_view, window, cx))
+                }
+            })
+            .ok();
+
+        let cap_for_theme = capture_window;
+        let on_appearance_changed = Rc::new(move |mode, scale, cx: &mut App| {
+            if let Some(cap_h) = cap_for_theme {
+                let _ = cap_h.update(cx, |root, window, cx| {
+                    if let Ok(cap_ent) = root.view().clone().downcast::<CaptureWindow>() {
+                        cap_ent.update(cx, |c, cx| c.set_appearance(mode, scale, window, cx));
+                    }
+                });
+            }
+        });
+
+        let main_hwnd_slot: Rc<std::cell::Cell<Option<isize>>> =
+            Rc::new(std::cell::Cell::new(None));
+        let main_hwnd_writer = Rc::clone(&main_hwnd_slot);
+        let main_slot_writer = Rc::clone(&main_entity_slot);
+        let hk_for_main = hotkey_handle.clone();
+
+        let main_window = match cx.open_window(main_opts, move |window, cx| {
+            main_hwnd_writer.set(platform::hwnd_of(window));
+            let view = cx.new(|cx| {
+                MainWindow::new(
+                    vault,
+                    MainWindowInit {
+                        settings,
+                        settings_path,
+                        hotkey_handle: hk_for_main,
+                        launch: cli.launch,
+                        on_appearance_changed: Some(on_appearance_changed),
+                    },
+                    window,
+                    cx,
+                )
+            });
+            *main_slot_writer.borrow_mut() = Some(view.clone());
             cx.new(|cx| Root::new(view, window, cx))
         }) {
-            eprintln!("Inline couldn't open the window: {e}");
-            cx.quit();
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!("Inline couldn't open the window: {e}");
+                cx.quit();
+                return;
+            }
+        };
+
+        // Background event dispatcher: hotkey, tray menu, and live vault watcher.
+        let hk_for_shutdown = hotkey_handle.clone();
+        cx.spawn(async move |cx| {
+            while let Ok(ev) = event_rx.recv().await {
+                match ev {
+                    AppEvent::HotkeyPressed { pressed_at } => {
+                        if let Some(cap_h) = capture_window {
+                            let _ = cx.update(|cx| {
+                                let _ = cap_h.update(cx, |root, window, cx| {
+                                    if let Ok(cap_ent) =
+                                        root.view().clone().downcast::<CaptureWindow>()
+                                    {
+                                        cap_ent.update(cx, |c, cx| {
+                                            c.show_for_hotkey(pressed_at, window, cx);
+                                        });
+                                    }
+                                });
+                            });
+                        }
+                    }
+                    AppEvent::TrayCapture => {
+                        let now = std::time::Instant::now();
+                        if let Some(cap_h) = capture_window {
+                            let _ = cx.update(|cx| {
+                                let _ = cap_h.update(cx, |root, window, cx| {
+                                    if let Ok(cap_ent) =
+                                        root.view().clone().downcast::<CaptureWindow>()
+                                    {
+                                        cap_ent.update(cx, |c, cx| {
+                                            c.show_for_hotkey(now, window, cx);
+                                        });
+                                    }
+                                });
+                            });
+                        }
+                    }
+                    AppEvent::TrayOpen => {
+                        let _ = cx.update(|cx| {
+                            if let Some(hwnd) = main_hwnd_slot.get() {
+                                platform::show_and_focus_window(hwnd);
+                            }
+                            let _ = main_window.update(cx, |_, window, _| {
+                                window.activate_window();
+                            });
+                        });
+                    }
+                    AppEvent::TraySettings => {
+                        let _ = cx.update(|cx| {
+                            if let Some(hwnd) = main_hwnd_slot.get() {
+                                platform::show_and_focus_window(hwnd);
+                            }
+                            let _ = main_window.update(cx, |root, window, cx| {
+                                window.activate_window();
+                                if let Ok(main_ent) = root.view().clone().downcast::<MainWindow>() {
+                                    main_ent.update(cx, |m, cx| m.open_settings(cx));
+                                }
+                            });
+                        });
+                    }
+                    AppEvent::VaultChanged => {
+                        let _ = cx.update(|cx| {
+                            let _ = main_window.update(cx, |root, _window, cx| {
+                                if let Ok(main_ent) = root.view().clone().downcast::<MainWindow>() {
+                                    main_ent.update(cx, |m, cx| m.reload_from_vault(cx));
+                                }
+                            });
+                        });
+                    }
+                    AppEvent::TrayQuit => {
+                        if let Some(ref hk) = hk_for_shutdown {
+                            hk.shutdown();
+                        }
+                        let _ = cx.update(|cx| cx.quit());
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
+
+        if !cli.minimized {
+            cx.activate(true);
         }
-        cx.activate(true);
     });
 }

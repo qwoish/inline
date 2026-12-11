@@ -6,6 +6,7 @@ use gpui::{
 };
 use gpui_component::scroll::Scrollbar;
 
+use crate::components::ClickHandler;
 use crate::theme::{self, Palette, TextStyled};
 
 /// Centred single-column scrollable page container (max 688 px content width, 24 px side padding,
@@ -65,10 +66,13 @@ impl RenderOnce for PageFrame {
     }
 }
 
-/// Page title (`title` 22/30 600) + optional "when" line (`read` 15/24 `text_muted`).
+/// Page title (`title` 22/30 600) + optional "when" line (`read` 15/24 `text_muted`)
+/// or an inline editor when editing the "when" line.
 pub fn page_header(
     title: impl Into<SharedString>,
     subtitle: Option<SharedString>,
+    when_editor: Option<AnyElement>,
+    on_edit_when: Option<ClickHandler>,
     palette: Palette,
 ) -> AnyElement {
     let title = title.into();
@@ -81,12 +85,21 @@ pub fn page_header(
                 .text_color(palette.text)
                 .child(title),
         )
-        .when_some(subtitle.filter(|s| !s.is_empty()), |el, sub| {
+        .when_some(when_editor, |el, ed| {
+            el.child(div().mt(theme::s1()).child(ed))
+        })
+        .when(subtitle.as_ref().is_some_and(|s| !s.is_empty()), |el| {
+            let sub = subtitle.unwrap_or_default();
             el.child(
                 div()
+                    .id("page-when-line")
                     .mt(theme::s1())
                     .text_token(theme::READ)
                     .text_color(palette.text_muted)
+                    .when(on_edit_when.is_some(), |d| d.cursor_pointer())
+                    .when_some(on_edit_when, |d, f| {
+                        d.on_click(move |ev, window, cx| f(ev, window, cx))
+                    })
                     .child(sub),
             )
         })

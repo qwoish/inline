@@ -20,6 +20,7 @@ pub struct TopBar {
     crumb_current: SharedString,
     agent_view_on: bool,
     on_toggle_menu: Option<ClickHandler>,
+    on_open_search: Option<ClickHandler>,
     on_toggle_agent: Option<ClickHandler>,
 }
 
@@ -36,6 +37,7 @@ impl TopBar {
             crumb_current: crumb_current.into(),
             agent_view_on,
             on_toggle_menu: None,
+            on_open_search: None,
             on_toggle_agent: None,
         }
     }
@@ -45,6 +47,14 @@ impl TopBar {
         f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_toggle_menu = Some(Box::new(f));
+        self
+    }
+
+    pub fn on_open_search(
+        mut self,
+        f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_open_search = Some(Box::new(f));
         self
     }
 
@@ -118,6 +128,9 @@ impl RenderOnce for TopBar {
             .whitespace_nowrap()
             .hover(move |s| s.bg(pal.hover))
             .tooltip(move |_window, cx| tooltip_view("Search vault", Some("Ctrl+K"), pal, cx))
+            .when_some(self.on_open_search, |el, f| {
+                el.on_click(move |ev, window, cx| f(ev, window, cx))
+            })
             .child(
                 div()
                     .text_token(ctl.text)

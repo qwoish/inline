@@ -1,16 +1,18 @@
 //! Opened item inline details:
-//! details line (`meta`), optional `You said`, optional `why` / body, optional screenshot
-//! (up to 360 × 168), and 500-weight text actions with 16 px gaps.
+//! animates open/close over 160 ms (respecting Reduce motion), shows details line (`meta`),
+//! optional `You said`, optional `why` / body, optional screenshot (up to 360 × 168),
+//! inline `Move to…` profile picker, inline `Click again to remove` confirmation, and actions.
 
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui::{
-    App, HighlightStyle, InteractiveElement, IntoElement, ObjectFit, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, StyledText, Window, div, img,
-    prelude::FluentBuilder,
+    Animation, AnimationExt, App, ClickEvent, HighlightStyle, InteractiveElement, IntoElement,
+    ObjectFit, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage, StyledText, Window, div, img, prelude::FluentBuilder,
 };
 
-use crate::components::{ActionTone, text_action, tooltip_view};
+use crate::components::{ActionTone, ClickHandler, text_action, tooltip_view};
 use crate::theme::{self, Palette, TextStyled};
 
 /// Which action bar to show in an opened item.
@@ -24,6 +26,8 @@ pub enum ReviewActions {
     ReviewProposed,
 }
 
+type MovePickHandler = Rc<dyn Fn(&str, &mut Window, &mut App) + 'static>;
+
 #[derive(IntoElement)]
 pub struct OpenedItem {
     id_prefix: SharedString,
@@ -34,6 +38,19 @@ pub struct OpenedItem {
     why: Option<String>,
     screenshot: Option<PathBuf>,
     actions: ReviewActions,
+    can_move: bool,
+    confirming_remove: bool,
+    move_targets: Option<Vec<(String, String)>>,
+    closing: bool,
+    reduce_motion: bool,
+    on_edit: Option<ClickHandler>,
+    on_toggle_move: Option<ClickHandler>,
+    on_move_to: Option<MovePickHandler>,
+    on_remove: Option<ClickHandler>,
+    on_keep: Option<ClickHandler>,
+    on_undo: Option<ClickHandler>,
+    on_discard: Option<ClickHandler>,
+    on_open_screenshot: Option<ClickHandler>,
 }
 
 impl OpenedItem {
@@ -51,6 +68,19 @@ impl OpenedItem {
             why: None,
             screenshot: None,
             actions: ReviewActions::Standard,
+            can_move: true,
+            confirming_remove: false,
+            move_targets: None,
+            closing: false,
+            reduce_motion: false,
+            on_edit: None,
+            on_toggle_move: None,
+            on_move_to: None,
+            on_remove: None,
+            on_keep: None,
+            on_undo: None,
+            on_discard: None,
+            on_open_screenshot: None,
         }
     }
 
@@ -80,6 +110,77 @@ impl OpenedItem {
         self.actions = actions;
         self
     }
+
+    pub fn can_move(mut self, can: bool) -> Self {
+        self.can_move = can;
+        self
+    }
+
+    pub fn confirming_remove(mut self, confirming: bool) -> Self {
+        self.confirming_remove = confirming;
+        self
+    }
+
+    pub fn move_targets(mut self, targets: Option<Vec<(String, String)>>) -> Self {
+        self.move_targets = targets;
+        self
+    }
+
+    pub fn closing(mut self, closing: bool) -> Self {
+        self.closing = closing;
+        self
+    }
+
+    pub fn reduce_motion(mut self, reduce: bool) -> Self {
+        self.reduce_motion = reduce;
+        self
+    }
+
+    pub fn on_edit(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_edit = Some(Box::new(f));
+        self
+    }
+
+    pub fn on_toggle_move(
+        mut self,
+        f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_toggle_move = Some(Box::new(f));
+        self
+    }
+
+    pub fn on_move_to(mut self, f: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
+        self.on_move_to = Some(Rc::new(f));
+        self
+    }
+
+    pub fn on_remove(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_remove = Some(Box::new(f));
+        self
+    }
+
+    pub fn on_keep(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_keep = Some(Box::new(f));
+        self
+    }
+
+    pub fn on_undo(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_undo = Some(Box::new(f));
+        self
+    }
+
+    pub fn on_discard(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_discard = Some(Box::new(f));
+        self
+    }
+
+    pub fn on_open_screenshot(
+        mut self,
+        f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_open_screenshot = Some(Box::new(f));
+        self
+    }
 }
 
 impl RenderOnce for OpenedItem {
@@ -87,12 +188,18 @@ impl RenderOnce for OpenedItem {
         let pal = self.palette;
         let line = theme::hairline(window);
         let id_prefix = self.id_prefix;
+        let remove_label = if self.confirming_remove {
+            "Click again to remove"
+        } else {
+            "Remove"
+        };
 
         let actions_row = match self.actions {
             ReviewActions::Standard => div()
                 .mt(theme::s3())
                 .flex()
                 .items_center()
+                .flex_wrap()
                 .gap(theme::s4())
                 .child(text_action(
                     SharedString::from(format!("{id_prefix}-edit")),
@@ -100,23 +207,25 @@ impl RenderOnce for OpenedItem {
                     ActionTone::Muted,
                     pal,
                     false,
-                    None,
+                    self.on_edit,
                 ))
-                .child(text_action(
-                    SharedString::from(format!("{id_prefix}-move")),
-                    "Move to…",
-                    ActionTone::Muted,
-                    pal,
-                    false,
-                    None,
-                ))
+                .when(self.can_move, |el| {
+                    el.child(text_action(
+                        SharedString::from(format!("{id_prefix}-move")),
+                        "Move to…",
+                        ActionTone::Muted,
+                        pal,
+                        false,
+                        self.on_toggle_move,
+                    ))
+                })
                 .child(text_action(
                     SharedString::from(format!("{id_prefix}-remove")),
-                    "Remove",
+                    remove_label,
                     ActionTone::Danger,
                     pal,
                     false,
-                    None,
+                    self.on_remove,
                 )),
 
             ReviewActions::ReviewNew => div()
@@ -130,7 +239,7 @@ impl RenderOnce for OpenedItem {
                     ActionTone::Accent,
                     pal,
                     false,
-                    None,
+                    self.on_keep,
                 ))
                 .child(text_action(
                     SharedString::from(format!("{id_prefix}-undo")),
@@ -138,7 +247,7 @@ impl RenderOnce for OpenedItem {
                     ActionTone::Muted,
                     pal,
                     false,
-                    None,
+                    self.on_undo,
                 )),
 
             ReviewActions::ReviewProposed => div()
@@ -152,7 +261,7 @@ impl RenderOnce for OpenedItem {
                     ActionTone::Accent,
                     pal,
                     false,
-                    None,
+                    self.on_keep,
                 ))
                 .child(text_action(
                     SharedString::from(format!("{id_prefix}-discard")),
@@ -160,9 +269,40 @@ impl RenderOnce for OpenedItem {
                     ActionTone::Muted,
                     pal,
                     false,
-                    None,
+                    self.on_discard,
                 )),
         };
+
+        let move_row = self.move_targets.map(|targets| {
+            let mut row = div()
+                .mt(theme::s2())
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .gap(theme::s3())
+                .child(
+                    div()
+                        .text_token(theme::META)
+                        .text_color(pal.text_faint)
+                        .child("Move to:"),
+                );
+            for (i, (name, title)) in targets.into_iter().enumerate() {
+                let cb = self.on_move_to.clone();
+                row = row.child(text_action(
+                    SharedString::from(format!("{id_prefix}-move-target-{i}")),
+                    title,
+                    ActionTone::Muted,
+                    pal,
+                    false,
+                    cb.map(|f| {
+                        Box::new(move |_: &ClickEvent, w: &mut Window, cx: &mut App| {
+                            f(&name, w, cx);
+                        }) as ClickHandler
+                    }),
+                ));
+            }
+            row
+        });
 
         let exact_time = self.exact_time;
         let details_el = div()
@@ -174,7 +314,7 @@ impl RenderOnce for OpenedItem {
             })
             .child(self.details_line);
 
-        div()
+        let body = div()
             .pt(theme::s1())
             .pb(theme::s4())
             .flex()
@@ -207,15 +347,21 @@ impl RenderOnce for OpenedItem {
                 )
             })
             .when_some(self.screenshot, |el, shot_path| {
+                let on_shot = self.on_open_screenshot;
                 el.child(
                     div().mt(theme::s3()).flex().child(
                         div()
+                            .id(SharedString::from(format!("{id_prefix}-shot")))
                             .max_w(theme::screenshot_max_width())
                             .max_h(theme::screenshot_max_height())
                             .border(line)
                             .border_color(pal.border_strong)
                             .rounded(theme::r_ctl())
                             .overflow_hidden()
+                            .cursor_pointer()
+                            .when_some(on_shot, |s, f| {
+                                s.on_click(move |ev, window, cx| f(ev, window, cx))
+                            })
                             .child(
                                 img(shot_path)
                                     .max_w(theme::screenshot_max_width())
@@ -226,5 +372,28 @@ impl RenderOnce for OpenedItem {
                 )
             })
             .child(actions_row)
+            .when_some(move_row, |el, row| el.child(row));
+
+        let dur = theme::motion_duration(theme::T_BASE_MS, self.reduce_motion);
+        let closing = self.closing;
+        let anim_id = SharedString::from(format!(
+            "{id_prefix}-{}",
+            if closing { "close" } else { "open" }
+        ));
+
+        body.with_animation(
+            anim_id,
+            Animation::new(dur).with_easing(theme::ease_standard),
+            move |el, delta| {
+                let progress = if closing { 1.0 - delta } else { delta };
+                if progress >= 0.999 {
+                    el.opacity(1.0)
+                } else {
+                    el.opacity(progress)
+                        .overflow_hidden()
+                        .max_h(theme::opened_anim_max_height() * progress)
+                }
+            },
+        )
     }
 }

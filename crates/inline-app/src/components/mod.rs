@@ -3,11 +3,16 @@
 //! Views compose only these components and never style raw elements directly.
 
 pub mod agent_view;
+pub mod capture_panel;
+pub mod inline_editor;
 pub mod item_row;
 pub mod notice;
 pub mod opened_item;
 pub mod page;
+pub mod search_panel;
+pub mod settings_page;
 pub mod switcher_menu;
+pub mod toast;
 pub mod top_bar;
 
 use gpui::{
@@ -19,11 +24,16 @@ use gpui::{
 use crate::theme::{self, Palette, TextStyled, ThemeMode};
 
 pub use agent_view::AgentView;
+pub use capture_panel::{CaptureKind, CapturePanelView};
+pub use inline_editor::InlineEditor;
 pub use item_row::{ItemLead, ItemRow};
 pub use notice::NoticeLine;
 pub use opened_item::{OpenedItem, ReviewActions};
 pub use page::{PageFrame, SectionBlock};
+pub use search_panel::{SearchPanel, SearchRow};
+pub use settings_page::{SettingsPage, SettingsViewData};
 pub use switcher_menu::{SwitcherEntry, SwitcherMenu};
+pub use toast::{ToastItem, ToastStack};
 pub use top_bar::TopBar;
 
 /// Syncs `gpui_component::Theme` scrollbar, font family, base colors, and `font_size`

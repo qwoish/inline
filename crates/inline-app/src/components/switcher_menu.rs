@@ -1,14 +1,16 @@
 //! Profile switcher floating menu.
+//! Fades in with `opacity` and `translateY -4 -> 0` over 160 ms (respecting Reduce motion).
 
 use std::rc::Rc;
 
 use gpui::{
-    App, ClickEvent, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, svg,
+    Animation, AnimationExt, App, ClickEvent, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, svg,
 };
 
 use crate::assets;
-use crate::components::focus_ring_overlay;
+use crate::components::{ClickHandler, focus_ring_overlay};
 use crate::theme::{self, Palette, TextStyled};
 
 #[derive(Debug, Clone)]
@@ -22,24 +24,27 @@ pub struct SwitcherEntry {
 }
 
 type SelectHandler = Rc<dyn Fn(&str, &mut Window, &mut App) + 'static>;
-type DismissHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 #[derive(IntoElement)]
 pub struct SwitcherMenu {
     palette: Palette,
     entries: Vec<SwitcherEntry>,
     focused_index: Option<usize>,
+    reduce_motion: bool,
     on_select: Option<SelectHandler>,
-    on_dismiss: Option<DismissHandler>,
+    on_open_settings: Option<ClickHandler>,
+    on_dismiss: Option<ClickHandler>,
 }
 
 impl SwitcherMenu {
-    pub fn new(palette: Palette, entries: Vec<SwitcherEntry>) -> Self {
+    pub fn new(palette: Palette, entries: Vec<SwitcherEntry>, reduce_motion: bool) -> Self {
         Self {
             palette,
             entries,
             focused_index: None,
+            reduce_motion,
             on_select: None,
+            on_open_settings: None,
             on_dismiss: None,
         }
     }
@@ -54,6 +59,14 @@ impl SwitcherMenu {
         self
     }
 
+    pub fn on_open_settings(
+        mut self,
+        f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_open_settings = Some(Box::new(f));
+        self
+    }
+
     pub fn on_dismiss(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_dismiss = Some(Box::new(f));
         self
@@ -64,6 +77,7 @@ impl RenderOnce for SwitcherMenu {
     fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let pal = self.palette;
         let line = theme::hairline(window);
+        let dur = theme::motion_duration(theme::T_BASE_MS, self.reduce_motion);
 
         let mut panel = div()
             .id("switcher-menu-panel")
@@ -79,7 +93,6 @@ impl RenderOnce for SwitcherMenu {
             .shadow(pal.shadow_float(window))
             .flex()
             .flex_col()
-            // Prevent clicks inside the panel from falling through to the backdrop.
             .on_click(|_, _, cx| cx.stop_propagation());
 
         for (idx, entry) in self.entries.into_iter().enumerate() {
@@ -153,15 +166,23 @@ impl RenderOnce for SwitcherMenu {
             panel = panel.child(row);
         }
 
-        // Divider + New profile… (no-op in Stage 2A)
         panel = panel
             .child(div().w_full().h(line).my(theme::s1()).bg(pal.border))
-            .child(menu_static_row("switcher-new-profile", "New profile…", pal))
-            // Divider + Settings (no-op in Stage 2A)
+            .child(menu_row("switcher-new-profile", "New profile…", pal, None))
             .child(div().w_full().h(line).my(theme::s1()).bg(pal.border))
-            .child(menu_static_row("switcher-settings", "Settings", pal));
+            .child(menu_row(
+                "switcher-settings",
+                "Settings",
+                pal,
+                self.on_open_settings,
+            ));
 
-        // Full-window transparent backdrop to catch outside clicks.
+        let animated_panel = panel.with_animation(
+            "switcher-menu-fade",
+            Animation::new(dur).with_easing(theme::ease_standard),
+            |el, delta| el.opacity(delta).mt(theme::float_anim_offset_y(delta)),
+        );
+
         div()
             .id("switcher-menu-backdrop")
             .absolute()
@@ -169,11 +190,16 @@ impl RenderOnce for SwitcherMenu {
             .when_some(self.on_dismiss, |el, f| {
                 el.on_click(move |ev, window, cx| f(ev, window, cx))
             })
-            .child(panel)
+            .child(animated_panel)
     }
 }
 
-fn menu_static_row(id: &'static str, label: &'static str, pal: Palette) -> impl IntoElement {
+fn menu_row(
+    id: &'static str,
+    label: &'static str,
+    pal: Palette,
+    on_click: Option<ClickHandler>,
+) -> impl IntoElement {
     div()
         .id(id)
         .w_full()
@@ -186,6 +212,11 @@ fn menu_static_row(id: &'static str, label: &'static str, pal: Palette) -> impl 
         .text_token(theme::UI)
         .text_color(pal.text_muted)
         .hover(move |s| s.bg(pal.hover))
-        .on_click(|_, _, cx| cx.stop_propagation())
+        .on_click(move |ev, window, cx| {
+            cx.stop_propagation();
+            if let Some(ref f) = on_click {
+                f(ev, window, cx);
+            }
+        })
         .child(label)
 }

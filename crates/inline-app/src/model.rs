@@ -1,4 +1,4 @@
-//! Read-only view model built exclusively through `inline_core::Vault`.
+//! View model built exclusively through `inline_core::Vault`.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -8,11 +8,10 @@ use inline_core::{Item, Level, Profile, Vault, estimate_tokens};
 
 use crate::components::{ItemLead, ReviewActions, SwitcherEntry};
 
-const NEW_WINDOW_SECS: u64 = 24 * 60 * 60;
-
 #[derive(Debug, Clone)]
 pub struct PageModel {
     pub profile_name: String,
+    pub profile_path: PathBuf,
     pub title: String,
     pub when: String,
     pub crumb_parents: String,
@@ -37,11 +36,30 @@ pub struct SectionData {
     pub rows: Vec<RowData>,
 }
 
+/// Identifies what backing vault entity a row represents for edit/remove/move/external-editor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RowSource {
+    /// A rule, reference, or memory file identified by its ULID.
+    Item { id: String, file_path: PathBuf },
+    /// A bullet line in `profile.md` under `section` at 0-based `index`.
+    ProfileBullet {
+        profile: String,
+        section: String,
+        index: usize,
+        file_path: PathBuf,
+    },
+    /// A link to a child or top-level profile.
+    ProfileLink { target: String },
+}
+
 #[derive(Debug, Clone)]
 pub struct RowData {
     pub id: String,
+    pub source: RowSource,
     pub lead: ItemLead,
     pub text: String,
+    /// Raw editable text when `Edit` is invoked (e.g. full bullet for Skills, text for Rules).
+    pub edit_text: String,
     pub thumbnail: Option<PathBuf>,
     pub screenshot: Option<PathBuf>,
     pub is_new: bool,
@@ -68,10 +86,23 @@ impl RowData {
     pub fn needs_review(&self) -> bool {
         self.is_new || self.is_proposed
     }
+
+    pub fn can_move(&self) -> bool {
+        matches!(self.source, RowSource::Item { .. })
+    }
+
+    pub fn file_path(&self) -> Option<&PathBuf> {
+        match &self.source {
+            RowSource::Item { file_path, .. } | RowSource::ProfileBullet { file_path, .. } => {
+                Some(file_path)
+            }
+            RowSource::ProfileLink { .. } => None,
+        }
+    }
 }
 
 impl PageModel {
-    /// Loads a profile and switcher data from `vault` without writing anything.
+    /// Loads a profile and switcher data from `vault`.
     pub fn load(vault: &Vault, profile_name: &str) -> Self {
         let now_secs = now_unix_secs();
         let all_names = vault.profile_names().unwrap_or_default();
@@ -81,7 +112,7 @@ impl PageModel {
         for name in &all_names {
             if let Ok(p) = vault.load(name) {
                 let title = p.title();
-                let has_new = profile_has_reviewable(&p, now_secs);
+                let has_new = profile_has_reviewable(&p);
                 titles.insert(name.clone(), title.clone());
                 let depth = name.matches('/').count();
                 switcher.push(SwitcherEntry {
@@ -94,11 +125,16 @@ impl PageModel {
             }
         }
 
+        let profile_path = vault
+            .profile_file_path(profile_name)
+            .unwrap_or_else(|_| vault.root().to_path_buf());
+
         let profile = match vault.load(profile_name) {
             Ok(p) => p,
             Err(e) => {
                 return Self {
                     profile_name: profile_name.to_string(),
+                    profile_path,
                     title: profile_name.to_string(),
                     when: String::new(),
                     crumb_parents: String::new(),
@@ -120,11 +156,12 @@ impl PageModel {
         let (crumb_parents, crumb_current) = build_crumbs(&profile, &titles);
 
         let ref_images = collect_reference_images(vault, &profile);
-        let sections = build_sections(vault, &profile, &ref_images, now_secs);
+        let sections = build_sections(vault, &profile, &profile_path, &ref_images, now_secs);
         let notice = build_notice(&profile, now_secs);
 
         Self {
             profile_name: profile.name.clone(),
+            profile_path,
             title: profile.title(),
             when: profile.when(),
             crumb_parents,
@@ -198,6 +235,7 @@ fn resolve_item_image(vault: &Vault, item: &Item) -> Option<PathBuf> {
 fn build_sections(
     vault: &Vault,
     profile: &Profile,
+    profile_path: &std::path::Path,
     ref_images: &HashMap<String, PathBuf>,
     now_secs: u64,
 ) -> Vec<SectionData> {
@@ -219,7 +257,14 @@ fn build_sections(
             .enumerate()
             .map(|(i, text)| RowData {
                 id: format!("{}-how-{i}", profile.name),
+                source: RowSource::ProfileBullet {
+                    profile: profile.name.clone(),
+                    section: "How to work".into(),
+                    index: i,
+                    file_path: profile_path.to_path_buf(),
+                },
                 lead: ItemLead::None,
+                edit_text: text.clone(),
                 text,
                 thumbnail: None,
                 screenshot: None,
@@ -241,7 +286,7 @@ fn build_sections(
             .rules
             .iter()
             .filter(|r| r.level() == Some(level))
-            .map(|r| build_rule_row(r, ref_images, now_secs))
+            .map(|r| build_rule_row(vault, r, ref_images, now_secs))
             .collect();
         push_if_non_empty(&mut sections, level.heading(), rows);
     }
@@ -255,11 +300,18 @@ fn build_sections(
                 let (skill, rest) = split_skill_bullet(&line);
                 RowData {
                     id: format!("{}-skill-{i}", profile.name),
+                    source: RowSource::ProfileBullet {
+                        profile: profile.name.clone(),
+                        section: "Skills".into(),
+                        index: i,
+                        file_path: profile_path.to_path_buf(),
+                    },
                     lead: if skill.is_empty() {
                         ItemLead::None
                     } else {
                         ItemLead::Skill(skill)
                     },
+                    edit_text: line,
                     text: rest,
                     thumbnail: None,
                     screenshot: None,
@@ -276,14 +328,21 @@ fn build_sections(
         push_if_non_empty(&mut sections, "Skills", rows);
     }
 
-    // 7. Ask me first (matches `Ask first`, `Ask the user first`, `Ask me first` in profile.md)
+    // 7. Ask me first
     if let Some(content) = find_body(&["Ask first", "Ask the user first", "Ask me first"]) {
         let rows = parse_bullets(content)
             .into_iter()
             .enumerate()
             .map(|(i, text)| RowData {
                 id: format!("{}-ask-{i}", profile.name),
+                source: RowSource::ProfileBullet {
+                    profile: profile.name.clone(),
+                    section: "Ask me first".into(),
+                    index: i,
+                    file_path: profile_path.to_path_buf(),
+                },
                 lead: ItemLead::None,
+                edit_text: text.clone(),
                 text,
                 thumbnail: None,
                 screenshot: None,
@@ -299,7 +358,7 @@ fn build_sections(
         push_if_non_empty(&mut sections, "Ask me first", rows);
     }
 
-    // Any extra custom sections authored in profile.md
+    // Extra custom sections in profile.md
     let known = [
         "How to work",
         "Skills",
@@ -314,7 +373,14 @@ fn build_sections(
                 .enumerate()
                 .map(|(i, text)| RowData {
                     id: format!("{}-extra-{heading}-{i}", profile.name),
+                    source: RowSource::ProfileBullet {
+                        profile: profile.name.clone(),
+                        section: heading.clone(),
+                        index: i,
+                        file_path: profile_path.to_path_buf(),
+                    },
                     lead: ItemLead::None,
+                    edit_text: text.clone(),
                     text,
                     thumbnail: None,
                     screenshot: None,
@@ -336,7 +402,7 @@ fn build_sections(
         .references
         .iter()
         .filter(|r| r.doc.get_str("rule").is_none())
-        .map(|r| build_reference_row(r, ref_images, now_secs))
+        .map(|r| build_reference_row(vault, r, ref_images, now_secs))
         .collect();
     push_if_non_empty(&mut sections, "References", ref_rows);
 
@@ -344,7 +410,7 @@ fn build_sections(
     let mem_rows: Vec<RowData> = profile
         .memory
         .iter()
-        .map(|m| build_memory_row(m, now_secs))
+        .map(|m| build_memory_row(vault, m, now_secs))
         .collect();
     push_if_non_empty(&mut sections, "Memory", mem_rows);
 
@@ -362,10 +428,15 @@ fn build_sections(
     let mut link_rows = Vec::new();
     for child_name in child_names {
         if let Ok(child) = vault.load(&child_name) {
+            let when = child.when();
             link_rows.push(RowData {
                 id: format!("link-{child_name}"),
+                source: RowSource::ProfileLink {
+                    target: child_name.clone(),
+                },
                 lead: ItemLead::ProfileLink(child.title()),
-                text: child.when(),
+                edit_text: when.clone(),
+                text: when,
                 thumbnail: None,
                 screenshot: None,
                 is_new: false,
@@ -397,7 +468,12 @@ fn push_if_non_empty(sections: &mut Vec<SectionData>, label: &str, rows: Vec<Row
     }
 }
 
-fn build_rule_row(rule: &Item, ref_images: &HashMap<String, PathBuf>, now_secs: u64) -> RowData {
+fn build_rule_row(
+    vault: &Vault,
+    rule: &Item,
+    ref_images: &HashMap<String, PathBuf>,
+    now_secs: u64,
+) -> RowData {
     let shot_id = rule.doc.get_str("screenshot");
     let shot_path = shot_id
         .as_deref()
@@ -405,13 +481,19 @@ fn build_rule_row(rule: &Item, ref_images: &HashMap<String, PathBuf>, now_secs: 
         .cloned();
     let has_shot = shot_id.is_some();
     let is_proposed = rule.is_proposed();
-    let is_new = is_new_agent_item(rule, now_secs);
+    let is_new = rule.is_new();
+    let text = rule.text();
 
     let details_line = format_item_details(rule, has_shot, is_proposed, now_secs);
     RowData {
         id: rule.id.clone(),
+        source: RowSource::Item {
+            id: rule.id.clone(),
+            file_path: vault.item_file_path(rule),
+        },
         lead: ItemLead::None,
-        text: rule.text(),
+        edit_text: text.clone(),
+        text,
         thumbnail: shot_path.clone(),
         screenshot: shot_path,
         is_new,
@@ -425,6 +507,7 @@ fn build_rule_row(rule: &Item, ref_images: &HashMap<String, PathBuf>, now_secs: 
 }
 
 fn build_reference_row(
+    vault: &Vault,
     item: &Item,
     ref_images: &HashMap<String, PathBuf>,
     now_secs: u64,
@@ -440,12 +523,22 @@ fn build_reference_row(
     let img_path = ref_images.get(&item.id).cloned();
     let has_img = img_path.is_some();
     let is_proposed = item.is_proposed();
-    let is_new = is_new_agent_item(item, now_secs);
+    let is_new = item.is_new();
     let details_line = format_item_details(item, has_img, is_proposed, now_secs);
+    let edit_text = if summary.is_empty() {
+        title.clone()
+    } else {
+        summary.clone()
+    };
 
     RowData {
         id: item.id.clone(),
+        source: RowSource::Item {
+            id: item.id.clone(),
+            file_path: vault.item_file_path(item),
+        },
         lead: ItemLead::Reference(title),
+        edit_text,
         text: summary,
         thumbnail: img_path.clone(),
         screenshot: img_path,
@@ -459,7 +552,7 @@ fn build_reference_row(
     }
 }
 
-fn build_memory_row(item: &Item, now_secs: u64) -> RowData {
+fn build_memory_row(vault: &Vault, item: &Item, now_secs: u64) -> RowData {
     let has_title = item.doc.get_str("title").is_some();
     let body = item.text();
     let title = item.title();
@@ -469,12 +562,17 @@ fn build_memory_row(item: &Item, now_secs: u64) -> RowData {
         None
     };
     let is_proposed = item.is_proposed();
-    let is_new = is_new_agent_item(item, now_secs);
+    let is_new = item.is_new();
     let details_line = format_item_details(item, false, is_proposed, now_secs);
 
     RowData {
         id: item.id.clone(),
+        source: RowSource::Item {
+            id: item.id.clone(),
+            file_path: vault.item_file_path(item),
+        },
         lead: ItemLead::None,
+        edit_text: title.clone(),
         text: title,
         thumbnail: None,
         screenshot: None,
@@ -488,9 +586,19 @@ fn build_memory_row(item: &Item, now_secs: u64) -> RowData {
     }
 }
 
+/// Formats author name for people: SEED.md items (`seed`) and app/user items read as `"you"`.
+fn display_author(by: Option<String>) -> String {
+    match by.as_deref().map(str::trim) {
+        None | Some("") | Some("seed") | Some("app") | Some("user") | Some("you") => {
+            "you".to_string()
+        }
+        Some(other) => other.to_string(),
+    }
+}
+
 fn profile_body_details(profile: &Profile, now_secs: u64) -> String {
     let mut parts = Vec::new();
-    let by = profile.doc.get_str("by").unwrap_or_else(|| "you".into());
+    let by = display_author(profile.doc.get_str("by"));
     parts.push(format!("Added by {by}"));
     if let Some(created) = profile.doc.get_str("created")
         && let Some(age) = format_age(&created, now_secs)
@@ -502,7 +610,7 @@ fn profile_body_details(profile: &Profile, now_secs: u64) -> String {
 }
 
 fn format_item_details(item: &Item, has_shot: bool, is_proposed: bool, now_secs: u64) -> String {
-    let by = item.doc.get_str("by").unwrap_or_else(|| "you".into());
+    let by = display_author(item.doc.get_str("by"));
     let verb = if is_proposed {
         "Suggested by"
     } else {
@@ -523,53 +631,18 @@ fn format_item_details(item: &Item, has_shot: bool, is_proposed: bool, now_secs:
     parts.join(" · ")
 }
 
-fn is_agent_author(by: &str) -> bool {
-    let low = by.trim().to_ascii_lowercase();
-    !low.is_empty() && !matches!(low.as_str(), "seed" | "you" | "user" | "app")
-}
-
-/// A live item added by an agent within the last 24 hours (and not marked `reviewed: true`).
-fn is_new_agent_item(item: &Item, now_secs: u64) -> bool {
-    if item.is_proposed() {
-        return false;
-    }
-    if item.doc.get_str("reviewed").as_deref() == Some("true") {
-        return false;
-    }
-    let Some(by) = item.doc.get_str("by") else {
-        return false;
-    };
-    if !is_agent_author(&by) {
-        return false;
-    }
-    match item
-        .doc
-        .get_str("created")
-        .and_then(|c| parse_rfc3339_secs(&c))
-    {
-        Some(ts) => now_secs.saturating_sub(ts) <= NEW_WINDOW_SECS,
-        None => false,
-    }
-}
-
-fn profile_has_reviewable(profile: &Profile, now_secs: u64) -> bool {
-    profile
-        .items()
-        .any(|i| i.is_proposed() || is_new_agent_item(i, now_secs))
+fn profile_has_reviewable(profile: &Profile) -> bool {
+    profile.items().any(Item::needs_review)
 }
 
 /// Builds at most one notice line per page.
 fn build_notice(profile: &Profile, now_secs: u64) -> Option<NoticeData> {
     let proposed: Vec<&Item> = profile.rules.iter().filter(|r| r.is_proposed()).collect();
-    let new_items: Vec<&Item> = profile
-        .rules
-        .iter()
-        .filter(|r| is_new_agent_item(r, now_secs))
-        .collect();
+    let new_items: Vec<&Item> = profile.rules.iter().filter(|r| r.is_new()).collect();
 
     if !new_items.is_empty() {
         let latest = new_items.last()?;
-        let agent = latest.doc.get_str("by").unwrap_or_else(|| "agent".into());
+        let agent = display_author(latest.doc.get_str("by"));
         let n = new_items.len();
         let kind_word = uniform_level_noun(&new_items, n);
         let age = latest
@@ -584,7 +657,7 @@ fn build_notice(profile: &Profile, now_secs: u64) -> Option<NoticeData> {
 
     if !proposed.is_empty() {
         let latest = proposed.last()?;
-        let agent = latest.doc.get_str("by").unwrap_or_else(|| "agent".into());
+        let agent = display_author(latest.doc.get_str("by"));
         let n = proposed.len();
         let word = if n == 1 { "rule" } else { "rules" };
         return Some(NoticeData {
@@ -617,7 +690,41 @@ fn uniform_level_noun(items: &[&Item], count: usize) -> &'static str {
     }
 }
 
-/// Parses Markdown bullet lists from `profile.md` body sections into individual rows.
+/// Suggests a profile name from the foreground app and capture text.
+pub fn suggest_profile(
+    profiles: &[SwitcherEntry],
+    foreground_app: Option<&str>,
+    text: &str,
+    has_image: bool,
+) -> String {
+    let hay = format!(
+        "{} {}",
+        foreground_app.unwrap_or_default().to_ascii_lowercase(),
+        text.to_ascii_lowercase()
+    );
+    // Prefer specific non-main profiles whose name appears in text or app stem.
+    for entry in profiles.iter().filter(|e| e.name != "main") {
+        let leaf = entry.name.rsplit('/').next().unwrap_or(&entry.name);
+        if hay.contains(&entry.name) || (leaf.len() >= 3 && hay.contains(leaf)) {
+            return entry.name.clone();
+        }
+    }
+    // Screenshots or visual terms default to `ui` when present.
+    let ui_words = [
+        "pill", "font", "button", "colour", "color", "layout", "padding", "margin", "border",
+        "mock", "css", "theme", "dark", "light", "icon",
+    ];
+    if (has_image || ui_words.iter().any(|w| hay.contains(w)))
+        && profiles.iter().any(|e| e.name == "ui")
+    {
+        return "ui".to_string();
+    }
+    profiles
+        .first()
+        .map(|e| e.name.clone())
+        .unwrap_or_else(|| "main".to_string())
+}
+
 fn parse_bullets(content: &str) -> Vec<String> {
     let mut out = Vec::new();
     for raw in content.lines() {
@@ -637,8 +744,6 @@ fn parse_bullets(content: &str) -> Vec<String> {
     out
 }
 
-/// Splits a Skills bullet into `(skill_name, description)`.
-/// Supports both `` `frontend-design` for every mockup `` and `frontend-design for every mockup`.
 fn split_skill_bullet(line: &str) -> (String, String) {
     let trimmed = line.trim();
     if let Some(rest) = trimmed.strip_prefix('`')
@@ -695,7 +800,6 @@ pub fn parse_rfc3339_secs(s: &str) -> Option<u64> {
     Some((days as u64) * 86_400 + hh * 3600 + mm * 60 + ss)
 }
 
-/// Inverse of Howard Hinnant's civil date algorithm (UTC days since 1970-01-01).
 fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
@@ -742,6 +846,14 @@ mod tests {
     }
 
     #[test]
+    fn seed_author_renders_as_you() {
+        assert_eq!(display_author(Some("seed".into())), "you");
+        assert_eq!(display_author(Some("app".into())), "you");
+        assert_eq!(display_author(None), "you");
+        assert_eq!(display_author(Some("claude-code".into())), "claude-code");
+    }
+
+    #[test]
     fn splits_skill_bullets() {
         assert_eq!(
             split_skill_bullet("`frontend-design` for every mockup"),
@@ -763,7 +875,6 @@ mod tests {
         vault
             .new_profile("ui/roblox", "Roblox UI guidelines.", Some("Roblox UI"), &[])
             .unwrap();
-        // Add a live rule (with user_said) and a proposed rule (without user_said).
         vault
             .add_rule(inline_core::AddRule {
                 profile: "ui".into(),
@@ -787,7 +898,6 @@ mod tests {
 
         let ui_page = PageModel::load(&vault, "ui");
         let labels: Vec<&str> = ui_page.sections.iter().map(|s| s.label.as_str()).collect();
-        // Exact the design order; empty sections (Always, Skills, Memory) hidden.
         assert_eq!(
             labels,
             vec![
@@ -800,10 +910,12 @@ mod tests {
                 "Related profiles",
             ]
         );
-        // Notice line present for live agent-added dislike.
+        // Seeded rule displays "Added by you", never "Added by seed".
+        let seeded_dislike = &ui_page.sections[1].rows[0];
+        assert!(seeded_dislike.details_line.starts_with("Added by you"));
+
         let notice = ui_page.notice.as_ref().expect("notice line");
         assert!(notice.sentence.contains("claude-code added 1 dislike"));
-        // Switcher tree order: main (0), ui (0), ui/roblox (1).
         let tree: Vec<(&str, usize, bool)> = ui_page
             .switcher
             .iter()
@@ -813,11 +925,9 @@ mod tests {
             tree,
             vec![("main", 0, false), ("ui", 0, true), ("ui/roblox", 1, true)]
         );
-        // Agent view text matches vault.render() byte-for-byte.
         let raw_profile = vault.load("ui").unwrap();
         assert_eq!(ui_page.rendered_text, vault.render(&raw_profile).unwrap());
 
-        // Proposed rule on ui/roblox produces "suggests" notice and ReviewProposed actions.
         let child_page = PageModel::load(&vault, "ui/roblox");
         let child_notice = child_page.notice.as_ref().expect("proposed notice");
         assert_eq!(child_notice.sentence, "claude-code suggests 1 rule.");

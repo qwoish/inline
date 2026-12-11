@@ -206,6 +206,37 @@ pub fn r_dot() -> Rems {
 pub const T_FAST_MS: u64 = 90;
 pub const T_BASE_MS: u64 = 160;
 
+/// Returns `Duration::ZERO` when Windows Reduce Motion is active.
+pub fn motion_duration(ms: u64, reduce_motion: bool) -> std::time::Duration {
+    if reduce_motion {
+        std::time::Duration::ZERO
+    } else {
+        std::time::Duration::from_millis(ms)
+    }
+}
+
+/// Evaluates `cubic-bezier(0.2, 0.0, 0.0, 1.0)` (the design `ease`).
+pub fn ease_standard(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    if x == 0.0 || x == 1.0 {
+        return x;
+    }
+    // Solve B_x(t) = x for t via Newton-Raphson (P1x = 0.2, P2x = 0.0).
+    let mut t = x;
+    for _ in 0..6 {
+        let u = 1.0 - t;
+        let bx = 3.0 * u * u * t * 0.2 + t * t * t;
+        let dbx = 3.0 * u * u * 0.2 - 6.0 * u * t * 0.2 + 3.0 * t * t;
+        if dbx.abs() < 1e-6 {
+            break;
+        }
+        t = (t - (bx - x) / dbx).clamp(0.0, 1.0);
+    }
+    // Evaluate B_y(t) with P1y = 0.0, P2y = 1.0.
+    let u = 1.0 - t;
+    3.0 * u * t * t + t * t * t
+}
+
 // ---------------------------------------------------------------------------
 // Proportion table
 // ---------------------------------------------------------------------------
@@ -339,6 +370,32 @@ pub fn search_row_height() -> Rems {
 }
 pub fn capture_width() -> Rems {
     r(600.0)
+}
+pub fn capture_max_height() -> Rems {
+    r(420.0)
+}
+pub fn capture_thumb_width() -> Rems {
+    r(160.0)
+}
+pub fn capture_thumb_height() -> Rems {
+    r(104.0)
+}
+pub fn capture_footer_height() -> Rems {
+    r(44.0)
+}
+pub fn capture_window_size(ui_scale: f32, has_image: bool) -> Size<Pixels> {
+    let k = ui_scale.clamp(0.90, 1.50);
+    let h = if has_image { 184.0 } else { 156.0 };
+    size(px(600.0 * k), px(h * k))
+}
+pub fn search_max_list_height() -> Rems {
+    r(320.0)
+}
+pub fn opened_anim_max_height() -> Rems {
+    r(320.0)
+}
+pub fn float_anim_offset_y(progress: f32) -> Rems {
+    r(-4.0 * (1.0 - progress.clamp(0.0, 1.0)))
 }
 pub fn toast_height() -> Rems {
     r(44.0)
