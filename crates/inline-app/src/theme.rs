@@ -399,9 +399,6 @@ pub fn card_col_gap() -> Rems {
 pub fn card_peek_item_pad() -> Rems {
     r(6.0)
 }
-pub fn card_fade_width() -> Rems {
-    r(28.0)
-}
 pub const CARD_ACTIVE_SHARE: f32 = 2.6;
 pub const CARD_TUCKED_SHARE: f32 = 0.7;
 

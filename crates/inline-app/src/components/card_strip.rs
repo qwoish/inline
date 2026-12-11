@@ -10,9 +10,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, ElementId, FontWeight, InteractiveElement, IntoElement, MouseMoveEvent,
-    ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, TextRun,
-    Window, canvas, div, font, linear_color_stop, linear_gradient, prelude::FluentBuilder,
+    App, Bounds, ElementId, HighlightStyle, InteractiveElement, IntoElement, MouseMoveEvent,
+    ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
+    StyledText, TextRun, Window, canvas, div, font, prelude::FluentBuilder, px,
 };
 
 use crate::components::{StrHandler, focus_ring, motion};
@@ -201,7 +201,7 @@ impl RenderOnce for CardStrip {
         let looks: Vec<SlotLook> = (0..slots).map(|i| st.look(i, card_dur)).collect();
         let bounds_cell = st.bounds.clone();
 
-        // Each card's current width, for the name fade.
+        // Each card's current width, so a name that doesn't fit ends in "…".
         let strip_w = bounds_cell
             .get()
             .map(|b| f32::from(b.size.width))
@@ -210,7 +210,7 @@ impl RenderOnce for CardStrip {
         let total_w: f32 = looks.iter().map(|l| l.weight).sum::<f32>().max(0.001);
         let free = (strip_w - gap * (slots.saturating_sub(1)) as f32).max(0.0);
         let pad = f32::from(theme::to_pixels(window, 20.0));
-        let name_size = theme::to_pixels(window, theme::LARGE.size_px);
+        let lead_w = f32::from(theme::card_lead_width().to_pixels(window.rem_size()));
 
         let line = theme::hairline(window);
         let mut strip = div()
@@ -234,34 +234,12 @@ impl RenderOnce for CardStrip {
                 Some(p) => format!("{p}{}", card.title),
                 None => card.title.clone(),
             };
-            let name_w = f32::from(
-                window
-                    .text_system()
-                    .shape_line(
-                        SharedString::from(full_name),
-                        name_size,
-                        &[TextRun {
-                            len: card.parent_prefix.as_ref().map_or(0, |p| p.len())
-                                + card.title.len(),
-                            font: gpui::Font {
-                                weight: FontWeight::SEMIBOLD,
-                                ..font(theme::SANS)
-                            },
-                            color: pal.text,
-                            background_color: None,
-                            underline: None,
-                            strikethrough: None,
-                        }],
-                        None,
-                    )
-                    .width,
-            );
-            // The name fades at the card edge only when it doesn't fit.
-            let overflow = name_w - (card_w - 2.0 * pad);
-            let fade = if strip_w <= 0.0 {
-                0.0
+            // A tucked or narrow card shows only as much of the name as fits, then "…". The
+            // lead column keeps its fixed width; only the name's box follows the card.
+            let name_w = if strip_w > 0.0 {
+                (card_w - 2.0 * pad).clamp(0.0, lead_w)
             } else {
-                (overflow / 16.0 + 0.5).clamp(0.0, 1.0)
+                lead_w
             };
 
             let bg = theme::mix(pal.surface, pal.lift, look.lift);
@@ -269,15 +247,25 @@ impl RenderOnce for CardStrip {
             let target = card.name.clone();
             let on_open = self.on_open.clone();
 
+            let prefix_len = card.parent_prefix.as_ref().map_or(0, |p| p.len());
             let name = div()
+                .w(px(name_w))
+                .overflow_hidden()
                 .whitespace_nowrap()
+                .text_ellipsis()
                 .text_token(theme::LARGE)
                 .text_color(pal.text)
-                .flex()
-                .when_some(card.parent_prefix.clone(), |el, p| {
-                    el.child(div().text_color(pal.muted).child(p))
-                })
-                .child(SharedString::from(card.title.clone()));
+                .child(
+                    StyledText::new(full_name).with_highlights((prefix_len > 0).then(|| {
+                        (
+                            0..prefix_len,
+                            HighlightStyle {
+                                color: Some(pal.muted),
+                                ..Default::default()
+                            },
+                        )
+                    })),
+                );
 
             let lead = div()
                 .w(theme::card_lead_width())
@@ -329,20 +317,6 @@ impl RenderOnce for CardStrip {
                 }
             }
 
-            let fade_el = div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .right_0()
-                .w(theme::card_fade_width())
-                .rounded_r(theme::r_card())
-                .bg(linear_gradient(
-                    90.0,
-                    linear_color_stop(bg.opacity(0.0), 0.0),
-                    linear_color_stop(bg, 1.0),
-                ))
-                .opacity(fade);
-
             let card_el = div()
                 .id(ElementId::NamedInteger(
                     SharedString::from(format!("{}-card", self.id)),
@@ -365,8 +339,7 @@ impl RenderOnce for CardStrip {
                     el.on_click(move |_, window, cx| cb(&target, window, cx))
                 })
                 .child(lead)
-                .child(peek)
-                .child(fade_el);
+                .child(peek);
             // The ring sits outside the card, so the card's own clipping can't cut it.
             let mut wrapped = div()
                 .relative()

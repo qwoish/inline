@@ -245,7 +245,8 @@ impl RenderOnce for CapturePanelView {
         let footer = div()
             .w_full()
             .h(theme::capture_footer_height())
-            .pl(theme::s12())
+            // `Snip` starts the row: its label lands on the body's 20 px left edge.
+            .pl(theme::s8())
             .pr(theme::s12())
             .border_t(line)
             .border_color(pal.line)

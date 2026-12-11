@@ -259,12 +259,11 @@ impl CaptureWindow {
         let pw = (f32::from(win_sz.width) * scale).round() as i32;
         let ph = (f32::from(win_sz.height) * scale).round() as i32;
 
-        if let Some(hwnd) = self.hwnd {
-            if self.offscreen {
-                platform::show_cloaked(hwnd, pw, ph);
-            } else {
-                platform::show_capture_on_cursor_monitor(hwnd, pw, ph);
-            }
+        if self.offscreen {
+            // GPUI's own resize, so the layout follows while the window stays cloaked.
+            window.resize(win_sz);
+        } else if let Some(hwnd) = self.hwnd {
+            platform::show_capture_on_cursor_monitor(hwnd, pw, ph);
         }
         if !self.offscreen {
             window.activate_window();
