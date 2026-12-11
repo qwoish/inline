@@ -21,6 +21,8 @@ rmcp = { version = "3.13.0", features = ["server", "transport-io"] }
 tokio = { version = "1.54.1", features = ["rt", "io-std", "macros"] }
 insta = "1.49.0"
 tempfile = "3.27.0"
+gpui = "=0.2.2"
+gpui-component = "=0.5.1"
 
 [profile.release]
 codegen-units = 1
