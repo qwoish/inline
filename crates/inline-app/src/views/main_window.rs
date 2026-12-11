@@ -1221,12 +1221,14 @@ impl MainWindow {
 }
 
 fn find_inl_exe() -> PathBuf {
-    if let Ok(cur) = std::env::current_exe()
-        && let Some(dir) = cur.parent()
-    {
-        let sibling = dir.join("inl.exe");
-        if sibling.is_file() {
-            return sibling;
+    // Prefer an installed `inl.exe` on PATH (e.g. ~/.cargo/bin/inl.exe) so Settings
+    // accurately detects existing `inl setup claude-code` installations.
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join("inl.exe");
+            if candidate.is_file() {
+                return candidate;
+            }
         }
     }
     if let Some(home) = std::env::var_os("USERPROFILE") {
@@ -1236,6 +1238,14 @@ fn find_inl_exe() -> PathBuf {
             .join("inl.exe");
         if cargo_inl.is_file() {
             return cargo_inl;
+        }
+    }
+    if let Ok(cur) = std::env::current_exe()
+        && let Some(dir) = cur.parent()
+    {
+        let sibling = dir.join("inl.exe");
+        if sibling.is_file() {
+            return sibling;
         }
     }
     PathBuf::from("inl.exe")

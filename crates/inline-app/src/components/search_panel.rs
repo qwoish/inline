@@ -92,7 +92,8 @@ impl RenderOnce for SearchPanel {
                     Input::new(&self.input)
                         .appearance(false)
                         .bordered(false)
-                        .focus_bordered(false),
+                        .focus_bordered(false)
+                        .p_0(),
                 ),
             );
 
@@ -114,6 +115,7 @@ impl RenderOnce for SearchPanel {
             list = list.child(
                 div()
                     .h(theme::search_row_height())
+                    .flex_shrink_0()
                     .px(theme::s3())
                     .flex()
                     .items_center()
@@ -137,6 +139,7 @@ impl RenderOnce for SearchPanel {
                         .relative()
                         .w_full()
                         .h(theme::search_row_height())
+                        .flex_shrink_0()
                         .px(theme::s3())
                         .rounded(theme::r_ctl())
                         .flex()
@@ -158,7 +161,9 @@ impl RenderOnce for SearchPanel {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .truncate()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
                                 .text_token(theme::UI)
                                 .text_color(pal.text)
                                 .child(SharedString::from(row.text)),
@@ -182,6 +187,7 @@ impl RenderOnce for SearchPanel {
             .border(line)
             .border_color(pal.border_strong)
             .rounded(theme::r_float())
+            .overflow_hidden()
             .shadow(pal.shadow_float(window))
             .flex()
             .flex_col()

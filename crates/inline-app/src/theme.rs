@@ -389,7 +389,8 @@ pub fn capture_window_size(ui_scale: f32, has_image: bool) -> Size<Pixels> {
     size(px(600.0 * k), px(h * k))
 }
 pub fn search_max_list_height() -> Rems {
-    r(320.0)
+    // Exactly 8 rows (8 * 32 = 256) + top/bottom menu_pad (8) = 264 so rows never half-clip.
+    r(264.0)
 }
 pub fn opened_anim_max_height() -> Rems {
     r(320.0)

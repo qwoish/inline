@@ -82,7 +82,8 @@ impl RenderOnce for InlineEditor {
                         Input::new(&self.input)
                             .appearance(false)
                             .bordered(false)
-                            .focus_bordered(false),
+                            .focus_bordered(false)
+                            .p_0(),
                     ),
             )
             .when_some(self.error, |el, msg| {

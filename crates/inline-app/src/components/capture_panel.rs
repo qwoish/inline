@@ -166,7 +166,8 @@ impl RenderOnce for CapturePanelView {
                             Input::new(&self.title_input)
                                 .appearance(false)
                                 .bordered(false)
-                                .focus_bordered(false),
+                                .focus_bordered(false)
+                                .p_0(),
                         ),
                     )
                     .child(
@@ -178,7 +179,8 @@ impl RenderOnce for CapturePanelView {
                                 Input::new(&self.why_input)
                                     .appearance(false)
                                     .bordered(false)
-                                    .focus_bordered(false),
+                                    .focus_bordered(false)
+                                    .p_0(),
                             ),
                     )
                     .when_some(self.error, |el, err| {
