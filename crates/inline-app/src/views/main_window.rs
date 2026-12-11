@@ -74,6 +74,7 @@ enum EditTarget {
 }
 
 pub type AppearanceSyncCallback = Rc<dyn Fn(ThemeMode, f32, &mut App) + 'static>;
+pub type OpenCaptureCallback = Rc<dyn Fn(Option<String>, &mut App) + 'static>;
 
 pub struct MainWindow {
     vault: Vault,
@@ -82,6 +83,7 @@ pub struct MainWindow {
     hotkey_handle: Option<Rc<HotkeyTrayHandle>>,
     hotkey_error: Option<String>,
     on_appearance_changed: Option<AppearanceSyncCallback>,
+    on_open_capture: Option<OpenCaptureCallback>,
     page: PageModel,
     active_page: ActivePage,
     history: Vec<String>,
@@ -122,6 +124,7 @@ pub struct MainWindowInit {
     pub hotkey_handle: Option<Rc<HotkeyTrayHandle>>,
     pub launch: LaunchOptions,
     pub on_appearance_changed: Option<AppearanceSyncCallback>,
+    pub on_open_capture: Option<OpenCaptureCallback>,
 }
 
 impl MainWindow {
@@ -136,6 +139,7 @@ impl MainWindow {
         let hotkey_handle = init.hotkey_handle;
         let opts = init.launch;
         let on_appearance_changed = init.on_appearance_changed;
+        let on_open_capture = init.on_open_capture;
         if let Some(app) = opts.appearance_override {
             settings.appearance = app;
         }
@@ -207,6 +211,7 @@ impl MainWindow {
             hotkey_handle,
             hotkey_error,
             on_appearance_changed,
+            on_open_capture,
             page,
             active_page,
             history: Vec::new(),
@@ -780,7 +785,7 @@ impl MainWindow {
                     self.settings.hotkey = spec.to_string();
                     self.hotkey_error = None;
                     self.persist_settings();
-                    self.push_toast(format!("Capture hotkey set to {spec}"), None, None, cx);
+                    self.push_toast(format!("Hotkey set to {spec}"), None, None, cx);
                 }
                 Err(e) => {
                     self.hotkey_error = Some(e);
@@ -932,6 +937,12 @@ impl MainWindow {
             match key {
                 "k" | "K" => {
                     self.open_search(window, cx);
+                    return;
+                }
+                "n" | "N" => {
+                    if let Some(ref cb) = self.on_open_capture {
+                        cb(Some(self.page.profile_name.clone()), cx);
+                    }
                     return;
                 }
                 "b" | "B" => {
@@ -1220,14 +1231,14 @@ impl MainWindow {
     }
 }
 
-fn find_inl_exe() -> PathBuf {
-    // Prefer an installed `inl.exe` on PATH (e.g. ~/.cargo/bin/inl.exe) so Settings
-    // accurately detects existing `inl setup claude-code` installations.
+/// Finds a stable installed `inl.exe` (PATH, `%USERPROFILE%\.cargo\bin`, or non-target sibling).
+/// Never returns an executable inside a Cargo `target/debug` or `target/release` directory.
+fn find_stable_inl_exe() -> Option<PathBuf> {
     if let Some(path_var) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_var) {
             let candidate = dir.join("inl.exe");
-            if candidate.is_file() {
-                return candidate;
+            if candidate.is_file() && !setup::is_cargo_target_path(&candidate) {
+                return Some(candidate);
             }
         }
     }
@@ -1236,25 +1247,27 @@ fn find_inl_exe() -> PathBuf {
             .join(".cargo")
             .join("bin")
             .join("inl.exe");
-        if cargo_inl.is_file() {
-            return cargo_inl;
+        if cargo_inl.is_file() && !setup::is_cargo_target_path(&cargo_inl) {
+            return Some(cargo_inl);
         }
     }
     if let Ok(cur) = std::env::current_exe()
         && let Some(dir) = cur.parent()
     {
         let sibling = dir.join("inl.exe");
-        if sibling.is_file() {
-            return sibling;
+        if sibling.is_file() && !setup::is_cargo_target_path(&sibling) {
+            return Some(sibling);
         }
     }
-    PathBuf::from("inl.exe")
+    None
 }
 
 fn check_claude_connected() -> bool {
     let paths = ClaudePaths::default_paths();
-    let exe = find_inl_exe();
-    setup::claude_code(&paths, &exe, true)
+    let Some(hook_exe) = setup::claude_code_hook_exe(&paths) else {
+        return false;
+    };
+    setup::claude_code(&paths, &hook_exe, true)
         .map(|p| p.is_empty())
         .unwrap_or(false)
 }
@@ -1283,7 +1296,7 @@ impl Render for MainWindow {
             (crumb_parents, crumb_current)
         };
 
-        let top_bar = TopBar::new(
+        let mut top_bar = TopBar::new(
             pal,
             crumb_p,
             crumb_c,
@@ -1301,6 +1314,12 @@ impl Render for MainWindow {
             this.keyboard_focus = false;
             this.toggle_agent_view(cx);
         }));
+        if self.active_page == ActivePage::Settings {
+            top_bar = top_bar.on_back(cx.listener(|this, _, _, cx| {
+                this.keyboard_focus = false;
+                this.go_back(cx);
+            }));
+        }
 
         let content = match self.active_page {
             ActivePage::AgentView => PageFrame::new(self.scroll_handle.clone()).child(
@@ -1350,11 +1369,20 @@ impl Render for MainWindow {
                         }))
                         .on_claude_preview(cx.listener(|this, _, _, cx| {
                             let paths = ClaudePaths::default_paths();
-                            let exe = find_inl_exe();
+                            let Some(exe) = find_stable_inl_exe() else {
+                                this.claude_preview = None;
+                                this.claude_error = Some(
+                                    "Install inl first (cargo install --path crates/inl) — Inline won't link Claude Code to a Cargo target folder."
+                                        .to_string(),
+                                );
+                                cx.notify();
+                                return;
+                            };
                             match setup::claude_code(&paths, &exe, true) {
                                 Ok(plan) if plan.is_empty() => {
                                     this.claude_connected = true;
                                     this.claude_preview = None;
+                                    this.claude_error = None;
                                 }
                                 Ok(plan) => {
                                     this.claude_preview = Some(plan.describe());
@@ -1368,7 +1396,14 @@ impl Render for MainWindow {
                         }))
                         .on_claude_apply(cx.listener(|this, _, _, cx| {
                             let paths = ClaudePaths::default_paths();
-                            let exe = find_inl_exe();
+                            let Some(exe) = find_stable_inl_exe() else {
+                                this.claude_error = Some(
+                                    "Install inl first (cargo install --path crates/inl) — Inline won't link Claude Code to a Cargo target folder."
+                                        .to_string(),
+                                );
+                                cx.notify();
+                                return;
+                            };
                             match setup::claude_code(&paths, &exe, true).and_then(|p| p.apply()) {
                                 Ok(_) => {
                                     this.claude_connected = true;
@@ -1388,12 +1423,20 @@ impl Render for MainWindow {
                             cx.notify();
                         }))
                         .on_copy_mcp(cx.listener(|this, _, _, cx| {
-                            let snippet = setup::mcp_snippet(&find_inl_exe());
+                            let exe = setup::claude_code_hook_exe(&ClaudePaths::default_paths())
+                                .filter(|p| !setup::is_cargo_target_path(p))
+                                .or_else(find_stable_inl_exe)
+                                .unwrap_or_else(|| PathBuf::from("inl"));
+                            let snippet = setup::mcp_snippet(&exe);
                             cx.write_to_clipboard(ClipboardItem::new_string(snippet));
                             this.push_toast("Copied MCP config snippet".into(), None, None, cx);
                         }))
                         .on_copy_agents(cx.listener(|this, _, _, cx| {
-                            let block = setup::agents_block(&setup::inl_command(&find_inl_exe()));
+                            let exe = setup::claude_code_hook_exe(&ClaudePaths::default_paths())
+                                .filter(|p| !setup::is_cargo_target_path(p))
+                                .or_else(find_stable_inl_exe)
+                                .unwrap_or_else(|| PathBuf::from("inl"));
+                            let block = setup::agents_block(&setup::inl_command(&exe));
                             cx.write_to_clipboard(ClipboardItem::new_string(block));
                             this.push_toast("Copied AGENTS.md block".into(), None, None, cx);
                         })),
@@ -1455,8 +1498,8 @@ impl Render for MainWindow {
                     if self.page.sections.is_empty() {
                         frame = frame.child(page::empty_state(
                             format!(
-                                "Nothing in {} yet. Tell an agent \"add this as a rule\", or press {}.",
-                                self.page.title, self.settings.hotkey
+                                "Nothing in {} yet. Tell an agent \"add this as a rule\", or press Ctrl+N.",
+                                self.page.title
                             ),
                             pal,
                         ));
@@ -1483,6 +1526,19 @@ impl Render for MainWindow {
         let menu_focused = self.keyboard_focus.then_some(self.menu_focused);
         let query_empty = self.search_input.read(cx).value().trim().is_empty();
 
+        // Keep `track_focus` on the content area below `TopBar` rather than the outer root so
+        // GPUI's focus-transfer MouseDown handler never calls `prevent_default()` on `HTCAPTION`
+        // drags/double-clicks in the titlebar. Key events still bubble up to `on_key_down` here.
+        let body = div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .track_focus(&self.focus_handle)
+            .child(content);
+
         div()
             .relative()
             .size_full()
@@ -1491,10 +1547,9 @@ impl Render for MainWindow {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
             .child(top_bar)
-            .child(content)
+            .child(body)
             .when(self.menu_open, |el| {
                 el.child(
                     SwitcherMenu::new(pal, self.page.switcher.clone(), self.reduce_motion)

@@ -166,7 +166,7 @@ impl RenderOnce for SettingsPage {
             .data
             .hotkey_error
             .clone()
-            .unwrap_or_else(|| "Opens Quick capture from any app.".to_string());
+            .unwrap_or_else(|| "Shows or hides Inline from any app.".to_string());
         let hk_desc_danger = self.data.hotkey_error.is_some();
 
         let login_btn = small_choice_btn(
@@ -187,7 +187,7 @@ impl RenderOnce for SettingsPage {
             pal,
             vec![
                 settings_row(
-                    "Capture hotkey",
+                    "Hotkey",
                     &hk_desc,
                     hk_desc_danger,
                     hk_controls.into_any_element(),
@@ -296,8 +296,8 @@ impl RenderOnce for SettingsPage {
         // --- AI tools ---
         let claude_right: AnyElement = if self.data.claude_connected {
             div()
-                .text_token(theme::UI_MEDIUM)
-                .text_color(pal.success)
+                .text_token(theme::UI)
+                .text_color(pal.text_muted)
                 .child("Connected")
                 .into_any_element()
         } else {
@@ -368,6 +368,15 @@ impl RenderOnce for SettingsPage {
                                 self.on_claude_cancel,
                             )),
                     )
+                    .into_any_element(),
+            );
+        } else if let Some(err) = self.data.claude_error {
+            ai_rows.push(
+                div()
+                    .pb(theme::s2())
+                    .text_token(theme::UI)
+                    .text_color(pal.danger)
+                    .child(SharedString::from(err))
                     .into_any_element(),
             );
         }

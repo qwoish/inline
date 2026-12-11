@@ -233,6 +233,55 @@ fn is_our_hook(h: &Value) -> bool {
     is_inl && (args.contains("--hook") || cmd.contains("--hook"))
 }
 
+/// Returns the `inl` executable path configured in an existing Inline `SessionStart` hook
+/// inside `<claude_dir>/settings.json`, if present.
+pub fn claude_code_hook_exe(paths: &ClaudePaths) -> Option<PathBuf> {
+    let text = read_opt(&paths.dir.join("settings.json")).ok().flatten()?;
+    let settings: Value = serde_json::from_str(&text).ok()?;
+    let list = settings
+        .get("hooks")
+        .and_then(|h| h.get("SessionStart"))
+        .and_then(Value::as_array)?;
+    for group in list {
+        let Some(hooks) = group.get("hooks").and_then(Value::as_array) else {
+            continue;
+        };
+        for hook in hooks {
+            if is_our_hook(hook)
+                && let Some(cmd) = hook.get("command").and_then(Value::as_str)
+            {
+                let trimmed = cmd.trim().trim_matches('"');
+                if !trimmed.is_empty() {
+                    return Some(PathBuf::from(trimmed));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// True when `path` points inside a Cargo build output directory (`target/debug` or
+/// `target/release`, including target-triple subdirectories), which should never be written
+/// into a user's AI-tool config because `cargo clean` or a rebuild would break it.
+pub fn is_cargo_target_path(path: &Path) -> bool {
+    let parts: Vec<String> = path
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+        .collect();
+    for (i, part) in parts.iter().enumerate() {
+        if part == "target" {
+            for offset in 1..=2 {
+                if let Some(next) = parts.get(i + offset)
+                    && (next == "debug" || next == "release")
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Main in context at every session start, `inl mcp` registered at user scope,
 /// and the temporary copy of Main removed from the global CLAUDE.md.
 pub fn claude_code(paths: &ClaudePaths, exe: &Path, register_mcp: bool) -> Result<Plan> {
@@ -531,5 +580,38 @@ mod tests {
         let text = fs::read_to_string(tmp.path().join("AGENTS.md")).unwrap();
         assert_eq!(text.matches("inline:start").count(), 1);
         assert!(text.contains("C:/other/inl.exe"));
+    }
+
+    #[test]
+    fn hook_exe_lookup_and_cargo_target_filter() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(".claude");
+        fs::create_dir_all(&dir).unwrap();
+        let paths = ClaudePaths {
+            dir: dir.clone(),
+            json: tmp.path().join(".claude.json"),
+        };
+        assert_eq!(claude_code_hook_exe(&paths), None);
+
+        let installed = Path::new(r"C:\Users\Sam\.cargo\bin\inl.exe");
+        claude_code(&paths, installed, false)
+            .unwrap()
+            .apply()
+            .unwrap();
+        let found = claude_code_hook_exe(&paths).unwrap();
+        assert_eq!(found, installed);
+        // Checking status against the existing hook's executable reports already set up.
+        assert!(claude_code(&paths, &found, false).unwrap().is_empty());
+
+        assert!(is_cargo_target_path(Path::new(
+            r"C:\Work\app\target\debug\inl.exe"
+        )));
+        assert!(is_cargo_target_path(Path::new(
+            r"C:\Work\app\target\release\inl.exe"
+        )));
+        assert!(is_cargo_target_path(Path::new(
+            r"C:\Work\app\target\x86_64-pc-windows-msvc\release\inl.exe"
+        )));
+        assert!(!is_cargo_target_path(installed));
     }
 }

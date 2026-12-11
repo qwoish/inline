@@ -19,13 +19,15 @@ use windows::Win32::System::Registry::{
     RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows::Win32::System::Threading::{
-    CreateMutexW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    AttachThreadInput, CreateMutexW, GetCurrentThreadId, OpenProcess,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, HWND_TOPMOST,
-    SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, SWP_SHOWWINDOW,
-    SetForegroundWindow, SetWindowPos, ShowWindow, SystemParametersInfoW,
+    BringWindowToTop, FindWindowW, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId,
+    HWND_TOPMOST, IsIconic, IsWindowVisible, SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_RESTORE,
+    SW_SHOW, SW_SHOWNORMAL, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow,
+    SystemParametersInfoW,
 };
 use windows::core::{PCWSTR, PWSTR};
 
@@ -96,13 +98,57 @@ pub fn hwnd_of(window: &Window) -> Option<isize> {
     }
 }
 
-/// Shows and focuses a window, restoring it if minimized.
+/// Shows and focuses a window, restoring it if minimized or hidden without un-maximizing it.
 pub fn show_and_focus_window(raw_hwnd: isize) {
     let hwnd = HWND(raw_hwnd as *mut _);
-    // SAFETY: Showing and focusing our own GPUI window HWND.
+    // SAFETY: Showing and focusing our own GPUI window HWND, attaching thread input briefly
+    // only if Windows blocks SetForegroundWindow from another foreground thread.
     unsafe {
-        let _ = ShowWindow(hwnd, SW_RESTORE);
-        let _ = SetForegroundWindow(hwnd);
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        } else if !IsWindowVisible(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+        }
+        let _ = BringWindowToTop(hwnd);
+        if !SetForegroundWindow(hwnd).as_bool() {
+            let fg = GetForegroundWindow();
+            let fg_tid = if !fg.0.is_null() {
+                GetWindowThreadProcessId(fg, None)
+            } else {
+                0
+            };
+            let cur_tid = GetCurrentThreadId();
+            if fg_tid != 0 && fg_tid != cur_tid {
+                let attached = AttachThreadInput(fg_tid, cur_tid, true).as_bool();
+                let _ = BringWindowToTop(hwnd);
+                let _ = SetForegroundWindow(hwnd);
+                if attached {
+                    let _ = AttachThreadInput(fg_tid, cur_tid, false);
+                }
+            }
+        }
+    }
+}
+
+/// Toggles the main Inline window for the global hotkey:
+/// - If visible, not minimized, and currently the foreground window: hides it to the tray.
+/// - Otherwise (hidden, minimized, or behind other windows): shows and focuses it.
+///
+/// Returns `true` when shown, `false` when hidden.
+pub fn toggle_main_window(raw_hwnd: isize) -> bool {
+    let hwnd = HWND(raw_hwnd as *mut _);
+    // SAFETY: Read-only Win32 visibility/focus queries on our own window HWND.
+    let in_front = unsafe {
+        IsWindowVisible(hwnd).as_bool()
+            && !IsIconic(hwnd).as_bool()
+            && GetForegroundWindow() == hwnd
+    };
+    if in_front {
+        hide_window(raw_hwnd);
+        false
+    } else {
+        show_and_focus_window(raw_hwnd);
+        true
     }
 }
 
@@ -207,8 +253,7 @@ impl SingleInstanceGuard {
                 if let Ok(existing) = FindWindowW(None, PCWSTR(title.as_ptr()))
                     && !existing.0.is_null()
                 {
-                    let _ = ShowWindow(existing, SW_RESTORE);
-                    let _ = SetForegroundWindow(existing);
+                    show_and_focus_window(existing.0 as isize);
                 }
                 return None;
             }

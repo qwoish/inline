@@ -31,6 +31,7 @@ use crate::watcher::VaultWatcher;
 
 struct CliArgs {
     vault: Option<PathBuf>,
+    hotkey_override: Option<String>,
     launch: LaunchOptions,
     window_size: Option<(f32, f32)>,
     allow_multiple: bool,
@@ -43,6 +44,7 @@ struct CliArgs {
 fn parse_args() -> CliArgs {
     let mut args = std::env::args().skip(1);
     let mut vault = None;
+    let mut hotkey_override = None;
     let mut launch = LaunchOptions::default();
     let mut window_size = None;
     let mut allow_multiple = false;
@@ -56,6 +58,11 @@ fn parse_args() -> CliArgs {
             "--vault" => {
                 if let Some(v) = args.next() {
                     vault = Some(PathBuf::from(v));
+                }
+            }
+            "--hotkey" => {
+                if let Some(h) = args.next() {
+                    hotkey_override = Some(h);
                 }
             }
             "--profile" => {
@@ -146,6 +153,7 @@ fn parse_args() -> CliArgs {
 
     CliArgs {
         vault,
+        hotkey_override,
         launch,
         window_size,
         allow_multiple,
@@ -170,7 +178,10 @@ fn main() {
     };
 
     let settings_path = AppSettings::default_path();
-    let settings = AppSettings::load(&settings_path);
+    let mut settings = AppSettings::load(&settings_path);
+    if let Some(hk) = cli.hotkey_override {
+        settings.hotkey = hk;
+    }
     let root = cli
         .vault
         .or_else(|| settings.vault.as_ref().map(PathBuf::from))
@@ -325,6 +336,17 @@ fn main() {
             }
         });
 
+        let cap_for_ctrl_n = capture_window;
+        let on_open_capture = Rc::new(move |profile: Option<String>, cx: &mut App| {
+            if let Some(cap_h) = cap_for_ctrl_n {
+                let _ = cap_h.update(cx, |root, window, cx| {
+                    if let Ok(cap_ent) = root.view().clone().downcast::<CaptureWindow>() {
+                        cap_ent.update(cx, |c, cx| c.show_capture(profile, window, cx));
+                    }
+                });
+            }
+        });
+
         let main_hwnd_slot: Rc<std::cell::Cell<Option<isize>>> =
             Rc::new(std::cell::Cell::new(None));
         let main_hwnd_writer = Rc::clone(&main_hwnd_slot);
@@ -342,6 +364,7 @@ fn main() {
                         hotkey_handle: hk_for_main,
                         launch: cli.launch,
                         on_appearance_changed: Some(on_appearance_changed),
+                        on_open_capture: Some(on_open_capture),
                     },
                     window,
                     cx,
@@ -364,22 +387,19 @@ fn main() {
             while let Ok(ev) = event_rx.recv().await {
                 match ev {
                     AppEvent::HotkeyPressed { pressed_at } => {
-                        if let Some(cap_h) = capture_window {
-                            let _ = cx.update(|cx| {
-                                let _ = cap_h.update(cx, |root, window, cx| {
-                                    if let Ok(cap_ent) =
-                                        root.view().clone().downcast::<CaptureWindow>()
-                                    {
-                                        cap_ent.update(cx, |c, cx| {
-                                            c.show_for_hotkey(pressed_at, window, cx);
-                                        });
-                                    }
-                                });
-                            });
-                        }
+                        let _ = cx.update(|cx| {
+                            if let Some(hwnd) = main_hwnd_slot.get() {
+                                let shown = platform::toggle_main_window(hwnd);
+                                if shown {
+                                    let _ = main_window.update(cx, |_, window, _| {
+                                        window.activate_window();
+                                    });
+                                }
+                                let _ = pressed_at;
+                            }
+                        });
                     }
                     AppEvent::TrayCapture => {
-                        let now = std::time::Instant::now();
                         if let Some(cap_h) = capture_window {
                             let _ = cx.update(|cx| {
                                 let _ = cap_h.update(cx, |root, window, cx| {
@@ -387,7 +407,7 @@ fn main() {
                                         root.view().clone().downcast::<CaptureWindow>()
                                     {
                                         cap_ent.update(cx, |c, cx| {
-                                            c.show_for_hotkey(now, window, cx);
+                                            c.show_capture(None, window, cx);
                                         });
                                     }
                                 });

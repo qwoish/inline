@@ -14,6 +14,7 @@ const MONO_500: &[u8] = include_bytes!("../assets/fonts/IBMPlexMono-Medium.ttf")
 // Drawn SVG icons: Lucide (ISC) normalized to 1.5 px stroke with round caps,
 // plus the 10 px Windows 11 caption button shapes. GPUI tints the rendered alpha mask via text_color.
 const ICON_CHEVRON_DOWN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5l3 3 3-3"/></svg>"##;
+const ICON_ARROW_LEFT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 6H2.5M5.5 3L2.5 6l3 3"/></svg>"##;
 const ICON_CHECK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.5l2.5 2.5 4.5-5.5"/></svg>"##;
 const ICON_CAPTION_MIN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" fill="none" stroke="black" stroke-width="1"><path d="M0 5.5h10"/></svg>"##;
 const ICON_CAPTION_MAX: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" fill="none" stroke="black" stroke-width="1"><rect x="0.5" y="0.5" width="9" height="9"/></svg>"##;
@@ -21,6 +22,7 @@ const ICON_CAPTION_RESTORE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg"
 const ICON_CAPTION_CLOSE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" fill="none" stroke="black" stroke-width="1"><path d="M0.5 0.5l9 9M9.5 0.5l-9 9"/></svg>"##;
 
 pub const CHEVRON_DOWN: &str = "icons/chevron-down.svg";
+pub const ARROW_LEFT: &str = "icons/arrow-left.svg";
 pub const CHECK: &str = "icons/check.svg";
 pub const CAPTION_MIN: &str = "icons/caption-min.svg";
 pub const CAPTION_MAX: &str = "icons/caption-max.svg";
@@ -33,6 +35,7 @@ impl AssetSource for InlineAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         let bytes = match path {
             CHEVRON_DOWN => Some(ICON_CHEVRON_DOWN),
+            ARROW_LEFT => Some(ICON_ARROW_LEFT),
             CHECK => Some(ICON_CHECK),
             CAPTION_MIN => Some(ICON_CAPTION_MIN),
             CAPTION_MAX => Some(ICON_CAPTION_MAX),
@@ -46,6 +49,7 @@ impl AssetSource for InlineAssets {
     fn list(&self, _path: &str) -> Result<Vec<SharedString>> {
         Ok(vec![
             CHEVRON_DOWN.into(),
+            ARROW_LEFT.into(),
             CHECK.into(),
             CAPTION_MIN.into(),
             CAPTION_MAX.into(),

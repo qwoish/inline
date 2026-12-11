@@ -2,7 +2,6 @@
 //! Pre-warmed at startup (`show: false`) and shown/hidden via Win32 for < 5 ms hotkey latency.
 
 use std::rc::Rc;
-use std::time::Instant;
 
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
@@ -170,14 +169,20 @@ impl CaptureWindow {
     }
 
     /// Opens the pre-warmed Capture window on the monitor under the cursor, attaching any
-    /// clipboard image from the last 30 s and suggesting a profile from the foreground app.
-    pub fn show_for_hotkey(
+    /// clipboard image from the last 30 s and choosing a profile (the current profile when
+    /// opened via `Ctrl+N` inside Inline, or suggested from the foreground app when opened
+    /// from the tray).
+    pub fn show_capture(
         &mut self,
-        pressed_at: Instant,
+        preferred_profile: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let fg_app = platform::foreground_app_stem();
+        let fg_app = if preferred_profile.is_none() {
+            platform::foreground_app_stem()
+        } else {
+            None
+        };
         self.profiles = PageModel::load(&self.vault, "main").switcher;
         if self.screenshot.is_none()
             && let Some(img) = self.clipboard.recent_image()
@@ -186,13 +191,15 @@ impl CaptureWindow {
             self.kind = CaptureKind::Dislike;
         }
         let title_now = self.title_input.read(cx).value().to_string();
-        let suggested = suggest_profile(
-            &self.profiles,
-            fg_app.as_deref(),
-            &title_now,
-            self.screenshot.is_some(),
-        );
-        if let Some(idx) = self.profiles.iter().position(|p| p.name == suggested) {
+        let target = preferred_profile.unwrap_or_else(|| {
+            suggest_profile(
+                &self.profiles,
+                fg_app.as_deref(),
+                &title_now,
+                self.screenshot.is_some(),
+            )
+        });
+        if let Some(idx) = self.profiles.iter().position(|p| p.name == target) {
             self.profile_idx = idx;
         }
 
@@ -206,7 +213,6 @@ impl CaptureWindow {
         }
         window.activate_window();
         self.title_input.update(cx, |s, cx| s.focus(window, cx));
-        let _elapsed_ms = pressed_at.elapsed().as_secs_f64() * 1000.0;
         cx.notify();
     }
 

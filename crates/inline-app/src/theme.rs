@@ -5,8 +5,7 @@
 //! All visual sizes are expressed in `Rems` (`window.rem_size = 16 px * ui_scale`)
 //! so changing UI scale resizes everything proportionally.
 
-// Complete the design token set; some tokens (HEADING, CTL_SM, CTL_LG,
-// search/capture/toast sizes, success/selection) are defined upfront for Stage 2B.
+// Complete the design token set.
 #![allow(dead_code)]
 
 use gpui::{
@@ -487,7 +486,6 @@ pub struct Palette {
     pub text_faint: Hsla,
     pub accent: Hsla,
     pub danger: Hsla,
-    pub success: Hsla,
     pub selection_bg: Hsla,
     pub selection_fg: Hsla,
     pub shadow_color: Hsla,
@@ -512,7 +510,6 @@ impl Palette {
             text_faint: rgb(0x60687A).into(),
             accent,
             danger: rgb(0xC8281C).into(),
-            success: rgb(0x1F7A4D).into(),
             selection_bg: accent,
             selection_fg: bg,
             // rgba(15, 25, 50, 0.12)
@@ -536,7 +533,6 @@ impl Palette {
             text_faint: rgb(0x838C9E).into(),
             accent,
             danger: rgb(0xFF7B72).into(),
-            success: rgb(0x5CC08A).into(),
             selection_bg: accent,
             selection_fg: bg,
             // rgba(0, 0, 0, 0.45)

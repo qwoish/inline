@@ -162,7 +162,7 @@ impl RenderOnce for SearchPanel {
                                 .flex_1()
                                 .min_w_0()
                                 .overflow_hidden()
-                                .whitespace_nowrap()
+                                .line_clamp(1)
                                 .text_ellipsis()
                                 .text_token(theme::UI)
                                 .text_color(pal.text)

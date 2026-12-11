@@ -19,6 +19,7 @@ pub struct TopBar {
     crumb_parents: SharedString,
     crumb_current: SharedString,
     agent_view_on: bool,
+    on_back: Option<ClickHandler>,
     on_toggle_menu: Option<ClickHandler>,
     on_open_search: Option<ClickHandler>,
     on_toggle_agent: Option<ClickHandler>,
@@ -36,10 +37,16 @@ impl TopBar {
             crumb_parents: crumb_parents.into(),
             crumb_current: crumb_current.into(),
             agent_view_on,
+            on_back: None,
             on_toggle_menu: None,
             on_open_search: None,
             on_toggle_agent: None,
         }
+    }
+
+    pub fn on_back(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_back = Some(Box::new(f));
+        self
     }
 
     pub fn on_toggle_menu(
@@ -73,8 +80,31 @@ impl RenderOnce for TopBar {
         let ctl = theme::CTL_MD;
         let is_maximized = window.is_maximized();
 
+        let back_btn = self.on_back.map(|on_back| {
+            div()
+                .id("top-bar-back")
+                .occlude()
+                .w(ctl.height())
+                .h(ctl.height())
+                .rounded(ctl.radius())
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(pal.hover))
+                .tooltip(move |_window, cx| tooltip_view("Back", Some("Esc"), pal, cx))
+                .on_click(move |ev, window, cx| on_back(ev, window, cx))
+                .child(
+                    svg()
+                        .path(assets::ARROW_LEFT)
+                        .size(ctl.icon())
+                        .text_color(pal.text_muted),
+                )
+        });
+
         let switcher = div()
             .id("top-bar-switcher")
+            .occlude()
             .relative()
             .flex()
             .items_center()
@@ -118,6 +148,7 @@ impl RenderOnce for TopBar {
 
         let search_btn = div()
             .id("top-bar-search")
+            .occlude()
             .flex()
             .items_center()
             .gap(theme::s1())
@@ -146,6 +177,7 @@ impl RenderOnce for TopBar {
 
         let agent_btn = div()
             .id("top-bar-agent-view")
+            .occlude()
             .relative()
             .flex()
             .items_center()
@@ -209,7 +241,19 @@ impl RenderOnce for TopBar {
                 pal,
             ));
 
+        // Drag surface covers every empty pixel of the top bar, leaving the top 4 px
+        // free when windowed so Windows' native HTTOP resize border keeps working.
+        let drag_backdrop = div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .when(is_maximized, |el| el.top_0())
+            .when(!is_maximized, |el| el.top(theme::s1()))
+            .window_control_area(WindowControlArea::Drag);
+
         div()
+            .relative()
             .w_full()
             .h(theme::top_bar_height())
             .flex_shrink_0()
@@ -218,14 +262,11 @@ impl RenderOnce for TopBar {
             .gap(theme::s1())
             .pl(theme::s3())
             .bg(pal.bg)
+            .child(drag_backdrop)
+            .when_some(back_btn, |el, btn| el.child(btn))
             .child(switcher)
-            // Draggable titlebar spacer.
-            .child(
-                div()
-                    .flex_1()
-                    .h_full()
-                    .window_control_area(WindowControlArea::Drag),
-            )
+            // Spacer pushing right-hand controls to the edge.
+            .child(div().flex_1().h_full())
             .child(search_btn)
             .child(agent_btn)
             .child(caption_buttons)
@@ -240,6 +281,7 @@ fn caption_btn(
 ) -> impl IntoElement {
     div()
         .id(id)
+        .occlude()
         .w(theme::caption_btn_width())
         .h(theme::caption_btn_height())
         .flex()
