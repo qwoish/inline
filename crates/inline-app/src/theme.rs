@@ -316,15 +316,6 @@ pub fn top_bar_height() -> Rems {
 pub fn brand_pad_left() -> Rems {
     r(24.0)
 }
-pub fn brand_gap() -> Rems {
-    r(10.0)
-}
-pub fn brand_mark_width() -> Rems {
-    r(14.0)
-}
-pub fn brand_mark_height() -> Rems {
-    r(16.0)
-}
 pub fn brand_margin_right() -> Rems {
     r(24.0)
 }
@@ -349,7 +340,8 @@ pub fn caption_btn_width() -> Rems {
 pub fn caption_icon_size() -> Rems {
     r(10.0)
 }
-/// Below this window width the search field becomes a button and the page padding shrinks.
+/// Below this window width the name "Inline" hides, the search field becomes a button and
+/// the page padding shrinks.
 pub const NARROW_WIDTH: f32 = 760.0;
 
 pub fn column_max_width() -> Rems {

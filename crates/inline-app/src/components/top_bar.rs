@@ -1,4 +1,4 @@
-//! The quiet 48 px top bar: brand, tabs (Home, the profile tab with its
+//! The quiet 48 px top bar: "Inline" as a word, tabs (Home, the profile tab with its
 //! menu chevron, one per plugin), the search field, a quiet Settings button and the Windows
 //! caption buttons. Every empty part drags the window.
 
@@ -114,26 +114,15 @@ impl RenderOnce for TopBar {
         let narrow = theme::layout_width(window) < theme::NARROW_WIDTH;
         let line = theme::hairline(window);
 
-        let brand = div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(theme::brand_gap())
-            .mr(if narrow {
-                theme::s16()
-            } else {
-                theme::brand_margin_right()
-            })
-            .text_token(theme::BODY_STRONG)
-            .text_color(pal.text)
-            .child(
-                svg()
-                    .path(assets::MARK)
-                    .w(theme::brand_mark_width())
-                    .h(theme::brand_mark_height())
-                    .text_color(pal.text),
-            )
-            .when(!narrow, |el| el.child("Inline"));
+        // The name as a word, no mark. A narrow window gives its room to the tabs.
+        let brand = (!narrow).then(|| {
+            div()
+                .flex_shrink_0()
+                .mr(theme::brand_margin_right())
+                .text_token(theme::BODY_STRONG)
+                .text_color(pal.text)
+                .child("Inline")
+        });
 
         let mut tabs = div().flex().items_center().h_full().min_w_0();
         for (idx, tab) in self.tabs.into_iter().enumerate() {
@@ -346,7 +335,7 @@ impl RenderOnce for TopBar {
             .pl(theme::brand_pad_left())
             .bg(pal.shell)
             .child(drag_backdrop)
-            .child(brand)
+            .children(brand)
             .child(tabs)
             .child(div().flex_1().h_full())
             .child(
