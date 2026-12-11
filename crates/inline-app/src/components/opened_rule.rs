@@ -206,6 +206,7 @@ impl RenderOnce for OpenedRule {
                 row = row.child(
                     Button::new(bid(&format!("move-to-{i}")), title, pal)
                         .kind(ButtonKind::Quiet)
+                        .flush(i == 0)
                         .when_some(cb, |b, cb| b.on_click(move |_, w, cx| cb(&name, w, cx))),
                 );
             }

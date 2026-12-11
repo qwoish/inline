@@ -111,6 +111,7 @@ pub struct Button {
     palette: Palette,
     selected: bool,
     occlude: bool,
+    flush: bool,
     tooltip: Option<(SharedString, Option<&'static str>)>,
     on_click: Option<ClickHandler>,
 }
@@ -124,6 +125,7 @@ impl Button {
             palette,
             selected: false,
             occlude: false,
+            flush: false,
             tooltip: None,
             on_click: None,
         }
@@ -137,6 +139,13 @@ impl Button {
     /// A quiet button that stands for the page you're on (Settings while it's open).
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self
+    }
+
+    /// A quiet button that starts a row: pulled left by its padding so its label sits on
+    /// the text's left edge.
+    pub fn flush(mut self, flush: bool) -> Self {
+        self.flush = flush;
         self
     }
 
@@ -191,6 +200,7 @@ impl RenderOnce for Button {
             .flex_shrink_0()
             .h(theme::ctl_height())
             .px(theme::ctl_pad_x())
+            .when(self.flush, |el| el.ml(-theme::ctl_pad_x()))
             .rounded(theme::r_ctl())
             .flex()
             .items_center()

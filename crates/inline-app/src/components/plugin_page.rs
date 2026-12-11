@@ -100,10 +100,12 @@ impl RenderOnce for PluginPage {
                 let groups = view.items.into_iter().map(|item| {
                     let mut acts = div().flex().flex_wrap().gap(theme::s8());
                     let has_actions = !item.actions.is_empty();
-                    for mut act in item.actions {
+                    for (i, mut act) in item.actions.into_iter().enumerate() {
                         // Only the item waiting for you gets the accent.
                         act.main &= item.waiting;
-                        acts = acts.child(action_button(act, pal, self.on_action.clone()));
+                        let flush = i == 0 && !act.main;
+                        acts = acts
+                            .child(action_button(act, pal, self.on_action.clone()).flush(flush));
                     }
                     let row = div()
                         .pt(theme::side_heading_nudge())
