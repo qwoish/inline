@@ -11,8 +11,10 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, POINT,
 };
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, RDW_INTERNALPAINT,
+    RedrawWindow,
 };
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_SZ, RegCloseKey, RegDeleteValueW,
@@ -24,12 +26,13 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, FindWindowW, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId,
-    HWND_TOPMOST, IsIconic, IsWindowVisible, SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_RESTORE,
-    SW_SHOW, SW_SHOWNORMAL, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow,
-    SystemParametersInfoW,
+    BringWindowToTop, FindWindowW, GWL_EXSTYLE, GetCursorPos, GetForegroundWindow,
+    GetWindowLongPtrW, GetWindowThreadProcessId, HWND_BOTTOM, HWND_TOPMOST, IsIconic,
+    IsWindowVisible, SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, SystemParametersInfoW, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
-use windows::core::{PCWSTR, PWSTR};
+use windows::core::{BOOL, PCWSTR, PWSTR};
 
 fn wide(s: &str) -> Vec<u16> {
     OsStr::new(s)
@@ -196,6 +199,47 @@ pub fn show_capture_on_cursor_monitor(raw_hwnd: isize, width_px: i32, height_px:
         );
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
+    }
+}
+
+/// Shows a hidden window for an `--offscreen` screenshot run without it ever appearing on
+/// the user's screen: far outside every monitor, cloaked by DWM, left out of the taskbar, at
+/// the bottom of the window stack and never activated. PrintWindow still reads it. Such a
+/// window gets no paint messages from the frame loop, so pair this with `force_paint`.
+pub fn show_cloaked(raw_hwnd: isize, width_px: i32, height_px: i32) {
+    let hwnd = HWND(raw_hwnd as *mut _);
+    let cloak = BOOL(1);
+    // SAFETY: Changing styles of, cloaking and showing our own hidden GPUI window. The
+    // attribute pointer and size describe the local `cloak` value.
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let ex = (ex | WS_EX_TOOLWINDOW.0 as isize) & !(WS_EX_APPWINDOW.0 as isize);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAK,
+            &cloak as *const BOOL as *const _,
+            std::mem::size_of::<BOOL>() as u32,
+        );
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_BOTTOM),
+            -20000,
+            -20000,
+            width_px,
+            height_px,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+}
+
+/// Asks Windows for a paint message even when no part of the window is on a monitor
+/// (`--offscreen` runs), so GPUI keeps drawing frames.
+pub fn force_paint(raw_hwnd: isize) {
+    let hwnd = HWND(raw_hwnd as *mut _);
+    // SAFETY: Requesting a repaint of our own window; no memory is passed.
+    unsafe {
+        let _ = RedrawWindow(Some(hwnd), None, None, RDW_INTERNALPAINT);
     }
 }
 

@@ -5,7 +5,7 @@ use gpui::{
     App, ClickEvent, Entity, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window,
     div, prelude::FluentBuilder,
 };
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::InputState;
 
 use crate::components::{Button, ButtonKind, ClickHandler};
 use crate::theme::{self, Palette, TextStyleToken, TextStyled};
@@ -74,13 +74,7 @@ impl RenderOnce for InlineEditor {
                     })
                     .text_token(self.style)
                     .text_color(pal.text)
-                    .child(
-                        Input::new(&self.input)
-                            .appearance(false)
-                            .bordered(false)
-                            .focus_bordered(false)
-                            .p_0(),
-                    ),
+                    .child(crate::components::plain_input(&self.input, self.style)),
             )
             .when_some(self.error, |el, msg| {
                 el.child(

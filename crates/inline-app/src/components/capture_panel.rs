@@ -8,7 +8,7 @@ use gpui::{
     RenderOnce, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img,
     prelude::FluentBuilder, svg,
 };
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::InputState;
 
 use crate::assets;
 use crate::components::{Button, ButtonKind, ClickHandler, motion};
@@ -214,23 +214,14 @@ impl RenderOnce for CapturePanelView {
                     .flex()
                     .flex_col()
                     .gap(theme::s4())
+                    .child(div().text_token(theme::SAID).text_color(pal.text).child(
+                        crate::components::plain_input(&self.title_input, theme::SAID),
+                    ))
                     .child(
-                        div().text_token(theme::SAID).text_color(pal.text).child(
-                            Input::new(&self.title_input)
-                                .appearance(false)
-                                .bordered(false)
-                                .focus_bordered(false)
-                                .p_0(),
-                        ),
-                    )
-                    .child(
-                        div().text_token(theme::BODY).text_color(pal.muted).child(
-                            Input::new(&self.why_input)
-                                .appearance(false)
-                                .bordered(false)
-                                .focus_bordered(false)
-                                .p_0(),
-                        ),
+                        div()
+                            .text_token(theme::BODY)
+                            .text_color(pal.muted)
+                            .child(crate::components::plain_input(&self.why_input, theme::BODY)),
                     )
                     .when_some(self.error, |el, err| {
                         el.child(

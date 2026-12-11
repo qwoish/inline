@@ -119,7 +119,11 @@ impl RenderOnce for TopBar {
             .flex_shrink_0()
             .items_center()
             .gap(theme::brand_gap())
-            .mr(theme::brand_margin_right())
+            .mr(if narrow {
+                theme::s16()
+            } else {
+                theme::brand_margin_right()
+            })
             .text_token(theme::BODY_STRONG)
             .text_color(pal.text)
             .child(
@@ -129,7 +133,7 @@ impl RenderOnce for TopBar {
                     .h(theme::brand_mark_height())
                     .text_color(pal.text),
             )
-            .child("Inline");
+            .when(!narrow, |el| el.child("Inline"));
 
         let mut tabs = div().flex().items_center().h_full().min_w_0();
         for (idx, tab) in self.tabs.into_iter().enumerate() {
@@ -164,7 +168,12 @@ impl RenderOnce for TopBar {
                 .min_w_0()
                 .flex()
                 .items_center()
-                .px(theme::tab_pad_x())
+                .flex_shrink_0()
+                .px(if narrow {
+                    theme::s8()
+                } else {
+                    theme::tab_pad_x()
+                })
                 .cursor_pointer()
                 .text_token(theme::SMALL_MEDIUM)
                 .text_color(color)
@@ -336,8 +345,6 @@ impl RenderOnce for TopBar {
             .items_center()
             .pl(theme::brand_pad_left())
             .bg(pal.shell)
-            .border_b(line)
-            .border_color(pal.line)
             .child(drag_backdrop)
             .child(brand)
             .child(tabs)

@@ -319,8 +319,12 @@ impl RenderOnce for CardStrip {
                             .when(i > 0, |el| el.border_t(line).border_color(pal.line))
                             .text_token(theme::SMALL)
                             .text_color(pal.text)
-                            .line_clamp(2)
-                            .child(SharedString::from(rule.clone())),
+                            .child(SharedString::from(clamp_lines(
+                                window,
+                                rule,
+                                theme::card_peek_width(),
+                                2,
+                            ))),
                     );
                 }
             }
@@ -428,4 +432,47 @@ impl RenderOnce for CardStrip {
                 .detach();
             })
     }
+}
+
+/// Cuts `text` at a word so it fits `max_lines` lines of `small` text at `width`, ending in
+/// an ellipsis. (gpui's own line clamp clips the last line without one.)
+fn clamp_lines(window: &Window, text: &str, width: gpui::Rems, max_lines: usize) -> String {
+    let size = theme::SMALL.size().to_pixels(window.rem_size());
+    let wrap = width.to_pixels(window.rem_size());
+    let rows = |t: &str| -> usize {
+        let run = TextRun {
+            len: t.len(),
+            font: font(theme::SANS),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        window
+            .text_system()
+            .shape_text(
+                SharedString::from(t.to_string()),
+                size,
+                &[run],
+                Some(wrap),
+                None,
+            )
+            .map(|lines| lines.iter().map(|l| l.wrap_boundaries().len() + 1).sum())
+            .unwrap_or(1)
+    };
+    if rows(text) <= max_lines {
+        return text.to_string();
+    }
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let (mut lo, mut hi) = (0usize, words.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let candidate = format!("{}\u{2026}", words[..mid].join(" "));
+        if rows(&candidate) <= max_lines {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    format!("{}\u{2026}", words[..lo].join(" "))
 }

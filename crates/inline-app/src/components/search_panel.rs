@@ -9,7 +9,7 @@ use gpui::{
     Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder,
 };
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::InputState;
 
 use crate::components::profile_menu::{FloatAlign, float_at, float_panel};
 use crate::components::{ClickHandler, motion};
@@ -89,13 +89,7 @@ impl RenderOnce for SearchPanel {
                     .w_full()
                     .text_token(theme::BODY)
                     .text_color(pal.text)
-                    .child(
-                        Input::new(&self.input)
-                            .appearance(false)
-                            .bordered(false)
-                            .focus_bordered(false)
-                            .p_0(),
-                    ),
+                    .child(crate::components::plain_input(&self.input, theme::BODY)),
             )
             .child(
                 div()

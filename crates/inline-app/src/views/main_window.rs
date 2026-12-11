@@ -49,6 +49,7 @@ pub struct LaunchOptions {
     pub start_search_open: bool,
     pub start_search_query: Option<String>,
     pub start_settings_open: bool,
+    pub start_review: bool,
 }
 
 impl Default for LaunchOptions {
@@ -68,6 +69,7 @@ impl Default for LaunchOptions {
             start_search_open: false,
             start_search_query: None,
             start_settings_open: false,
+            start_review: false,
         }
     }
 }
@@ -293,6 +295,10 @@ impl MainWindow {
             focus_handle,
             _appearance_sub: appearance_sub,
         };
+
+        if opts.start_review && this.active_page == ActivePage::Profile {
+            this.review_mode = this.page.review_count() > 0;
+        }
 
         if opts.start_search_open {
             this.refresh_search(cx);

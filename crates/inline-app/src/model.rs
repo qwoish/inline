@@ -124,7 +124,7 @@ fn build_home_waiting(profiles: &[Profile]) -> Option<WaitingData> {
     let mut places: Vec<String> = Vec::new();
     let mut items: Vec<&Item> = Vec::new();
     for p in profiles {
-        let waiting: Vec<&Item> = p.items().filter(|i| i.needs_review()).collect();
+        let waiting = review_items(p);
         if waiting.is_empty() {
             continue;
         }
@@ -143,6 +143,15 @@ fn build_home_waiting(profiles: &[Profile]) -> Option<WaitingData> {
         profile_name,
         sentence: format!("{} in {place}.", waiting_phrase(&items)),
     })
+}
+
+/// Items waiting for review, as Review shows them: a rule's own screenshot is part of the
+/// rule, not an item of its own.
+fn review_items(profile: &Profile) -> Vec<&Item> {
+    profile
+        .items()
+        .filter(|i| i.needs_review() && i.doc.get_str("rule").is_none())
+        .collect()
 }
 
 /// "Three new rules from claude-code": counts in words, the agent named when there is one.
@@ -302,7 +311,7 @@ impl PageModel {
         let budget = profile.budget();
         let ref_images = collect_reference_images(vault, &profile);
         let sections = build_sections(vault, &profile, &profile_path, &ref_images, now_secs);
-        let waiting_items: Vec<&Item> = profile.items().filter(|i| i.needs_review()).collect();
+        let waiting_items = review_items(&profile);
         let waiting =
             (!waiting_items.is_empty()).then(|| format!("{}.", waiting_phrase(&waiting_items)));
 

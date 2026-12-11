@@ -37,6 +37,8 @@ struct CliArgs {
     window_size: Option<(f32, f32)>,
     allow_multiple: bool,
     no_tray: bool,
+    /// Opens windows outside every monitor without focus (for screenshots while you work).
+    offscreen: bool,
     minimized: bool,
     standalone_capture: bool,
     capture_init: CaptureInit,
@@ -50,6 +52,7 @@ fn parse_args() -> CliArgs {
     let mut window_size = None;
     let mut allow_multiple = false;
     let mut no_tray = false;
+    let mut offscreen = false;
     let mut minimized = false;
     let mut standalone_capture = false;
     let mut capture_init = CaptureInit::default();
@@ -140,8 +143,10 @@ fn parse_args() -> CliArgs {
                 }
             }
             "--settings" => launch.start_settings_open = true,
+            "--review" => launch.start_review = true,
             "--allow-multiple" => allow_multiple = true,
             "--no-tray" => no_tray = true,
+            "--offscreen" => offscreen = true,
             "--minimized" => minimized = true,
             "--capture" => {
                 standalone_capture = true;
@@ -176,6 +181,7 @@ fn parse_args() -> CliArgs {
         window_size,
         allow_multiple,
         no_tray,
+        offscreen,
         minimized,
         standalone_capture,
         capture_init,
@@ -251,8 +257,11 @@ fn main() {
             let has_img = cli.capture_init.initial_image.is_some();
             let sz = theme::capture_window_size(scale, has_img);
             let bounds = Bounds::centered(None, sz, cx);
+            let offscreen = cli.offscreen;
             let opts = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                focus: !offscreen,
+                show: !offscreen,
                 kind: WindowKind::PopUp,
                 titlebar: Some(TitlebarOptions {
                     title: Some("Inline Capture".into()),
@@ -265,11 +274,16 @@ fn main() {
             cap_init.theme_mode = mode;
             cap_init.ui_scale = scale;
             let _ = cx.open_window(opts, move |window, cx| {
+                if offscreen {
+                    show_window_offscreen(window, sz, cx);
+                }
                 let view =
                     cx.new(|cx| CaptureWindow::new(vault, clipboard, cap_init, None, window, cx));
                 cx.new(|cx| Root::new(view, window, cx))
             });
-            cx.activate(true);
+            if !cli.offscreen {
+                cx.activate(true);
+            }
             return;
         }
 
@@ -280,8 +294,9 @@ fn main() {
         let main_bounds = Bounds::centered(None, initial_size, cx);
         let main_opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(main_bounds)),
+            focus: !cli.offscreen,
             window_min_size: Some(theme::min_window_size()),
-            show: !cli.minimized,
+            show: !cli.minimized && !cli.offscreen,
             titlebar: Some(TitlebarOptions {
                 title: Some("Inline".into()),
                 appears_transparent: true,
@@ -371,8 +386,12 @@ fn main() {
         let main_slot_writer = Rc::clone(&main_entity_slot);
         let hk_for_main = hotkey_handle.clone();
 
+        let offscreen = cli.offscreen;
         let main_window = match cx.open_window(main_opts, move |window, cx| {
             main_hwnd_writer.set(platform::hwnd_of(window));
+            if offscreen {
+                show_window_offscreen(window, initial_size, cx);
+            }
             let view = cx.new(|cx| {
                 MainWindow::new(
                     vault,
@@ -476,8 +495,31 @@ fn main() {
         })
         .detach();
 
-        if !cli.minimized {
+        if !cli.minimized && !cli.offscreen {
             cx.activate(true);
         }
     });
+}
+
+/// `--offscreen`: shows a window that was created hidden, cloaked off-screen so it never
+/// appears on the user's screen. Runs on the executor, outside GPUI's message handling, so
+/// GPUI sees the resize (as its own `Window::resize` does), and keeps asking for paints
+/// because Windows sends none to a window with no part on a monitor.
+fn show_window_offscreen(window: &gpui::Window, size: gpui::Size<gpui::Pixels>, cx: &mut App) {
+    let Some(hwnd) = platform::hwnd_of(window) else {
+        return;
+    };
+    let scale = window.scale_factor();
+    let w = (f32::from(size.width) * scale).round() as i32;
+    let h = (f32::from(size.height) * scale).round() as i32;
+    cx.spawn(async move |cx| {
+        platform::show_cloaked(hwnd, w, h);
+        loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(16))
+                .await;
+            platform::force_paint(hwnd);
+        }
+    })
+    .detach();
 }

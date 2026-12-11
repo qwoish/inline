@@ -440,3 +440,18 @@ pub fn sentence_case(s: &str) -> String {
         None => String::new(),
     }
 }
+
+/// A borderless text input whose text keeps the given type style (gpui-component inputs
+/// otherwise pick their own size).
+pub fn plain_input(
+    state: &gpui::Entity<gpui_component::input::InputState>,
+    style: TextStyleToken,
+) -> gpui_component::input::Input {
+    gpui_component::input::Input::new(state)
+        .appearance(false)
+        .bordered(false)
+        .focus_bordered(false)
+        .p_0()
+        .text_token(style)
+        .h(style.line())
+}
