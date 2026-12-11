@@ -9,3 +9,6 @@ publish = false
 inline-core.workspace = true
 gpui.workspace = true
 gpui-component.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
