@@ -48,6 +48,9 @@ pub struct Saved {
     pub status: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub screenshot: Option<String>,
+    /// Operation id from the log, for targeted Undo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub op: Option<String>,
     /// One sentence for people: "Saved to UI as a dislike."
     pub message: String,
 }
@@ -356,7 +359,7 @@ impl Vault {
         // The rule goes last, so a screenshot is in place before the rule points to it.
         changes.push(Change::write(rel.clone(), doc.to_text()?));
 
-        self.commit("add_rule", vec![profile.name.clone()], items, changes, None)?;
+        let op = self.commit("add_rule", vec![profile.name.clone()], items, changes, None)?;
         let title = profile.title();
         Ok(Saved {
             kind: "rule".into(),
@@ -365,6 +368,7 @@ impl Vault {
             path: self.path(&rel).to_string_lossy().into_owned(),
             status: proposed.then(|| "proposed".to_string()),
             screenshot: shot_id,
+            op: Some(op),
             message: if proposed {
                 format!(
                     "Proposed {} for {title}. The user reviews it before agents see it.",
@@ -390,7 +394,7 @@ impl Vault {
             .unwrap_or_default();
         let dir = format!("{}/memory", Vault::profile_rel(&profile.name));
         let rel = format!("{}.md", Names::new(self).free(&dir, &slug(&title), &["md"]));
-        self.commit(
+        let op = self.commit(
             "save_memory",
             vec![profile.name.clone()],
             vec![id.clone()],
@@ -405,6 +409,7 @@ impl Vault {
             path: self.path(&rel).to_string_lossy().into_owned(),
             status: None,
             screenshot: None,
+            op: Some(op),
         })
     }
 
@@ -473,7 +478,7 @@ impl Vault {
         };
         let rel = format!("{stem}.md");
         changes.push(Change::write(rel.clone(), doc.to_text()?));
-        self.commit(
+        let op = self.commit(
             "save_reference",
             vec![profile.name.clone()],
             vec![id.clone()],
@@ -488,6 +493,7 @@ impl Vault {
             path: self.path(&rel).to_string_lossy().into_owned(),
             status: None,
             screenshot: None,
+            op: Some(op),
         })
     }
 
@@ -535,7 +541,7 @@ impl Vault {
         doc.set("created", now_rfc3339());
         doc.set("by", self.agent().to_string());
         let rel = format!("{}/{PROFILE_FILE}", Vault::profile_rel(&name));
-        self.commit(
+        let op = self.commit(
             "new_profile",
             vec![name.clone()],
             vec![name.clone()],
@@ -550,6 +556,7 @@ impl Vault {
             path: self.path(&rel).to_string_lossy().into_owned(),
             status: None,
             screenshot: None,
+            op: Some(op),
         })
     }
 
@@ -573,15 +580,9 @@ impl Vault {
         Ok(out)
     }
 
-    /// A proposed item and its screenshot reference, for Keep and Discard.
-    fn proposed_with_screenshot(&self, id: &str) -> Result<(Item, Vec<Item>)> {
+    /// An item and its screenshot reference (if any).
+    fn item_with_screenshot(&self, id: &str) -> Result<(Item, Vec<Item>)> {
         let item = self.find_item(id)?;
-        if !item.is_proposed() {
-            return Err(Error::Invalid(format!(
-                "{} isn't waiting for review.",
-                item.id
-            )));
-        }
         let mut related = vec![item.clone()];
         if let Some(shot) = item.doc.get_str("screenshot")
             && let Ok(s) = self.find_item(&shot)
@@ -591,7 +592,19 @@ impl Vault {
         Ok((item, related))
     }
 
-    fn reviewed(&self, item: &Item, message: String) -> Saved {
+    /// A proposed item and its screenshot reference, for Discard.
+    fn proposed_with_screenshot(&self, id: &str) -> Result<(Item, Vec<Item>)> {
+        let (item, related) = self.item_with_screenshot(id)?;
+        if !item.is_proposed() {
+            return Err(Error::Invalid(format!(
+                "{} isn't waiting for review.",
+                item.id
+            )));
+        }
+        Ok((item, related))
+    }
+
+    fn reviewed(&self, item: &Item, op: String, message: String) -> Saved {
         Saved {
             kind: match item.kind {
                 Kind::Rule => "rule",
@@ -604,25 +617,45 @@ impl Vault {
             path: self.path(&item.rel).to_string_lossy().into_owned(),
             status: None,
             screenshot: item.doc.get_str("screenshot"),
+            op: Some(op),
             message,
         }
     }
 
-    /// Approves a proposed rule (and its screenshot), so agents see it.
-    /// Rewrites only the `status` key; other keys and the body are kept.
+    /// Approves a proposed item (making it live) or marks a newly added agent item reviewed.
+    /// Other frontmatter keys and the body are kept untouched.
     pub fn keep(&self, id: &str) -> Result<Saved> {
-        let (item, related) = self.proposed_with_screenshot(id)?;
+        let (item, related) = self.item_with_screenshot(id)?;
+        if !item.needs_review() {
+            return Err(Error::Invalid(format!(
+                "{} isn't waiting for review.",
+                item.id
+            )));
+        }
+        let was_proposed = item.is_proposed();
         let items = related.iter().map(|i| i.id.clone()).collect();
         let mut changes = Vec::new();
         for mut i in related {
+            let mut changed = false;
             if i.is_proposed() {
                 i.doc.remove("status");
+                changed = true;
+            }
+            if i.is_agent_authored() && !i.is_reviewed() {
+                i.doc.set("reviewed", true);
+                changed = true;
+            }
+            if changed {
                 changes.push(Change::write(i.rel.clone(), i.doc.to_text()?));
             }
         }
-        self.commit("keep", vec![item.profile.clone()], items, changes, None)?;
-        let msg = format!("Kept. Agents that load {} see it now.", item.profile);
-        Ok(self.reviewed(&item, msg))
+        let op = self.commit("keep", vec![item.profile.clone()], items, changes, None)?;
+        let msg = if was_proposed {
+            format!("Kept. Agents that load {} see it now.", item.profile)
+        } else {
+            "Kept.".to_string()
+        };
+        Ok(self.reviewed(&item, op, msg))
     }
 
     /// Drops a proposed rule and its screenshot. The files go to history, so undo can restore them.
@@ -646,10 +679,276 @@ impl Vault {
                 bytes: None,
             });
         }
-        self.commit("discard", vec![item.profile.clone()], items, changes, None)?;
+        let op = self.commit("discard", vec![item.profile.clone()], items, changes, None)?;
         let msg = "Discarded.".to_string();
-        Ok(self.reviewed(&item, msg))
+        Ok(self.reviewed(&item, op, msg))
     }
+
+    /// Removes any item (and its attached screenshot, if any). Files go to history for Undo.
+    pub fn remove_item(&self, id: &str) -> Result<Saved> {
+        let (item, related) = self.item_with_screenshot(id)?;
+        let items = related.iter().map(|i| i.id.clone()).collect();
+        let mut changes = Vec::new();
+        for i in &related {
+            if let Some(file) = i.doc.get_str("image")
+                && !file.contains(['/', '\\'])
+                && !file.contains("..")
+                && let Some((dir, _)) = i.rel.rsplit_once('/')
+            {
+                changes.push(Change {
+                    rel: format!("{dir}/{file}"),
+                    bytes: None,
+                });
+            }
+            changes.push(Change {
+                rel: i.rel.clone(),
+                bytes: None,
+            });
+        }
+        let title = self
+            .load(&item.profile)
+            .map(|p| p.title())
+            .unwrap_or_else(|_| item.profile.clone());
+        let op = self.commit("remove", vec![item.profile.clone()], items, changes, None)?;
+        let msg = format!("Removed from {title}.");
+        Ok(self.reviewed(&item, op, msg))
+    }
+
+    /// Edits an item's primary text in place, preserving all other frontmatter keys and order.
+    pub fn edit_item(&self, id: &str, new_text: &str) -> Result<Saved> {
+        let mut item = self.find_item(id)?;
+        let text = one_line(&need(new_text, "The item text")?);
+        match item.kind {
+            Kind::Rule => {
+                item.doc.body = format!("{text}\n");
+            }
+            Kind::Memory => {
+                if item.doc.get_str("title").is_some() {
+                    item.doc.set("title", text);
+                } else {
+                    item.doc.body = format!("{text}\n");
+                }
+            }
+            Kind::Reference => {
+                if item.doc.get_str("summary").is_some() {
+                    item.doc.set("summary", text);
+                } else {
+                    item.doc.set("title", text);
+                }
+            }
+        }
+        let op = self.commit(
+            "edit",
+            vec![item.profile.clone()],
+            vec![item.id.clone()],
+            vec![Change::write(item.rel.clone(), item.doc.to_text()?)],
+            None,
+        )?;
+        Ok(self.reviewed(&item, op, "Saved changes.".into()))
+    }
+
+    /// Moves an item (and its attached screenshot, if any) to another profile.
+    pub fn move_item(&self, id: &str, target_profile: &str) -> Result<Saved> {
+        let target_name = check_profile_name(target_profile)?;
+        let target = self.load(&target_name)?;
+        let (item, related) = self.item_with_screenshot(id)?;
+        if item.profile == target.name {
+            return Err(Error::Invalid(format!(
+                "Already in {}.",
+                target.title()
+            )));
+        }
+        let target_dir = Vault::profile_rel(&target.name);
+        let mut names = Names::new(self);
+        let mut changes = Vec::new();
+        let mut new_item_rel = String::new();
+        let items: Vec<String> = related.iter().map(|i| i.id.clone()).collect();
+
+        for i in &related {
+            let base = slug(&i.title());
+            if let Some(img_file) = i.doc.get_str("image")
+                && !img_file.contains(['/', '\\'])
+                && !img_file.contains("..")
+                && let Some((old_dir, _)) = i.rel.rsplit_once('/')
+            {
+                let old_img_rel = format!("{old_dir}/{img_file}");
+                let ext = img_file.rsplit('.').next().unwrap_or("png");
+                let stem = names.free(&format!("{target_dir}/{}", i.kind.dir()), &base, &["md", ext]);
+                let new_img_name = format!(
+                    "{}.{ext}",
+                    stem.rsplit('/').next().unwrap_or(&stem)
+                );
+                let mut moved_doc = i.doc.clone();
+                moved_doc.set("image", new_img_name);
+                if let Ok(bytes) = fs::read(self.path(&old_img_rel)) {
+                    changes.push(Change::write(format!("{stem}.{ext}"), bytes));
+                    changes.push(Change {
+                        rel: old_img_rel,
+                        bytes: None,
+                    });
+                }
+                let dest_rel = format!("{stem}.md");
+                if i.id == item.id {
+                    new_item_rel = dest_rel.clone();
+                }
+                changes.push(Change::write(dest_rel, moved_doc.to_text()?));
+                changes.push(Change {
+                    rel: i.rel.clone(),
+                    bytes: None,
+                });
+            } else {
+                let stem = names.free(&format!("{target_dir}/{}", i.kind.dir()), &base, &["md"]);
+                let dest_rel = format!("{stem}.md");
+                if i.id == item.id {
+                    new_item_rel = dest_rel.clone();
+                }
+                changes.push(Change::write(dest_rel, i.doc.to_text()?));
+                changes.push(Change {
+                    rel: i.rel.clone(),
+                    bytes: None,
+                });
+            }
+        }
+
+        let op = self.commit(
+            "move",
+            vec![item.profile.clone(), target.name.clone()],
+            items,
+            changes,
+            None,
+        )?;
+        let target_title = target.title();
+        Ok(Saved {
+            kind: match item.kind {
+                Kind::Rule => "rule",
+                Kind::Reference => "reference",
+                Kind::Memory => "memory",
+            }
+            .into(),
+            id: item.id,
+            profile: target.name,
+            path: self.path(&new_item_rel).to_string_lossy().into_owned(),
+            status: None,
+            screenshot: item.doc.get_str("screenshot"),
+            op: Some(op),
+            message: format!("Moved to {target_title}."),
+        })
+    }
+
+    /// Updates a profile's `when` line in `profile.md`, leaving its body byte-for-byte untouched.
+    pub fn edit_profile_when(&self, profile: &str, new_when: &str) -> Result<Saved> {
+        let mut p = self.load(profile)?;
+        let when = one_line(&need(new_when, "The when line")?);
+        p.doc.set("when", when);
+        let rel = format!("{}/{PROFILE_FILE}", Vault::profile_rel(&p.name));
+        let op = self.commit(
+            "edit_profile",
+            vec![p.name.clone()],
+            vec![p.name.clone()],
+            vec![Change::write(rel.clone(), p.doc.to_text()?)],
+            None,
+        )?;
+        Ok(Saved {
+            kind: "profile".into(),
+            id: p.name.clone(),
+            profile: p.name,
+            path: self.path(&rel).to_string_lossy().into_owned(),
+            status: None,
+            screenshot: None,
+            op: Some(op),
+            message: "Saved changes.".into(),
+        })
+    }
+
+    /// Replaces or removes (`new_text = None`) one bullet in a `profile.md` body section,
+    /// keeping frontmatter and all other lines untouched.
+    pub fn edit_profile_bullet(
+        &self,
+        profile: &str,
+        section_label: &str,
+        bullet_index: usize,
+        new_text: Option<&str>,
+    ) -> Result<Saved> {
+        let mut p = self.load(profile)?;
+        let replacement = match new_text {
+            Some(t) => Some(format!("- {}", one_line(&need(t, "The item text")?))),
+            None => None,
+        };
+        let mut out_lines: Vec<String> = Vec::new();
+        let mut in_section = false;
+        let mut idx = 0usize;
+        let mut modified = false;
+
+        for line in p.doc.body.lines() {
+            if let Some(h) = line.strip_prefix("## ") {
+                in_section = section_matches(h.trim(), section_label);
+                idx = 0;
+                out_lines.push(line.to_string());
+                continue;
+            }
+            if in_section && !line.trim().is_empty() {
+                if idx == bullet_index {
+                    modified = true;
+                    if let Some(ref rep) = replacement {
+                        out_lines.push(rep.clone());
+                    }
+                } else {
+                    out_lines.push(line.to_string());
+                }
+                idx += 1;
+            } else {
+                out_lines.push(line.to_string());
+            }
+        }
+        if !modified {
+            return Err(Error::NotFound(format!(
+                "No bullet #{bullet_index} in section \"{section_label}\"."
+            )));
+        }
+        let trailing_nl = p.doc.body.ends_with('\n');
+        p.doc.body = out_lines.join("\n");
+        if trailing_nl && !p.doc.body.ends_with('\n') {
+            p.doc.body.push('\n');
+        }
+        let rel = format!("{}/{PROFILE_FILE}", Vault::profile_rel(&p.name));
+        let action = if replacement.is_some() {
+            "edit_profile"
+        } else {
+            "remove"
+        };
+        let msg = if replacement.is_some() {
+            "Saved changes.".into()
+        } else {
+            format!("Removed from {}.", p.title())
+        };
+        let op = self.commit(
+            action,
+            vec![p.name.clone()],
+            vec![p.name.clone()],
+            vec![Change::write(rel.clone(), p.doc.to_text()?)],
+            None,
+        )?;
+        Ok(Saved {
+            kind: "profile".into(),
+            id: p.name.clone(),
+            profile: p.name,
+            path: self.path(&rel).to_string_lossy().into_owned(),
+            status: None,
+            screenshot: None,
+            op: Some(op),
+            message: msg,
+        })
+    }
+}
+
+fn section_matches(file_heading: &str, ui_label: &str) -> bool {
+    if file_heading.eq_ignore_ascii_case(ui_label) {
+        return true;
+    }
+    let ask_names = ["ask first", "ask the user first", "ask me first"];
+    let a = file_heading.to_ascii_lowercase();
+    let b = ui_label.to_ascii_lowercase();
+    ask_names.contains(&a.as_str()) && ask_names.contains(&b.as_str())
 }
 
 fn rule_details(rule: &Item) -> String {

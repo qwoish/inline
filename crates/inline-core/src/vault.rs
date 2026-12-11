@@ -123,6 +123,27 @@ impl Item {
     pub fn is_external(&self) -> bool {
         self.doc.get_str("trust").as_deref() == Some("external")
     }
+    /// True when an agent (anything other than the user, the app, or SEED.md) authored this item.
+    pub fn is_agent_authored(&self) -> bool {
+        let Some(by) = self.doc.get_str("by") else {
+            return false;
+        };
+        let low = by.trim().to_ascii_lowercase();
+        !low.is_empty() && !matches!(low.as_str(), "seed" | "you" | "user" | "app")
+    }
+    /// True when the user has explicitly kept/reviewed this item.
+    pub fn is_reviewed(&self) -> bool {
+        self.doc.get_str("reviewed").as_deref() == Some("true")
+    }
+    /// True when an agent added this live item and the user has not reviewed it yet.
+    /// Nothing leaves review on its own.
+    pub fn is_new(&self) -> bool {
+        !self.is_proposed() && self.is_agent_authored() && !self.is_reviewed()
+    }
+    /// True when this item is waiting for review (proposed or newly added by an agent).
+    pub fn needs_review(&self) -> bool {
+        self.is_proposed() || self.is_new()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -276,6 +297,17 @@ impl Vault {
             p.push(part);
         }
         p
+    }
+
+    /// Full filesystem path to a profile's `profile.md`.
+    pub fn profile_file_path(&self, name: &str) -> Result<PathBuf> {
+        let name = check_profile_name(name)?;
+        Ok(self.path(&format!("{}/{PROFILE_FILE}", Self::profile_rel(&name))))
+    }
+
+    /// Full filesystem path to an item file.
+    pub fn item_file_path(&self, item: &Item) -> PathBuf {
+        self.path(&item.rel)
     }
 
     pub(crate) fn profile_rel(name: &str) -> String {

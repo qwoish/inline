@@ -361,3 +361,120 @@ fn keep_makes_a_rule_and_its_screenshot_live() {
     assert!(!shot_item.is_proposed());
     assert!(v.keep(&saved.id).is_err());
 }
+
+#[test]
+fn live_agent_item_stays_new_until_kept_with_no_time_limit() {
+    let (_tmp, v) = vault();
+    // Seeded items are never new.
+    let seeded = &v.load("ui").unwrap().rules[0];
+    assert!(!seeded.is_new());
+    assert!(!seeded.needs_review());
+
+    // Live rule added by an agent (with user_said) starts new and stays new regardless of age.
+    let saved = v
+        .add_rule(rule(
+            "ui",
+            Level::Avoid,
+            "Overcrowded status bars.",
+            Some("no status bars"),
+        ))
+        .unwrap();
+    let item = v.find_item(&saved.id).unwrap();
+    assert!(!item.is_proposed());
+    assert!(item.is_new());
+    assert!(item.needs_review());
+
+    // Rewrite created timestamp to years ago; it must still stay new (no time window).
+    let old = fs::read_to_string(&saved.path)
+        .unwrap()
+        .replace("2026-", "2020-");
+    fs::write(&saved.path, old).unwrap();
+    assert!(v.find_item(&saved.id).unwrap().is_new());
+
+    // Keep marks it reviewed through inline-core, and keeping again fails.
+    let kept = v.keep(&saved.id).unwrap();
+    assert_eq!(kept.message, "Kept.");
+    let after = v.find_item(&saved.id).unwrap();
+    assert!(!after.is_new());
+    assert!(after.is_reviewed());
+    assert!(!after.needs_review());
+    assert!(matches!(v.keep(&saved.id), Err(Error::Invalid(_))));
+}
+
+#[test]
+fn edit_remove_and_move_preserve_frontmatter_and_support_undo() {
+    let (tmp, v) = vault();
+    let shot = tmp.path().join("shot.png");
+    fs::write(&shot, PNG).unwrap();
+    let saved = v
+        .add_rule(AddRule {
+            screenshot: Some(ImageInput::Path(shot)),
+            ..rule("ui", Level::Avoid, "Original rule.", Some("original"))
+        })
+        .unwrap();
+
+    // Edit in place (and verify secret check refuses fake keys).
+    v.edit_item(&saved.id, "Updated rule wording.").unwrap();
+    assert_eq!(
+        v.find_item(&saved.id).unwrap().text(),
+        "Updated rule wording."
+    );
+    let fake_key: String = (0..36)
+        .map(|i| (b'a' + (i * 5 % 26) as u8) as char)
+        .collect();
+    assert!(matches!(
+        v.edit_item(&saved.id, &format!("Use ghp_{fake_key}")),
+        Err(Error::Secret(_))
+    ));
+
+    // Move to main with screenshot, then undo moves it back cleanly.
+    let moved = v.move_item(&saved.id, "main").unwrap();
+    assert_eq!(moved.profile, "main");
+    assert_eq!(v.find_item(&saved.id).unwrap().profile, "main");
+    let shot_id = saved.screenshot.as_deref().unwrap();
+    assert_eq!(v.find_item(shot_id).unwrap().profile, "main");
+    assert!(v.get(shot_id).unwrap().image.as_deref() == Some(PNG));
+
+    v.undo(moved.op.as_deref()).unwrap();
+    assert_eq!(v.find_item(&saved.id).unwrap().profile, "ui");
+    assert_eq!(v.find_item(shot_id).unwrap().profile, "ui");
+
+    // Remove drops rule + screenshot, and undo brings both back.
+    let removed = v.remove_item(&saved.id).unwrap();
+    assert!(matches!(v.find_item(&saved.id), Err(Error::NotFound(_))));
+    assert!(matches!(v.find_item(shot_id), Err(Error::NotFound(_))));
+    v.undo(removed.op.as_deref()).unwrap();
+    assert_eq!(
+        v.find_item(&saved.id).unwrap().text(),
+        "Updated rule wording."
+    );
+    assert!(v.get(shot_id).unwrap().image.as_deref() == Some(PNG));
+}
+
+#[test]
+fn edit_profile_when_and_bullets_and_filtered_search() {
+    let (_tmp, v) = vault();
+    let old_body = v.load("ui").unwrap().doc.body;
+    v.edit_profile_when("ui", "Updated UI scope.").unwrap();
+    let p = v.load("ui").unwrap();
+    assert_eq!(p.when(), "Updated UI scope.");
+    assert_eq!(p.doc.body, old_body);
+
+    v.edit_profile_bullet("ui", "How to work", 0, Some("Always sketch first."))
+        .unwrap();
+    let p = v.load("ui").unwrap();
+    let how = p
+        .sections()
+        .into_iter()
+        .find(|(h, _)| h == "How to work")
+        .unwrap()
+        .1;
+    assert!(how.lines().next().unwrap().contains("Always sketch first."));
+
+    // Filtered search: in:ui is:dislike by:you
+    let hits = v.search_filtered("in:ui is:dislike pill").unwrap();
+    assert!(!hits.is_empty());
+    assert!(hits.iter().all(|h| h.profile == "ui" && h.section == "Dislikes"));
+    let by_hits = v.search_filtered("by:you notes").unwrap();
+    assert!(!by_hits.is_empty());
+}
