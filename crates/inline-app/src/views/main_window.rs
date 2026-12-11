@@ -68,7 +68,7 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         theme::apply_ui_scale(window, opts.ui_scale);
-        sync_component_theme(opts.theme_mode.palette(), cx);
+        sync_component_theme(opts.theme_mode.palette(), opts.ui_scale, cx);
 
         let page = PageModel::load(&vault, &opts.profile);
         let open_item_id = opts.open_index.and_then(|idx| {
@@ -171,13 +171,14 @@ impl MainWindow {
 
     fn toggle_theme(&mut self, cx: &mut Context<Self>) {
         self.theme_mode = self.theme_mode.toggle();
-        sync_component_theme(self.theme_mode.palette(), cx);
+        sync_component_theme(self.theme_mode.palette(), self.ui_scale, cx);
         cx.notify();
     }
 
     fn set_scale(&mut self, scale: f32, window: &mut Window, cx: &mut Context<Self>) {
         self.ui_scale = scale;
         theme::apply_ui_scale(window, self.ui_scale);
+        sync_component_theme(self.theme_mode.palette(), self.ui_scale, cx);
         cx.notify();
     }
 

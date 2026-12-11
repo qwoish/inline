@@ -26,15 +26,18 @@ pub use page::{PageFrame, SectionBlock};
 pub use switcher_menu::{SwitcherEntry, SwitcherMenu};
 pub use top_bar::TopBar;
 
-/// Syncs `gpui_component::Theme` scrollbar & base colors with our active palette so
-/// `gpui_component::scroll::Scrollbar` matches the design (6 px overlay thumb, no track).
-pub fn sync_component_theme(palette: Palette, cx: &mut App) {
+/// Syncs `gpui_component::Theme` scrollbar, font family, base colors, and `font_size`
+/// (which `gpui_component::Root::render` applies to `window.set_rem_size`) with our palette & UI scale.
+pub fn sync_component_theme(palette: Palette, ui_scale: f32, cx: &mut App) {
     let mode = match palette.mode {
         ThemeMode::Day => gpui_component::ThemeMode::Light,
         ThemeMode::Night => gpui_component::ThemeMode::Dark,
     };
     gpui_component::Theme::change(mode, None, cx);
     let theme = gpui_component::Theme::global_mut(cx);
+    theme.font_size = theme::rem_size_for_scale(ui_scale);
+    theme.font_family = theme::SANS.into();
+    theme.mono_font_family = theme::MONO.into();
     theme.scrollbar = gpui::transparent_black();
     theme.scrollbar_thumb = palette.text_faint.opacity(0.38);
     theme.scrollbar_thumb_hover = palette.text_muted.opacity(0.58);

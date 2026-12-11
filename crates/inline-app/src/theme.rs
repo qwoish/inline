@@ -26,10 +26,15 @@ pub fn r(logical_px: f32) -> Rems {
     rems(logical_px / BASE_REM_PX)
 }
 
+/// Computes `window.rem_size` (`16 px * ui_scale`) for a UI scale (`0.90..=1.50`).
+pub fn rem_size_for_scale(ui_scale: f32) -> Pixels {
+    let clamped = ui_scale.clamp(0.90, 1.50);
+    px(BASE_REM_PX * clamped)
+}
+
 /// Applies the current UI scale (`0.90..=1.50`) to `window.rem_size`.
 pub fn apply_ui_scale(window: &mut Window, ui_scale: f32) {
-    let clamped = ui_scale.clamp(0.90, 1.50);
-    window.set_rem_size(px(BASE_REM_PX * clamped));
+    window.set_rem_size(rem_size_for_scale(ui_scale));
 }
 
 /// Hairline thickness: 1 logical px snapped to whole device pixels (`max(1, floor(scale))`).

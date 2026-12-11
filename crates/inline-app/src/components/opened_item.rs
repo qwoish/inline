@@ -208,20 +208,21 @@ impl RenderOnce for OpenedItem {
             })
             .when_some(self.screenshot, |el, shot_path| {
                 el.child(
-                    div()
-                        .mt(theme::s3())
-                        .max_w(theme::screenshot_max_width())
-                        .max_h(theme::screenshot_max_height())
-                        .border(line)
-                        .border_color(pal.border_strong)
-                        .rounded(theme::r_ctl())
-                        .overflow_hidden()
-                        .child(
-                            img(shot_path)
-                                .max_w(theme::screenshot_max_width())
-                                .max_h(theme::screenshot_max_height())
-                                .object_fit(ObjectFit::Contain),
-                        ),
+                    div().mt(theme::s3()).flex().child(
+                        div()
+                            .max_w(theme::screenshot_max_width())
+                            .max_h(theme::screenshot_max_height())
+                            .border(line)
+                            .border_color(pal.border_strong)
+                            .rounded(theme::r_ctl())
+                            .overflow_hidden()
+                            .child(
+                                img(shot_path)
+                                    .max_w(theme::screenshot_max_width())
+                                    .max_h(theme::screenshot_max_height())
+                                    .object_fit(ObjectFit::Contain),
+                            ),
+                    ),
                 )
             })
             .child(actions_row)
