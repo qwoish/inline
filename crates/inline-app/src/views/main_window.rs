@@ -18,11 +18,12 @@ use gpui_component::input::{InputEvent, InputState};
 use inline_core::setup::{self, ClaudePaths};
 use inline_core::{ReviewStatus, Saved, Vault};
 
+use crate::clipboard::ClipboardTracker;
 use crate::components::{
     AgentLine, AgentSheet, Button, ButtonKind, CaptureKind, FloatAlign, HomePage, HotkeyNote,
     IndexHandler, InlineEditor, LineAnchors, MotionPrefs, NOTES_PLACEHOLDER, NeedsYou, OpenedRule,
-    PageFrame, PageHeader, PluginPage, ProfileMenu, ProjectList, ProjectOverview, RequestPage,
-    RuleRow, SearchPanel, SearchRow, Segmented, SettingsPage, SettingsViewData, Sheet, SheetGroup,
+    PageFrame, PageHeader, PluginPage, ProfileMenu, ProfileSection, ProjectList, ProjectOverview,
+    RequestPage, RuleRow, SearchPanel, SearchRow, Segmented, SettingsPage, SettingsViewData,
     StrHandler, ToastItem, ToastStack, TopBar, TopBarAnchors, TopBarTab, WaitingLine, count_word,
     dismiss_layer, empty_state, float_at, sentence_case, sync_component_theme,
 };
@@ -33,8 +34,10 @@ use crate::needs::{NeedItem, NeedTarget, ProjectModel, RequestModel};
 use crate::platform;
 use crate::settings::{AppSettings, Appearance};
 use crate::theme::{self, ThemeMode};
+use crate::thumbs::ThumbCache;
 use crate::views::capture_window::CaptureStart;
 
+mod gallery;
 mod notes;
 
 const SCALE_STEPS: [f32; 4] = [0.90, 1.0, 1.25, 1.5];
@@ -88,6 +91,20 @@ pub struct LaunchOptions {
     pub start_note_menu: bool,
     /// With `--note`, opens `Link…` with this typed (`--note-link`).
     pub start_note_link: Option<String>,
+    /// Opens the profile on its Gallery view (`--gallery`).
+    pub start_gallery: bool,
+    /// Opens the Gallery with this 0-based photo selected (`--photo <n>`).
+    pub start_photo: Option<usize>,
+    /// Opens the in-place add photo card on the profile page (`--paste-photo <path>`).
+    pub start_paste_photo: Option<PathBuf>,
+    /// Optional pre-filled words for `--paste-photo` (`--paste-words`).
+    pub start_paste_words: Option<String>,
+    /// With `--paste-photo`, select Liked instead of Disliked (`--paste-liked`).
+    pub start_paste_liked: bool,
+    /// Opens Home with Needs you expanded (`--needs-expanded`).
+    pub start_needs_expanded: bool,
+    /// Prints the time to build/load Gallery thumbnails and exits (`--bench-gallery`).
+    pub bench_gallery: bool,
 }
 
 impl Default for LaunchOptions {
@@ -123,6 +140,13 @@ impl Default for LaunchOptions {
             start_note_edit: None,
             start_note_menu: false,
             start_note_link: None,
+            start_gallery: false,
+            start_photo: None,
+            start_paste_photo: None,
+            start_paste_words: None,
+            start_paste_liked: false,
+            start_needs_expanded: false,
+            bench_gallery: false,
         }
     }
 }
@@ -131,6 +155,8 @@ impl Default for LaunchOptions {
 enum ActivePage {
     Home,
     Profile,
+    /// A profile's Gallery view (only when the profile has photos).
+    Gallery,
     Plugin(String),
     AgentView,
     Settings,
@@ -179,11 +205,12 @@ pub struct MainWindow {
     accepted_plugin_ids: Vec<String>,
     home: HomeModel,
     page: PageModel,
+    thumbs: ThumbCache,
     active_page: ActivePage,
     return_page: ActivePage,
     home_focused: Option<usize>,
-    /// A card widened as if hovered (`--hover-profile`, for screenshots).
-    pinned_card: Option<usize>,
+    /// Whether Home's Needs you list is expanded below the slim banner.
+    needs_expanded: bool,
     plugin_view: usize,
     anchors: Rc<TopBarAnchors>,
     history: Vec<String>,
@@ -227,6 +254,7 @@ pub struct MainWindow {
     line_anchors: LineAnchors,
     /// The plan line `Show in plan` is flashing.
     hot_line: Option<usize>,
+    gallery: gallery::GalleryUi,
     notes: notes::NotesUi,
 }
 
@@ -272,8 +300,11 @@ impl MainWindow {
         theme::apply_ui_scale(window, settings.ui_scale);
         sync_component_theme(theme_mode.palette(), settings.ui_scale, cx);
 
-        let home = HomeModel::load(&vault, opts.sample_plugins, &[]);
-        let page = PageModel::load(&vault, &opts.profile);
+        let thumbs = ThumbCache::default();
+        let home = HomeModel::load(&vault, &thumbs, opts.sample_plugins, &[]);
+        let load_t0 = std::time::Instant::now();
+        let page = PageModel::load_with_thumbs(&vault, &opts.profile, &thumbs);
+        let load_elapsed = load_t0.elapsed();
         let open_item_id = opts.open_index.and_then(|idx| {
             page.flat_rows()
                 .get(idx)
@@ -328,9 +359,12 @@ impl MainWindow {
             ActivePage::Plugin(tab_id.clone())
         } else if opts.start_agent_view {
             ActivePage::AgentView
+        } else if (opts.start_gallery || opts.start_photo.is_some()) && page.has_photos() {
+            ActivePage::Gallery
         } else if opts.start_home
             && opts.open_index.is_none()
             && opts.start_edit_index.is_none()
+            && opts.start_paste_photo.is_none()
             && !opts.start_search_open
         {
             ActivePage::Home
@@ -339,6 +373,8 @@ impl MainWindow {
         };
         let return_page = if opts.start_home || opts.start_plugin_tab.is_some() {
             ActivePage::Home
+        } else if active_page == ActivePage::Gallery {
+            ActivePage::Gallery
         } else {
             ActivePage::Profile
         };
@@ -351,6 +387,7 @@ impl MainWindow {
 
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window);
+        let gallery = gallery::GalleryUi::new(window, cx);
         let notes = notes::NotesUi::new(window, cx);
 
         let mut this = Self {
@@ -368,10 +405,11 @@ impl MainWindow {
             accepted_plugin_ids: Vec::new(),
             home,
             page,
+            thumbs,
             active_page,
             return_page,
             home_focused: None,
-            pinned_card: opts.start_hover_profile,
+            needs_expanded: opts.start_needs_expanded,
             plugin_view: 0,
             anchors: Rc::new(TopBarAnchors::default()),
             history: Vec::new(),
@@ -411,6 +449,7 @@ impl MainWindow {
             notes_input,
             line_anchors: LineAnchors::default(),
             hot_line: None,
+            gallery,
             notes,
         };
 
@@ -445,6 +484,9 @@ impl MainWindow {
                 .iter()
                 .find(|n| matches!(n.target, NeedTarget::Account(_)))
                 .map(|n| n.key.clone());
+            if this.home.needs.len() > 1 {
+                this.needs_expanded = true;
+            }
         }
 
         if let Some(view) = opts.start_notes {
@@ -501,6 +543,48 @@ impl MainWindow {
             .detach();
         }
 
+        if this.active_page == ActivePage::Gallery {
+            if opts.bench_gallery {
+                let thumb_elapsed = this.build_gallery_thumbs_sync();
+                let total = load_elapsed + thumb_elapsed;
+                println!(
+                    "gallery_open_total_ms={:.2} load_ms={:.2} thumbs_ms={:.2} photos={}",
+                    total.as_secs_f64() * 1000.0,
+                    load_elapsed.as_secs_f64() * 1000.0,
+                    thumb_elapsed.as_secs_f64() * 1000.0,
+                    this.page.photos.len()
+                );
+                cx.defer(|cx| cx.quit());
+            } else {
+                // Build thumbs synchronously on explicit launch flags so screenshots never capture placeholders.
+                if opts.start_gallery || opts.start_photo.is_some() {
+                    this.build_gallery_thumbs_sync();
+                } else {
+                    this.ensure_gallery_thumbs(cx);
+                }
+            }
+            if let Some(idx) = opts.start_photo
+                && let Some(ph) = this.page.photos.get(idx)
+            {
+                this.gallery.selected_id = Some(ph.id.clone());
+            }
+        }
+        if let Some(ref paste_path) = opts.start_paste_photo
+            && let Some(img) = ClipboardTracker::from_file(paste_path)
+        {
+            if this.page.has_photos() {
+                this.active_page = ActivePage::Gallery;
+                this.build_gallery_thumbs_sync();
+            }
+            this.begin_add_photo(img, window, cx);
+            this.gallery.add_liked = opts.start_paste_liked;
+            if let Some(ref words) = opts.start_paste_words {
+                this.gallery
+                    .add_input
+                    .update(cx, |s, cx| s.set_value(words.clone(), window, cx));
+            }
+        }
+
         if let Some(edit_idx) = opts.start_edit_index
             && let Some(row) = this.page.flat_rows().get(edit_idx).copied().cloned()
             && row.link_target.is_none()
@@ -514,10 +598,28 @@ impl MainWindow {
     /// Reloads Home and the current profile from disk (called by live vault watcher or after Capture saves).
     pub fn reload_from_vault(&mut self, cx: &mut Context<Self>) {
         let name = self.page.profile_name.clone();
-        self.home = HomeModel::load(&self.vault, self.sample_plugins, &self.accepted_plugin_ids);
-        self.page = PageModel::load(&self.vault, &name);
+        self.home = HomeModel::load(
+            &self.vault,
+            &self.thumbs,
+            self.sample_plugins,
+            &self.accepted_plugin_ids,
+        );
+        self.page = PageModel::load_with_thumbs(&self.vault, &name, &self.thumbs);
         if self.page.review_count() == 0 {
             self.review_mode = false;
+        }
+        if self.active_page == ActivePage::Gallery {
+            if !self.page.has_photos() {
+                self.active_page = ActivePage::Profile;
+                self.gallery.selected_id = None;
+            } else {
+                if let Some(ref sid) = self.gallery.selected_id
+                    && !self.page.photos.iter().any(|p| &p.id == sid)
+                {
+                    self.gallery.selected_id = None;
+                }
+                self.ensure_gallery_thumbs(cx);
+            }
         }
         if self.search_open {
             self.refresh_search(cx);
@@ -748,7 +850,12 @@ impl MainWindow {
     }
 
     fn go_home(&mut self, cx: &mut Context<Self>) {
-        self.home = HomeModel::load(&self.vault, self.sample_plugins, &self.accepted_plugin_ids);
+        self.home = HomeModel::load(
+            &self.vault,
+            &self.thumbs,
+            self.sample_plugins,
+            &self.accepted_plugin_ids,
+        );
         self.active_page = ActivePage::Home;
         self.menu_open = false;
         self.search_open = false;
@@ -757,8 +864,9 @@ impl MainWindow {
         self.closing_item_id = None;
         self.cancel_edit_silent();
         self.home_focused = None;
-        self.pinned_card = None;
         self.open_fix = None;
+        self.gallery.selected_id = None;
+        self.gallery.add_image = None;
         self.scroll_handle.set_offset(gpui::Point::default());
         cx.notify();
     }
@@ -769,8 +877,12 @@ impl MainWindow {
         if action_id == "knock-fix-4" && !self.accepted_plugin_ids.iter().any(|id| id == action_id)
         {
             self.accepted_plugin_ids.push(action_id.to_string());
-            self.home =
-                HomeModel::load(&self.vault, self.sample_plugins, &self.accepted_plugin_ids);
+            self.home = HomeModel::load(
+                &self.vault,
+                &self.thumbs,
+                self.sample_plugins,
+                &self.accepted_plugin_ids,
+            );
             self.push_toast(
                 format!("Sample only. A real Knock would run {command}."),
                 None,
@@ -860,26 +972,9 @@ impl MainWindow {
         if push_history && profile_name != self.page.profile_name {
             self.history.push(self.page.profile_name.clone());
         }
-        self.page = PageModel::load(&self.vault, profile_name);
+        self.page = PageModel::load_with_thumbs(&self.vault, profile_name, &self.thumbs);
         self.active_page = ActivePage::Profile;
-        self.load_about(cx);
-        self.open_item_id = None;
-        self.closing_item_id = None;
-        self.confirm_remove_id = None;
-        self.move_picker_id = None;
-        self.cancel_edit_silent();
-        self.review_mode = false;
-        self.menu_open = false;
-        self.search_open = false;
-        self.focused_row = None;
-        self.copied = false;
-        self.menu_focused = self
-            .page
-            .switcher
-            .iter()
-            .position(|e| e.is_current)
-            .unwrap_or(0);
-        self.scroll_handle.set_offset(gpui::Point::default());
+        self.reset_profile_ui(cx);
         cx.notify();
     }
 
@@ -888,6 +983,7 @@ impl MainWindow {
             ActivePage::Settings | ActivePage::Plugin(_) => {
                 let target = match &self.return_page {
                     ActivePage::Home => ActivePage::Home,
+                    ActivePage::Gallery if self.page.has_photos() => ActivePage::Gallery,
                     p @ (ActivePage::Project(_)
                     | ActivePage::ProjectAgent(_)
                     | ActivePage::Request(_)
@@ -900,7 +996,11 @@ impl MainWindow {
                 return;
             }
             ActivePage::AgentView => {
-                self.active_page = ActivePage::Profile;
+                self.active_page = if self.gallery.return_to_gallery && self.page.has_photos() {
+                    ActivePage::Gallery
+                } else {
+                    ActivePage::Profile
+                };
                 cx.notify();
                 return;
             }
@@ -917,7 +1017,7 @@ impl MainWindow {
                 self.note_back(cx);
                 return;
             }
-            ActivePage::Profile => {}
+            ActivePage::Profile | ActivePage::Gallery => {}
         }
         if let Some(prev) = self.history.pop() {
             self.navigate_to(&prev, false, cx);
@@ -978,11 +1078,17 @@ impl MainWindow {
     }
 
     fn toggle_agent_view(&mut self, cx: &mut Context<Self>) {
-        self.active_page = if self.active_page == ActivePage::AgentView {
-            ActivePage::Profile
+        if self.active_page == ActivePage::AgentView {
+            self.active_page = if self.gallery.return_to_gallery && self.page.has_photos() {
+                ActivePage::Gallery
+            } else {
+                ActivePage::Profile
+            };
         } else {
-            ActivePage::AgentView
-        };
+            self.gallery.return_to_gallery = self.active_page == ActivePage::Gallery;
+            self.active_page = ActivePage::AgentView;
+            self.gallery.selected_id = None;
+        }
         self.menu_open = false;
         self.search_open = false;
         self.copied = false;
@@ -1665,6 +1771,16 @@ impl MainWindow {
             }
         }
 
+        // While the in-place add photo card is open, Esc cancels and Ctrl+Enter saves.
+        if self.gallery.add_image.is_some() {
+            if key == "escape" {
+                self.cancel_add_photo(window, cx);
+            } else if key == "enter" && mods.control {
+                self.save_add_photo(window, cx);
+            }
+            return;
+        }
+
         // While editing inline, only handle Esc and Ctrl+Enter.
         if self.edit_target.is_some() {
             if key == "escape" {
@@ -1708,15 +1824,25 @@ impl MainWindow {
                     return;
                 }
                 "b" | "B" => {
-                    if self.active_page == ActivePage::Profile
-                        || self.active_page == ActivePage::AgentView
-                    {
+                    if matches!(
+                        self.active_page,
+                        ActivePage::Profile | ActivePage::Gallery | ActivePage::AgentView
+                    ) {
                         self.keyboard_focus = true;
                         self.toggle_agent_view(cx);
                     } else {
                         self.toggle_project_agent(cx);
                     }
                     return;
+                }
+                "v" | "V" => {
+                    if matches!(self.active_page, ActivePage::Profile | ActivePage::Gallery)
+                        && !self.menu_open
+                        && !self.search_open
+                        && self.paste_photo_here(window, cx)
+                    {
+                        return;
+                    }
                 }
                 "p" | "P" => {
                     self.keyboard_focus = true;
@@ -1787,12 +1913,30 @@ impl MainWindow {
             }
         }
 
+        // Single-key Delete in Gallery removes the selected photo (with click/press-again confirm).
+        if !mods.control
+            && !mods.alt
+            && self.active_page == ActivePage::Gallery
+            && !self.menu_open
+            && key == "delete"
+            && self.gallery.selected_id.is_some()
+        {
+            self.remove_selected_photo(cx);
+            return;
+        }
+
         match key {
             "escape" => {
                 self.keyboard_focus = true;
                 if self.menu_open {
                     self.menu_open = false;
                     cx.notify();
+                } else if self.active_page == ActivePage::Gallery {
+                    if self.gallery.selected_id.is_some() {
+                        self.close_photo_panel(cx);
+                    } else {
+                        self.go_back(cx);
+                    }
                 } else if matches!(
                     self.active_page,
                     ActivePage::Settings
@@ -1821,6 +1965,12 @@ impl MainWindow {
                         self.menu_focused = (self.menu_focused + 1) % count;
                         cx.notify();
                     }
+                } else if self.active_page == ActivePage::Gallery
+                    && key == "right"
+                    && !self.menu_open
+                    && !self.page.photos.is_empty()
+                {
+                    self.step_photo(1, cx);
                 } else if self.active_page == ActivePage::Home {
                     self.move_home_focus(key, window, cx);
                 } else if self.active_page == ActivePage::Profile && key == "down" {
@@ -1842,6 +1992,12 @@ impl MainWindow {
                         self.menu_focused = (self.menu_focused + count - 1) % count;
                         cx.notify();
                     }
+                } else if self.active_page == ActivePage::Gallery
+                    && key == "left"
+                    && !self.menu_open
+                    && !self.page.photos.is_empty()
+                {
+                    self.step_photo(-1, cx);
                 } else if self.active_page == ActivePage::Home {
                     self.move_home_focus(key, window, cx);
                 } else if self.active_page == ActivePage::Profile && key == "up" {
@@ -1865,7 +2021,7 @@ impl MainWindow {
                     if let Some(idx) = self.home_focused {
                         let cards = self.home.cards.len();
                         if let Some(card) = self.home.cards.get(idx).cloned() {
-                            self.navigate_to(&card.name, false, cx);
+                            self.open_profile_from_home(&card.name, cx);
                         } else if let Some(p) = self.home.plugins.get(idx - cards).cloned() {
                             self.open_plugin(&p.id, cx);
                         }
@@ -2062,6 +2218,7 @@ impl MainWindow {
             row.lead.clone(),
             row.text.clone(),
         )
+        .on_shell(true)
         .open(is_open)
         .focused(is_focused)
         .opened(opened)
@@ -2077,9 +2234,11 @@ impl MainWindow {
         .into_any_element()
     }
 
-    fn render_profile(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    fn render_profile(&self, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let pal = self.theme_mode.palette();
         let agent_view = self.active_page == ActivePage::AgentView;
+        let gallery_view = self.active_page == ActivePage::Gallery;
+        let has_photos = self.page.has_photos();
         let editing_when = matches!(self.edit_target, Some(EditTarget::When));
         let when_editor = if editing_when && let Some(input) = &self.edit_input {
             Some(
@@ -2097,19 +2256,54 @@ impl MainWindow {
                 as crate::components::ClickHandler
         });
 
-        let modes = Segmented::new(
-            "profile-modes",
-            vec!["Rules".into(), "Agent view".into()],
-            usize::from(agent_view),
-            pal,
-        )
-        .on_select(cx.listener(|this, i: &usize, _, cx| {
-            this.keyboard_focus = false;
-            let want_agent = *i == 1;
-            if want_agent != (this.active_page == ActivePage::AgentView) {
-                this.toggle_agent_view(cx);
-            }
-        }));
+        let modes = if has_photos {
+            let selected = if gallery_view {
+                1
+            } else if agent_view {
+                2
+            } else {
+                0
+            };
+            Segmented::new(
+                "profile-modes",
+                vec!["Rules".into(), "Gallery".into(), "Agent view".into()],
+                selected,
+                pal,
+            )
+            .on_select(cx.listener(|this, i: &usize, _, cx| {
+                this.keyboard_focus = false;
+                match *i {
+                    0 => {
+                        this.active_page = ActivePage::Profile;
+                        this.gallery.selected_id = None;
+                        this.gallery.move_picker_open = false;
+                        this.gallery.confirm_remove = false;
+                        this.copied = false;
+                        this.scroll_handle.set_offset(gpui::Point::default());
+                        cx.notify();
+                    }
+                    1 => this.open_gallery(cx),
+                    2 if this.active_page != ActivePage::AgentView => {
+                        this.toggle_agent_view(cx);
+                    }
+                    _ => {}
+                }
+            }))
+        } else {
+            Segmented::new(
+                "profile-modes",
+                vec!["Rules".into(), "Agent view".into()],
+                usize::from(agent_view),
+                pal,
+            )
+            .on_select(cx.listener(|this, i: &usize, _, cx| {
+                this.keyboard_focus = false;
+                let want_agent = *i == 1;
+                if want_agent != (this.active_page == ActivePage::AgentView) {
+                    this.toggle_agent_view(cx);
+                }
+            }))
+        };
         let add_rule = Button::new("profile-add-rule", "Add rule", pal)
             .kind(ButtonKind::Main)
             .tooltip("Quick capture", Some("Ctrl+N"))
@@ -2128,6 +2322,7 @@ impl MainWindow {
             }));
 
         let mut header = PageHeader::new(pal, self.page.title.clone())
+            .parent_prefix(self.page.parent_prefix.clone())
             .when_editor(when_editor)
             .on_edit_when(on_edit_when)
             .trailing(modes)
@@ -2162,6 +2357,21 @@ impl MainWindow {
                 .into_any_element(),
             );
             out.push(AgentSheet::new(pal, self.page.rendered_text.clone()).into_any_element());
+            return out;
+        }
+
+        if let Some(card) = self.render_add_photo_card(cx) {
+            out.push(card);
+        }
+
+        if gallery_view {
+            let narrow = theme::layout_width(window) < theme::PANEL_BREAKPOINT;
+            if narrow && let Some(panel) = self.render_photo_panel(true, cx) {
+                out.push(panel);
+            } else {
+                let panel_open = !narrow && self.gallery.selected_id.is_some();
+                out.push(self.render_gallery_grid(panel_open, cx));
+            }
             return out;
         }
 
@@ -2200,7 +2410,6 @@ impl MainWindow {
         }
 
         let mut flat_idx = 0usize;
-        let mut groups = Vec::with_capacity(self.page.sections.len());
         for sec in &self.page.sections {
             let mut rows = Vec::with_capacity(sec.rows.len());
             for row in &sec.rows {
@@ -2209,9 +2418,10 @@ impl MainWindow {
                 }
                 flat_idx += 1;
             }
-            groups.push(SheetGroup::new(sec.label.clone(), rows));
+            if !rows.is_empty() {
+                out.push(ProfileSection::new(pal, sec.label.clone(), rows).into_any_element());
+            }
         }
-        out.push(Sheet::new(pal).groups(groups).into_any_element());
         if !self.review_mode {
             let target = inline_core::Target::Profile(self.page.profile_name.clone());
             out.extend(self.render_about(&target, cx));
@@ -2367,7 +2577,7 @@ impl Render for MainWindow {
         let pal = self.theme_mode.palette();
         let on_profile = matches!(
             self.active_page,
-            ActivePage::Profile | ActivePage::AgentView
+            ActivePage::Profile | ActivePage::Gallery | ActivePage::AgentView
         );
 
         // Tabs: Home, the profile tab (its chevron opens the profile menu), then plugins.
@@ -2416,8 +2626,16 @@ impl Render for MainWindow {
                     "notes" => this.open_notes_tab(None, cx),
                     "profile" => {
                         let name = this.page.profile_name.clone();
-                        this.active_page = ActivePage::AgentView;
-                        this.navigate_to(&name, false, cx);
+                        let on_prof = matches!(
+                            this.active_page,
+                            ActivePage::Profile | ActivePage::Gallery | ActivePage::AgentView
+                        );
+                        if !on_prof && this.page.has_photos() {
+                            this.open_profile_from_home(&name, cx);
+                        } else {
+                            this.active_page = ActivePage::AgentView;
+                            this.navigate_to(&name, false, cx);
+                        }
                     }
                     id => this.open_plugin(id, cx),
                 }
@@ -2447,7 +2665,7 @@ impl Render for MainWindow {
                     .flatten();
                 let open_profile: StrHandler = Rc::new(cx.listener(|this, name: &str, _, cx| {
                     this.keyboard_focus = false;
-                    this.navigate_to(name, false, cx);
+                    this.open_profile_from_home(name, cx);
                 }));
                 let open_plugin: StrHandler = Rc::new(cx.listener(|this, id: &str, _, cx| {
                     this.keyboard_focus = false;
@@ -2456,10 +2674,14 @@ impl Render for MainWindow {
                 let mut home =
                     HomePage::new(pal, self.home.cards.clone(), self.home.plugins.clone())
                         .focused(focused)
-                        .pinned(self.pinned_card)
                         .on_open_profile(open_profile)
                         .on_open_plugin(open_plugin);
                 if !self.home.needs.is_empty() {
+                    let toggle_expand = Box::new(cx.listener(|this, _, _, cx| {
+                        this.keyboard_focus = false;
+                        this.needs_expanded = !this.needs_expanded;
+                        cx.notify();
+                    }));
                     let action: StrHandler = Rc::new(cx.listener(|this, key: &str, window, cx| {
                         this.keyboard_focus = false;
                         this.need_action(key, window, cx);
@@ -2478,17 +2700,23 @@ impl Render for MainWindow {
                         }
                     }));
                     home = home.before(
-                        NeedsYou::new(pal, self.home.needs.clone(), self.open_fix.clone())
-                            .on_action(action)
-                            .on_copy(copy)
-                            .on_open(open),
+                        NeedsYou::new(
+                            pal,
+                            self.home.needs.clone(),
+                            self.needs_expanded,
+                            self.open_fix.clone(),
+                        )
+                        .on_toggle_expand(toggle_expand)
+                        .on_action(action)
+                        .on_copy(copy)
+                        .on_open(open),
                     );
                 }
                 let open_project: StrHandler = Rc::new(cx.listener(|this, name: &str, _, cx| {
                     this.keyboard_focus = false;
                     this.open_project(name, cx);
                 }));
-                home = home.before(
+                home = home.after(
                     ProjectList::new(pal, self.home.projects.clone())
                         .problems(self.home.project_problems.clone())
                         .on_open(open_project),
@@ -2670,10 +2898,17 @@ impl Render for MainWindow {
                 )
             }
 
-            ActivePage::Profile | ActivePage::AgentView => frame.children(self.render_profile(cx)),
+            ActivePage::Profile | ActivePage::Gallery | ActivePage::AgentView => {
+                frame.children(self.render_profile(window, cx))
+            }
             ActivePage::Notes => frame.children(self.render_notes_tab(cx)),
             ActivePage::Note(_) => frame.children(self.render_note_page(cx)),
         };
+
+        let wide_photo_panel = (self.active_page == ActivePage::Gallery
+            && theme::layout_width(window) >= theme::PANEL_BREAKPOINT)
+            .then(|| self.render_photo_panel(false, cx))
+            .flatten();
 
         let query_empty = self.search_input.read(cx).value().trim().is_empty();
 
@@ -2684,14 +2919,26 @@ impl Render for MainWindow {
             .min_h_0()
             .w_full()
             .flex()
-            .flex_col()
+            .flex_row()
             .overflow_hidden()
             .track_focus(&self.focus_handle)
-            // A file dropped on a note, project or profile page is linked there.
-            .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
-                this.drop_paths(paths, cx);
-            }))
-            .child(content);
+            // Images dropped on a profile page open the add photo card; everything else links.
+            .on_drop(
+                cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+                    this.handle_drop_paths(paths, window, cx);
+                }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .child(content),
+            )
+            .when_some(wide_photo_panel, |el, panel| el.child(panel));
 
         let menu = self.menu_open.then(|| {
             let highlighted = self.keyboard_focus.then_some(self.menu_focused);

@@ -123,8 +123,9 @@ pub struct CaptureWindow {
     profile_idx: usize,
     /// Projects, then profiles: what a Note can be about or a Letter can go to.
     places: Vec<Place>,
-    /// The newest notes, for Add to a note.
-    recent: Vec<TitleRow>,
+    /// Every non-letter note, newest first, for Add to a note (typing searches all of them).
+    all_notes: Vec<TitleRow>,
+    note_search_input: Entity<InputState>,
     /// A Note's subject (None: Loose), a Letter's place, and the note to add to.
     about: Option<String>,
     letter_to: Option<String>,
@@ -193,7 +194,9 @@ impl CaptureWindow {
             .position(|p| p.name == suggested)
             .unwrap_or(0);
         let places = notes_model::places(&vault);
-        let recent = notes_model::recent_notes(&vault);
+        let all_notes = notes_model::all_notes(&vault);
+        let note_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Find a note…"));
 
         let sub_title = cx.subscribe_in(&title_input, window, |this, _, ev, window, cx| match ev {
             InputEvent::PressEnter { secondary: false } => {
@@ -213,6 +216,24 @@ impl CaptureWindow {
             }
             _ => {}
         });
+        let sub_note_search = cx.subscribe_in(
+            &note_search_input,
+            window,
+            |this, _, ev, window, cx| match ev {
+                InputEvent::Change => this.refresh_note_menu(window, cx),
+                InputEvent::PressEnter { .. } => {
+                    if let Some(i) = this
+                        .menu
+                        .as_ref()
+                        .filter(|m| !m.rows.is_empty())
+                        .map(|m| m.highlighted)
+                    {
+                        this.pick(i, window, cx);
+                    }
+                }
+                _ => {}
+            },
+        );
 
         if init.standalone {
             title_input.update(cx, |s, cx| s.focus(window, cx));
@@ -251,7 +272,8 @@ impl CaptureWindow {
             profiles,
             profile_idx,
             places,
-            recent,
+            all_notes,
+            note_search_input,
             about: None,
             letter_to: None,
             note_to: None,
@@ -270,7 +292,7 @@ impl CaptureWindow {
             snip_gen: 0,
             on_saved,
             focus_handle,
-            _subs: vec![sub_title, sub_why],
+            _subs: vec![sub_title, sub_why, sub_note_search],
         }
     }
 
@@ -306,7 +328,7 @@ impl CaptureWindow {
         };
         self.profiles = PageModel::load(&self.vault, "main").switcher;
         self.places = notes_model::places(&self.vault);
-        self.recent = notes_model::recent_notes(&self.vault);
+        self.all_notes = notes_model::all_notes(&self.vault);
         self.close_menu(window, cx);
         if self.screenshot.is_none()
             && let Some(img) = self.clipboard.recent_image()
@@ -366,9 +388,9 @@ impl CaptureWindow {
                 let known = self
                     .note_to
                     .as_ref()
-                    .is_some_and(|id| self.recent.iter().any(|n| &n.id == id));
+                    .is_some_and(|id| self.all_notes.iter().any(|n| &n.id == id));
                 if !known && self.note_to.is_none() {
-                    self.note_to = self.recent.first().map(|n| n.id.clone());
+                    self.note_to = self.all_notes.first().map(|n| n.id.clone());
                 }
             }
             _ => {}
@@ -405,7 +427,7 @@ impl CaptureWindow {
             ),
             CaptureKind::AddToNote => {
                 let title = self.note_to.as_ref().map(|id| {
-                    self.recent
+                    self.all_notes
                         .iter()
                         .find(|n| &n.id == id)
                         .map(|n| n.title.clone())
@@ -433,28 +455,46 @@ impl CaptureWindow {
         }
         let mut rows = Vec::new();
         let mut picks = Vec::new();
-        let mut row = |label: String, depth: usize, current: bool, pick: Pick| {
-            rows.push(MenuRow {
-                label,
-                depth,
-                current,
-            });
-            picks.push(pick);
-        };
+        let mut row =
+            |label: String, depth: usize, current: bool, divider_before: bool, pick: Pick| {
+                rows.push(MenuRow {
+                    label,
+                    depth,
+                    current,
+                    divider_before,
+                });
+                picks.push(pick);
+            };
+        let mut extra_px = 0.0f32;
+        let mut search_input = None;
         if !second {
             for k in CaptureKind::ALL {
-                row(k.label().into(), 0, k == self.kind, Pick::Kind(k));
+                row(
+                    k.label().into(),
+                    0,
+                    k == self.kind,
+                    k == CaptureKind::Note,
+                    Pick::Kind(k),
+                );
             }
+            extra_px = theme::CAPTURE_MENU_DIVIDER_PX;
         } else {
             match self.kind {
                 CaptureKind::Note => {
-                    row("Loose".into(), 0, self.about.is_none(), Pick::About(None));
+                    row(
+                        "Loose".into(),
+                        0,
+                        self.about.is_none(),
+                        false,
+                        Pick::About(None),
+                    );
                     for p in &self.places {
                         let cur = self.about.as_ref() == Some(&p.about);
                         row(
                             p.label.clone(),
                             p.depth,
                             cur,
+                            false,
                             Pick::About(Some(p.about.clone())),
                         );
                     }
@@ -462,14 +502,29 @@ impl CaptureWindow {
                 CaptureKind::Letter => {
                     for p in &self.places {
                         let cur = self.letter_to.as_ref() == Some(&p.about);
-                        row(p.label.clone(), p.depth, cur, Pick::Letter(p.about.clone()));
+                        row(
+                            p.label.clone(),
+                            p.depth,
+                            cur,
+                            false,
+                            Pick::Letter(p.about.clone()),
+                        );
                     }
                 }
                 CaptureKind::AddToNote => {
-                    for n in &self.recent {
-                        let cur = self.note_to.as_ref() == Some(&n.id);
-                        row(n.title.clone(), 0, cur, Pick::Note(n.id.clone()));
+                    if self.all_notes.is_empty() {
+                        return;
                     }
+                    self.note_search_input
+                        .update(cx, |s, cx| s.set_value("", window, cx));
+                    for n in
+                        notes_model::filter_notes(&self.all_notes, "", notes_model::RECENT_NOTES)
+                    {
+                        let cur = self.note_to.as_ref() == Some(&n.id);
+                        row(n.title, 0, cur, false, Pick::Note(n.id));
+                    }
+                    search_input = Some(self.note_search_input.clone());
+                    extra_px = theme::CAPTURE_MENU_SEARCH_PX;
                 }
                 _ => {
                     for (i, p) in self.profiles.iter().enumerate() {
@@ -477,31 +532,75 @@ impl CaptureWindow {
                             p.title.clone(),
                             p.depth,
                             i == self.profile_idx,
+                            false,
                             Pick::Profile(i),
                         );
                     }
                 }
             }
         }
-        if rows.is_empty() {
+        if rows.is_empty() && search_input.is_none() {
             return;
         }
         let highlighted = rows.iter().position(|r| r.current).unwrap_or(0);
         let n = rows.len();
+        let focus_search = search_input.is_some();
         self.menu = Some(CaptureMenu {
             rows,
             highlighted,
             second,
+            search_input,
         });
         self.picks = picks;
-        self.resize(Some(n), window);
+        self.resize(Some((n, extra_px)), window);
+        if focus_search {
+            self.note_search_input
+                .update(cx, |s, cx| s.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Re-filters the open `Add to a note` menu across every note as you type.
+    fn refresh_note_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self
+            .menu
+            .as_ref()
+            .is_some_and(|m| m.second && m.search_input.is_some())
+        {
+            return;
+        }
+        let query = self.note_search_input.read(cx).value().to_string();
+        let filtered =
+            notes_model::filter_notes(&self.all_notes, &query, notes_model::RECENT_NOTES);
+        let mut rows = Vec::with_capacity(filtered.len());
+        let mut picks = Vec::with_capacity(filtered.len());
+        for n in filtered {
+            let cur = self.note_to.as_ref() == Some(&n.id);
+            rows.push(MenuRow {
+                label: n.title,
+                depth: 0,
+                current: cur,
+                divider_before: false,
+            });
+            picks.push(Pick::Note(n.id));
+        }
+        let n = rows.len();
+        if let Some(m) = self.menu.as_mut() {
+            m.rows = rows;
+            m.highlighted = 0;
+        }
+        self.picks = picks;
+        self.resize(Some((n.max(1), theme::CAPTURE_MENU_SEARCH_PX)), window);
         cx.notify();
     }
 
     fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.menu.take().is_some() {
+        if let Some(prev) = self.menu.take() {
             self.picks.clear();
             self.resize(None, window);
+            if prev.search_input.is_some() {
+                self.title_input.update(cx, |s, cx| s.focus(window, cx));
+            }
             cx.notify();
         }
     }
@@ -527,6 +626,9 @@ impl CaptureWindow {
             return false;
         };
         let n = m.rows.len();
+        if n == 0 {
+            return true;
+        }
         m.highlighted = if down {
             (m.highlighted + 1) % n
         } else {
@@ -536,11 +638,13 @@ impl CaptureWindow {
         true
     }
 
-    /// The panel's size for what it holds, taller while a menu of `menu_rows` is open.
-    fn resize(&self, menu_rows: Option<usize>, window: &mut Window) {
+    /// The panel's size for what it holds, taller while a menu of `(menu_rows, extra_px)` is open.
+    fn resize(&self, menu_info: Option<(usize, f32)>, window: &mut Window) {
         let has_image = self.screenshot.is_some();
-        let sz = match menu_rows {
-            Some(n) => theme::capture_window_size_with_menu(self.ui_scale, has_image, n),
+        let sz = match menu_info {
+            Some((n, extra)) => {
+                theme::capture_window_size_with_menu(self.ui_scale, has_image, n, extra)
+            }
             None => theme::capture_window_size(self.ui_scale, has_image),
         };
         window.resize(sz);
@@ -834,7 +938,7 @@ impl CaptureWindow {
                     .update(cx, |s, cx| s.set_value("", window, cx));
                 self.screenshot = None;
                 self.error = None;
-                self.recent = notes_model::recent_notes(&self.vault);
+                self.all_notes = notes_model::all_notes(&self.vault);
                 if let Some(ref cb) = self.on_saved {
                     cb(saved, cx);
                 }

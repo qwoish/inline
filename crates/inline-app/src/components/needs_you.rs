@@ -1,4 +1,4 @@
-//! Needs you on Home, the command box and the Projects list.
+//! Needs you on Home, the command box and the Projects title list.
 
 use gpui::{
     AnimationExt, AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement,
@@ -7,13 +7,13 @@ use gpui::{
 };
 
 use crate::components::{
-    Button, ButtonKind, ClickHandler, Link, LinkTone, Sheet, SheetGroup, StrHandler, WaitingLine,
-    count_word, motion, sentence_case,
+    Button, ButtonKind, ClickHandler, Link, LinkTone, StrHandler, WaitingLine, count_word, motion,
+    sentence_case,
 };
 use crate::needs::{NEEDS_SHOWN, NeedItem, NeedTarget, ProjectRow};
 use crate::theme::{self, Palette, TextStyled};
 
-/// A Home block's heading: `Needs you`, `Projects`, `Profiles`.
+/// A block heading (`Profiles`, `Projects`, `Disliked`, `Liked`, …) above its content.
 pub fn block_heading(label: impl Into<SharedString>, pal: Palette) -> AnyElement {
     div()
         .mb(theme::heading_gap())
@@ -114,27 +114,42 @@ impl RenderOnce for FixBox {
     }
 }
 
-/// Needs you: nothing, one strip, or one sheet of at most five.
+/// Needs you on Home: always one slim waiting strip at rest so Profiles
+/// lead Home; when several items wait, `Show all <count>` expands every row in place.
 #[derive(IntoElement)]
 pub struct NeedsYou {
     palette: Palette,
     items: Vec<NeedItem>,
+    expanded: bool,
     open_fix: Option<String>,
+    on_toggle_expand: Option<ClickHandler>,
     on_action: Option<StrHandler>,
     on_copy: Option<StrHandler>,
     on_open: Option<StrHandler>,
 }
 
 impl NeedsYou {
-    pub fn new(palette: Palette, items: Vec<NeedItem>, open_fix: Option<String>) -> Self {
+    pub fn new(
+        palette: Palette,
+        items: Vec<NeedItem>,
+        expanded: bool,
+        open_fix: Option<String>,
+    ) -> Self {
         Self {
             palette,
             items,
+            expanded,
             open_fix,
+            on_toggle_expand: None,
             on_action: None,
             on_copy: None,
             on_open: None,
         }
+    }
+
+    pub fn on_toggle_expand(mut self, f: ClickHandler) -> Self {
+        self.on_toggle_expand = Some(f);
+        self
     }
 
     /// The item's first action, by key: open the request or profile, or show the fix.
@@ -148,7 +163,7 @@ impl NeedsYou {
         self
     }
 
-    /// `Open Current`, by key.
+    /// `Open Current` or reminder `Done`, by key.
     pub fn on_open(mut self, f: StrHandler) -> Self {
         self.on_open = Some(f);
         self
@@ -164,51 +179,81 @@ fn key_handler(cb: &Option<StrHandler>, key: &str) -> Option<ClickHandler> {
 impl RenderOnce for NeedsYou {
     fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let pal = self.palette;
+        let line = theme::hairline(window);
+        let narrow = theme::layout_width(window) < theme::NARROW_WIDTH;
         let n = self.items.len();
+        let Some(first) = self.items.first() else {
+            return div().into_any_element();
+        };
+
+        // Slim waiting strip at the top (always one calm line at rest).
+        let first_open = self.open_fix.as_deref() == Some(first.key.as_str());
+        let first_action = if first_open && !self.expanded {
+            "Hide the fix"
+        } else {
+            first.action.as_str()
+        };
+        let mut strip_line =
+            WaitingLine::new(pal, first.strip_sentence.clone(), first_action.to_string());
+        if let Some(f) = key_handler(&self.on_action, &first.key) {
+            strip_line = strip_line.on_action(f);
+        }
         if n == 1 {
-            let item = &self.items[0];
-            let open = self.open_fix.as_deref() == Some(item.key.as_str());
-            let label = if open {
-                "Hide the fix"
-            } else {
-                item.action.as_str()
-            };
-            let mut line = WaitingLine::new(pal, item.strip_sentence.clone(), label.to_string());
-            if let Some(f) = key_handler(&self.on_action, &item.key) {
-                line = line.on_action(f);
-            }
-            if matches!(item.target, NeedTarget::Note(_))
+            if matches!(first.target, NeedTarget::Note(_))
                 && let (Some(label), Some(f)) = (
-                    item.open_label.clone(),
-                    key_handler(&self.on_open, &item.key),
+                    first.open_label.clone(),
+                    key_handler(&self.on_open, &first.key),
                 )
             {
-                line = line.second(label, f);
+                strip_line = strip_line.second(label, f);
             }
-            let fix = (open && !item.commands.is_empty()).then(|| {
-                let mut b = FixBox::new("need-fix-0", pal, item.commands.clone());
-                if let Some(f) = key_handler(&self.on_copy, &item.key) {
-                    b = b.on_copy(f);
-                }
-                b
-            });
-            return div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(theme::s12())
-                .py(theme::strip_pad_y())
-                .px(theme::strip_pad_x())
-                .rounded(theme::r_panel())
-                .bg(pal.surface)
-                .border(theme::hairline(window))
-                .border_color(pal.edge)
-                .child(line)
-                .when_some(fix, |el, f| el.child(f))
-                .into_any_element();
+        } else if let Some(toggle) = self.on_toggle_expand {
+            let label = if self.expanded {
+                "Hide".to_string()
+            } else {
+                format!("Show all {}", count_word(n))
+            };
+            strip_line = strip_line.second(label, toggle);
         }
 
-        let mut groups = Vec::new();
+        let strip_fix = (!self.expanded && first_open && !first.commands.is_empty()).then(|| {
+            let mut b = FixBox::new("need-fix-0", pal, first.commands.clone());
+            if let Some(f) = key_handler(&self.on_copy, &first.key) {
+                b = b.on_copy(f);
+            }
+            b
+        });
+
+        let strip = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(theme::s12())
+            .py(theme::strip_pad_y())
+            .px(theme::strip_pad_x())
+            .rounded(theme::r_panel())
+            .bg(pal.surface)
+            .border(line)
+            .border_color(pal.edge)
+            .child(strip_line)
+            .when_some(strip_fix, |el, f| el.child(f));
+
+        if n <= 1 || !self.expanded {
+            return strip.into_any_element();
+        }
+
+        // Expanded rows: headings sit above each item on the same left edge (never a side column).
+        let mut sheet = div()
+            .w_full()
+            .px(theme::sheet_pad_x(narrow))
+            .py(theme::sheet_pad_y())
+            .rounded(theme::r_card())
+            .bg(pal.surface)
+            .border(line)
+            .border_color(pal.edge)
+            .flex()
+            .flex_col();
+
         for (i, item) in self.items.iter().take(NEEDS_SHOWN).enumerate() {
             let open = self.open_fix.as_deref() == Some(item.key.as_str());
             let is_account = matches!(item.target, NeedTarget::Account(_));
@@ -260,40 +305,49 @@ impl RenderOnce for NeedsYou {
                     item.commands.clone(),
                 ))
             });
-            let body = div()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .text_token(theme::BODY_MEDIUM)
-                        .text_color(pal.text)
-                        .child(SharedString::from(item.sentence.clone())),
-                )
-                .when_some(item.detail.clone(), |el, d| {
-                    el.child(
+            sheet = sheet.child(
+                div()
+                    .w_full()
+                    .py(theme::part_pad_y())
+                    .when(i > 0, |el| el.border_t(line).border_color(pal.line))
+                    .flex()
+                    .flex_col()
+                    .child(
                         div()
-                            .text_token(theme::BODY)
+                            .mb(theme::s4())
+                            .text_token(theme::SMALL_STRONG)
                             .text_color(pal.muted)
-                            .child(SharedString::from(d)),
+                            .child(SharedString::from(item.heading.clone())),
                     )
-                })
-                .when_some(fix, |el, f| el.child(f))
-                .child(acts);
-            groups.push(SheetGroup::new(
-                item.heading.clone(),
-                vec![body.into_any_element()],
-            ));
+                    .child(
+                        div()
+                            .text_token(theme::BODY_MEDIUM)
+                            .text_color(pal.text)
+                            .child(SharedString::from(item.sentence.clone())),
+                    )
+                    .when_some(item.detail.clone(), |el, d| {
+                        el.child(
+                            div()
+                                .text_token(theme::BODY)
+                                .text_color(pal.muted)
+                                .child(SharedString::from(d)),
+                        )
+                    })
+                    .when_some(fix, |el, f| el.child(f))
+                    .child(acts),
+            );
         }
+
         let more = n.saturating_sub(NEEDS_SHOWN);
         div()
             .flex()
             .flex_col()
-            .child(block_heading("Needs you", pal))
-            .child(Sheet::new(pal).groups(groups))
+            .gap(theme::s12())
+            .child(strip)
+            .child(sheet)
             .when(more > 0, |el| {
                 el.child(
                     div()
-                        .mt(theme::s12())
                         .text_token(theme::SMALL)
                         .text_color(pal.muted)
                         .child(sentence_case(&format!(
@@ -306,7 +360,7 @@ impl RenderOnce for NeedsYou {
     }
 }
 
-/// Home's Projects: one quiet sheet of rows.
+/// Home's Projects: a quiet title list.
 #[derive(IntoElement)]
 pub struct ProjectList {
     palette: Palette,
@@ -367,9 +421,6 @@ impl RenderOnce for ProjectList {
                     .py(theme::row_pad_y())
                     .rounded(theme::r_row())
                     .bg(theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, h))
-                    .flex()
-                    .items_baseline()
-                    .gap(theme::s32())
                     .cursor_pointer()
                     .on_hover(on_hover)
                     .when_some(cb, |el, cb| {
@@ -377,21 +428,11 @@ impl RenderOnce for ProjectList {
                     })
                     .child(
                         div()
-                            .w(theme::side_heading_width())
-                            .flex_shrink_0()
-                            .text_token(theme::BODY_STRONG)
+                            .w_full()
+                            .text_token(theme::BODY)
                             .text_color(pal.text)
                             .truncate()
                             .child(SharedString::from(row.title)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_token(theme::BODY)
-                            .text_color(pal.muted)
-                            .truncate()
-                            .child(SharedString::from(row.purpose)),
                     ),
             );
         }

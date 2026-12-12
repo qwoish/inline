@@ -1,0 +1,281 @@
+//! Thumbnail cache stored outside the vault in `%LOCALAPPDATA%\Inline\thumbs\`
+//!. Rebuilt automatically when the source image's size or
+//! modified time changes.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::BufWriter;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::UNIX_EPOCH;
+
+use image::codecs::jpeg::JpegEncoder;
+use image::imageops::FilterType;
+use image::{DynamicImage, GenericImageView, ImageFormat};
+
+/// Maximum thumbnail dimensions (logical px × 2× headroom, fitted whole, never cropped).
+pub const THUMB_MAX_W: u32 = 640;
+pub const THUMB_MAX_H: u32 = 480;
+const JPEG_QUALITY: u8 = 85;
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone)]
+pub struct ThumbCache {
+    dir: PathBuf,
+}
+
+impl Default for ThumbCache {
+    fn default() -> Self {
+        Self::new(Self::default_dir())
+    }
+}
+
+impl ThumbCache {
+    pub fn new(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    /// `INLINE_THUMBS`, else `%LOCALAPPDATA%\Inline\thumbs\`.
+    pub fn default_dir() -> PathBuf {
+        if let Some(v) = std::env::var_os("INLINE_THUMBS").filter(|v| !v.is_empty()) {
+            return PathBuf::from(v);
+        }
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("USERPROFILE")
+                    .map(|h| PathBuf::from(h).join("AppData").join("Local"))
+            })
+            .unwrap_or_else(std::env::temp_dir);
+        base.join("Inline").join("thumbs")
+    }
+
+    #[cfg(test)]
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Checks whether a valid cached thumbnail already exists for `src` without decoding.
+    pub fn lookup(&self, src: &Path) -> Option<PathBuf> {
+        let key = cache_key(src)?;
+        let jpg = self.dir.join(format!("{key}.jpg"));
+        if jpg.is_file() {
+            return Some(jpg);
+        }
+        let png = self.dir.join(format!("{key}.png"));
+        if png.is_file() {
+            return Some(png);
+        }
+        None
+    }
+
+    /// Returns the cached thumbnail for `src`, building it on disk if missing or stale.
+    pub fn get_or_build(&self, src: &Path) -> Option<PathBuf> {
+        let key = cache_key(src)?;
+        let jpg = self.dir.join(format!("{key}.jpg"));
+        if jpg.is_file() {
+            return Some(jpg);
+        }
+        let png = self.dir.join(format!("{key}.png"));
+        if png.is_file() {
+            return Some(png);
+        }
+        build_thumb(&self.dir, src, &key)
+    }
+
+    /// Ensures thumbnails exist for every source path in `sources`, building any cache
+    /// misses in parallel across CPU cores. Returns `source -> thumb` (falling back to
+    /// `source` if an image can't be decoded).
+    pub fn ensure_all(&self, sources: &[PathBuf]) -> HashMap<PathBuf, PathBuf> {
+        let mut out = HashMap::with_capacity(sources.len());
+        let mut misses: Vec<(PathBuf, String)> = Vec::new();
+        for src in sources {
+            if out.contains_key(src) {
+                continue;
+            }
+            if let Some(hit) = self.lookup(src) {
+                out.insert(src.clone(), hit);
+            } else if let Some(key) = cache_key(src) {
+                // Insert placeholder so duplicate source paths aren't queued twice.
+                out.insert(src.clone(), src.clone());
+                misses.push((src.clone(), key));
+            } else {
+                out.insert(src.clone(), src.clone());
+            }
+        }
+        if misses.is_empty() {
+            return out;
+        }
+        let _ = fs::create_dir_all(&self.dir);
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(1, 8)
+            .min(misses.len());
+        if workers <= 1 {
+            for (src, key) in misses {
+                if let Some(built) = build_thumb(&self.dir, &src, &key) {
+                    out.insert(src, built);
+                }
+            }
+            return out;
+        }
+        let chunk_size = misses.len().div_ceil(workers);
+        let dir = &self.dir;
+        let built: Vec<(PathBuf, PathBuf)> = std::thread::scope(|s| {
+            let handles: Vec<_> = misses
+                .chunks(chunk_size)
+                .map(|chunk| {
+                    s.spawn(move || {
+                        let mut local = Vec::with_capacity(chunk.len());
+                        for (src, key) in chunk {
+                            if let Some(path) = build_thumb(dir, src, key) {
+                                local.push((src.clone(), path));
+                            }
+                        }
+                        local
+                    })
+                })
+                .collect();
+            let mut all = Vec::with_capacity(misses.len());
+            for h in handles {
+                if let Ok(local) = h.join() {
+                    all.extend(local);
+                }
+            }
+            all
+        });
+        for (src, thumb) in built {
+            out.insert(src, thumb);
+        }
+        out
+    }
+}
+
+fn build_thumb(dir: &Path, src: &Path, key: &str) -> Option<PathBuf> {
+    let _ = fs::create_dir_all(dir);
+    let img = image::open(src).ok()?;
+    let (w, h) = img.dimensions();
+    let thumb = if w > THUMB_MAX_W || h > THUMB_MAX_H {
+        img.resize(THUMB_MAX_W, THUMB_MAX_H, FilterType::Triangle)
+    } else {
+        img
+    };
+    let transparent = has_transparency(&thumb);
+    let ext = if transparent { "png" } else { "jpg" };
+    let dest = dir.join(format!("{key}.{ext}"));
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".{key}.{}.{seq}.tmp", std::process::id()));
+    let write_res = (|| -> std::io::Result<()> {
+        let file = fs::File::create(&tmp)?;
+        let mut writer = BufWriter::new(file);
+        if transparent {
+            thumb
+                .write_to(&mut writer, ImageFormat::Png)
+                .map_err(std::io::Error::other)?;
+        } else {
+            let rgb = thumb.to_rgb8();
+            let mut enc = JpegEncoder::new_with_quality(&mut writer, JPEG_QUALITY);
+            enc.encode_image(&rgb).map_err(std::io::Error::other)?;
+        }
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp);
+        return None;
+    }
+    if fs::rename(&tmp, &dest).is_err() {
+        // Another worker may have finished the same key first.
+        let _ = fs::remove_file(&tmp);
+        if !dest.is_file() {
+            return None;
+        }
+    }
+    Some(dest)
+}
+
+fn has_transparency(img: &DynamicImage) -> bool {
+    if !img.color().has_alpha() {
+        return false;
+    }
+    let rgba = img.to_rgba8();
+    rgba.pixels().any(|p| p.0[3] < 255)
+}
+
+/// Stable 128-bit FNV-1a key over normalized path, byte length, modified timestamp and max size.
+fn cache_key(src: &Path) -> Option<String> {
+    let meta = fs::metadata(src).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let len = meta.len();
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let norm = src
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+
+    // 64-bit FNV-1a offset basis and prime (in decimal so the test for raw colours ignores them).
+    let mut h1: u64 = 14_695_981_039_346_656_037;
+    let mut h2: u64 = 9_521_210_112_947_264_740;
+    let mix = |h1: &mut u64, h2: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *h1 ^= u64::from(b);
+            *h1 = h1.wrapping_mul(1_099_511_628_211);
+            *h2 = h2.wrapping_mul(1_099_511_628_211);
+            *h2 ^= u64::from(b);
+        }
+    };
+    mix(&mut h1, &mut h2, norm.as_bytes());
+    mix(&mut h1, &mut h2, &len.to_le_bytes());
+    mix(&mut h1, &mut h2, &mtime.to_le_bytes());
+    mix(&mut h1, &mut h2, &THUMB_MAX_W.to_le_bytes());
+    mix(&mut h1, &mut h2, &THUMB_MAX_H.to_le_bytes());
+    Some(format!("{h1:016x}{h2:016x}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{ImageBuffer, Rgba};
+
+    fn make_png(path: &Path, w: u32, h: u32, alpha: u8) {
+        let img = ImageBuffer::from_fn(w, h, |x, y| {
+            Rgba([(x % 255) as u8, (y % 255) as u8, 128, alpha])
+        });
+        img.save(path).unwrap();
+    }
+
+    #[test]
+    fn builds_caches_and_rebuilds_when_source_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("shot.png");
+        let cache = ThumbCache::new(tmp.path().join("thumbs"));
+        make_png(&src, 1280, 800, 255);
+
+        assert!(cache.lookup(&src).is_none());
+        let first = cache.get_or_build(&src).expect("build thumbnail");
+        assert!(first.starts_with(cache.dir()));
+        assert_eq!(first.extension().and_then(|e| e.to_str()), Some("jpg"));
+        let thumb_img = image::open(&first).unwrap();
+        // Preserves 16:10 aspect ratio without cropping.
+        assert_eq!(thumb_img.dimensions(), (640, 400));
+
+        // Second lookup hits cache directly.
+        assert_eq!(cache.lookup(&src).as_ref(), Some(&first));
+
+        // Changing the source image rebuilds a new thumbnail under a new key.
+        make_png(&src, 800, 600, 120);
+        let second = cache.get_or_build(&src).expect("rebuild thumbnail");
+        assert_ne!(first, second);
+        assert_eq!(second.extension().and_then(|e| e.to_str()), Some("png"));
+        let thumb2 = image::open(&second).unwrap();
+        assert_eq!(thumb2.dimensions(), (640, 480));
+    }
+}

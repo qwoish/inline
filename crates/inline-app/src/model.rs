@@ -4,13 +4,14 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use inline_core::{Item, Level, Profile, Vault, estimate_tokens};
+use inline_core::{Item, Level, Photo, PhotoKind, Profile, Vault, estimate_tokens};
 
 use crate::components::{
     CardEntry, ReviewActions, RuleLead, SwitcherEntry, count_word, sentence_case,
 };
 use crate::needs::{NeedItem, ProjectRow, build_needs, project_rows};
 use crate::plugin_ui::{PluginUiSpec, sample_knock_plugin};
+use crate::thumbs::ThumbCache;
 
 #[derive(Debug, Clone)]
 pub struct HomeModel {
@@ -23,9 +24,83 @@ pub struct HomeModel {
     pub project_problems: Vec<String>,
 }
 
+/// One photo in a profile's gallery, ready to draw.
+#[derive(Debug, Clone)]
+pub struct PhotoEntry {
+    /// Screenshot reference id (or reference id) — unique key per photo.
+    pub id: String,
+    /// Owning rule id (or reference id) — used for Open the rule, Move to… and Remove.
+    pub item_id: String,
+    pub kind: PhotoKind,
+    pub user_said: Option<String>,
+    pub text: String,
+    pub detail: Option<String>,
+    /// Full-resolution image path (for the photo panel and external viewer).
+    pub image_path: PathBuf,
+    /// Cached thumbnail path (or `image_path` until built) for the gallery grid.
+    pub thumb_path: PathBuf,
+    pub is_rule: bool,
+}
+
+impl PhotoEntry {
+    fn from_core(p: Photo, thumbs: &ThumbCache) -> Self {
+        let thumb_path = thumbs
+            .lookup(&p.image_path)
+            .unwrap_or_else(|| p.image_path.clone());
+        Self {
+            id: p.id,
+            item_id: p.item_id,
+            kind: p.kind,
+            user_said: p.user_said,
+            text: p.text,
+            detail: p.detail,
+            image_path: p.image_path,
+            thumb_path,
+            is_rule: p.is_rule,
+        }
+    }
+}
+
+/// Picks up to three existing photos for a profile's Home card collage: prefers one liked
+/// photo in the large left slot with disliked photos on the right when both exist, else the
+/// first three in gallery order.
+fn pick_card_photos(photos: &[Photo], thumbs: &ThumbCache) -> Vec<PathBuf> {
+    let existing: Vec<&Photo> = photos.iter().filter(|p| p.image_path.is_file()).collect();
+    if existing.is_empty() {
+        return Vec::new();
+    }
+    let mut picked: Vec<&Photo> = Vec::with_capacity(3);
+    if let Some(liked) = existing.iter().find(|p| p.kind == PhotoKind::Liked) {
+        picked.push(liked);
+        for d in existing.iter().filter(|p| p.kind == PhotoKind::Disliked) {
+            if picked.len() >= 3 {
+                break;
+            }
+            picked.push(d);
+        }
+    }
+    for p in &existing {
+        if picked.len() >= 3 {
+            break;
+        }
+        if !picked.iter().any(|x| x.id == p.id) {
+            picked.push(p);
+        }
+    }
+    picked
+        .into_iter()
+        .map(|p| {
+            thumbs
+                .get_or_build(&p.image_path)
+                .unwrap_or_else(|| p.image_path.clone())
+        })
+        .collect()
+}
+
 impl HomeModel {
     pub fn load(
         vault: &Vault,
+        thumbs: &ThumbCache,
         include_sample_plugins: bool,
         accepted_plugin_ids: &[String],
     ) -> Self {
@@ -42,16 +117,14 @@ impl HomeModel {
         let cards = loaded
             .iter()
             .map(|p| {
-                let title = p.title();
+                let raw_photos = vault.profile_photos(p);
+                let photos = pick_card_photos(&raw_photos, thumbs);
                 CardEntry {
                     name: p.name.clone(),
+                    title: p.title(),
                     parent_prefix: parent_prefix(&p.name, &titles),
                     when: p.when(),
-                    peek: peek_lines(p, 3),
-                    empty_peek: format!(
-                        "Nothing here yet. Rules you add while working on {title} land here."
-                    ),
-                    title,
+                    photos,
                 }
             })
             .collect();
@@ -92,45 +165,6 @@ fn parent_prefix(name: &str, titles: &HashMap<String, String>) -> Option<String>
     Some(format!("{} / ", segs.join(" / ")))
 }
 
-/// The first few lines a card peeks at: rules in the order agents get them, then the How to
-/// work bullets, references and memory, so every profile with content shows something.
-fn peek_lines(profile: &Profile, n: usize) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for level in Level::ORDER {
-        out.extend(
-            profile
-                .rules
-                .iter()
-                .filter(|r| r.level() == Some(level))
-                .map(Item::text),
-        );
-    }
-    if out.len() < n {
-        let sections = profile.sections();
-        if let Some((_, content)) = sections
-            .iter()
-            .find(|(h, _)| h.eq_ignore_ascii_case("How to work"))
-        {
-            out.extend(parse_bullets(content));
-        }
-    }
-    if out.len() < n {
-        out.extend(
-            profile
-                .references
-                .iter()
-                .filter(|r| r.doc.get_str("rule").is_none())
-                .map(Item::title),
-        );
-    }
-    if out.len() < n {
-        out.extend(profile.memory.iter().map(Item::title));
-    }
-    out.retain(|s| !s.trim().is_empty());
-    out.truncate(n);
-    out
-}
-
 /// Items waiting for review, as Review shows them: a rule's own screenshot is part of the
 /// rule, not an item of its own.
 pub(crate) fn review_items(profile: &Profile) -> Vec<&Item> {
@@ -167,11 +201,15 @@ pub(crate) fn waiting_phrase(items: &[&Item]) -> String {
 pub struct PageModel {
     pub profile_name: String,
     pub profile_path: PathBuf,
+    /// `UI / ` for a child profile, shown muted before `title`.
+    pub parent_prefix: Option<String>,
     pub title: String,
     pub when: String,
     /// "Three new rules from claude-code." when something waits for review.
     pub waiting: Option<String>,
     pub sections: Vec<SectionData>,
+    /// Gallery photos (rule screenshots + standalone reference images) in display order.
+    pub photos: Vec<PhotoEntry>,
     pub switcher: Vec<SwitcherEntry>,
     pub rendered_text: String,
     pub tokens: usize,
@@ -254,20 +292,28 @@ impl RowData {
 impl PageModel {
     /// Loads a profile and switcher data from `vault`.
     pub fn load(vault: &Vault, profile_name: &str) -> Self {
+        Self::load_with_thumbs(vault, profile_name, &ThumbCache::default())
+    }
+
+    pub fn load_with_thumbs(vault: &Vault, profile_name: &str, thumbs: &ThumbCache) -> Self {
         let now_secs = now_unix_secs();
         let all_names = vault.profile_names().unwrap_or_default();
 
+        let mut titles: HashMap<String, String> = HashMap::new();
         let mut switcher = Vec::with_capacity(all_names.len());
         for name in &all_names {
             if let Ok(p) = vault.load(name) {
+                let title = p.title();
+                titles.insert(name.clone(), title.clone());
                 switcher.push(SwitcherEntry {
                     name: name.clone(),
-                    title: p.title(),
+                    title,
                     depth: name.matches('/').count(),
                     is_current: name == profile_name,
                 });
             }
         }
+        let parent_prefix = parent_prefix(profile_name, &titles);
 
         let profile_path = vault
             .profile_file_path(profile_name)
@@ -279,10 +325,12 @@ impl PageModel {
                 return Self {
                     profile_name: profile_name.to_string(),
                     profile_path,
+                    parent_prefix,
                     title: profile_name.to_string(),
                     when: String::new(),
                     waiting: None,
                     sections: Vec::new(),
+                    photos: Vec::new(),
                     switcher,
                     rendered_text: String::new(),
                     tokens: 0,
@@ -297,6 +345,12 @@ impl PageModel {
         let budget = profile.budget();
         let ref_images = collect_reference_images(vault, &profile);
         let sections = build_sections(vault, &profile, &profile_path, &ref_images, now_secs);
+        let photos: Vec<PhotoEntry> = vault
+            .profile_photos(&profile)
+            .into_iter()
+            .filter(|p| p.image_path.is_file())
+            .map(|p| PhotoEntry::from_core(p, thumbs))
+            .collect();
         let waiting_items = review_items(&profile);
         let waiting =
             (!waiting_items.is_empty()).then(|| format!("{}.", waiting_phrase(&waiting_items)));
@@ -304,15 +358,30 @@ impl PageModel {
         Self {
             profile_name: profile.name.clone(),
             profile_path,
+            parent_prefix,
             title: profile.title(),
             when: profile.when(),
             waiting,
             sections,
+            photos,
             switcher,
             rendered_text,
             tokens,
             budget,
             load_error: None,
+        }
+    }
+
+    pub fn has_photos(&self) -> bool {
+        !self.photos.is_empty()
+    }
+
+    /// Updates thumbnail paths on `self.photos` after background thumbnail building finishes.
+    pub fn apply_thumbs(&mut self, built: &HashMap<PathBuf, PathBuf>) {
+        for ph in &mut self.photos {
+            if let Some(t) = built.get(&ph.image_path) {
+                ph.thumb_path = t.clone();
+            }
         }
     }
 
@@ -1010,16 +1079,14 @@ mod tests {
             ReviewActions::ReviewProposed
         );
 
-        let home_plain = HomeModel::load(&vault, false, &[]);
+        let thumbs = ThumbCache::new(dir.path().join("thumbs"));
+        let home_plain = HomeModel::load(&vault, &thumbs, false, &[]);
         assert!(home_plain.plugins.is_empty());
         assert_eq!(home_plain.cards.len(), 4);
         assert_eq!(home_plain.cards[0].name, "main");
         assert_eq!(home_plain.cards[3].parent_prefix.as_deref(), Some("UI / "));
-        assert_eq!(
-            home_plain.cards[3].peek,
-            vec!["Use Offset for top-level layout.".to_string()]
-        );
-        assert!(home_plain.cards[1].peek.len() <= 3);
+        assert!(home_plain.cards[3].photos.is_empty());
+        assert!(home_plain.cards[1].photos.len() <= 3);
         let needs: Vec<(&str, &str)> = home_plain
             .needs
             .iter()
@@ -1037,7 +1104,7 @@ mod tests {
         );
         assert!(home_plain.projects.is_empty());
 
-        let home_with_sample = HomeModel::load(&vault, true, &[]);
+        let home_with_sample = HomeModel::load(&vault, &thumbs, true, &[]);
         assert_eq!(home_with_sample.plugins.len(), 1);
         assert_eq!(home_with_sample.plugins[0].id, "knock");
         assert!(home_with_sample.plugins[0].is_sample);

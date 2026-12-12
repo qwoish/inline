@@ -136,7 +136,7 @@ impl MainWindow {
             Ok(page) => {
                 if !matches!(self.active_page, ActivePage::Note(_)) {
                     self.notes.back = match &self.active_page {
-                        ActivePage::AgentView => ActivePage::Profile,
+                        ActivePage::AgentView | ActivePage::Gallery => ActivePage::Profile,
                         ActivePage::ProjectAgent(n) => ActivePage::Project(n.clone()),
                         p => p.clone(),
                     };
@@ -175,7 +175,7 @@ impl MainWindow {
         match self.notes.back.clone() {
             ActivePage::Home => self.go_home(cx),
             ActivePage::Project(n) | ActivePage::ProjectAgent(n) => self.open_project(&n, cx),
-            ActivePage::Profile | ActivePage::AgentView => {
+            ActivePage::Profile | ActivePage::Gallery | ActivePage::AgentView => {
                 self.leave_page_state();
                 self.load_about(cx);
                 self.active_page = ActivePage::Profile;
@@ -193,7 +193,9 @@ impl MainWindow {
                 .as_ref()
                 .map(|m| m.title.clone())
                 .unwrap_or_else(|| "Back".into()),
-            ActivePage::Profile | ActivePage::AgentView => self.page.title.clone(),
+            ActivePage::Profile | ActivePage::Gallery | ActivePage::AgentView => {
+                self.page.title.clone()
+            }
             _ if self.notes.view == 1 => "Letters".into(),
             _ => "Notes".into(),
         }
@@ -208,7 +210,9 @@ impl MainWindow {
                 Ok(p) => self.notes.page = Some(p),
                 Err(_) => self.notes.page = None,
             },
-            ActivePage::Project(_) | ActivePage::Profile => self.load_about(cx),
+            ActivePage::Project(_) | ActivePage::Profile | ActivePage::Gallery => {
+                self.load_about(cx)
+            }
             _ => {}
         }
     }
@@ -400,7 +404,9 @@ impl MainWindow {
         match &self.active_page {
             ActivePage::Note(id) => Some(id.clone()),
             ActivePage::Project(n) => Some(format!("project:{n}")),
-            ActivePage::Profile => Some(format!("profile:{}", self.page.profile_name)),
+            ActivePage::Profile | ActivePage::Gallery => {
+                Some(format!("profile:{}", self.page.profile_name))
+            }
             _ => None,
         }
     }

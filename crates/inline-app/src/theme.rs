@@ -223,11 +223,8 @@ pub fn r_window() -> Rems {
 
 pub const T_HOVER_MS: u64 = 150;
 pub const T_OPEN_MS: u64 = 240;
-pub const T_CARD_MS: u64 = 300;
 pub const T_PAGE_MS: u64 = 220;
 pub const T_FLOAT_MS: u64 = 160;
-pub const T_PEEK_DELAY_MS: u64 = 100;
-pub const CARD_LEAVE_MS: u64 = 140;
 pub const REMOVE_CONFIRM_MS: u64 = 3000;
 pub const TOAST_MS: u64 = 4000;
 
@@ -405,41 +402,115 @@ pub fn notes_pad_x() -> Rems {
     r(14.0)
 }
 
-pub fn card_strip_height() -> Rems {
-    r(200.0)
-}
 pub fn card_gap() -> Rems {
-    r(12.0)
+    r(16.0)
 }
-pub fn card_gap_px() -> f32 {
-    12.0
+pub fn card_min_height() -> Rems {
+    r(232.0)
 }
-pub fn card_pad() -> Rems {
+pub fn card_photo_height() -> Rems {
+    r(132.0)
+}
+pub fn card_photo_gap() -> Rems {
+    r(2.0)
+}
+pub fn card_text_pad_top() -> Rems {
+    r(18.0)
+}
+pub fn card_text_pad_x() -> Rems {
+    r(22.0)
+}
+pub fn card_text_pad_bottom() -> Rems {
     r(20.0)
 }
-pub fn card_lead_width() -> Rems {
-    r(200.0)
+pub fn card_plain_pad() -> Rems {
+    r(22.0)
 }
-pub fn card_peek_width() -> Rems {
-    r(240.0)
-}
-pub fn card_col_gap() -> Rems {
-    r(24.0)
-}
-pub fn card_peek_item_pad() -> Rems {
+pub fn card_text_gap() -> Rems {
     r(6.0)
 }
-pub const CARD_ACTIVE_SHARE: f32 = 2.6;
-pub const CARD_TUCKED_SHARE: f32 = 0.7;
 
-/// Cards per strip row for a column width in design px.
+/// Below this window width the gallery's photo side panel becomes an in-place view.
+pub const PANEL_BREAKPOINT: f32 = 900.0;
+pub const GALLERY_PANEL_WIDTH_PX: f32 = 440.0;
+pub const GALLERY_GRID_GAP_PX: f32 = 16.0;
+
+pub fn gallery_panel_width() -> Rems {
+    r(GALLERY_PANEL_WIDTH_PX)
+}
+pub fn gallery_panel_pad_top() -> Rems {
+    r(18.0)
+}
+pub fn gallery_panel_pad_x() -> Rems {
+    r(28.0)
+}
+pub fn gallery_panel_pad_bottom() -> Rems {
+    r(28.0)
+}
+pub fn gallery_panel_gap() -> Rems {
+    r(18.0)
+}
+pub fn gallery_panel_image_max_h() -> Rems {
+    r(300.0)
+}
+pub fn gallery_narrow_image_max_h() -> Rems {
+    r(360.0)
+}
+pub fn gallery_grid_gap() -> Rems {
+    r(GALLERY_GRID_GAP_PX)
+}
+pub fn gallery_ring_width() -> Rems {
+    r(2.0)
+}
+pub fn add_photo_preview_w() -> Rems {
+    r(200.0)
+}
+pub fn add_photo_preview_h() -> Rems {
+    r(125.0)
+}
+pub fn rules_max_width() -> Rems {
+    r(820.0)
+}
+
+/// Gallery columns for the available gallery column width in design px.
+pub fn gallery_cols(avail_width: f32) -> usize {
+    ((avail_width + GALLERY_GRID_GAP_PX) / (300.0 + GALLERY_GRID_GAP_PX))
+        .floor()
+        .clamp(1.0, 3.0) as usize
+}
+
+/// 16:10 tile height for the given available gallery column width and column count.
+pub fn gallery_tile_height(avail_width: f32, cols: usize) -> Rems {
+    let c = cols.max(1) as f32;
+    let col_w =
+        ((avail_width - GALLERY_GRID_GAP_PX * (cols.saturating_sub(1) as f32)) / c).max(160.0);
+    r((col_w / 1.6).clamp(130.0, 260.0))
+}
+
+/// Available gallery column width in design px, accounting for the side panel when open.
+pub fn gallery_avail_width(window_width: f32, panel_open: bool) -> f32 {
+    let side = if panel_open && window_width >= PANEL_BREAKPOINT {
+        GALLERY_PANEL_WIDTH_PX
+    } else {
+        0.0
+    };
+    let main_w = (window_width - side).max(0.0);
+    let pad = if window_width < NARROW_WIDTH {
+        24.0
+    } else {
+        48.0
+    };
+    (main_w - 2.0 * pad).clamp(0.0, 1000.0)
+}
+
+/// Profile cards per row on Home for a column width in design px.
 pub fn cards_per_row(column_width: f32) -> usize {
     if column_width >= 820.0 {
-        4
-    } else if column_width >= 560.0 {
         3
-    } else {
+    } else if column_width >= 560.0 {
         2
+    } else {
+        1
     }
 }
 
@@ -569,15 +640,22 @@ pub fn capture_window_size(ui_scale: f32, has_image: bool) -> Size<Pixels> {
     size(px(capture_width_px() * k), px(h * k))
 }
 /// Quick capture while a menu of `rows` rows is open: tall enough for the menu to open
-/// upward from the footer.
-pub fn capture_window_size_with_menu(ui_scale: f32, has_image: bool, rows: usize) -> Size<Pixels> {
+/// upward from the footer. `extra_px` covers a menu divider or search box.
+pub fn capture_window_size_with_menu(
+    ui_scale: f32,
+    has_image: bool,
+    rows: usize,
+    extra_px: f32,
+) -> Size<Pixels> {
     let base = capture_window_size(ui_scale, has_image);
     let k = ui_scale.clamp(0.90, 1.50);
-    // Rows, the menu's padding and border, the gap, the footer and a margin at the top.
-    let menu = rows as f32 * 34.0 + 2.0 * 6.0 + 2.0;
+    // Rows, the menu's padding and border, any divider/search header, the gap, the footer and a top margin.
+    let menu = rows.max(1) as f32 * 34.0 + 2.0 * 6.0 + 2.0 + extra_px;
     let h = (52.0 + FLOAT_GAP_PX + menu + 12.0) * k;
     size(base.width, px(f32::from(base.height).max(h)))
 }
+pub const CAPTURE_MENU_DIVIDER_PX: f32 = 10.0;
+pub const CAPTURE_MENU_SEARCH_PX: f32 = 42.0;
 /// The widest a footer choice's value gets before it ends in `…`.
 pub fn capture_choice_max_width() -> Rems {
     r(200.0)
@@ -830,10 +908,13 @@ mod tests {
 
     #[test]
     fn cards_per_row_follows_column_width() {
-        assert_eq!(cards_per_row(column_width_for(1280.0)), 4);
-        assert_eq!(cards_per_row(column_width_for(800.0)), 3);
-        assert_eq!(cards_per_row(column_width_for(600.0)), 2);
-        assert_eq!(cards_per_row(500.0), 2);
+        assert_eq!(cards_per_row(column_width_for(1280.0)), 3);
+        assert_eq!(cards_per_row(column_width_for(800.0)), 2);
+        assert_eq!(cards_per_row(column_width_for(600.0)), 1);
+        assert_eq!(cards_per_row(500.0), 1);
+        assert_eq!(gallery_cols(gallery_avail_width(1280.0, false)), 3);
+        assert_eq!(gallery_cols(gallery_avail_width(1280.0, true)), 2);
+        assert_eq!(gallery_cols(gallery_avail_width(600.0, false)), 1);
     }
 
     #[test]

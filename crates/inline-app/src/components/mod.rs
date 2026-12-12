@@ -5,6 +5,7 @@
 pub mod agent_view;
 pub mod capture_panel;
 pub mod card_strip;
+pub mod gallery;
 pub mod home_page;
 pub mod inline_editor;
 pub mod motion;
@@ -35,6 +36,7 @@ use crate::theme::{self, Palette, TextStyleToken, TextStyled, ThemeMode};
 pub use agent_view::{AgentLine, AgentSheet};
 pub use capture_panel::{CaptureKind, CaptureMenu, CapturePanelView, MenuRow};
 pub use card_strip::{CardEntry, CardStrip};
+pub use gallery::{AddPhotoCard, GalleryGrid, PhotoPanel};
 pub use home_page::HomePage;
 pub use inline_editor::InlineEditor;
 pub use motion::MotionPrefs;
@@ -44,7 +46,9 @@ pub use notes::{
     TitleListRow, anchored, back_link,
 };
 pub use opened_rule::{OpenedRule, ReviewActions};
-pub use page::{PageFrame, PageHeader, Sheet, SheetGroup, WaitingLine, empty_state};
+pub use page::{
+    PageFrame, PageHeader, ProfileSection, Sheet, SheetGroup, WaitingLine, empty_state,
+};
 pub use plugin_page::PluginPage;
 pub use profile_menu::{FloatAlign, ProfileMenu, SwitcherEntry, dismiss_layer, float_at};
 pub use project_page::ProjectOverview;

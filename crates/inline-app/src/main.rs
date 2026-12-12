@@ -13,6 +13,7 @@ mod platform;
 mod plugin_ui;
 mod settings;
 mod theme;
+mod thumbs;
 mod views;
 mod watcher;
 
@@ -178,6 +179,37 @@ fn parse_args() -> CliArgs {
                 if let Some(q) = args.next() {
                     launch.start_note_link = Some(q);
                 }
+            }
+            "--gallery" => {
+                launch.start_gallery = true;
+                launch.start_home = false;
+            }
+            "--photo" => {
+                if let Some(i) = args.next()
+                    && let Ok(idx) = i.parse::<usize>()
+                {
+                    launch.start_gallery = true;
+                    launch.start_photo = Some(idx);
+                    launch.start_home = false;
+                }
+            }
+            "--paste-photo" => {
+                if let Some(p) = args.next() {
+                    launch.start_paste_photo = Some(PathBuf::from(p));
+                    launch.start_home = false;
+                }
+            }
+            "--paste-words" => {
+                if let Some(w) = args.next() {
+                    launch.start_paste_words = Some(w);
+                }
+            }
+            "--paste-liked" => launch.start_paste_liked = true,
+            "--needs-expanded" => launch.start_needs_expanded = true,
+            "--bench-gallery" => {
+                launch.bench_gallery = true;
+                launch.start_gallery = true;
+                launch.start_home = false;
             }
             "--show-fix" => launch.start_show_fix = true,
             "--request" => {

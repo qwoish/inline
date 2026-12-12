@@ -139,20 +139,30 @@ pub fn places(vault: &Vault) -> Vec<Place> {
     projects
 }
 
-/// How many notes `Add to a note` offers.
+/// How many notes `Add to a note` shows at rest (typing searches every note).
 pub const RECENT_NOTES: usize = 8;
 
-/// The newest notes (not letters), for `Add to a note`.
-pub fn recent_notes(vault: &Vault) -> Vec<TitleRow> {
+/// Every non-letter note, newest first, for `Add to a note`.
+pub fn all_notes(vault: &Vault) -> Vec<TitleRow> {
     let mut all = vault.note_list(NoteFilter::All);
     all.reverse();
     all.into_iter()
         .filter(|s| !s.letter)
-        .take(RECENT_NOTES)
         .map(|s| TitleRow {
             id: s.id,
             title: s.title,
         })
+        .collect()
+}
+
+/// Filters notes for `Add to a note`: empty query returns the `limit` newest notes;
+/// typing searches every note case-insensitively.
+pub fn filter_notes(all: &[TitleRow], query: &str, limit: usize) -> Vec<TitleRow> {
+    let q = query.trim().to_lowercase();
+    all.iter()
+        .filter(|n| q.is_empty() || n.title.to_lowercase().contains(&q))
+        .take(limit)
+        .cloned()
         .collect()
 }
 
@@ -656,5 +666,26 @@ mod tests {
         assert_eq!(civil(days_from_civil(2028, 2, 28) + 1), "2028-02-29");
         assert_eq!(profile_order("main", "a"), std::cmp::Ordering::Less);
         assert_eq!(profile_order("ui", "ui/web"), std::cmp::Ordering::Less);
+    }
+
+    #[test]
+    fn add_to_note_search_finds_older_notes_past_eight_newest() {
+        let notes: Vec<TitleRow> = (0..15)
+            .map(|i| TitleRow {
+                id: format!("id-{i:02}"),
+                title: if i == 14 {
+                    "Old shader reference".into()
+                } else {
+                    format!("Recent note {i}")
+                },
+            })
+            .collect();
+        let rest = filter_notes(&notes, "", RECENT_NOTES);
+        assert_eq!(rest.len(), RECENT_NOTES);
+        assert!(!rest.iter().any(|n| n.id == "id-14"));
+
+        let hits = filter_notes(&notes, "shader", RECENT_NOTES);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, "id-14");
     }
 }

@@ -3,9 +3,9 @@
 //! waiting sentence.
 
 use gpui::{
-    AnimationExt, AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder,
+    AnimationExt, AnyElement, App, ElementId, FontWeight, HighlightStyle, InteractiveElement,
+    IntoElement, ParentElement, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, StyledText, Window, div, prelude::FluentBuilder,
 };
 use gpui_component::scroll::Scrollbar;
 
@@ -86,6 +86,7 @@ impl RenderOnce for PageFrame {
 #[derive(IntoElement)]
 pub struct PageHeader {
     palette: Palette,
+    parent_prefix: Option<String>,
     title: SharedString,
     when: Option<SharedString>,
     when_editor: Option<AnyElement>,
@@ -99,6 +100,7 @@ impl PageHeader {
     pub fn new(palette: Palette, title: impl Into<SharedString>) -> Self {
         Self {
             palette,
+            parent_prefix: None,
             title: title.into(),
             when: None,
             when_editor: None,
@@ -107,6 +109,12 @@ impl PageHeader {
             on_edit_title: None,
             trailing: Vec::new(),
         }
+    }
+
+    /// Muted `UI / ` prefix for a child profile title.
+    pub fn parent_prefix(mut self, prefix: Option<String>) -> Self {
+        self.parent_prefix = prefix;
+        self
     }
 
     pub fn when(mut self, when: impl Into<SharedString>) -> Self {
@@ -152,20 +160,39 @@ impl RenderOnce for PageHeader {
         let (th, on_title_hover) = motion::hover("page-title", window, cx);
         let title = match self.title_editor {
             Some(ed) => ed,
-            None => div()
-                .id("page-title")
-                .text_token(theme::DISPLAY)
-                .text_color(if title_editable {
-                    theme::mix(pal.text, pal.muted, th * 0.35)
-                } else {
-                    pal.text
-                })
-                .when(title_editable, |d| d.cursor_text().on_hover(on_title_hover))
-                .when_some(self.on_edit_title, |d, f| {
-                    d.on_click(move |ev, window, cx| f(ev, window, cx))
-                })
-                .child(self.title)
-                .into_any_element(),
+            None => {
+                let title_content: AnyElement = match self.parent_prefix {
+                    Some(prefix) if !prefix.is_empty() => {
+                        let full = format!("{prefix}{}", self.title);
+                        let len = prefix.len();
+                        StyledText::new(full)
+                            .with_highlights(vec![(
+                                0..len,
+                                HighlightStyle {
+                                    color: Some(pal.muted),
+                                    font_weight: Some(FontWeight::MEDIUM),
+                                    ..Default::default()
+                                },
+                            )])
+                            .into_any_element()
+                    }
+                    _ => self.title.into_any_element(),
+                };
+                div()
+                    .id("page-title")
+                    .text_token(theme::DISPLAY)
+                    .text_color(if title_editable {
+                        theme::mix(pal.text, pal.muted, th * 0.35)
+                    } else {
+                        pal.text
+                    })
+                    .when(title_editable, |d| d.cursor_text().on_hover(on_title_hover))
+                    .when_some(self.on_edit_title, |d, f| {
+                        d.on_click(move |ev, window, cx| f(ev, window, cx))
+                    })
+                    .child(title_content)
+                    .into_any_element()
+            }
         };
         let left = div()
             .flex_1()
@@ -400,6 +427,57 @@ impl RenderOnce for WaitingLine {
                         .on_click(move |ev, w, cx| f(ev, w, cx)),
                 )
             })
+    }
+}
+
+/// One section on a profile's Rules page: heading directly above its
+/// rows on the same left edge, with subtle hairlines between rows and no heavy box around them.
+#[derive(IntoElement)]
+pub struct ProfileSection {
+    palette: Palette,
+    heading: SharedString,
+    rows: Vec<AnyElement>,
+}
+
+impl ProfileSection {
+    pub fn new(palette: Palette, heading: impl Into<SharedString>, rows: Vec<AnyElement>) -> Self {
+        Self {
+            palette,
+            heading: heading.into(),
+            rows,
+        }
+    }
+}
+
+impl RenderOnce for ProfileSection {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let pal = self.palette;
+        let line = theme::hairline(window);
+        let mut list = div()
+            .w_full()
+            .max_w(theme::rules_max_width())
+            .flex()
+            .flex_col();
+        for (i, row) in self.rows.into_iter().enumerate() {
+            list = list.child(
+                div()
+                    .w_full()
+                    .when(i > 0, |el| el.border_t(line).border_color(pal.line))
+                    .child(row),
+            );
+        }
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .mb(theme::s8())
+                    .text_token(theme::SMALL_STRONG)
+                    .text_color(pal.muted)
+                    .child(self.heading),
+            )
+            .child(list)
     }
 }
 

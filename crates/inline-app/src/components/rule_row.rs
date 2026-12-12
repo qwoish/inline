@@ -28,6 +28,7 @@ pub struct RuleRow {
     text: String,
     open: bool,
     focused: bool,
+    on_shell: bool,
     on_click: Option<ClickHandler>,
     opened: Option<AnyElement>,
 }
@@ -46,9 +47,16 @@ impl RuleRow {
             text: text.into(),
             open: false,
             focused: false,
+            on_shell: false,
             on_click: None,
             opened: None,
         }
+    }
+
+    /// Highlights to `surface` instead of `surface-hi` when sitting directly on `shell`.
+    pub fn on_shell(mut self, on_shell: bool) -> Self {
+        self.on_shell = on_shell;
+        self
     }
 
     /// Whether the rule is open (the content passed to `opened` animates in or out).
@@ -157,6 +165,12 @@ impl RenderOnce for RuleRow {
             )
         });
 
+        let hover_bg = if self.on_shell {
+            pal.surface
+        } else {
+            pal.surface_hi
+        };
+        let t = h.max(open_t);
         div()
             .id(row_id)
             .relative()
@@ -164,11 +178,11 @@ impl RenderOnce for RuleRow {
             .px(theme::row_pad_x())
             .py(theme::row_pad_y())
             .rounded(theme::r_row())
-            .bg(theme::mix(
-                pal.surface_hi.opacity(0.0),
-                pal.surface_hi,
-                h.max(open_t),
-            ))
+            .bg(theme::mix(hover_bg.opacity(0.0), hover_bg, t))
+            .when(self.on_shell && t > 0.01, |el| {
+                el.border(theme::hairline(window))
+                    .border_color(pal.edge.opacity(t))
+            })
             .flex()
             .flex_col()
             .on_hover(on_hover)

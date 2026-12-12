@@ -1,5 +1,5 @@
-//! Home: Needs you and Projects (passed in), the profile card strips, and
-//! Plugins.
+//! Home: slim waiting banner (when anything waits), Profiles as big cards,
+//! Projects as a title list, and Plugins (when any exist).
 
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
@@ -14,13 +14,14 @@ use crate::theme::{self, Palette, TextStyled};
 #[derive(IntoElement)]
 pub struct HomePage {
     palette: Palette,
-    /// Needs you and Projects, above Profiles.
+    /// Waiting banner above Profiles.
     before: Vec<AnyElement>,
     cards: Vec<CardEntry>,
+    /// Projects title list below Profiles.
+    after: Vec<AnyElement>,
     plugins: Vec<PluginUiSpec>,
     /// Keyboard focus across cards, then plugins.
     focused: Option<usize>,
-    pinned: Option<usize>,
     on_open_profile: Option<StrHandler>,
     on_open_plugin: Option<StrHandler>,
 }
@@ -31,28 +32,28 @@ impl HomePage {
             palette,
             before: Vec::new(),
             cards,
+            after: Vec::new(),
             plugins,
             focused: None,
-            pinned: None,
             on_open_profile: None,
             on_open_plugin: None,
         }
     }
 
-    /// A block above Profiles (Needs you, then Projects).
+    /// A block above Profiles (the slim waiting banner).
     pub fn before(mut self, el: impl IntoElement) -> Self {
         self.before.push(el.into_any_element());
         self
     }
 
-    pub fn focused(mut self, focused: Option<usize>) -> Self {
-        self.focused = focused;
+    /// A block below Profiles (Projects title list).
+    pub fn after(mut self, el: impl IntoElement) -> Self {
+        self.after.push(el.into_any_element());
         self
     }
 
-    /// Widens a card as if hovered (for screenshots).
-    pub fn pinned(mut self, pinned: Option<usize>) -> Self {
-        self.pinned = pinned;
+    pub fn focused(mut self, focused: Option<usize>) -> Self {
+        self.focused = focused;
         self
     }
 
@@ -66,7 +67,7 @@ impl HomePage {
         self
     }
 
-    /// Cards per strip row at the current window width.
+    /// Cards per row at the current window width.
     pub fn per_row(window: &Window) -> usize {
         theme::cards_per_row(theme::column_width_for(theme::layout_width(window)))
     }
@@ -85,14 +86,9 @@ impl RenderOnce for HomePage {
                 .focused
                 .filter(|&f| f >= base && f < base + chunk.len())
                 .map(|f| f - base);
-            let pinned = self
-                .pinned
-                .filter(|&f| f >= base && f < base + chunk.len())
-                .map(|f| f - base);
             strips = strips.child(
                 CardStrip::new(format!("card-strip-{row}"), pal, chunk.to_vec(), per_row)
                     .focused(focused)
-                    .pinned(pinned)
                     .on_open(self.on_open_profile.clone()),
             );
         }
@@ -162,6 +158,7 @@ impl RenderOnce for HomePage {
             .gap(theme::block_gap())
             .children(self.before)
             .child(profiles)
+            .children(self.after)
             .when_some(plugins, |el, p| el.child(p))
     }
 }

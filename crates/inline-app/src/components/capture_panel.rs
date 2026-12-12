@@ -82,15 +82,19 @@ pub struct MenuRow {
     pub depth: usize,
     /// The current choice, with a check.
     pub current: bool,
+    /// Draws a subtle hairline above this row (e.g. between rule kinds and Note/Letter/Add).
+    pub divider_before: bool,
 }
 
 /// An open menu: its rows, the highlighted row and which choice it hangs from.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct CaptureMenu {
     pub rows: Vec<MenuRow>,
     pub highlighted: usize,
     /// False for `Save as`, true for the second choice.
     pub second: bool,
+    /// Optional search input at the top of the menu (used by Add to a note).
+    pub search_input: Option<Entity<InputState>>,
 }
 
 #[derive(IntoElement)]
@@ -277,13 +281,43 @@ fn menu_view(
 ) -> gpui::AnyElement {
     let viewport = window.viewport_size();
     let gap = theme::to_pixels(window, theme::FLOAT_GAP_PX);
+    let line = theme::hairline(window);
     let mut list = float_panel(pal, window)
         .id("capture-menu")
         .w(theme::menu_width())
         .p(theme::menu_pad())
         .flex()
-        .flex_col();
+        .flex_col()
+        .on_click(|_, _, cx| cx.stop_propagation());
+    if let Some(search) = menu.search_input {
+        list = list
+            .child(
+                div()
+                    .w_full()
+                    .px(theme::s12())
+                    .py(theme::s8())
+                    .text_token(theme::SMALL)
+                    .text_color(pal.text)
+                    .child(crate::components::plain_input(&search, theme::SMALL)),
+            )
+            .child(div().w_full().h(line).mb(theme::s4()).bg(pal.line));
+    }
+    if menu.rows.is_empty() {
+        list = list.child(
+            div()
+                .h(theme::menu_row_height())
+                .px(theme::s12())
+                .flex()
+                .items_center()
+                .text_token(theme::SMALL)
+                .text_color(pal.muted)
+                .child("No notes match."),
+        );
+    }
     for (i, row) in menu.rows.into_iter().enumerate() {
+        if row.divider_before {
+            list = list.child(div().my(theme::s4()).mx(theme::s8()).h(line).bg(pal.line));
+        }
         let rid = ElementId::NamedInteger("capture-menu-row".into(), i as u64);
         let (h, on_hover) = motion::hover(rid.clone(), window, cx);
         let h = if menu.highlighted == i { 1.0 } else { h };

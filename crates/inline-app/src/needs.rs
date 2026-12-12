@@ -51,7 +51,6 @@ pub struct NeedItem {
 pub struct ProjectRow {
     pub name: String,
     pub title: String,
-    pub purpose: String,
 }
 
 /// Needs you, newest requests first, then mismatches, letters, rules and reminders
@@ -318,7 +317,6 @@ pub fn project_rows(projects: &[Project]) -> Vec<ProjectRow> {
         .map(|p| ProjectRow {
             name: p.name.clone(),
             title: p.title(),
-            purpose: p.purpose().unwrap_or_default(),
         })
         .collect()
 }

@@ -75,7 +75,7 @@ pub struct TitleListRow {
     pub missing: bool,
     /// `Relink` is offered (the core found the file elsewhere in the project).
     pub relink: bool,
-    /// `Remove` is offered: at the row's end on hover, always when missing.
+    /// `Remove` is offered at the row's end on hover.
     pub removable: bool,
 }
 
@@ -166,7 +166,7 @@ impl RenderOnce for TitleList {
                 };
             let relink = (row.missing && row.relink)
                 .then(|| action("Relink", LinkTone::Accent, self.on_relink.clone(), "relink"));
-            let remove = (row.removable && (row.missing || h > 0.0))
+            let remove = (row.removable && h > 0.0)
                 .then(|| action("Remove", LinkTone::Muted, self.on_remove.clone(), "remove"));
             list = list.child(
                 div()
