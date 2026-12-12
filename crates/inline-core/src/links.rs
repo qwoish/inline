@@ -15,8 +15,8 @@ use crate::frontmatter::Doc;
 use crate::notes::Note;
 use crate::store::Change;
 use crate::util::{absolute, one_line, truncate};
-use crate::vault::check_profile_name;
-use crate::{Error, Item, Kind, Project, Result, Saved, Vault};
+use crate::vault::{PROFILE_FILE, check_profile_name};
+use crate::{Error, Item, Kind, Profile, Project, Result, Saved, Vault};
 
 /// What a link points at.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -217,6 +217,8 @@ pub enum Holder {
     Item(Item),
     Note(Note),
     Project(Project),
+    /// A profile, by its `profile.md`, whose relative path is kept beside it.
+    Profile(Box<Profile>, String),
 }
 
 impl Holder {
@@ -225,6 +227,7 @@ impl Holder {
             Holder::Item(i) => &i.rel,
             Holder::Note(n) => &n.rel,
             Holder::Project(p) => &p.rel,
+            Holder::Profile(_, rel) => rel,
         }
     }
     pub fn doc(&self) -> &Doc {
@@ -232,6 +235,7 @@ impl Holder {
             Holder::Item(i) => &i.doc,
             Holder::Note(n) => &n.doc,
             Holder::Project(p) => &p.doc,
+            Holder::Profile(p, _) => &p.doc,
         }
     }
     fn doc_mut(&mut self) -> &mut Doc {
@@ -239,6 +243,7 @@ impl Holder {
             Holder::Item(i) => &mut i.doc,
             Holder::Note(n) => &mut n.doc,
             Holder::Project(p) => &mut p.doc,
+            Holder::Profile(p, _) => &mut p.doc,
         }
     }
     /// The target that points here: `id:<id>` or `project:<name>`.
@@ -247,6 +252,7 @@ impl Holder {
             Holder::Item(i) => Target::Id(i.id.to_ascii_uppercase()),
             Holder::Note(n) => Target::Id(n.id.to_ascii_uppercase()),
             Holder::Project(p) => Target::Project(p.name.clone()),
+            Holder::Profile(p, _) => Target::Profile(p.name.clone()),
         }
     }
     pub fn links(&self) -> Vec<Link> {
@@ -272,6 +278,7 @@ impl Holder {
                 format!("{what}: {}", truncate(&n.title(), 80))
             }
             Holder::Project(p) => format!("Project {}", p.title()),
+            Holder::Profile(p, _) => format!("Profile {}", p.title()),
         }
     }
     /// A note agents may not see.
@@ -286,6 +293,7 @@ impl Holder {
                 _ => Vec::new(),
             },
             Holder::Project(_) => Vec::new(),
+            Holder::Profile(p, _) => vec![p.name.clone()],
         }
     }
     fn id(&self) -> String {
@@ -293,6 +301,7 @@ impl Holder {
             Holder::Item(i) => i.id.clone(),
             Holder::Note(n) => n.id.clone(),
             Holder::Project(p) => p.name.clone(),
+            Holder::Profile(p, _) => format!("profile:{}", p.name),
         }
     }
 }
@@ -360,11 +369,27 @@ impl Vault {
         out
     }
 
-    /// Every holder in the vault: profile items, notes, then projects.
+    /// Every profile, as something that carries links.
+    fn profile_holders(&self) -> Vec<Holder> {
+        self.profile_names()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|n| self.profile_holder(&n).ok())
+            .collect()
+    }
+
+    fn profile_holder(&self, name: &str) -> Result<Holder> {
+        let p = self.load(name)?;
+        let rel = format!("{}/{PROFILE_FILE}", Vault::profile_rel(&p.name));
+        Ok(Holder::Profile(Box::new(p), rel))
+    }
+
+    /// Every holder in the vault: profile items, notes, projects, then profiles.
     pub(crate) fn holders(&self) -> Vec<Holder> {
         let mut out = self.item_holders();
         out.extend(self.notes().0.into_iter().map(Holder::Note));
         out.extend(self.projects().0.into_iter().map(Holder::Project));
+        out.extend(self.profile_holders());
         out
     }
 
@@ -430,9 +455,10 @@ impl Vault {
             return self.project(&name).map(Holder::Project);
         }
         if low.starts_with("profile:") {
-            return Err(Error::Invalid(
-                "A profile can't carry links. Link from one of its rules, references or notes, or from a project.".into(),
-            ));
+            let Target::Profile(name) = Target::parse(s)? else {
+                return Err(Error::Invalid(format!("\"{s}\" isn't a profile.")));
+            };
+            return self.profile_holder(&name);
         }
         if PREFIXES.iter().any(|p| low.starts_with(p)) && !low.starts_with("id:") {
             return Err(Error::Invalid(format!(
@@ -498,6 +524,7 @@ impl Vault {
                 Holder::Item(i) => Ok(Target::Id(i.id.to_ascii_uppercase())),
                 Holder::Note(n) => Ok(Target::Id(n.id.to_ascii_uppercase())),
                 Holder::Project(p) => Ok(Target::Project(p.name)),
+                Holder::Profile(p, _) => Ok(Target::Profile(p.name)),
             },
             Target::Profile(p) => {
                 if self.profile_exists(&p) {
@@ -719,23 +746,10 @@ impl Vault {
     }
 
     /// An item's links, checked, and everything that links to it. `spec` is an id,
-    /// `project:<name>`, or `profile:<name>` (which has backlinks only).
+    /// `project:<name>` or `profile:<name>`.
     pub fn link_list(&self, spec: &str) -> Result<LinkList> {
-        let low = spec.trim().to_ascii_lowercase();
-        let (key, what, links) = if low.starts_with("profile:") {
-            let Target::Profile(name) = Target::parse(spec)? else {
-                return Err(Error::Invalid(format!("\"{spec}\" isn't a profile.")));
-            };
-            let p = self.load(&name)?;
-            (
-                Target::Profile(name.clone()),
-                format!("Profile {}", p.title()),
-                Vec::new(),
-            )
-        } else {
-            let h = self.holder(spec)?;
-            (h.key(), h.label(), h.links())
-        };
+        let h = self.holder(spec)?;
+        let (key, what, links) = (h.key(), h.label(), h.links());
         let holders = self.holders();
         let projects: Vec<Project> = holders
             .iter()
@@ -836,6 +850,7 @@ impl Vault {
                     Holder::Item(i) => !self.visible(&i.profile),
                     Holder::Note(n) => self.note_hidden(n),
                     Holder::Project(_) => false,
+                    Holder::Profile(p, _) => !self.visible(&p.name),
                 }
         };
         let mut lines = Vec::new();
@@ -879,6 +894,13 @@ impl Vault {
             let line = format!("- {} links here (get {})", h.label(), h.id());
             lines.push(match (why, h) {
                 (_, Holder::Project(p)) => format!("- Project {} links here", p.title()),
+                (_, Holder::Profile(p, _)) => {
+                    format!(
+                        "- Profile {} links here (load_profile {})",
+                        p.title(),
+                        p.name
+                    )
+                }
                 (Some(w), _) => format!("{line}. Why: {w}"),
                 (None, _) => line,
             });

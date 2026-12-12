@@ -419,10 +419,29 @@ fn links_and_backlinks_round_trip() {
     assert!(v.add_link(&rule, "project:nope", None).is_err());
     assert!(v.add_link(&rule, "id:01ZZZZZZZZ", None).is_err());
     assert!(v.add_link(&rule, &format!("id:{rule}"), None).is_err());
+
+    // A profile carries links in profile.md's frontmatter. What agents load doesn't change.
+    let ui_before = v.load_profile("ui").unwrap();
+    let main_before = v.load_profile("main").unwrap();
+    v.add_link("profile:ui", "url:https://x.example", Some("examples"))
+        .unwrap();
+    v.add_link("profile:main", &format!("id:{rule}"), None)
+        .unwrap();
+    assert_eq!(v.load_profile("ui").unwrap(), ui_before);
+    assert_eq!(v.load_profile("main").unwrap(), main_before);
+    let list = v.link_list("profile:ui").unwrap();
+    assert_eq!(list.links.len(), 1);
+    assert_eq!(list.links[0].why.as_deref(), Some("examples"));
     assert!(
-        v.add_link("profile:ui", "url:https://x.example", None)
-            .is_err()
+        v.link_list(&rule)
+            .unwrap()
+            .backlinks
+            .iter()
+            .any(|b| b.from == Target::Profile("main".into()))
     );
+    v.remove_link("profile:ui", "url:https://x.example")
+        .unwrap();
+    assert!(v.link_list("profile:ui").unwrap().links.is_empty());
 }
 
 #[test]

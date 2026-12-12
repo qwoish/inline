@@ -307,7 +307,7 @@ impl Vault {
                     image: None,
                 });
             }
-            Ok(Holder::Project(_)) => return Err(not_found()),
+            Ok(Holder::Project(_) | Holder::Profile(..)) => return Err(not_found()),
             Err(e) => return Err(e),
         };
         if !self.visible(&item.profile) {
