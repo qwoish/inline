@@ -113,3 +113,10 @@ fn read_clipboard_image(preview_name: &str) -> Option<CapturedImage> {
         captured_at: Instant::now(),
     })
 }
+
+/// Reads an image pasted into a note's add box. Each paste gets its own preview file,
+/// because GPUI caches images by path.
+pub fn read_pasted_image() -> Option<CapturedImage> {
+    let seq = clipboard_sequence_number();
+    read_clipboard_image(&format!("inline-paste-{seq}.png"))
+}

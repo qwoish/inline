@@ -65,7 +65,12 @@ impl HomeModel {
         Self {
             cards,
             plugins,
-            needs: build_needs(vault, &loaded, &projects),
+            needs: build_needs(
+                vault,
+                &loaded,
+                &projects,
+                &crate::notes_model::local_today(),
+            ),
             projects: project_rows(&projects),
             project_problems,
         }

@@ -729,3 +729,31 @@ fn a_note_s_title_and_parts_edit_in_place() {
         "Try a mouse button next."
     );
 }
+
+#[test]
+fn a_note_about_a_rule_sits_with_its_profile() {
+    let w = World::new();
+    let rule = w.rule("Avoid tall pills with small text.");
+    let on_rule = w.note(note("Pills again.", Some(&format!("id:{rule}"))));
+    let on_app = w.note(note("App note.", Some("project:app")));
+    let loose = w.note(note("Loose note.", None));
+    let list = w.vault().note_list(NoteFilter::All);
+    let home = |id: &str| {
+        list.iter()
+            .find(|s| s.id == id)
+            .and_then(|s| s.home.clone())
+    };
+    assert_eq!(home(&on_rule), Some(Target::Profile("ui".into())));
+    assert_eq!(home(&on_app), Some(Target::Project("app".into())));
+    assert_eq!(home(&loose), None);
+
+    let letter = w.note(NewNote {
+        letter: true,
+        title: Some("Hotkey".into()),
+        ..note(&"Finish the hotkey. ".repeat(200), Some("project:app"))
+    });
+    let text = w.vault().letter_agent_text(&letter).unwrap();
+    assert!(text.starts_with("# Letter: Hotkey"));
+    assert!(text.chars().count() <= inline_core::LETTER_CHARS);
+    assert!(w.vault().start().unwrap().text.contains(&text));
+}

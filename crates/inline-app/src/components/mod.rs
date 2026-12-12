@@ -9,6 +9,7 @@ pub mod home_page;
 pub mod inline_editor;
 pub mod motion;
 pub mod needs_you;
+pub mod notes;
 pub mod opened_rule;
 pub mod page;
 pub mod plugin_page;
@@ -38,6 +39,10 @@ pub use home_page::HomePage;
 pub use inline_editor::InlineEditor;
 pub use motion::MotionPrefs;
 pub use needs_you::{FixBox, NeedsYou, ProjectList};
+pub use notes::{
+    ActionMenu, AddBox, Anchor, DatedParts, KeyHandler, PartLook, PasteHandler, TitleList,
+    TitleListRow, anchored, back_link,
+};
 pub use opened_rule::{OpenedRule, ReviewActions};
 pub use page::{PageFrame, PageHeader, Sheet, SheetGroup, WaitingLine, empty_state};
 pub use plugin_page::PluginPage;

@@ -8,6 +8,7 @@ mod hotkey_tray;
 mod keys;
 mod model;
 mod needs;
+mod notes_model;
 mod platform;
 mod plugin_ui;
 mod settings;
@@ -151,6 +152,32 @@ fn parse_args() -> CliArgs {
                 }
             }
             "--project-agent" => launch.start_project_agent = true,
+            "--notes" => launch.start_notes = Some(0),
+            "--letters" => launch.start_notes = Some(1),
+            "--note" => {
+                if let Some(id) = args.next() {
+                    launch.start_note = Some(id);
+                }
+            }
+            "--letter-agents" => launch.start_letter_agents = true,
+            "--note-add" => {
+                if let Some(t) = args.next() {
+                    launch.start_note_add = Some(t);
+                }
+            }
+            "--note-edit" => {
+                if let Some(i) = args.next()
+                    && let Ok(i) = i.parse::<usize>()
+                {
+                    launch.start_note_edit = Some(i);
+                }
+            }
+            "--note-menu" => launch.start_note_menu = true,
+            "--note-link" => {
+                if let Some(q) = args.next() {
+                    launch.start_note_link = Some(q);
+                }
+            }
             "--show-fix" => launch.start_show_fix = true,
             "--request" => {
                 if let Some(id) = args.next() {

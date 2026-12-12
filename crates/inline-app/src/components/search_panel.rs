@@ -34,6 +34,8 @@ pub struct SearchPanel {
     query_empty: bool,
     rows: Vec<SearchRow>,
     selected: usize,
+    hint: Option<SharedString>,
+    empty: (SharedString, SharedString),
     on_pick: Option<PickHandler>,
     on_dismiss: Option<ClickHandler>,
 }
@@ -54,9 +56,23 @@ impl SearchPanel {
             query_empty,
             rows,
             selected,
+            hint: Some("in:ui   is:dislike   by:codex".into()),
+            empty: (
+                "Type to search every profile.".into(),
+                "Nothing matches. Try fewer words, or drop a filter.".into(),
+            ),
             on_pick: None,
             on_dismiss: None,
         }
+    }
+
+    /// The `Link…` panel: no filter hint and its own empty lines. It
+    /// hangs from its button's right edge, as Search does from the field, so it stays in
+    /// the window.
+    pub fn for_links(mut self, empty: &'static str, no_match: &'static str) -> Self {
+        self.hint = None;
+        self.empty = (empty.into(), no_match.into());
+        self
     }
 
     pub fn on_pick(mut self, f: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Self {
@@ -91,12 +107,14 @@ impl RenderOnce for SearchPanel {
                     .text_color(pal.text)
                     .child(crate::components::plain_input(&self.input, theme::BODY)),
             )
-            .child(
-                div()
-                    .text_token(theme::SMALL)
-                    .text_color(pal.muted)
-                    .child("in:ui   is:dislike   by:codex"),
-            );
+            .when_some(self.hint, |el, hint| {
+                el.child(
+                    div()
+                        .text_token(theme::SMALL)
+                        .text_color(pal.muted)
+                        .child(hint),
+                )
+            });
 
         let mut list = div()
             .id("search-results-list")
@@ -109,9 +127,9 @@ impl RenderOnce for SearchPanel {
 
         if self.rows.is_empty() {
             let msg = if self.query_empty {
-                "Type to search every profile."
+                self.empty.0.clone()
             } else {
-                "Nothing matches. Try fewer words, or drop a filter."
+                self.empty.1.clone()
             };
             list = list.child(
                 div()
@@ -127,7 +145,7 @@ impl RenderOnce for SearchPanel {
                 let (h, on_hover) = motion::hover(row_id.clone(), window, cx);
                 let h = if idx == self.selected { 1.0 } else { h };
                 let on_pick = self.on_pick.clone();
-                let where_label = if row.section == "Profile" {
+                let where_label = if row.section == "Profile" || row.section.is_empty() {
                     row.profile_title.clone()
                 } else {
                     format!("{} · {}", row.profile_title, row.section)

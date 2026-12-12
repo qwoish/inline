@@ -90,6 +90,8 @@ pub struct PageHeader {
     when: Option<SharedString>,
     when_editor: Option<AnyElement>,
     on_edit_when: Option<ClickHandler>,
+    title_editor: Option<AnyElement>,
+    on_edit_title: Option<ClickHandler>,
     trailing: Vec<AnyElement>,
 }
 
@@ -101,6 +103,8 @@ impl PageHeader {
             when: None,
             when_editor: None,
             on_edit_when: None,
+            title_editor: None,
+            on_edit_title: None,
             trailing: Vec::new(),
         }
     }
@@ -121,6 +125,18 @@ impl PageHeader {
         self
     }
 
+    /// The title as an input, while it's being edited (a note's title).
+    pub fn title_editor(mut self, editor: Option<AnyElement>) -> Self {
+        self.title_editor = editor;
+        self
+    }
+
+    /// Clicking the title edits it.
+    pub fn on_edit_title(mut self, f: Option<ClickHandler>) -> Self {
+        self.on_edit_title = f;
+        self
+    }
+
     pub fn trailing(mut self, el: impl IntoElement) -> Self {
         self.trailing.push(el.into_any_element());
         self
@@ -132,18 +148,32 @@ impl RenderOnce for PageHeader {
         let pal = self.palette;
         let editable = self.on_edit_when.is_some();
         let (h, on_hover) = motion::hover("page-when-line", window, cx);
+        let title_editable = self.on_edit_title.is_some();
+        let (th, on_title_hover) = motion::hover("page-title", window, cx);
+        let title = match self.title_editor {
+            Some(ed) => ed,
+            None => div()
+                .id("page-title")
+                .text_token(theme::DISPLAY)
+                .text_color(if title_editable {
+                    theme::mix(pal.text, pal.muted, th * 0.35)
+                } else {
+                    pal.text
+                })
+                .when(title_editable, |d| d.cursor_text().on_hover(on_title_hover))
+                .when_some(self.on_edit_title, |d, f| {
+                    d.on_click(move |ev, window, cx| f(ev, window, cx))
+                })
+                .child(self.title)
+                .into_any_element(),
+        };
         let left = div()
             .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
             .gap(theme::s4())
-            .child(
-                div()
-                    .text_token(theme::DISPLAY)
-                    .text_color(pal.text)
-                    .child(self.title),
-            )
+            .child(title)
             .when_some(self.when_editor, |el, ed| el.child(ed))
             .when_some(self.when, |el, when| {
                 el.child(
@@ -294,6 +324,7 @@ pub struct WaitingLine {
     action: SharedString,
     accent: bool,
     on_action: Option<ClickHandler>,
+    second: Option<(SharedString, ClickHandler)>,
 }
 
 impl WaitingLine {
@@ -308,7 +339,14 @@ impl WaitingLine {
             action: action.into(),
             accent: true,
             on_action: None,
+            second: None,
         }
+    }
+
+    /// A second action in `muted` (a reminder's `Done`, the design).
+    pub fn second(mut self, label: impl Into<SharedString>, f: ClickHandler) -> Self {
+        self.second = Some((label.into(), f));
+        self
     }
 
     /// `Done` in Review is quiet; `Review them` is the accent.
@@ -355,6 +393,13 @@ impl RenderOnce for WaitingLine {
                 .style(theme::BODY_MEDIUM)
                 .on_click_opt(self.on_action),
             )
+            .when_some(self.second, |el, (label, f)| {
+                el.child(
+                    Link::new("waiting-second", label, LinkTone::Muted, pal)
+                        .style(theme::BODY_MEDIUM)
+                        .on_click(move |ev, w, cx| f(ev, w, cx)),
+                )
+            })
     }
 }
 

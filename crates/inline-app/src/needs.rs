@@ -24,6 +24,8 @@ pub enum NeedTarget {
     Account(String),
     /// A profile with rules waiting, by name.
     Rules(String),
+    /// A letter an agent wrote, or a note whose reminder has come, by id.
+    Note(String),
 }
 
 #[derive(Debug, Clone)]
@@ -40,7 +42,7 @@ pub struct NeedItem {
     pub detail: Option<String>,
     /// The first action: `Review the plan`, `Show the fix`, `Review them`.
     pub action: String,
-    /// For a mismatch: the commands that fix it, and `Open Current`.
+    /// For a mismatch: the commands that fix it, and `Open Current`; for a reminder, `Done`.
     pub commands: Vec<String>,
     pub open_label: Option<String>,
 }
@@ -52,8 +54,14 @@ pub struct ProjectRow {
     pub purpose: String,
 }
 
-/// Needs you, newest requests first, then mismatches, then rules.
-pub fn build_needs(vault: &Vault, profiles: &[Profile], projects: &[Project]) -> Vec<NeedItem> {
+/// Needs you, newest requests first, then mismatches, letters, rules and reminders
+///. `today` is the local date, `YYYY-MM-DD`.
+pub fn build_needs(
+    vault: &Vault,
+    profiles: &[Profile],
+    projects: &[Project],
+    today: &str,
+) -> Vec<NeedItem> {
     let mut out = Vec::new();
 
     let mut reviews: Vec<Review> = vault
@@ -74,6 +82,39 @@ pub fn build_needs(vault: &Vault, profiles: &[Profile], projects: &[Project]) ->
         }
     }
 
+    let notes = vault.note_list(inline_core::NoteFilter::Letters);
+    for n in notes.iter().filter(|n| n.proposed) {
+        let by = vault
+            .note_show(&n.id)
+            .ok()
+            .and_then(|v| v.by)
+            .filter(|b| !b.is_empty())
+            .unwrap_or_else(|| "An agent".into());
+        let to = match &n.about {
+            Some(inline_core::Target::Project(p)) => vault
+                .project(p)
+                .map(|p| format!(" to agents in {}", p.title()))
+                .unwrap_or_default(),
+            Some(inline_core::Target::Profile(p)) => vault
+                .load(p)
+                .map(|p| format!(" to agents in {}", p.title()))
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+        let sentence = format!("{by} wrote a letter{to}: \u{201c}{}\u{201d}.", n.title);
+        out.push(NeedItem {
+            key: format!("letter:{}", n.id),
+            target: NeedTarget::Note(n.id.clone()),
+            heading: "Letter".into(),
+            strip_sentence: sentence.clone(),
+            sentence,
+            detail: Some("Agents won't see it until you send it.".into()),
+            action: "Read it".into(),
+            commands: Vec::new(),
+            open_label: None,
+        });
+    }
+
     for p in profiles {
         let items = review_items(p);
         if items.is_empty() {
@@ -91,6 +132,28 @@ pub fn build_needs(vault: &Vault, profiles: &[Profile], projects: &[Project]) ->
             action: "Review them".into(),
             commands: Vec::new(),
             open_label: None,
+        });
+    }
+
+    for n in vault.notes_due_on(today) {
+        let when = match n.remind.as_deref() {
+            Some(d) if d < today => format!(" on {}", crate::notes_model::remind_label(d)),
+            _ => " today".to_string(),
+        };
+        let sentence = format!(
+            "You asked to come back to \u{201c}{}\u{201d}{when}.",
+            n.title
+        );
+        out.push(NeedItem {
+            key: format!("remind:{}", n.id),
+            target: NeedTarget::Note(n.id.clone()),
+            heading: "Reminder".into(),
+            strip_sentence: sentence.clone(),
+            sentence,
+            detail: None,
+            action: "Open".into(),
+            commands: Vec::new(),
+            open_label: Some("Done".into()),
         });
     }
     out
@@ -523,7 +586,7 @@ mod tests {
             .iter()
             .filter_map(|n| vault.load(n).ok())
             .collect();
-        let needs = build_needs(&vault, &profiles, &vault.projects().0);
+        let needs = build_needs(&vault, &profiles, &vault.projects().0, "2026-12-12");
         assert_eq!(needs.len(), 1);
         assert_eq!(needs[0].key, "account:current");
         assert_eq!(

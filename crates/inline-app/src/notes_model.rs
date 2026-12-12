@@ -1,0 +1,608 @@
+//! Notes and letters for the app, built only through
+//! `inline_core::Vault`. Dates are shown in local time; the files keep UTC.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use inline_core::{LinkList, NoteFilter, NoteSummary, Target, Vault};
+
+use crate::model::{now_unix_secs, parse_rfc3339_secs};
+use crate::platform::{self, LocalTime};
+
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// One row of a title list: what it opens, and its title.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TitleRow {
+    /// A note's id.
+    pub id: String,
+    pub title: String,
+}
+
+/// A heading above a title list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TitleGroup {
+    pub heading: String,
+    pub rows: Vec<TitleRow>,
+}
+
+/// The Notes tab: notes grouped by what they're about, letters by Waiting and Read.
+#[derive(Debug, Clone, Default)]
+pub struct NotesModel {
+    pub notes: Vec<TitleGroup>,
+    pub letters: Vec<TitleGroup>,
+}
+
+impl NotesModel {
+    pub fn load(vault: &Vault) -> Self {
+        let mut all = vault.note_list(NoteFilter::All);
+        all.reverse(); // newest first
+        let titles = Titles::load(vault);
+
+        let mut projects: HashMap<String, Vec<TitleRow>> = HashMap::new();
+        let mut profiles: HashMap<String, Vec<TitleRow>> = HashMap::new();
+        let mut other = Vec::new();
+        let mut waiting = Vec::new();
+        let mut read = Vec::new();
+        for s in &all {
+            let row = TitleRow {
+                id: s.id.clone(),
+                title: s.title.clone(),
+            };
+            if s.letter {
+                if s.acked_by.is_some() && !s.proposed {
+                    read.push(row);
+                } else {
+                    waiting.push(row);
+                }
+            } else {
+                match &s.home {
+                    Some(Target::Project(p)) => projects.entry(p.clone()).or_default().push(row),
+                    Some(Target::Profile(p)) => profiles.entry(p.clone()).or_default().push(row),
+                    _ => other.push(row),
+                }
+            }
+        }
+
+        let mut notes = Vec::new();
+        let mut projects: Vec<(String, Vec<TitleRow>)> = projects.into_iter().collect();
+        let mut profiles: Vec<(String, Vec<TitleRow>)> = profiles.into_iter().collect();
+        projects.sort_by_key(|(p, _)| titles.project(p).to_lowercase());
+        // Profile names sort into tree order: a parent comes just before its children.
+        profiles.sort_by(|a, b| profile_order(&a.0, &b.0));
+        for (p, rows) in projects {
+            notes.push(TitleGroup {
+                heading: titles.project(&p),
+                rows,
+            });
+        }
+        for (p, rows) in profiles {
+            notes.push(TitleGroup {
+                heading: titles.profile(&p),
+                rows,
+            });
+        }
+        if !other.is_empty() {
+            notes.push(TitleGroup {
+                heading: "Other".into(),
+                rows: other,
+            });
+        }
+
+        let mut letters = Vec::new();
+        for (heading, rows) in [("Waiting", waiting), ("Read", read)] {
+            if !rows.is_empty() {
+                letters.push(TitleGroup {
+                    heading: heading.into(),
+                    rows,
+                });
+            }
+        }
+        NotesModel { notes, letters }
+    }
+}
+
+/// `main` first, then by name, which puts each parent before its children.
+fn profile_order(a: &str, b: &str) -> std::cmp::Ordering {
+    (a != "main", a).cmp(&(b != "main", b))
+}
+
+/// Project and profile titles by name, read once.
+struct Titles {
+    projects: HashMap<String, String>,
+    profiles: HashMap<String, String>,
+}
+
+impl Titles {
+    fn load(vault: &Vault) -> Self {
+        let projects = vault
+            .projects()
+            .0
+            .into_iter()
+            .map(|p| (p.name.clone(), p.title()))
+            .collect();
+        let profiles = vault
+            .profile_names()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|n| vault.load(&n).ok().map(|p| (n, p.title())))
+            .collect();
+        Titles { projects, profiles }
+    }
+    fn project(&self, name: &str) -> String {
+        self.projects
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| name.to_string())
+    }
+    fn profile(&self, name: &str) -> String {
+        self.profiles
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| name.to_string())
+    }
+}
+
+/// What a link row opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkOpen {
+    /// A note, a rule, a reference or a memory, by id.
+    Id(String),
+    Profile(String),
+    Project(String),
+    Url(String),
+    File(PathBuf),
+    /// Missing: nothing to open.
+    Nothing,
+}
+
+/// One row under Linked: a link of this thing's own, or something linking to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkRow {
+    /// The target as typed (`url:…`), unique on the page.
+    pub target: String,
+    pub title: String,
+    pub open: LinkOpen,
+    /// A file that isn't where it was.
+    pub missing: bool,
+    /// For a missing file: the same name found in the project, to relink to.
+    pub relink: Option<String>,
+    /// Its own link, which `Remove` takes away. Things linking here can't be removed here.
+    pub own: bool,
+}
+
+impl LinkRow {
+    /// The thing's own links, then what links to it, each by its own words.
+    pub fn rows(vault: &Vault, list: &LinkList) -> Vec<LinkRow> {
+        let mut out: Vec<LinkRow> = list
+            .links
+            .iter()
+            .map(|l| {
+                let (title, open) = match &l.to {
+                    Target::Id(id) => (label_words(&l.what), LinkOpen::Id(id.clone())),
+                    Target::Profile(p) => (
+                        vault
+                            .load(p)
+                            .map(|p| p.title())
+                            .unwrap_or_else(|_| p.clone()),
+                        LinkOpen::Profile(p.clone()),
+                    ),
+                    Target::Project(p) => (label_words(&l.what), LinkOpen::Project(p.clone())),
+                    Target::Url(u) => (url_title(u), LinkOpen::Url(u.clone())),
+                    Target::File(_) | Target::ProjectFile { .. } => {
+                        let name = file_name(&l.what);
+                        if l.missing {
+                            (format!("{name} has moved."), LinkOpen::Nothing)
+                        } else {
+                            (name, LinkOpen::File(PathBuf::from(&l.what)))
+                        }
+                    }
+                };
+                LinkRow {
+                    target: l.to.to_string(),
+                    title,
+                    open: if l.missing { LinkOpen::Nothing } else { open },
+                    missing: l.missing,
+                    relink: l
+                        .suggestions
+                        .first()
+                        .filter(|_| l.to.is_file())
+                        .map(|t| t.to_string()),
+                    own: true,
+                }
+            })
+            .collect();
+        for b in &list.backlinks {
+            let open = match &b.from {
+                Target::Id(id) => LinkOpen::Id(id.clone()),
+                Target::Profile(p) => LinkOpen::Profile(p.clone()),
+                Target::Project(p) => LinkOpen::Project(p.clone()),
+                _ => LinkOpen::Nothing,
+            };
+            let target = b.from.to_string();
+            if out.iter().any(|r| r.target == target) {
+                continue;
+            }
+            out.push(LinkRow {
+                target,
+                title: label_words(&b.what),
+                open,
+                missing: false,
+                relink: None,
+                own: false,
+            });
+        }
+        out
+    }
+}
+
+/// The thing's own words from a core label: "Rule in ui: Avoid pills" → "Avoid pills",
+/// "Project Inline" → "Inline", "Profile UI" → "UI".
+pub fn label_words(label: &str) -> String {
+    for prefix in ["Project ", "Profile "] {
+        if let Some(rest) = label.strip_prefix(prefix) {
+            return rest.to_string();
+        }
+    }
+    match label.split_once(": ") {
+        Some((_, rest)) => rest.to_string(),
+        None => label.to_string(),
+    }
+}
+
+/// A web address as `host › last part`.
+pub fn url_title(url: &str) -> String {
+    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
+    let rest = rest.split(['?', '#']).next().unwrap_or(rest);
+    let mut parts = rest.split('/').filter(|p| !p.is_empty());
+    let host = parts.next().unwrap_or(rest);
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    let parts: Vec<&str> = parts.collect();
+    match parts.as_slice() {
+        [] => host.to_string(),
+        // A bare number (an issue, a pull request) reads better with what it numbers.
+        [.., before, last] if last.chars().all(|c| c.is_ascii_digit()) => {
+            format!("{host} \u{203a} {before} {last}")
+        }
+        [.., last] => format!("{host} \u{203a} {last}"),
+    }
+}
+
+fn file_name(path: &str) -> String {
+    path.rsplit(['/', '\\'])
+        .find(|p| !p.is_empty())
+        .unwrap_or(path)
+        .to_string()
+}
+
+/// One part of a note as shown: its local date (none for the text at the top).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartView {
+    pub date: Option<String>,
+    pub text: String,
+    pub images: Vec<PathBuf>,
+}
+
+/// A note or letter page.
+#[derive(Debug, Clone)]
+pub struct NotePage {
+    pub id: String,
+    pub title: String,
+    pub letter: bool,
+    /// A letter an agent wrote, waiting for you to send it.
+    pub proposed: bool,
+    pub shared: bool,
+    /// A letter some agent has read.
+    pub read: bool,
+    /// `YYYY-MM-DD`.
+    pub remind: Option<String>,
+    /// The one line under the title.
+    pub line: String,
+    pub parts: Vec<PartView>,
+    pub linked: Vec<LinkRow>,
+    /// A letter as agents get it at start.
+    pub agent_text: Option<String>,
+    pub path: PathBuf,
+}
+
+impl NotePage {
+    pub fn load(vault: &Vault, id: &str) -> Result<Self, String> {
+        let note = vault.find_note(id).map_err(|e| e.to_string())?;
+        let summary = vault
+            .summaries(std::slice::from_ref(&note))
+            .pop()
+            .ok_or_else(|| "That note isn't there any more.".to_string())?;
+        let now = local_now();
+        let parts = vault
+            .note_parts(&note)
+            .into_iter()
+            .map(|p| PartView {
+                date: p
+                    .at
+                    .as_deref()
+                    .and_then(parse_rfc3339_secs)
+                    .and_then(platform::local_time)
+                    .map(|t| day_and_time(t, now)),
+                text: p.text,
+                images: p.images,
+            })
+            .collect();
+        let linked = vault
+            .link_list(&format!("id:{}", note.id))
+            .map(|l| LinkRow::rows(vault, &l))
+            .unwrap_or_default();
+        let agent_text = summary
+            .letter
+            // As any agent gets it, not with the app's own name in its ack line.
+            .then(|| {
+                vault
+                    .clone()
+                    .with_agent("cli")
+                    .letter_agent_text(&note.id)
+                    .ok()
+            })
+            .flatten();
+        let line = if summary.letter {
+            letter_line(vault, &summary, note.by().as_deref(), now)
+        } else {
+            note_line(vault, &summary)
+        };
+        Ok(NotePage {
+            id: summary.id.clone(),
+            title: summary.title.clone(),
+            letter: summary.letter,
+            proposed: summary.proposed,
+            shared: summary.shared,
+            read: summary.acked_by.is_some(),
+            remind: summary.remind.clone(),
+            line,
+            parts,
+            linked,
+            agent_text,
+            path: PathBuf::from(&summary.path),
+        })
+    }
+}
+
+/// The about's name: a project's or profile's title.
+fn about_name(vault: &Vault, s: &NoteSummary) -> Option<String> {
+    match s.about.as_ref()? {
+        Target::Project(p) => Some(vault.project(p).map(|p| p.title()).unwrap_or(p.clone())),
+        Target::Profile(p) => Some(vault.load(p).map(|p| p.title()).unwrap_or(p.clone())),
+        _ => None,
+    }
+}
+
+/// "About Inline. Only you can see it." / "About a rule in UI. Agents can find it." /
+/// "A loose note. Only you can see it."
+fn note_line(vault: &Vault, s: &NoteSummary) -> String {
+    let who = if s.shared {
+        "Agents can find it."
+    } else {
+        "Only you can see it."
+    };
+    let what = match (&s.about, about_name(vault, s)) {
+        (None, _) => "A loose note.".to_string(),
+        (_, Some(name)) => format!("About {name}."),
+        (Some(_), None) => {
+            let label = s.about_label.clone().unwrap_or_default();
+            let kind = ["Rule", "Reference", "Memory", "Note", "Letter"]
+                .into_iter()
+                .find(|k| label.starts_with(k))
+                .unwrap_or("Note")
+                .to_lowercase();
+            match &s.home {
+                Some(Target::Profile(p)) => {
+                    let title = vault.load(p).map(|p| p.title()).unwrap_or(p.clone());
+                    format!("About a {kind} in {title}.")
+                }
+                _ => format!("About a {kind}."),
+            }
+        }
+    };
+    format!("{what} {who}")
+}
+
+/// "To agents in Inline. Not read yet." / "… claude-code read it on 12 Dec." /
+/// "claude-code wrote this to agents in Inline. They won't see it until you send it."
+fn letter_line(vault: &Vault, s: &NoteSummary, by: Option<&str>, now: Option<LocalTime>) -> String {
+    let to = match about_name(vault, s) {
+        Some(name) => format!("agents in {name}"),
+        None => "agents".to_string(),
+    };
+    if s.proposed {
+        let by = by.filter(|b| !b.is_empty()).unwrap_or("An agent");
+        return format!("{by} wrote this to {to}. They won't see it until you send it.");
+    }
+    match &s.acked_by {
+        Some(reader) => {
+            let on = s
+                .acked_at
+                .as_deref()
+                .and_then(parse_rfc3339_secs)
+                .and_then(platform::local_time)
+                .map(|t| format!(" on {}", day(t, now)))
+                .unwrap_or_default();
+            format!("To {to}. {reader} read it{on}.")
+        }
+        None => format!("To {to}. Not read yet."),
+    }
+}
+
+pub fn local_now() -> Option<LocalTime> {
+    platform::local_time(now_unix_secs())
+}
+
+/// `11 Dec`, with the year when it isn't this year.
+fn day(t: LocalTime, now: Option<LocalTime>) -> String {
+    let month = MONTHS
+        .get(usize::from(t.month.saturating_sub(1)))
+        .copied()
+        .unwrap_or("");
+    if now.is_some_and(|n| n.year == t.year) {
+        format!("{} {month}", t.day)
+    } else {
+        format!("{} {month} {}", t.day, t.year)
+    }
+}
+
+/// `11 Dec, 14:03`.
+pub fn day_and_time(t: LocalTime, now: Option<LocalTime>) -> String {
+    format!("{}, {:02}:{:02}", day(t, now), t.hour, t.minute)
+}
+
+/// Today's local date as `YYYY-MM-DD`, for reminders.
+pub fn local_today() -> String {
+    let t = local_now();
+    match t {
+        Some(t) => format!("{:04}-{:02}-{:02}", t.year, t.month, t.day),
+        None => {
+            let days = (now_unix_secs() / 86_400) as i64;
+            civil(days)
+        }
+    }
+}
+
+/// The local date `days` days from today, as `YYYY-MM-DD`.
+pub fn local_date_in(days: i64) -> String {
+    let today = local_today();
+    let parse = |a: usize, b: usize| today.get(a..b).and_then(|s| s.parse::<i64>().ok());
+    match (parse(0, 4), parse(5, 7), parse(8, 10)) {
+        (Some(y), Some(m), Some(d)) => civil(days_from_civil(y, m, d) + days),
+        _ => today,
+    }
+}
+
+/// A reminder date for a menu: `14 Dec`, with the year when it isn't this year.
+pub fn remind_label(date: &str) -> String {
+    let parse = |a: usize, b: usize| date.get(a..b).and_then(|s| s.parse::<u16>().ok());
+    match (parse(0, 4), parse(5, 7), parse(8, 10)) {
+        (Some(year), Some(month), Some(d)) => day(
+            LocalTime {
+                year,
+                month,
+                day: d,
+                hour: 0,
+                minute: 0,
+            },
+            local_now(),
+        ),
+        _ => date.to_string(),
+    }
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn civil(days: i64) -> String {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// What's about a project or profile, for the lists under its sheet.
+#[derive(Debug, Clone, Default)]
+pub struct AboutLists {
+    pub letters: Vec<TitleRow>,
+    pub notes: Vec<TitleRow>,
+    pub linked: Vec<LinkRow>,
+}
+
+impl AboutLists {
+    /// `target` is a project or a profile.
+    pub fn load(vault: &Vault, target: &Target) -> Self {
+        let mut about = vault.summaries(&vault.notes_about(target));
+        about.reverse();
+        let (letters, notes): (Vec<_>, Vec<_>) = about.into_iter().partition(|s| s.letter);
+        let rows = |v: Vec<NoteSummary>| {
+            v.into_iter()
+                .map(|s| TitleRow {
+                    id: s.id,
+                    title: s.title,
+                })
+                .collect()
+        };
+        let linked = vault
+            .link_list(&target.to_string())
+            .map(|l| LinkRow::rows(vault, &l))
+            .unwrap_or_default();
+        AboutLists {
+            letters: rows(letters),
+            notes: rows(notes),
+            linked,
+        }
+    }
+}
+
+/// Notes about one rule, reference or memory, newest first.
+pub fn notes_about_item(vault: &Vault, id: &str) -> Vec<TitleRow> {
+    let mut v = vault.summaries(&vault.notes_about(&Target::Id(id.to_string())));
+    v.reverse();
+    v.into_iter()
+        .map(|s| TitleRow {
+            id: s.id,
+            title: s.title,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn titles_read_as_the_thing_s_own_words() {
+        assert_eq!(
+            label_words("Rule in ui: Avoid pills: tall ones"),
+            "Avoid pills: tall ones"
+        );
+        assert_eq!(label_words("Project Inline"), "Inline");
+        assert_eq!(label_words("Profile UI"), "UI");
+        assert_eq!(label_words("Note: Hotkey ideas"), "Hotkey ideas");
+        assert_eq!(
+            url_title("https://www.github.com/zed-industries/zed/issues/123?x=1"),
+            "github.com \u{203a} issues 123"
+        );
+        assert_eq!(url_title("https://example.com/"), "example.com");
+        assert_eq!(
+            url_title("https://docs.rs/gpui/latest/gpui/struct.Div.html"),
+            "docs.rs \u{203a} struct.Div.html"
+        );
+        assert_eq!(file_name("C:\\work\\app\\hotkeys.md"), "hotkeys.md");
+        assert_eq!(file_name("app/docs/hotkeys.md"), "hotkeys.md");
+    }
+
+    #[test]
+    fn dates_read_as_day_and_time() {
+        let t = LocalTime {
+            year: 2026,
+            month: 12,
+            day: 11,
+            hour: 14,
+            minute: 3,
+        };
+        let now = Some(LocalTime { day: 12, ..t });
+        assert_eq!(day_and_time(t, now), "11 Dec, 14:03");
+        let last_year = Some(LocalTime { year: 2027, ..t });
+        assert_eq!(day_and_time(t, last_year), "11 Dec 2026, 14:03");
+        assert_eq!(civil(days_from_civil(2026, 12, 31) + 1), "2027-01-01");
+        assert_eq!(civil(days_from_civil(2028, 2, 28) + 1), "2028-02-29");
+        assert_eq!(profile_order("main", "a"), std::cmp::Ordering::Less);
+        assert_eq!(profile_order("ui", "ui/web"), std::cmp::Ordering::Less);
+    }
+}

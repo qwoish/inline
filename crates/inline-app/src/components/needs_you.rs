@@ -14,12 +14,12 @@ use crate::needs::{NEEDS_SHOWN, NeedItem, NeedTarget, ProjectRow};
 use crate::theme::{self, Palette, TextStyled};
 
 /// A Home block's heading: `Needs you`, `Projects`, `Profiles`.
-pub fn block_heading(label: &'static str, pal: Palette) -> AnyElement {
+pub fn block_heading(label: impl Into<SharedString>, pal: Palette) -> AnyElement {
     div()
         .mb(theme::heading_gap())
         .text_token(theme::SMALL_STRONG)
         .text_color(pal.muted)
-        .child(label)
+        .child(label.into())
         .into_any_element()
 }
 
@@ -176,6 +176,14 @@ impl RenderOnce for NeedsYou {
             let mut line = WaitingLine::new(pal, item.strip_sentence.clone(), label.to_string());
             if let Some(f) = key_handler(&self.on_action, &item.key) {
                 line = line.on_action(f);
+            }
+            if matches!(item.target, NeedTarget::Note(_))
+                && let (Some(label), Some(f)) = (
+                    item.open_label.clone(),
+                    key_handler(&self.on_open, &item.key),
+                )
+            {
+                line = line.second(label, f);
             }
             let fix = (open && !item.commands.is_empty()).then(|| {
                 let mut b = FixBox::new("need-fix-0", pal, item.commands.clone());

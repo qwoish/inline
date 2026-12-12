@@ -16,6 +16,8 @@ pub struct InlineEditor {
     palette: Palette,
     input: Entity<InputState>,
     style: TextStyleToken,
+    multi_line: bool,
+    hint: SharedString,
     error: Option<String>,
     on_save: Option<ClickHandler>,
     on_cancel: Option<ClickHandler>,
@@ -28,10 +30,30 @@ impl InlineEditor {
             palette,
             input,
             style: theme::BODY,
+            multi_line: false,
+            hint: "Ctrl+Enter to save · Esc".into(),
             error: None,
             on_save: None,
             on_cancel: None,
         }
+    }
+
+    /// The type style of the text being edited (a title edits at `display`).
+    pub fn style(mut self, style: TextStyleToken) -> Self {
+        self.style = style;
+        self
+    }
+
+    /// Text that runs over several lines (a note's part), so the box grows with it.
+    pub fn multi_line(mut self, multi_line: bool) -> Self {
+        self.multi_line = multi_line;
+        self
+    }
+
+    /// The keys line after the buttons.
+    pub fn hint(mut self, hint: impl Into<SharedString>) -> Self {
+        self.hint = hint.into();
+        self
     }
 
     pub fn error(mut self, error: Option<String>) -> Self {
@@ -74,7 +96,19 @@ impl RenderOnce for InlineEditor {
                     })
                     .text_token(self.style)
                     .text_color(pal.text)
-                    .child(crate::components::plain_input(&self.input, self.style)),
+                    .when(!self.multi_line, |el| {
+                        el.child(crate::components::plain_input(&self.input, self.style))
+                    })
+                    .when(self.multi_line, |el| {
+                        el.child(
+                            gpui_component::input::Input::new(&self.input)
+                                .appearance(false)
+                                .bordered(false)
+                                .focus_bordered(false)
+                                .p_0()
+                                .text_token(self.style),
+                        )
+                    }),
             )
             .when_some(self.error, |el, msg| {
                 el.child(
@@ -105,7 +139,7 @@ impl RenderOnce for InlineEditor {
                             .ml(theme::s8())
                             .text_token(theme::SMALL)
                             .text_color(pal.muted)
-                            .child("Ctrl+Enter to save · Esc"),
+                            .child(self.hint),
                     ),
             )
     }

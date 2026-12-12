@@ -210,6 +210,10 @@ pub struct NoteSummary {
     /// What it's about, for people: "the Inline project", "the UI profile".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub about_label: Option<String>,
+    /// Where it sits on the Notes tab: the project or profile it's about, or the profile
+    /// of the rule, reference or memory it's about. None for a loose note.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub home: Option<Target>,
     pub letter: bool,
     pub shared: bool,
     /// A letter an agent wrote, waiting for the user to send it.
@@ -243,13 +247,17 @@ pub struct NoteView {
 
 /// What notes are about, as people read it, worked out once for a whole list rather than
 /// once per note (each id used to load every profile and note again).
+/// A label, and for a rule, reference or memory, its profile.
+type Labelled = (String, Option<String>);
+
 #[derive(Default)]
 pub(crate) struct Labels {
     done: HashMap<String, String>,
-    /// `id:<ID>` to its label, from one read of the vault, built on the first id.
-    ids: Option<HashMap<String, String>>,
+    /// `id:<ID>` to its label and, for a profile item, its profile; from one read of the
+    /// vault, built on the first id.
+    ids: Option<HashMap<String, Labelled>>,
     /// Every note, when the caller has already read them, so they aren't read again.
-    notes: Option<Vec<(String, String)>>,
+    notes: Option<Vec<(String, Labelled)>>,
 }
 
 impl Labels {
@@ -260,12 +268,36 @@ impl Labels {
                 all.iter()
                     .map(|n| {
                         let h = Holder::Note(n.clone());
-                        (h.key().to_string().to_ascii_uppercase(), h.label())
+                        (h.key().to_string().to_ascii_uppercase(), (h.label(), None))
                     })
                     .collect(),
             ),
             ..Labels::default()
         }
+    }
+
+    fn ids(&mut self, v: &Vault) -> &HashMap<String, Labelled> {
+        let notes = self.notes.take();
+        let entry = |h: Holder| {
+            let profile = match &h {
+                Holder::Item(i) => Some(i.profile.clone()),
+                _ => None,
+            };
+            (
+                h.key().to_string().to_ascii_uppercase(),
+                (h.label(), profile),
+            )
+        };
+        self.ids.get_or_insert_with(|| match notes {
+            // Profile items, then the notes already read.
+            Some(notes) => v
+                .item_holders()
+                .into_iter()
+                .map(entry)
+                .chain(notes)
+                .collect(),
+            None => v.holders().into_iter().map(entry).collect(),
+        })
     }
 
     pub(crate) fn label(&mut self, v: &Vault, t: &Target) -> String {
@@ -274,31 +306,28 @@ impl Labels {
             return l.clone();
         }
         let l = match t {
-            Target::Id(_) => {
-                let notes = self.notes.take();
-                let ids = self.ids.get_or_insert_with(|| match notes {
-                    // Profile items, then the notes already read.
-                    Some(notes) => v
-                        .item_holders()
-                        .into_iter()
-                        .map(|h| (h.key().to_string().to_ascii_uppercase(), h.label()))
-                        .chain(notes)
-                        .collect(),
-                    None => v
-                        .holders()
-                        .into_iter()
-                        .map(|h| (h.key().to_string().to_ascii_uppercase(), h.label()))
-                        .collect(),
-                });
-                match ids.get(&key.to_ascii_uppercase()) {
-                    Some(l) => l.clone(),
-                    None => v.about_label(t),
-                }
-            }
+            Target::Id(_) => match self.ids(v).get(&key.to_ascii_uppercase()) {
+                Some((l, _)) => l.clone(),
+                None => v.about_label(t),
+            },
             _ => v.about_label(t),
         };
         self.done.insert(key, l.clone());
         l
+    }
+
+    /// Where a note about `t` sits on the Notes tab: its project or profile, and for a
+    /// rule, reference or memory, that item's profile.
+    pub(crate) fn home(&mut self, v: &Vault, t: &Target) -> Option<Target> {
+        match t {
+            Target::Project(_) | Target::Profile(_) => Some(t.clone()),
+            Target::Id(_) => self
+                .ids(v)
+                .get(&t.to_string().to_ascii_uppercase())
+                .and_then(|(_, p)| p.clone())
+                .map(Target::Profile),
+            _ => None,
+        }
     }
 }
 
@@ -902,6 +931,7 @@ impl Vault {
             name: n.name.clone(),
             title: n.title(),
             about_label: about.as_ref().map(|a| labels.label(self, a)),
+            home: about.as_ref().and_then(|a| labels.home(self, a)),
             about,
             letter: n.is_letter(),
             shared: n.is_shared(),
@@ -1024,6 +1054,12 @@ impl Vault {
             }
             shown -= 1;
         }
+    }
+
+    /// A letter exactly as agents get it at start, cut to about [`LETTER_CHARS`].
+    pub fn letter_agent_text(&self, spec: &str) -> Result<String> {
+        let n = self.find_note(spec)?;
+        Ok(self.letter_block(&n, &mut Labels::default()))
     }
 
     /// One letter, cut to about [`LETTER_CHARS`].

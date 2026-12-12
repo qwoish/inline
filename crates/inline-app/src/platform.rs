@@ -594,3 +594,43 @@ pub fn foreground_is_ours() -> bool {
         pid == std::process::id()
     }
 }
+
+/// A moment in local time: year, month, day, hour, minute.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalTime {
+    pub year: u16,
+    pub month: u16,
+    pub day: u16,
+    pub hour: u16,
+    pub minute: u16,
+}
+
+/// A Unix time (seconds, UTC) in this PC's time zone, daylight saving included. Files keep
+/// UTC; only the app shows local time.
+pub fn local_time(unix_secs: u64) -> Option<LocalTime> {
+    use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    // FILETIME counts 100 ns steps from 1601-01-01.
+    let ticks = unix_secs
+        .checked_add(11_644_473_600)?
+        .checked_mul(10_000_000)?;
+    let ft = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut utc = SYSTEMTIME::default();
+    let mut local = SYSTEMTIME::default();
+    // SAFETY: both calls only read and write the local structs passed by pointer; None asks
+    // for the PC's current time zone.
+    unsafe {
+        FileTimeToSystemTime(&ft, &mut utc).ok()?;
+        SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).ok()?;
+    }
+    Some(LocalTime {
+        year: local.wYear,
+        month: local.wMonth,
+        day: local.wDay,
+        hour: local.wHour,
+        minute: local.wMinute,
+    })
+}

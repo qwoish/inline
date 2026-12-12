@@ -500,6 +500,29 @@ pub fn screenshot_max_height() -> Rems {
     r(200.0)
 }
 
+/// Dated parts: the sheet's tall padding, each part's, and the text's
+/// reading width.
+pub fn parts_sheet_pad_y() -> Rems {
+    r(6.0)
+}
+pub fn part_pad_y() -> Rems {
+    r(18.0)
+}
+pub fn reading_width() -> Rems {
+    r(760.0)
+}
+/// The note page's add box: 10 × 14 padding.
+pub fn add_box_pad_y() -> Rems {
+    r(10.0)
+}
+pub fn add_box_pad_x() -> Rems {
+    r(14.0)
+}
+/// A pasted image waiting above the add box.
+pub fn add_thumb_height() -> Rems {
+    r(72.0)
+}
+
 pub fn menu_width() -> Rems {
     r(260.0)
 }

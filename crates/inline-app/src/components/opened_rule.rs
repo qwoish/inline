@@ -10,7 +10,9 @@ use gpui::{
     prelude::FluentBuilder,
 };
 
-use crate::components::{Button, ButtonKind, ClickHandler, StrHandler, motion, tooltip_view};
+use crate::components::{
+    Button, ButtonKind, ClickHandler, Link, LinkTone, StrHandler, motion, tooltip_view,
+};
 use crate::theme::{self, Palette, TextStyled};
 
 /// Which actions an opened rule offers.
@@ -46,6 +48,9 @@ pub struct OpenedRule {
     on_undo: Option<ClickHandler>,
     on_discard: Option<ClickHandler>,
     on_open_screenshot: Option<ClickHandler>,
+    /// Notes about the rule: id and title.
+    notes: Vec<(String, String)>,
+    on_open_note: Option<StrHandler>,
 }
 
 macro_rules! handler {
@@ -76,6 +81,8 @@ impl OpenedRule {
             can_move: true,
             confirming_remove: false,
             move_targets: None,
+            notes: Vec::new(),
+            on_open_note: None,
             on_edit: None,
             on_toggle_move: None,
             on_move_to: None,
@@ -85,6 +92,17 @@ impl OpenedRule {
             on_discard: None,
             on_open_screenshot: None,
         }
+    }
+
+    /// Notes about the rule, as id and title.
+    pub fn notes(mut self, notes: Vec<(String, String)>) -> Self {
+        self.notes = notes;
+        self
+    }
+
+    pub fn on_open_note(mut self, f: StrHandler) -> Self {
+        self.on_open_note = Some(f);
+        self
     }
 
     pub fn exact_time(mut self, t: Option<String>) -> Self {
@@ -213,6 +231,26 @@ impl RenderOnce for OpenedRule {
             row
         });
 
+        let notes = (!self.notes.is_empty()).then(|| {
+            let mut col = div().flex().flex_col().gap(theme::s4()).child(
+                div()
+                    .text_token(theme::SMALL_STRONG)
+                    .text_color(pal.muted)
+                    .child("Notes"),
+            );
+            for (i, (id, title)) in self.notes.into_iter().enumerate() {
+                let cb = self.on_open_note.clone();
+                col = col.child(
+                    div().flex().child(
+                        Link::new(bid(&format!("note-{i}")), title, LinkTone::Muted, pal)
+                            .style(theme::BODY)
+                            .when_some(cb, |l, cb| l.on_click(move |_, w, cx| cb(&id, w, cx))),
+                    ),
+                );
+            }
+            col
+        });
+
         let exact = self.exact_time;
         let who = div()
             .id(bid("who"))
@@ -280,6 +318,7 @@ impl RenderOnce for OpenedRule {
                 )
             })
             .when_some(shot, |el, s| el.child(s))
+            .when_some(notes, |el, n| el.child(n))
             .child(actions)
             .when_some(move_row, |el, r| el.child(r))
     }

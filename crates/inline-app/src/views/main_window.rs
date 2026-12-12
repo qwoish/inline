@@ -34,6 +34,8 @@ use crate::platform;
 use crate::settings::{AppSettings, Appearance};
 use crate::theme::{self, ThemeMode};
 
+mod notes;
+
 const SCALE_STEPS: [f32; 4] = [0.90, 1.0, 1.25, 1.5];
 
 #[derive(Debug, Clone)]
@@ -70,6 +72,21 @@ pub struct LaunchOptions {
     pub start_answer: Option<ReviewStatus>,
     /// Clicks the toast's Undo after this many milliseconds (`--undo-after`).
     pub undo_after_ms: Option<u64>,
+    /// Opens the Notes tab on Notes (0) or Letters (1) (`--notes`, `--letters`).
+    pub start_notes: Option<usize>,
+    /// Opens a note or letter by id (`--note`), from the Notes tab, or from the project
+    /// page with `--project`.
+    pub start_note: Option<String>,
+    /// With `--note` on a letter, shows What agents see (`--letter-agents`).
+    pub start_letter_agents: bool,
+    /// With `--note`, adds this as an entry through the add box (`--note-add`).
+    pub start_note_add: Option<String>,
+    /// With `--note`, edits this part in place (`--note-edit`; 0 is the text at the top).
+    pub start_note_edit: Option<usize>,
+    /// With `--note`, opens its `…` menu (`--note-menu`).
+    pub start_note_menu: bool,
+    /// With `--note`, opens `Link…` with this typed (`--note-link`).
+    pub start_note_link: Option<String>,
 }
 
 impl Default for LaunchOptions {
@@ -98,6 +115,13 @@ impl Default for LaunchOptions {
             start_request: None,
             start_answer: None,
             undo_after_ms: None,
+            start_notes: None,
+            start_note: None,
+            start_letter_agents: false,
+            start_note_add: None,
+            start_note_edit: None,
+            start_note_menu: false,
+            start_note_link: None,
         }
     }
 }
@@ -115,12 +139,23 @@ enum ActivePage {
     ProjectAgent(String),
     /// A request for review, by id.
     Request(String),
+    /// The Notes tab.
+    Notes,
+    /// A note or letter, by id.
+    Note(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum EditTarget {
     When,
-    Row { row_id: String, source: RowSource },
+    Row {
+        row_id: String,
+        source: RowSource,
+    },
+    /// The open note's title.
+    NoteTitle,
+    /// One part of the open note: the text at the top, or a dated entry.
+    NotePart(usize),
 }
 
 pub type AppearanceSyncCallback = Rc<dyn Fn(ThemeMode, f32, &mut App) + 'static>;
@@ -191,6 +226,7 @@ pub struct MainWindow {
     line_anchors: LineAnchors,
     /// The plan line `Show in plan` is flashing.
     hot_line: Option<usize>,
+    notes: notes::NotesUi,
 }
 
 pub struct MainWindowInit {
@@ -314,6 +350,7 @@ impl MainWindow {
 
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window);
+        let notes = notes::NotesUi::new(window, cx);
 
         let mut this = Self {
             vault,
@@ -373,6 +410,7 @@ impl MainWindow {
             notes_input,
             line_anchors: LineAnchors::default(),
             hot_line: None,
+            notes,
         };
 
         if let Some(name) = opts.start_project.clone() {
@@ -406,6 +444,23 @@ impl MainWindow {
                 .iter()
                 .find(|n| matches!(n.target, NeedTarget::Account(_)))
                 .map(|n| n.key.clone());
+        }
+
+        if let Some(view) = opts.start_notes {
+            this.open_notes_tab(Some(view), cx);
+        }
+        if let Some(id) = opts.start_note.clone() {
+            if opts.start_project.is_none() && opts.start_notes.is_none() {
+                this.open_notes_tab(None, cx);
+            }
+            this.open_note(&id, window, cx);
+            if opts.start_letter_agents {
+                this.notes.letter_view = 1;
+            }
+            this.note_launch(&opts, window, cx);
+        }
+        if !matches!(this.active_page, ActivePage::Note(_) | ActivePage::Notes) {
+            this.load_about(cx);
         }
 
         if opts.start_review && this.active_page == ActivePage::Profile {
@@ -475,6 +530,7 @@ impl MainWindow {
             }
             _ => {}
         }
+        self.reload_notes(cx);
         cx.notify();
     }
 
@@ -483,6 +539,7 @@ impl MainWindow {
             Ok(m) => {
                 self.project = Some(m);
                 self.active_page = ActivePage::Project(name.to_string());
+                self.load_about(cx);
                 self.open_fix = None;
                 self.copied = false;
                 self.menu_open = false;
@@ -523,6 +580,7 @@ impl MainWindow {
         };
         match item.target {
             NeedTarget::Request(id) => self.open_request(&id, window, cx),
+            NeedTarget::Note(id) => self.open_note(&id, window, cx),
             NeedTarget::Rules(profile) => self.review_profile_from_home(&profile, cx),
             NeedTarget::Account(_) => {
                 self.open_fix = if self.open_fix.as_deref() == Some(key) {
@@ -626,6 +684,18 @@ impl MainWindow {
             saved.op,
             cx,
         );
+    }
+
+    /// Quick capture for where you are: the open profile, or none from Home.
+    fn open_capture_here(&mut self, cx: &mut Context<Self>) {
+        if let Some(ref cb) = self.on_open_capture {
+            let preferred = if self.active_page == ActivePage::Home {
+                None
+            } else {
+                Some(self.page.profile_name.clone())
+            };
+            cb(preferred, cx);
+        }
     }
 
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {
@@ -755,6 +825,7 @@ impl MainWindow {
         }
         self.page = PageModel::load(&self.vault, profile_name);
         self.active_page = ActivePage::Profile;
+        self.load_about(cx);
         self.open_item_id = None;
         self.closing_item_id = None;
         self.confirm_remove_id = None;
@@ -782,7 +853,9 @@ impl MainWindow {
                     ActivePage::Home => ActivePage::Home,
                     p @ (ActivePage::Project(_)
                     | ActivePage::ProjectAgent(_)
-                    | ActivePage::Request(_)) => p.clone(),
+                    | ActivePage::Request(_)
+                    | ActivePage::Notes
+                    | ActivePage::Note(_)) => p.clone(),
                     _ => ActivePage::Profile,
                 };
                 self.active_page = target;
@@ -797,6 +870,14 @@ impl MainWindow {
             ActivePage::Home => return,
             ActivePage::Project(_) | ActivePage::ProjectAgent(_) | ActivePage::Request(_) => {
                 self.go_home(cx);
+                return;
+            }
+            ActivePage::Notes => {
+                self.go_home(cx);
+                return;
+            }
+            ActivePage::Note(_) => {
+                self.note_back(cx);
                 return;
             }
             ActivePage::Profile => {}
@@ -951,7 +1032,7 @@ impl MainWindow {
 
     fn begin_edit_when(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let initial = self.page.when.clone();
-        self.start_editor(EditTarget::When, initial, window, cx);
+        self.start_editor(EditTarget::When, initial, false, window, cx);
     }
 
     fn begin_edit_row(
@@ -962,24 +1043,40 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.start_editor(EditTarget::Row { row_id, source }, initial, window, cx);
+        self.start_editor(
+            EditTarget::Row { row_id, source },
+            initial,
+            false,
+            window,
+            cx,
+        );
     }
 
     fn start_editor(
         &mut self,
         target: EditTarget,
         initial: String,
+        multi_line: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let input = cx.new(|cx| {
             let mut s = InputState::new(window, cx);
+            if multi_line {
+                s = s.auto_grow(2, theme::NOTES_MAX_ROWS * 2);
+            }
             s.set_value(initial, window, cx);
             s
         });
         input.update(cx, |s, cx| s.focus(window, cx));
         let sub = cx.subscribe_in(&input, window, |this, _, ev, window, cx| match ev {
             InputEvent::PressEnter { secondary: true } => this.save_edit(window, cx),
+            // A note's title saves on Enter.
+            InputEvent::PressEnter { secondary: false }
+                if this.edit_target == Some(EditTarget::NoteTitle) =>
+            {
+                this.save_edit(window, cx)
+            }
             InputEvent::Change if this.edit_error.is_some() => {
                 this.edit_error = None;
                 cx.notify();
@@ -1030,6 +1127,15 @@ impl MainWindow {
                     .edit_profile_bullet(&profile, &section, index, Some(&value)),
                 RowSource::ProfileLink { .. } => return,
             },
+            EditTarget::NoteTitle | EditTarget::NotePart(_) => {
+                let Some(id) = self.notes.page.as_ref().map(|p| p.id.clone()) else {
+                    return;
+                };
+                match target {
+                    EditTarget::NotePart(i) => self.vault.edit_note_part(&id, i, &value),
+                    _ => self.vault.set_note_title(&id, &value),
+                }
+            }
         };
         match result {
             Ok(saved) => {
@@ -1446,6 +1552,7 @@ impl MainWindow {
                 self.project.as_ref().map(|m| m.path.clone())
             }
             ActivePage::Request(_) => self.request.as_ref().map(|m| m.path.clone()),
+            ActivePage::Note(_) => self.notes.page.as_ref().map(|m| m.path.clone()),
             _ => None,
         };
         if let Some(path) = page_file {
@@ -1473,6 +1580,21 @@ impl MainWindow {
     fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.as_str();
         let mods = ev.keystroke.modifiers;
+
+        // The `Link…` panel and the note's `…` menu take their keys first.
+        if self.notes.link_open {
+            match key {
+                "escape" => self.close_link_panel(window, cx),
+                "down" => self.move_link_selection(true, cx),
+                "up" => self.move_link_selection(false, cx),
+                _ => {}
+            }
+            return;
+        }
+        if self.notes.float_open() && key == "escape" {
+            self.notes_escape(window, cx);
+            return;
+        }
 
         // While Search overlay is open, handle its navigation keys first.
         if self.search_open {
@@ -1545,14 +1667,7 @@ impl MainWindow {
                     return;
                 }
                 "n" | "N" => {
-                    if let Some(ref cb) = self.on_open_capture {
-                        let preferred = if self.active_page == ActivePage::Home {
-                            None
-                        } else {
-                            Some(self.page.profile_name.clone())
-                        };
-                        cb(preferred, cx);
-                    }
+                    self.open_capture_here(cx);
                     return;
                 }
                 "b" | "B" => {
@@ -1649,6 +1764,8 @@ impl MainWindow {
                         | ActivePage::Project(_)
                         | ActivePage::ProjectAgent(_)
                         | ActivePage::Request(_)
+                        | ActivePage::Notes
+                        | ActivePage::Note(_)
                 ) {
                     self.go_back(cx);
                 } else if self.review_mode {
@@ -1781,6 +1898,8 @@ impl MainWindow {
         self.page.profile_name.hash(&mut h);
         self.review_mode.hash(&mut h);
         self.plugin_view.hash(&mut h);
+        self.notes.view.hash(&mut h);
+        self.notes.letter_view.hash(&mut h);
         h.finish()
     }
 
@@ -1844,6 +1963,16 @@ impl MainWindow {
                 .can_move(row.can_move())
                 .confirming_remove(self.confirm_remove_id.as_deref() == Some(row.id.as_str()))
                 .move_targets(move_targets)
+                .notes(
+                    self.item_notes(&row.id)
+                        .into_iter()
+                        .map(|n| (n.id, n.title))
+                        .collect(),
+                )
+                .on_open_note(Rc::new(cx.listener(|this, id: &str, window, cx| {
+                    this.keyboard_focus = false;
+                    this.open_note(id, window, cx);
+                })))
                 .on_edit(cx.listener(move |this, _, window, cx| {
                     this.begin_edit_row(
                         row_id_edit.clone(),
@@ -2039,6 +2168,10 @@ impl MainWindow {
             groups.push(SheetGroup::new(sec.label.clone(), rows));
         }
         out.push(Sheet::new(pal).groups(groups).into_any_element());
+        if !self.review_mode {
+            let target = inline_core::Target::Profile(self.page.profile_name.clone());
+            out.extend(self.render_about(&target, cx));
+        }
         out
     }
 }
@@ -2052,6 +2185,7 @@ impl MainWindow {
             return vec![empty_state("This project isn't there any more.", pal)];
         };
         let agent = matches!(self.active_page, ActivePage::ProjectAgent(_));
+        let name = m.name.clone();
         let modes = Segmented::new(
             "project-modes",
             vec!["Overview".into(), "Agent view".into()],
@@ -2128,6 +2262,7 @@ impl MainWindow {
                 })))
                 .into_any_element(),
         );
+        out.extend(self.render_about(&inline_core::Target::Project(name), cx));
         out
     }
 }
@@ -2201,6 +2336,13 @@ impl Render for MainWindow {
                 focused: false,
             },
             TopBarTab {
+                id: "notes".to_string(),
+                label: "Notes".to_string(),
+                active: matches!(self.active_page, ActivePage::Notes | ActivePage::Note(_)),
+                menu: false,
+                focused: false,
+            },
+            TopBarTab {
                 id: "profile".to_string(),
                 label: self.page.title.clone(),
                 active: on_profile,
@@ -2227,6 +2369,7 @@ impl Render for MainWindow {
                 this.keyboard_focus = false;
                 match tab_id {
                     "home" => this.go_home(cx),
+                    "notes" => this.open_notes_tab(None, cx),
                     "profile" => {
                         let name = this.page.profile_name.clone();
                         this.active_page = ActivePage::AgentView;
@@ -2284,8 +2427,10 @@ impl Render for MainWindow {
                     }));
                     let open: StrHandler = Rc::new(cx.listener(|this, key: &str, _, cx| {
                         this.keyboard_focus = false;
-                        if let Some(NeedTarget::Account(name)) = this.need(key).map(|n| n.target) {
-                            this.open_project(&name, cx);
+                        match this.need(key).map(|n| n.target) {
+                            Some(NeedTarget::Account(name)) => this.open_project(&name, cx),
+                            Some(NeedTarget::Note(id)) => this.clear_reminder(&id, cx),
+                            _ => {}
                         }
                     }));
                     home = home.before(
@@ -2482,6 +2627,8 @@ impl Render for MainWindow {
             }
 
             ActivePage::Profile | ActivePage::AgentView => frame.children(self.render_profile(cx)),
+            ActivePage::Notes => frame.children(self.render_notes_tab(cx)),
+            ActivePage::Note(_) => frame.children(self.render_note_page(cx)),
         };
 
         let query_empty = self.search_input.read(cx).value().trim().is_empty();
@@ -2496,6 +2643,10 @@ impl Render for MainWindow {
             .flex_col()
             .overflow_hidden()
             .track_focus(&self.focus_handle)
+            // A file dropped on a note, project or profile page is linked there.
+            .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
+                this.drop_paths(paths, cx);
+            }))
             .child(content);
 
         let menu = self.menu_open.then(|| {
@@ -2524,6 +2675,8 @@ impl Render for MainWindow {
             )
         });
 
+        let note_float = self.render_note_floats(window, cx);
+
         div()
             .relative()
             .size_full()
@@ -2536,6 +2689,7 @@ impl Render for MainWindow {
             .child(top_bar)
             .child(body)
             .when_some(menu, |el, m| el.child(m))
+            .when_some(note_float, |el, m| el.child(m))
             .when(self.search_open, |el| {
                 el.child(
                     SearchPanel::new(
