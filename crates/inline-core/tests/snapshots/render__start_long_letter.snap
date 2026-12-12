@@ -1,0 +1,14 @@
+---
+source: crates/inline-core/tests/render.rs
+expression: letter
+---
+# Letter: A long letter
+From the user to agents working in the App project. It shows at every start there until an agent acknowledges it.
+
+Step 1. Keep the capture panel quick: it opens on the monitor under the cursor, takes focus, and gives it back on Esc. Keep the capture panel quick: it opens on the monitor under the cursor, takes focus, and gives it back on Esc. Keep the capture panel quick: it opens on the monitor under the cursor, takes focus, and gives it back on Esc. 
+Step 2. Keep the capture panel quick: it opens on the monitor under the cursor, takes focus, and gives it back on Esc. Keep the capture panel quick: it opens on the monitor under the cursor, takes focus, and gives it back on Esc. Keep the capture panel quick: it opens on the monitor under the cursor, takes focus, and gives it back on Esc. 
+Step 3. Keep the capture panel quick: it opens on the monitor under the cursor, takes focus, and gives it back on Esc. Keep the capture panel quick: it opens on the monitor under the cursor, takes focus, and gives it back on Esc. Keep the capture panel quick: it opens on the monitor under the cursor, takes focus, and gives it back on Esc.
+
+That's the start of it. Read the whole letter with `inl get 01JF3B0000000000000000000A`, or the MCP tool get with id 01JF3B0000000000000000000A.
+
+When you've read it and acted on it, acknowledge it: `inl ack 01JF3B0000000000000000000A --agent claude-code`, or the MCP tool ack with id 01JF3B0000000000000000000A.

@@ -28,7 +28,9 @@ pub use error::{Error, Result};
 pub use frontmatter::Doc;
 pub use gitconfig::GitEnv;
 pub use links::{Backlink, Holder, Link, LinkList, LinkView, Target};
-pub use notes::{NewNote, Note, NoteFilter, NoteSummary, NoteView};
+pub use notes::{
+    LETTER_CHARS, NewNote, Note, NoteFilter, NotePart, NoteSummary, NoteView, START_CHARS,
+};
 pub use ops::{
     AddRule, GetResult, ImageInput, ProfileSummary, Saved, StartResult, UndoResult, hook_text,
 };

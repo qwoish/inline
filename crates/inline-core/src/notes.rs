@@ -8,7 +8,10 @@
 //! `/compact`, resume and fork, so "shown once" would lose letters; reading stays
 //! read-only and only `ack` writes.
 
+use std::collections::HashMap;
 use std::fs;
+use std::ops::Range;
+use std::path::PathBuf;
 
 use serde::Serialize;
 
@@ -20,6 +23,67 @@ use crate::util::{new_id, now_rfc3339, one_line, slug, truncate};
 use crate::{Error, Result, Saved, Vault};
 
 pub const NOTES_DIR: &str = "notes";
+
+/// About how long one letter may be in `start` and `load_profile` text.
+pub const LETTER_CHARS: usize = 1_500;
+/// The most `start` text may hold with its letters. Claude Code takes 10,000 characters
+/// from a start hook, and the hook adds its own first lines.
+pub const START_CHARS: usize = 9_000;
+
+fn chars(s: &str) -> usize {
+    s.chars().count()
+}
+
+/// The first `max` characters of `text`, ending at a line break, or else a space, in the
+/// second half when there is one, then "…".
+fn cut_text(text: &str, max: usize) -> String {
+    if chars(text) <= max {
+        return text.to_string();
+    }
+    let cut: String = text.chars().take(max.saturating_sub(1)).collect();
+    // A whole line reads best; else a whole word, marked as cut.
+    if let Some(i) = cut.rfind('\n').filter(|i| *i > cut.len() / 2) {
+        return cut[..i].trim_end().to_string();
+    }
+    let kept = match cut.rfind(' ').filter(|i| *i > cut.len() / 2) {
+        Some(i) => &cut[..i],
+        None => &cut[..],
+    };
+    format!("{}…", kept.trim_end())
+}
+
+/// Letters that didn't fit in `start`, one line each, within `room` characters.
+fn more_letters_text(rest: &[Note], room: usize) -> String {
+    let n = rest.len();
+    let word = crate::count_word(n);
+    let mut first = word.chars();
+    let word = match first.next() {
+        Some(c) => c.to_uppercase().collect::<String>() + first.as_str(),
+        None => word,
+    };
+    let mut out = format!(
+        "# More letters\n{word} more {} for agents here didn't fit at start. Read each with `inl get <id>` (or the MCP tool get), then acknowledge it as it says.\n",
+        if n == 1 { "letter" } else { "letters" }
+    );
+    for (i, l) in rest.iter().enumerate() {
+        let line = format!("- {} ({})\n", truncate(&l.title(), 80), l.id);
+        let left = n - i - 1;
+        let tail = if left > 0 {
+            format!("- and {left} more: `inl note list --letters` lists them.\n")
+        } else {
+            String::new()
+        };
+        if chars(&out) + chars(&line) + chars(&tail) > room && i > 0 {
+            out.push_str(&format!(
+                "- and {} more: `inl note list --letters` lists them.\n",
+                n - i
+            ));
+            return out;
+        }
+        out.push_str(&line);
+    }
+    out
+}
 
 #[derive(Debug, Clone)]
 pub struct Note {
@@ -65,9 +129,17 @@ impl Note {
             s == "agents" || s == "true"
         })
     }
-    /// Agents may see it: it's shared, or it's a letter the user has let through.
+    /// Agents may see it: it's shared, or it's a letter the user has let through. An
+    /// archived note is put away, from agents too.
     pub fn agents_see(&self) -> bool {
-        (self.is_letter() && !self.is_proposed()) || self.is_shared()
+        !self.is_archived() && ((self.is_letter() && !self.is_proposed()) || self.is_shared())
+    }
+    /// Put away: off every list and out of agents' reach, until it's brought back.
+    pub fn is_archived(&self) -> bool {
+        self.doc.get_str("archived").is_some_and(|a| {
+            let a = a.trim().to_ascii_lowercase();
+            !a.is_empty() && a != "false"
+        })
     }
     /// `YYYY-MM-DD`, when it should come back to the user.
     pub fn remind(&self) -> Option<String> {
@@ -85,7 +157,7 @@ impl Note {
     }
     /// A sent letter no agent has acknowledged yet.
     pub fn is_waiting(&self) -> bool {
-        self.is_letter() && !self.is_proposed() && self.acked_by().is_none()
+        self.is_letter() && !self.is_proposed() && !self.is_archived() && self.acked_by().is_none()
     }
     pub fn links(&self) -> Vec<Link> {
         doc_links(&self.doc)
@@ -123,6 +195,8 @@ pub enum NoteFilter {
     Loose,
     Letters,
     Shared,
+    /// Only archived notes. Every other filter leaves them out.
+    Archived,
 }
 
 /// One note, for lists.
@@ -138,6 +212,11 @@ pub struct NoteSummary {
     pub about_label: Option<String>,
     pub letter: bool,
     pub shared: bool,
+    /// A letter an agent wrote, waiting for the user to send it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub proposed: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -160,6 +239,124 @@ pub struct NoteView {
     pub by: Option<String>,
     pub body: String,
     pub links: crate::LinkList,
+}
+
+/// What notes are about, as people read it, worked out once for a whole list rather than
+/// once per note (each id used to load every profile and note again).
+#[derive(Default)]
+pub(crate) struct Labels {
+    done: HashMap<String, String>,
+    /// `id:<ID>` to its label, from one read of the vault, built on the first id.
+    ids: Option<HashMap<String, String>>,
+}
+
+impl Labels {
+    pub(crate) fn label(&mut self, v: &Vault, t: &Target) -> String {
+        let key = t.to_string();
+        if let Some(l) = self.done.get(&key) {
+            return l.clone();
+        }
+        let l = match t {
+            Target::Id(_) => {
+                let ids = self.ids.get_or_insert_with(|| {
+                    v.holders()
+                        .into_iter()
+                        .map(|h| (h.key().to_string().to_ascii_uppercase(), h.label()))
+                        .collect()
+                });
+                match ids.get(&key.to_ascii_uppercase()) {
+                    Some(l) => l.clone(),
+                    None => v.about_label(t),
+                }
+            }
+            _ => v.about_label(t),
+        };
+        self.done.insert(key, l.clone());
+        l
+    }
+}
+
+/// One part of a note: the text at the top, or a dated quick-add entry.
+#[derive(Debug, Clone, Serialize)]
+pub struct NotePart {
+    /// The entry's time in UTC, such as `2026-12-12T14:03:00Z`. None for the text at the top.
+    pub at: Option<String>,
+    /// The words, without image lines.
+    pub text: String,
+    /// The images that are there, as full paths.
+    pub images: Vec<PathBuf>,
+    /// What the part holds in the body, after its heading.
+    #[serde(skip)]
+    range: Range<usize>,
+    /// The part with its heading.
+    #[serde(skip)]
+    whole: Range<usize>,
+    /// The image lines as written, kept when the words are edited.
+    #[serde(skip)]
+    image_lines: Vec<String>,
+}
+
+/// `## 2026-12-12 14:03 UTC` as `2026-12-12T14:03:00Z`.
+fn entry_at(line: &str) -> Option<String> {
+    let h = line.trim_end().strip_prefix("## ")?;
+    let b = h.as_bytes();
+    let digits =
+        |r: std::ops::Range<usize>| b.get(r).is_some_and(|s| s.iter().all(u8::is_ascii_digit));
+    let ok = b.len() == 20
+        && digits(0..4)
+        && b[4] == b'-'
+        && digits(5..7)
+        && b[7] == b'-'
+        && digits(8..10)
+        && b[10] == b' '
+        && digits(11..13)
+        && b[13] == b':'
+        && digits(14..16)
+        && &h[16..] == " UTC";
+    ok.then(|| format!("{}T{}:00Z", &h[..10], &h[11..16]))
+}
+
+/// `![](slug/file.png)` as `slug/file.png`.
+fn image_rel(line: &str) -> Option<&str> {
+    let t = line.trim();
+    let rest = t.strip_prefix("![")?;
+    let (_, path) = rest.split_once("](")?;
+    path.strip_suffix(')')
+}
+
+fn part(
+    dir: &std::path::Path,
+    body: &str,
+    at: Option<String>,
+    range: Range<usize>,
+    whole: Range<usize>,
+) -> NotePart {
+    let mut text = Vec::new();
+    let mut images = Vec::new();
+    let mut image_lines = Vec::new();
+    for line in body[range.clone()].lines() {
+        match image_rel(line) {
+            Some(rel) => {
+                image_lines.push(line.trim().to_string());
+                let safe =
+                    !rel.contains("..") && !rel.contains(':') && !rel.starts_with(['/', '\\']);
+                let path = dir.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+                if safe && path.is_file() {
+                    images.push(path);
+                }
+            }
+            None => text.push(line),
+        }
+    }
+    let text = text.join("\n").trim_matches('\n').trim_end().to_string();
+    NotePart {
+        at,
+        text,
+        images,
+        range,
+        whole,
+        image_lines,
+    }
 }
 
 /// Agents and the app and SEED.md write as these; everything else is an agent.
@@ -499,7 +696,163 @@ impl Vault {
         })
     }
 
-    fn summary(&self, n: &Note) -> NoteSummary {
+    /// The note as its page shows it: the text at the top, then each dated entry.
+    pub fn note_parts(&self, n: &Note) -> Vec<NotePart> {
+        let body = n.body();
+        let mut heads: Vec<(usize, usize, String)> = Vec::new();
+        let mut pos = 0;
+        for line in body.split_inclusive('\n') {
+            if let Some(at) = entry_at(line) {
+                heads.push((pos, pos + line.len(), at));
+            }
+            pos += line.len();
+        }
+        let dir = self.path(NOTES_DIR);
+        let first_end = heads.first().map(|h| h.0).unwrap_or(body.len());
+        let mut parts = vec![part(&dir, body, None, 0..first_end, 0..first_end)];
+        for (i, (start, content, at)) in heads.iter().enumerate() {
+            let end = heads.get(i + 1).map(|h| h.0).unwrap_or(body.len());
+            parts.push(part(
+                &dir,
+                body,
+                Some(at.clone()),
+                *content..end,
+                *start..end,
+            ));
+        }
+        parts
+    }
+
+    /// Changes one part of a note: 0 is the text at the top, then the entries in order.
+    /// Its images stay. An entry left with no words and no image is taken out.
+    pub fn edit_note_part(&self, spec: &str, index: usize, text: &str) -> Result<Saved> {
+        let mut n = self.find_note(spec)?;
+        let parts = self.note_parts(&n);
+        let Some(p) = parts.get(index) else {
+            return Err(Error::NotFound(format!(
+                "{} has no part {index}.",
+                n.title()
+            )));
+        };
+        let body = n.body().to_string();
+        let t = text.trim();
+        let last = p.whole.end >= body.len();
+        let new_body = if index > 0 && t.is_empty() && p.image_lines.is_empty() {
+            format!("{}{}", &body[..p.whole.start], &body[p.whole.end..])
+        } else {
+            let mut seg = String::new();
+            if !t.is_empty() {
+                seg.push_str(t);
+                seg.push('\n');
+            }
+            if !p.image_lines.is_empty() {
+                if !seg.is_empty() {
+                    seg.push('\n');
+                }
+                for l in &p.image_lines {
+                    seg.push_str(l);
+                    seg.push('\n');
+                }
+            }
+            if !last && !seg.is_empty() {
+                seg.push('\n');
+            }
+            format!("{}{seg}{}", &body[..p.range.start], &body[p.range.end..])
+        };
+        let new_body = format!("{}\n", new_body.trim_end());
+        if new_body.trim() == body.trim() && new_body.len() == body.len() {
+            return Ok(self.note_saved(&n, None, "Nothing to change.".into()));
+        }
+        n.doc.body = new_body;
+        let op = self.commit(
+            "edit_note",
+            Vec::new(),
+            vec![n.id.clone()],
+            vec![Change::write(n.rel.clone(), n.doc.to_text()?)],
+            None,
+        )?;
+        Ok(self.note_saved(&n, Some(op), "Saved.".into()))
+    }
+
+    /// Gives a note a new title. Its file keeps its name, so its images stay where they are.
+    pub fn set_note_title(&self, spec: &str, title: &str) -> Result<Saved> {
+        let mut n = self.find_note(spec)?;
+        let title = one_line(title);
+        if title.is_empty() {
+            return Err(Error::Invalid("A note needs a title.".into()));
+        }
+        if n.doc.get_str("title").as_deref() == Some(title.as_str()) {
+            return Ok(self.note_saved(&n, None, "Nothing to change.".into()));
+        }
+        n.doc.set("title", title.clone());
+        let op = self.commit(
+            "edit_note",
+            Vec::new(),
+            vec![n.id.clone()],
+            vec![Change::write(n.rel.clone(), n.doc.to_text()?)],
+            None,
+        )?;
+        Ok(self.note_saved(&n, Some(op), format!("Renamed it {title}.")))
+    }
+
+    /// Sets the day a note comes back to the user (`YYYY-MM-DD`), or clears it with None.
+    pub fn set_note_remind(&self, spec: &str, remind: Option<&str>) -> Result<Saved> {
+        let mut n = self.find_note(spec)?;
+        let remind = remind
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .map(check_date)
+            .transpose()?;
+        if n.remind() == remind {
+            return Ok(self.note_saved(&n, None, "Nothing to change.".into()));
+        }
+        match &remind {
+            Some(r) => n.doc.set("remind", r.clone()),
+            None => n.doc.remove("remind"),
+        }
+        let op = self.commit(
+            "remind_note",
+            Vec::new(),
+            vec![n.id.clone()],
+            vec![Change::write(n.rel.clone(), n.doc.to_text()?)],
+            None,
+        )?;
+        let msg = match &remind {
+            Some(r) => format!("It comes back to you on {r}."),
+            None => "Reminder cleared.".to_string(),
+        };
+        Ok(self.note_saved(&n, Some(op), msg))
+    }
+
+    /// Puts a note away, or brings it back with `archived` false. An archived note leaves
+    /// every list, and agents no longer see it, letters included.
+    pub fn archive_note(&self, spec: &str, archived: bool) -> Result<Saved> {
+        let mut n = self.find_note(spec)?;
+        if n.is_archived() == archived {
+            return Ok(self.note_saved(&n, None, "Nothing to change.".into()));
+        }
+        if archived {
+            n.doc.set("archived", now_rfc3339());
+        } else {
+            n.doc.remove("archived");
+        }
+        let op = self.commit(
+            "archive_note",
+            Vec::new(),
+            vec![n.id.clone()],
+            vec![Change::write(n.rel.clone(), n.doc.to_text()?)],
+            None,
+        )?;
+        let title = n.title();
+        let msg = if archived {
+            format!("Archived {title}.")
+        } else {
+            format!("{title} is back.")
+        };
+        Ok(self.note_saved(&n, Some(op), msg))
+    }
+
+    fn summary(&self, n: &Note, labels: &mut Labels) -> NoteSummary {
         let about = n.about();
         let state = if n.is_letter() {
             match (n.acked_by(), n.acked_at()) {
@@ -513,14 +866,21 @@ impl Vault {
         } else {
             "Private".to_string()
         };
+        let state = if n.is_archived() {
+            format!("{state}, archived")
+        } else {
+            state
+        };
         NoteSummary {
             id: n.id.clone(),
             name: n.name.clone(),
             title: n.title(),
-            about_label: about.as_ref().map(|a| self.about_label(a)),
+            about_label: about.as_ref().map(|a| labels.label(self, a)),
             about,
             letter: n.is_letter(),
             shared: n.is_shared(),
+            proposed: n.is_letter() && n.is_proposed(),
+            archived: n.is_archived(),
             remind: n.remind(),
             acked_by: n.acked_by(),
             acked_at: n.acked_at(),
@@ -529,46 +889,62 @@ impl Vault {
         }
     }
 
-    /// Notes for people, oldest first.
+    /// Summaries of these notes, with their labels worked out from one read of the vault.
+    pub fn summaries(&self, notes: &[Note]) -> Vec<NoteSummary> {
+        let mut labels = Labels::default();
+        notes.iter().map(|n| self.summary(n, &mut labels)).collect()
+    }
+
+    /// Notes for people, oldest first. Archived notes only with [`NoteFilter::Archived`].
     pub fn note_list(&self, filter: NoteFilter) -> Vec<NoteSummary> {
-        self.notes()
+        let notes: Vec<Note> = self
+            .notes()
             .0
-            .iter()
+            .into_iter()
             .filter(|n| match filter {
+                NoteFilter::Archived => n.is_archived(),
+                _ if n.is_archived() => false,
                 NoteFilter::All => true,
                 NoteFilter::Loose => n.about().is_none(),
                 NoteFilter::Letters => n.is_letter(),
                 NoteFilter::Shared => n.is_shared(),
             })
-            .map(|n| self.summary(n))
-            .collect()
+            .collect();
+        self.summaries(&notes)
     }
 
-    /// Notes about one project, profile or item, oldest first, for its page.
+    /// Notes about one project, profile or item, oldest first, for its page. Archived
+    /// notes are left out.
     pub fn notes_about(&self, target: &Target) -> Vec<Note> {
         self.notes()
             .0
             .into_iter()
-            .filter(|n| n.about().as_ref() == Some(target))
+            .filter(|n| !n.is_archived() && n.about().as_ref() == Some(target))
             .collect()
     }
 
     /// Notes whose `remind` date has come (today in UTC, or earlier).
     pub fn notes_due(&self) -> Vec<NoteSummary> {
-        let today = today();
-        self.notes()
+        self.notes_due_on(&today())
+    }
+
+    /// Notes whose `remind` date is `today` (`YYYY-MM-DD`) or earlier. The app passes
+    /// the local date; files and `inl` keep UTC.
+    pub fn notes_due_on(&self, today: &str) -> Vec<NoteSummary> {
+        let notes: Vec<Note> = self
+            .notes()
             .0
-            .iter()
-            .filter(|n| n.remind().is_some_and(|r| r.as_str() <= today.as_str()))
-            .map(|n| self.summary(n))
-            .collect()
+            .into_iter()
+            .filter(|n| !n.is_archived() && n.remind().is_some_and(|r| r.as_str() <= today))
+            .collect();
+        self.summaries(&notes)
     }
 
     /// A whole note, with its links checked and its backlinks.
     pub fn note_show(&self, spec: &str) -> Result<NoteView> {
         let n = self.find_note(spec)?;
         Ok(NoteView {
-            summary: self.summary(&n),
+            summary: self.summary(&n, &mut Labels::default()),
             created: n.created(),
             by: n.by(),
             body: n.body().to_string(),
@@ -586,45 +962,91 @@ impl Vault {
     }
 
     /// The letters as agents receive them: after Main, the project and its account check.
+    /// Each is cut to about [`LETTER_CHARS`], with a line saying how to read the rest.
     pub(crate) fn letters_text(&self, letters: &[Note]) -> String {
+        let mut labels = Labels::default();
+        letters
+            .iter()
+            .map(|n| self.letter_block(n, &mut labels))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The letters for `start`, kept so the whole start text stays under [`START_CHARS`]:
+    /// `used` is what comes before them. Letters that don't fit are listed by title and
+    /// id, so an agent can still read and acknowledge each one.
+    pub(crate) fn start_letters_text(&self, letters: &[Note], used: usize) -> String {
+        let mut labels = Labels::default();
+        let blocks: Vec<String> = letters
+            .iter()
+            .map(|n| self.letter_block(n, &mut labels))
+            .collect();
+        // The joining newline before the letters counts too.
+        let room = START_CHARS.saturating_sub(used + 1);
+        let mut shown = blocks.len();
+        loop {
+            let mut text = blocks[..shown].join("\n");
+            let rest = &letters[shown..];
+            if !rest.is_empty() {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(&more_letters_text(rest, room.saturating_sub(chars(&text))));
+            }
+            if chars(&text) <= room || shown == 0 {
+                return text;
+            }
+            shown -= 1;
+        }
+    }
+
+    /// One letter, cut to about [`LETTER_CHARS`].
+    fn letter_block(&self, n: &Note, labels: &mut Labels) -> String {
         let flag = match self.agent() {
             "" | "cli" | "mcp" => String::new(),
             a => format!(" --agent {a}"),
         };
-        let mut out = String::new();
-        for (i, n) in letters.iter().enumerate() {
-            if i > 0 {
-                out.push('\n');
-            }
-            let from = match n.by() {
-                Some(b) if !by_user(&b) => b,
-                _ => "the user".to_string(),
-            };
-            let (to, when) = match n.about() {
-                Some(Target::Profile(p)) => (
-                    format!("that load {}", self.about_label(&Target::Profile(p))),
-                    "each time that profile loads",
-                ),
-                Some(t) => (
-                    format!("working in {}", self.about_label(&t)),
-                    "at every start there",
-                ),
-                None => (String::new(), ""),
-            };
-            out.push_str(&format!("# Letter: {}\n", n.title()));
-            out.push_str(&format!(
-                "From {from} to agents {to}. It shows {when} until an agent acknowledges it.\n\n"
-            ));
-            let body = self.agent_body(n);
-            if !body.is_empty() {
-                out.push_str(&body);
-                out.push_str("\n\n");
-            }
-            out.push_str(&format!(
-                "When you've read it and acted on it, acknowledge it: `inl ack {}{flag}`, or the MCP tool ack with id {}.\n",
+        let from = match n.by() {
+            Some(b) if !by_user(&b) => b,
+            _ => "the user".to_string(),
+        };
+        let (to, when) = match n.about() {
+            Some(Target::Profile(p)) => (
+                format!("that load {}", labels.label(self, &Target::Profile(p))),
+                "each time that profile loads",
+            ),
+            Some(t) => (
+                format!("working in {}", labels.label(self, &t)),
+                "at every start there",
+            ),
+            None => (String::new(), ""),
+        };
+        let head = format!(
+            "# Letter: {}\nFrom {from} to agents {to}. It shows {when} until an agent acknowledges it.\n\n",
+            n.title()
+        );
+        let ack = format!(
+            "When you've read it and acted on it, acknowledge it: `inl ack {}{flag}`, or the MCP tool ack with id {}.\n",
+            n.id, n.id
+        );
+        let body = self.agent_body(n);
+        let whole = chars(&head) + chars(&body) + 2 + chars(&ack);
+        let body = if whole <= LETTER_CHARS {
+            body
+        } else {
+            let more = format!(
+                "That's the start of it. Read the whole letter with `inl get {}`, or the MCP tool get with id {}.",
                 n.id, n.id
-            ));
+            );
+            let room = LETTER_CHARS.saturating_sub(chars(&head) + chars(&ack) + chars(&more) + 4);
+            format!("{}\n\n{more}", cut_text(&body, room))
+        };
+        let mut out = head;
+        if !body.is_empty() {
+            out.push_str(&body);
+            out.push_str("\n\n");
         }
+        out.push_str(&ack);
         out
     }
 

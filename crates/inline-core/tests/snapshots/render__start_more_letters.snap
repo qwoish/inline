@@ -1,0 +1,15 @@
+---
+source: crates/inline-core/tests/render.rs
+expression: more
+---
+# More letters
+Nine more letters for agents here didn't fit at start. Read each with `inl get <id>` (or the MCP tool get), then acknowledge it as it says.
+- Letter number 4 (01JF3B00000000000000000004)
+- Letter number 5 (01JF3B00000000000000000005)
+- Letter number 6 (01JF3B00000000000000000006)
+- Letter number 7 (01JF3B00000000000000000007)
+- Letter number 8 (01JF3B00000000000000000008)
+- Letter number 9 (01JF3B00000000000000000009)
+- A long letter (01JF3B0000000000000000000A)
+- Letter number 10 (01JF3B00000000000000000010)
+- Letter number 11 (01JF3B00000000000000000011)

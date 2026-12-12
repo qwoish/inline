@@ -175,3 +175,65 @@ fn letters_come_last() {
     assert!(text.starts_with(&main));
     insta::assert_snapshot!("start_with_letters", &text[main.len()..]);
 }
+
+/// A long letter is cut to about 1,500 characters with a line saying how to read the rest,
+/// and many letters never push start past 9,000 characters: the ones that don't fit are
+/// listed by title and id.
+#[test]
+fn letters_keep_start_within_its_limits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("vault");
+    let folder = tmp.path().join("app");
+    fs::create_dir_all(&folder).unwrap();
+    Vault::open(&root).unwrap();
+    write(
+        &root,
+        "projects/app.md",
+        &format!(
+            "---\ntitle: App\npurpose: A test app.\nfolders:\n  - {}\n---\n",
+            folder.display()
+        ),
+    );
+    let para = "Keep the capture panel quick: it opens on the monitor under the cursor, takes focus, and gives it back on Esc. ";
+    let long: String = (0..6)
+        .map(|i| format!("Step {}. {}\n", i + 1, para.repeat(3)))
+        .collect();
+    write(
+        &root,
+        "notes/long-letter.md",
+        &format!(
+            "---\nid: 01JF3B0000000000000000000A\ntitle: A long letter\nabout: project:app\nfor: agents\nby: cli\n---\n{long}"
+        ),
+    );
+    let v = Vault::open(&root)
+        .unwrap()
+        .with_cwd(&folder)
+        .with_agent("claude-code");
+    let main = v.clone().with_cwd(tmp.path()).start().unwrap().text;
+    let text = v.start().unwrap().text;
+    let letter = &text[text.find("# Letter:").unwrap()..];
+    assert!(letter.chars().count() <= inline_core::LETTER_CHARS);
+    assert!(letter.contains("inl get 01JF3B0000000000000000000A"));
+    insta::assert_snapshot!("start_long_letter", letter);
+
+    for i in 0..12 {
+        write(
+            &root,
+            &format!("notes/letter-{i:02}.md"),
+            &format!(
+                "---\nid: 01JF3B00000000000000000{i:03}\ntitle: Letter number {i}\nabout: project:app\nfor: agents\nby: cli\n---\n{}",
+                para.repeat(8)
+            ),
+        );
+    }
+    let text = v.start().unwrap().text;
+    assert!(text.starts_with(&main[..main.find("\n# Project").unwrap_or(main.len())]));
+    assert!(text.chars().count() <= inline_core::START_CHARS);
+    assert!(inline_core::hook_text(&v.start().unwrap()).chars().count() < 10_000);
+    let more = &text[text.find("# More letters").expect("a More letters list")..];
+    // Every letter is either shown or listed, so each can be read and acknowledged.
+    for i in 0..12 {
+        assert!(text.contains(&format!("01JF3B00000000000000000{i:03}")));
+    }
+    insta::assert_snapshot!("start_more_letters", more);
+}

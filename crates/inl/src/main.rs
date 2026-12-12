@@ -225,6 +225,9 @@ enum NoteCmd {
         /// Only notes shared with agents.
         #[arg(long, conflicts_with_all = ["loose", "letters"])]
         shared: bool,
+        /// Only archived notes. The other lists leave them out.
+        #[arg(long, conflicts_with_all = ["loose", "letters", "shared"])]
+        archived: bool,
     },
     /// A whole note, with who acknowledged a letter, its links and what links to it.
     Show { note: String },
@@ -237,6 +240,20 @@ enum NoteCmd {
         id: String,
         #[arg(long)]
         off: bool,
+    },
+    /// Put a note away: off every list, and out of agents' reach. --off brings it back.
+    Archive {
+        id: String,
+        #[arg(long)]
+        off: bool,
+    },
+    /// Set the day a note comes back to you (YYYY-MM-DD), or clear it with --clear.
+    Remind {
+        id: String,
+        #[arg(required_unless_present = "clear")]
+        date: Option<String>,
+        #[arg(long, conflicts_with = "date")]
+        clear: bool,
     },
 }
 
@@ -927,8 +944,11 @@ fn note(v: Vault, cmd: NoteCmd, json: bool) -> Result<i32, Error> {
             loose,
             letters,
             shared,
+            archived,
         } => {
-            let filter = if loose {
+            let filter = if archived {
+                NoteFilter::Archived
+            } else if loose {
                 NoteFilter::Loose
             } else if letters {
                 NoteFilter::Letters
@@ -997,6 +1017,23 @@ fn note(v: Vault, cmd: NoteCmd, json: bool) -> Result<i32, Error> {
         }
         NoteCmd::Share { id, off } => {
             let r = v.set_note_share(&id, !off)?;
+            if json {
+                print_json(&r)?;
+            } else {
+                println!("{}", r.message);
+            }
+        }
+        NoteCmd::Archive { id, off } => {
+            let r = v.archive_note(&id, !off)?;
+            if json {
+                print_json(&r)?;
+            } else {
+                println!("{}", r.message);
+            }
+        }
+        NoteCmd::Remind { id, date, clear } => {
+            let date = if clear { None } else { date };
+            let r = v.set_note_remind(&id, date.as_deref())?;
             if json {
                 print_json(&r)?;
             } else {

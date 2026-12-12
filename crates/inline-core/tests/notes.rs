@@ -585,3 +585,128 @@ impl FindPath for Vault {
         self.item_file_path(&item)
     }
 }
+
+#[test]
+fn archive_puts_a_note_away_from_lists_and_agents() {
+    let w = World::new();
+    let letter = w.note(NewNote {
+        letter: true,
+        ..note("Walrus letter: finish the hotkey.", Some("project:app"))
+    });
+    let shared = w.note(NewNote {
+        share: true,
+        ..note("Walrus shared note.", Some("project:app"))
+    });
+    let v = w.vault();
+    assert!(v.start().unwrap().text.contains("Walrus letter"));
+
+    for id in [&letter, &shared] {
+        v.archive_note(id, true).unwrap();
+    }
+    assert!(v.note_list(NoteFilter::All).is_empty());
+    assert!(v.notes_about(&Target::Project("app".into())).is_empty());
+    assert_eq!(v.note_list(NoteFilter::Archived).len(), 2);
+    assert!(!v.start().unwrap().text.contains("Walrus"));
+    assert!(v.search("walrus", None).unwrap().is_empty());
+    assert!(matches!(v.get(&shared), Err(Error::NotFound(_))));
+    // The user still finds it by id.
+    assert!(v.note_show(&shared).unwrap().summary.archived);
+
+    let back = v.archive_note(&letter, false).unwrap();
+    assert!(back.message.ends_with("is back."));
+    assert!(v.start().unwrap().text.contains("Walrus letter"));
+    // Archiving twice changes nothing.
+    assert!(v.archive_note(&shared, true).unwrap().op.is_none());
+}
+
+#[test]
+fn a_reminder_is_set_and_cleared() {
+    let w = World::new();
+    let id = w.note(NewNote {
+        remind: Some("2026-12-01".into()),
+        ..note("Check the hotkey again.", None)
+    });
+    let v = w.vault();
+    assert_eq!(v.notes_due_on("2026-12-01").len(), 1);
+    assert!(v.notes_due_on("2026-11-30").is_empty());
+    v.set_note_remind(&id, Some("2027-01-05")).unwrap();
+    assert!(v.notes_due_on("2027-01-04").is_empty());
+    assert_eq!(v.notes_due_on("2027-01-05").len(), 1);
+    assert!(v.set_note_remind(&id, Some("2027-02-30")).is_err());
+    let cleared = v.set_note_remind(&id, None).unwrap();
+    assert_eq!(cleared.message, "Reminder cleared.");
+    assert!(v.notes_due_on("2099-01-01").is_empty());
+    let text = fs::read_to_string(&cleared.path).unwrap();
+    assert!(!text.contains("remind:"));
+}
+
+#[test]
+fn a_note_s_title_and_parts_edit_in_place() {
+    let w = World::new();
+    let v = w.vault();
+    let saved = v
+        .add_note(NewNote {
+            image: Some(ImageInput::Bytes(PNG.to_vec())),
+            ..note("The hotkey should work in games.", Some("project:app"))
+        })
+        .unwrap();
+    let id = saved.id;
+    // A key Inline doesn't know survives every rewrite.
+    let raw = fs::read_to_string(&saved.path).unwrap();
+    fs::write(&saved.path, raw.replacen("---\n", "---\nmood: calm\n", 1)).unwrap();
+    v.append_note(&id, "F9 works from a game.", None).unwrap();
+    v.append_note(
+        &id,
+        "Try a mouse button next.",
+        Some(ImageInput::Bytes(PNG.to_vec())),
+    )
+    .unwrap();
+
+    let n = v.find_note(&id).unwrap();
+    let parts = v.note_parts(&n);
+    assert_eq!(parts.len(), 3);
+    assert_eq!(parts[0].text, "The hotkey should work in games.");
+    assert!(parts[0].at.is_none());
+    assert_eq!(parts[0].images.len(), 1);
+    assert_eq!(parts[1].text, "F9 works from a game.");
+    assert!(parts[1].at.as_deref().is_some_and(|a| a.ends_with(":00Z")));
+    assert_eq!(parts[2].images.len(), 1);
+
+    v.set_note_title(&id, "Hotkey ideas").unwrap();
+    assert!(v.set_note_title(&id, "  ").is_err());
+    v.edit_note_part(&id, 0, "It should work in games, without taking focus.")
+        .unwrap();
+    v.edit_note_part(&id, 1, "F9 works from a game, and Esc gives it back.")
+        .unwrap();
+    let n = v.find_note(&id).unwrap();
+    assert_eq!(n.title(), "Hotkey ideas");
+    assert_eq!(n.doc.get_str("mood").as_deref(), Some("calm"));
+    let parts = v.note_parts(&n);
+    assert_eq!(
+        parts[0].text,
+        "It should work in games, without taking focus."
+    );
+    assert_eq!(parts[0].images.len(), 1, "the image stays with its part");
+    assert_eq!(
+        parts[1].text,
+        "F9 works from a game, and Esc gives it back."
+    );
+    assert_eq!(parts[2].text, "Try a mouse button next.");
+
+    // Emptying an entry with no image takes it out; one with an image keeps the image.
+    v.edit_note_part(&id, 1, "").unwrap();
+    let parts = v.note_parts(&v.find_note(&id).unwrap());
+    assert_eq!(parts.len(), 2);
+    v.edit_note_part(&id, 1, "").unwrap();
+    let parts = v.note_parts(&v.find_note(&id).unwrap());
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[1].text, "");
+    assert_eq!(parts[1].images.len(), 1);
+    assert!(v.edit_note_part(&id, 9, "x").is_err());
+    // Each edit is one op that undo reverses.
+    v.undo(None).unwrap();
+    assert_eq!(
+        v.note_parts(&v.find_note(&id).unwrap())[1].text,
+        "Try a mouse button next."
+    );
+}

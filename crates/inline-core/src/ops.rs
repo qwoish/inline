@@ -240,7 +240,9 @@ impl Vault {
         }
         let letters = self.letters_for(&targets);
         if !letters.is_empty() {
-            texts.push(self.letters_text(&letters));
+            // Letters never push start past what Claude Code takes from a start hook.
+            let used = texts.join("\n").chars().count();
+            texts.push(self.start_letters_text(&letters, used));
         }
         let mut items: Vec<String> = project.iter().cloned().collect();
         items.extend(letters.iter().map(|n| n.id.clone()));
