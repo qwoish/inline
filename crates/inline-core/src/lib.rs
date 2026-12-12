@@ -1,13 +1,15 @@
-//! Inline's core: the vault of Markdown files, profiles, rendering, search,
-//! writes with history, the secret check, the log and `inl setup`.
+//! Inline's core: the vault of Markdown files, profiles, notes and links, rendering,
+//! search, writes with history, the secret check, the log and `inl setup`.
 //!
 //! `inl` and the app only call into this crate.
 
 pub mod account;
 mod error;
+mod folder_links;
 mod frontmatter;
 pub mod gitconfig;
 mod links;
+mod notes;
 mod ops;
 pub mod plancheck;
 mod project;
@@ -25,6 +27,8 @@ pub use account::{AccountCheck, AccountFacts, CheckState, Expected, PushSignIn};
 pub use error::{Error, Result};
 pub use frontmatter::Doc;
 pub use gitconfig::GitEnv;
+pub use links::{Backlink, Holder, Link, LinkList, LinkView, Target};
+pub use notes::{NewNote, Note, NoteFilter, NoteSummary, NoteView};
 pub use ops::{
     AddRule, GetResult, ImageInput, ProfileSummary, Saved, StartResult, UndoResult, hook_text,
 };

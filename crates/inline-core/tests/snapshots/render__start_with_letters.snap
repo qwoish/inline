@@ -1,0 +1,30 @@
+---
+source: crates/inline-core/tests/render.rs
+expression: "&text[main.len()..]"
+---
+
+# Project: App
+A test app.
+Tests: cargo test
+Data: target/
+Messages: if you can run a command in the background, keep `inl msg wait --agent <your name>` running; it returns when the user or another agent writes to you. Answer, then run it again.
+
+# Your name
+Take a name for this session, so the user can tell you apart from other agents (you have one from before the chat was compacted? Keep it): `inl agent start <word> "what you're doing"`, or the agent tool's start, with one word for the work, such as fix. It gives you a name like FIX-3: after that call inl with `--agent FIX-3`, and use `--chat FIX-3` in Knock. With it you hear who else is working, how to write to them, and how to be woken when someone writes to you. Say what you're on with `inl agent doing`, and when you finish, `inl agent done "what you did"`.
+
+# Letter: Finish the hotkey
+From the user to agents working in the App project. It shows at every start there until an agent acknowledges it.
+
+Next time you're here, finish the hotkey recorder.
+
+## 2026-12-11 10:00 UTC
+F13 should work too.
+
+When you've read it and acted on it, acknowledge it: `inl ack 01JF3A0000000000000000000A --agent claude-code`, or the MCP tool ack with id 01JF3A0000000000000000000A.
+
+# Letter: Tests are slow
+From codex to agents working in the App project. It shows at every start there until an agent acknowledges it.
+
+Run only the core tests while iterating.
+
+When you've read it and acted on it, acknowledge it: `inl ack 01JF3A0000000000000000000B --agent claude-code`, or the MCP tool ack with id 01JF3A0000000000000000000B.

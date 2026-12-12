@@ -1,0 +1,566 @@
+//! Notes, letters and links, on throwaway vaults. Nothing here reads this machine's
+//! git or gh settings: every vault gets its own GitEnv.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use inline_core::{
+    AddRule, Error, GitEnv, ImageInput, Level, NewNote, NoteFilter, Target, Vault, hook_text,
+};
+
+/// A 1x1 PNG.
+const PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+    0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0xF0,
+    0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99, 0x3D, 0x1D, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+    0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+];
+
+fn write(p: &Path, text: &str) {
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, text).unwrap();
+}
+
+/// A vault with one project (`app`, folder `work/app`) and a folder outside it.
+struct World {
+    _tmp: tempfile::TempDir,
+    root: PathBuf,
+    app: PathBuf,
+}
+
+impl World {
+    fn new() -> World {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        let app = root.join("work").join("app");
+        fs::create_dir_all(app.join("src")).unwrap();
+        fs::create_dir_all(root.join("elsewhere")).unwrap();
+        let w = World {
+            _tmp: tmp,
+            root,
+            app,
+        };
+        write(
+            &w.root.join("vault").join("projects").join("app.md"),
+            &format!(
+                "---\ntitle: App\npurpose: A test app.\nfolders:\n  - {}\ntests: cargo test\ndata: not set\n---\n",
+                w.app.display()
+            ),
+        );
+        w
+    }
+
+    /// The vault as an agent working in `cwd` sees it.
+    fn vault_in(&self, cwd: &Path) -> Vault {
+        Vault::open(self.root.join("vault"))
+            .unwrap()
+            .with_git_env(GitEnv {
+                home: Some(self.root.join("home")),
+                git_config_nosystem: true,
+                gh_config_dir: Some(self.root.join("gh")),
+                ..GitEnv::default()
+            })
+            .with_cwd(cwd)
+    }
+
+    fn vault(&self) -> Vault {
+        self.vault_in(&self.app)
+    }
+
+    fn rule(&self, text: &str) -> String {
+        self.vault()
+            .add_rule(AddRule {
+                profile: "ui".into(),
+                level: Level::Avoid,
+                text: text.into(),
+                why: None,
+                user_said: Some("I don't like it".into()),
+                screenshot: None,
+            })
+            .unwrap()
+            .id
+    }
+
+    fn note(&self, input: NewNote) -> String {
+        self.vault().add_note(input).unwrap().id
+    }
+}
+
+fn note(body: &str, about: Option<&str>) -> NewNote {
+    NewNote {
+        body: body.into(),
+        about: about.map(str::to_string),
+        ..NewNote::default()
+    }
+}
+
+#[test]
+fn a_private_note_never_reaches_agent_text() {
+    let w = World::new();
+    let rule = w.rule("Tall pills with small text inside.");
+    let private = w.note(note(
+        "Zebrafish plan: the secret idea.",
+        Some("project:app"),
+    ));
+    let loose = w.note(note("Zebrafish on its own.", None));
+    let on_ui = w.note(note("Zebrafish about UI.", Some("profile:ui")));
+    let shared = w.note(NewNote {
+        share: true,
+        ..note("Quokka, shared with agents.", Some("profile:ui"))
+    });
+    let v = w.vault();
+    // A private note links to the rule, and the rule links to the private note.
+    v.add_link(&private, &rule, Some("zebrafish reason"))
+        .unwrap();
+    v.add_link(&rule, &format!("id:{private}"), None).unwrap();
+    v.add_link(&shared, &rule, None).unwrap();
+
+    let mut agent_text = Vec::new();
+    let start = v.start().unwrap();
+    agent_text.push(start.text.clone());
+    agent_text.push(hook_text(&start));
+    agent_text.push(v.load_profile("ui").unwrap());
+    agent_text.push(v.load_profile("main").unwrap());
+    let found = v.search("zebrafish", None).unwrap();
+    assert!(found.is_empty(), "search found a private note: {found:?}");
+    let got = v.get(&rule).unwrap();
+    assert!(got.text.contains("Linked:"));
+    assert!(got.text.contains(&shared), "a shared note is listed");
+    agent_text.push(got.text);
+    for id in [&private, &loose, &on_ui] {
+        for asked in [id.as_str(), &id[..10], &format!("id:{id}")] {
+            match v.get(asked) {
+                Err(Error::NotFound(m)) => {
+                    // Exactly what an id nobody has gets.
+                    let bare = asked.trim_start_matches("id:");
+                    assert_eq!(m, format!("Nothing has the id {bare}."));
+                    let missing = format!("{}ZZ", &bare[..bare.len() - 2]);
+                    match v.get(&missing) {
+                        Err(Error::NotFound(m2)) => {
+                            assert_eq!(m2.replace(&missing, "X"), m.replace(bare, "X"))
+                        }
+                        other => panic!("{other:?}"),
+                    }
+                }
+                other => panic!("get {asked} gave {other:?}"),
+            }
+        }
+    }
+    for t in &agent_text {
+        assert!(!t.contains("ebrafish"), "private text in: {t}");
+        for id in [&private, &loose, &on_ui] {
+            assert!(!t.contains(id.as_str()), "private id in: {t}");
+        }
+    }
+
+    // A shared note is found and read, like a reference.
+    let hits = v.search("quokka", None).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id.as_deref(), Some(shared.as_str()));
+    assert_eq!(hits[0].section, "Note");
+    let got = v.get(&shared).unwrap();
+    assert_eq!(got.kind, "note");
+    assert!(got.text.contains("Quokka, shared with agents."));
+    assert!(got.text.contains("shared with agents"));
+
+    // The person's own view shows everything.
+    assert_eq!(v.note_list(NoteFilter::All).len(), 4);
+    assert_eq!(v.note_list(NoteFilter::Loose).len(), 1);
+    assert_eq!(v.note_list(NoteFilter::Shared).len(), 1);
+    assert!(
+        v.link_list(&rule)
+            .unwrap()
+            .backlinks
+            .iter()
+            .any(|b| b.private && b.from == Target::Id(private.clone()))
+    );
+
+    // Making it private again hides it.
+    v.set_note_share(&shared, false).unwrap();
+    assert!(v.search("quokka", None).unwrap().is_empty());
+    assert!(v.get(&shared).is_err());
+}
+
+fn files_except_log(dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+    for e in fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        if p.ends_with("log.jsonl") {
+            continue;
+        }
+        if p.is_dir() {
+            files_except_log(&p, out);
+        } else {
+            out.push((p.clone(), fs::read(&p).unwrap()));
+        }
+    }
+    out.sort();
+}
+
+#[test]
+fn a_letter_shows_on_every_start_until_acknowledged() {
+    let w = World::new();
+    let letter = w.note(NewNote {
+        title: Some("Finish the hotkey".into()),
+        letter: true,
+        ..note(
+            "Next time you're here, finish the hotkey recorder.",
+            Some("project:app"),
+        )
+    });
+    let ui_letter = w.note(NewNote {
+        letter: true,
+        ..note("Check the 150% screenshots.", Some("profile:ui"))
+    });
+    let fresh = Vault::open(w.root.join("fresh")).unwrap();
+    let main = fresh.load_profile("main").unwrap();
+
+    // Startup, /compact, resume and fork all run start again: every one shows it.
+    let v = w.vault().with_agent("claude-code");
+    let mut before = Vec::new();
+    files_except_log(&w.root.join("vault"), &mut before);
+    for _ in 0..4 {
+        let s = v.start().unwrap();
+        assert!(s.text.starts_with(&main), "Main stays first, byte for byte");
+        assert!(s.text.contains("# Letter: Finish the hotkey"));
+        assert!(s.text.contains("finish the hotkey recorder."));
+        assert!(s.text.contains(&format!(
+            "`inl ack {letter} --agent claude-code`, or the MCP tool ack with id {letter}."
+        )));
+        assert!(!s.text.contains("150% screenshots"), "ui isn't loaded");
+        // Letters come last.
+        let at_project = s.text.find("# Project: App").unwrap();
+        assert!(s.text.find("# Letter:").unwrap() > at_project);
+        assert_eq!(s.letters, vec![letter.clone()]);
+    }
+    let mut after = Vec::new();
+    files_except_log(&w.root.join("vault"), &mut after);
+    assert_eq!(before, after, "start only writes its log line");
+
+    // Elsewhere it doesn't show; loading ui shows ui's letter.
+    let outside = w.vault_in(&w.root.join("elsewhere"));
+    assert!(!outside.start().unwrap().text.contains("# Letter"));
+    let ui = outside.load_profile("ui").unwrap();
+    assert!(ui.contains("Check the 150% screenshots."));
+    assert!(ui.contains(&format!("inl ack {ui_letter}")));
+
+    // An agent acknowledges it: it never shows again.
+    let r = v.ack(&letter).unwrap();
+    assert!(r.op.is_some());
+    for _ in 0..3 {
+        let s = v.start().unwrap();
+        assert!(!s.text.contains("# Letter"));
+        assert!(s.letters.is_empty());
+    }
+    let again = v.ack(&letter).unwrap();
+    assert!(again.op.is_none());
+    assert!(
+        again
+            .message
+            .starts_with("Already acknowledged by claude-code at ")
+    );
+    let shown = v.note_show(&letter).unwrap();
+    assert_eq!(shown.summary.acked_by.as_deref(), Some("claude-code"));
+    assert!(
+        shown
+            .summary
+            .state
+            .starts_with("Letter, acknowledged by claude-code at ")
+    );
+
+    // Re-sent, it shows again until the next acknowledgement.
+    v.resend(&letter).unwrap();
+    assert!(
+        v.start()
+            .unwrap()
+            .text
+            .contains("# Letter: Finish the hotkey")
+    );
+    v.ack(&letter).unwrap();
+    assert!(!v.start().unwrap().text.contains("# Letter"));
+
+    // A note isn't a letter, and a letter needs a project or a profile.
+    let plain = w.note(note("Just a note.", Some("project:app")));
+    assert!(v.ack(&plain).is_err());
+    let bad = w.vault().add_note(NewNote {
+        letter: true,
+        ..note("To nobody.", None)
+    });
+    assert!(bad.is_err());
+}
+
+#[test]
+fn links_and_backlinks_round_trip() {
+    let w = World::new();
+    fs::create_dir_all(w.app.join("docs")).unwrap();
+    fs::write(w.app.join("docs").join("shot.png"), PNG).unwrap();
+    let outside = w.root.join("elsewhere").join("brief.txt");
+    fs::write(&outside, "brief").unwrap();
+    let rule = w.rule("No tall pills.");
+    let n = w.note(NewNote {
+        share: true,
+        ..note("Pills again.", Some("project:app"))
+    });
+    let v = w.vault();
+    let rule_file = v.find_any_path(&rule);
+    let body_before = fs::read_to_string(&rule_file).unwrap();
+    let body_before = body_before.split("---\n").nth(2).unwrap().to_string();
+
+    v.add_link(
+        &rule,
+        "url:https://example.com/mock",
+        Some("the approved mock"),
+    )
+    .unwrap();
+    v.add_link(&rule, "profile:ui", None).unwrap();
+    v.add_link(&rule, "project:app", None).unwrap();
+    // A path inside the project becomes project-file:, so it survives moving the repo.
+    v.add_link(
+        &rule,
+        &w.app.join("docs").join("shot.png").to_string_lossy(),
+        None,
+    )
+    .unwrap();
+    v.add_link(&rule, &format!("file:{}", outside.display()), None)
+        .unwrap();
+    v.add_link(&n, &rule[..10], Some("same pills")).unwrap();
+    v.add_link("project:app", &format!("id:{rule}"), None)
+        .unwrap();
+    // Adding again only updates the why.
+    let same = v
+        .add_link(
+            &rule,
+            "url:https://example.com/mock",
+            Some("the approved mock"),
+        )
+        .unwrap();
+    assert!(same.op.is_none());
+
+    let list = v.link_list(&rule).unwrap();
+    let tos: Vec<String> = list.links.iter().map(|l| l.to.to_string()).collect();
+    assert_eq!(
+        tos,
+        [
+            "url:https://example.com/mock".to_string(),
+            "profile:ui".into(),
+            "project:app".into(),
+            "project-file:app/docs/shot.png".into(),
+            format!("file:{}", outside.display()),
+        ]
+    );
+    assert!(list.links.iter().all(|l| !l.missing));
+    assert_eq!(list.links[0].why.as_deref(), Some("the approved mock"));
+    let from: Vec<String> = list.backlinks.iter().map(|b| b.from.to_string()).collect();
+    assert_eq!(from, [format!("id:{n}"), "project:app".to_string()]);
+    assert_eq!(list.backlinks[0].why.as_deref(), Some("same pills"));
+
+    // Backlinks of a profile, and of a project.
+    let ui = v.link_list("profile:ui").unwrap();
+    assert_eq!(ui.backlinks.len(), 1);
+    assert_eq!(ui.backlinks[0].from, Target::Id(rule.clone()));
+    let app = v.link_list("project:app").unwrap();
+    assert_eq!(app.links[0].to, Target::Id(rule.clone()));
+    assert_eq!(app.backlinks[0].from, Target::Id(rule.clone()));
+
+    // Agents see a short Linked: list at the end of get.
+    let got = v.get(&rule).unwrap().text;
+    let linked = got.split("\n\nLinked:\n").nth(1).unwrap();
+    assert!(linked.contains("- https://example.com/mock. Why: the approved mock"));
+    assert!(linked.contains("- Profile ui (load_profile ui)"));
+    assert!(linked.contains("- Project App"));
+    assert!(linked.contains(&format!(
+        "- File {}",
+        w.app.join("docs").join("shot.png").display()
+    )));
+    assert!(linked.contains(&format!(
+        "- Note: Pills again. links here (get {n}). Why: same pills"
+    )));
+    assert!(linked.contains("- Project App links here"));
+
+    // Removing round-trips: the rule's body and other keys are untouched.
+    v.remove_link(&rule, "url:https://example.com/mock")
+        .unwrap();
+    v.remove_link(&rule, "profile:ui").unwrap();
+    v.remove_link(&n, &rule[..8]).unwrap();
+    let list = v.link_list(&rule).unwrap();
+    assert_eq!(list.links.len(), 3);
+    assert_eq!(list.backlinks.len(), 1);
+    let text = fs::read_to_string(&rule_file).unwrap();
+    assert!(text.ends_with(&body_before));
+    assert!(text.contains("user_said: I don't like it"));
+    assert!(matches!(
+        v.remove_link(&rule, "profile:ui"),
+        Err(Error::NotFound(_))
+    ));
+
+    // Bad targets are refused plainly.
+    assert!(v.add_link(&rule, "profile:nothing-here", None).is_err());
+    assert!(v.add_link(&rule, "project:nope", None).is_err());
+    assert!(v.add_link(&rule, "id:01ZZZZZZZZ", None).is_err());
+    assert!(v.add_link(&rule, &format!("id:{rule}"), None).is_err());
+    assert!(
+        v.add_link("profile:ui", "url:https://x.example", None)
+            .is_err()
+    );
+}
+
+#[test]
+fn a_moved_file_is_reported_with_a_suggestion() {
+    let w = World::new();
+    fs::create_dir_all(w.app.join("docs")).unwrap();
+    fs::create_dir_all(w.app.join("assets").join("old")).unwrap();
+    fs::write(w.app.join("docs").join("shot.png"), PNG).unwrap();
+    let gone = w.root.join("elsewhere").join("gone.txt");
+    fs::write(&gone, "x").unwrap();
+    let n = w.note(note("Where the shot lives.", Some("project:app")));
+    let v = w.vault();
+    v.add_link(&n, "project-file:app/docs/shot.png", Some("the bug"))
+        .unwrap();
+    v.add_link(&n, &format!("file:{}", gone.display()), None)
+        .unwrap();
+
+    // Someone moves the file inside the repo, and deletes the other.
+    fs::rename(
+        w.app.join("docs").join("shot.png"),
+        w.app.join("assets").join("shot.png"),
+    )
+    .unwrap();
+    fs::remove_file(&gone).unwrap();
+
+    let list = v.link_list(&n).unwrap();
+    let moved = &list.links[0];
+    assert!(moved.missing);
+    assert_eq!(
+        moved.problem.as_deref(),
+        Some(
+            format!(
+                "{} isn't there any more.",
+                w.app.join("docs").join("shot.png").display()
+            )
+            .as_str()
+        )
+    );
+    assert_eq!(
+        moved.suggestions,
+        [Target::ProjectFile {
+            project: "app".into(),
+            path: "assets/shot.png".into()
+        }]
+    );
+    let deleted = &list.links[1];
+    assert!(deleted.missing);
+    assert!(deleted.suggestions.is_empty());
+    assert!(
+        deleted
+            .problem
+            .as_deref()
+            .unwrap()
+            .contains("isn't inside a project's folder")
+    );
+
+    // Agents are told plainly too.
+    let shared_v = w.vault();
+    shared_v.set_note_share(&n, true).unwrap();
+    let got = shared_v.get(&n).unwrap().text;
+    assert!(got.contains("- File app/docs/shot.png (missing). Why: the bug"));
+
+    // Linking to the old place again is refused with the suggestion.
+    match v.add_link(&n, "project-file:app/docs/shot.png", None) {
+        Err(Error::NotFound(m)) => assert!(m.contains("project-file:app/assets/shot.png")),
+        other => panic!("{other:?}"),
+    }
+
+    // Relink keeps its place and its why; nothing outside the vault changed.
+    v.relink(
+        &n,
+        "project-file:app/docs/shot.png",
+        "project-file:app/assets/shot.png",
+    )
+    .unwrap();
+    let list = v.link_list(&n).unwrap();
+    assert!(!list.links[0].missing);
+    assert_eq!(list.links[0].why.as_deref(), Some("the bug"));
+    assert_eq!(
+        fs::read(w.app.join("assets").join("shot.png")).unwrap(),
+        PNG
+    );
+}
+
+#[test]
+fn quick_add_appends_and_keeps_the_rest() {
+    let w = World::new();
+    let v = w.vault();
+    let id = w.note(NewNote {
+        title: Some("Hotkey ideas".into()),
+        remind: Some("2026-01-01".into()),
+        ..note("First thought.\n\nSecond paragraph.", Some("project:app"))
+    });
+    let path = PathBuf::from(&v.note_show(&id).unwrap().summary.path);
+    // A key Inline doesn't know survives, with the bytes before it.
+    let mut before = fs::read_to_string(&path).unwrap();
+    before = before.replacen("---\n", "---\ncolour: blue # mine\n", 1);
+    fs::write(&path, &before).unwrap();
+
+    v.append_note(&id, "Try F13.", None).unwrap();
+    let shot = std::env::temp_dir().join(format!("inline-test-{id}.png"));
+    fs::write(&shot, PNG).unwrap();
+    v.append_note(&id, "", Some(ImageInput::Path(shot.clone())))
+        .unwrap();
+    let _ = fs::remove_file(&shot);
+
+    let after = fs::read_to_string(&path).unwrap();
+    assert!(
+        after.starts_with(&before),
+        "the rest of the note is untouched"
+    );
+    let added = &after[before.len()..];
+    let lines: Vec<&str> = added.lines().collect();
+    assert_eq!(lines[0], "");
+    assert!(lines[1].starts_with("## 20") && lines[1].ends_with(" UTC"));
+    assert_eq!(lines[1].len(), "## 2026-12-12 14:03 UTC".len());
+    assert_eq!(lines[2], "Try F13.");
+    assert_eq!(lines[3], "");
+    assert!(lines[4].starts_with("## 20"));
+    let img = lines[5]
+        .strip_prefix("![](hotkey-ideas/")
+        .unwrap()
+        .strip_suffix(")")
+        .unwrap();
+    assert_eq!(
+        fs::read(path.parent().unwrap().join("hotkey-ideas").join(img)).unwrap(),
+        PNG
+    );
+
+    // Undo takes the last entry back off.
+    v.undo(None).unwrap();
+    let undone = fs::read_to_string(&path).unwrap();
+    assert!(undone.contains("Try F13.") && !undone.contains("![]("));
+
+    // Reminders: due today or earlier.
+    w.note(NewNote {
+        remind: Some("2999-01-01".into()),
+        ..note("Later.", None)
+    });
+    let due = v.notes_due();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].id, id);
+    assert!(
+        w.vault()
+            .add_note(NewNote {
+                remind: Some("2026-02-30".into()),
+                ..note("Bad date.", None)
+            })
+            .is_err()
+    );
+}
+
+trait FindPath {
+    fn find_any_path(&self, id: &str) -> PathBuf;
+}
+
+impl FindPath for Vault {
+    fn find_any_path(&self, id: &str) -> PathBuf {
+        let item = self.find_item(id).unwrap();
+        self.item_file_path(&item)
+    }
+}

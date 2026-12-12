@@ -115,3 +115,63 @@ fn same_vault_same_bytes() {
     );
     assert_eq!(va.start().unwrap().text, vb.start().unwrap().text);
 }
+
+/// Letters come after Main and the project, and Main keeps its bytes. Private and
+/// shared notes, and letters elsewhere, add nothing to start.
+#[test]
+fn letters_come_last() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("vault");
+    let folder = tmp.path().join("app");
+    fs::create_dir_all(&folder).unwrap();
+    let seeded = Vault::open(tmp.path().join("plain")).unwrap();
+    let main = seeded.start().unwrap().text;
+    Vault::open(&root).unwrap();
+    write(
+        &root,
+        "projects/app.md",
+        &format!(
+            "---\ntitle: App\npurpose: A test app.\nfolders:\n  - {}\ntests: cargo test\ndata: target/\n---\n",
+            folder.display()
+        ),
+    );
+    write(
+        &root,
+        "notes/finish-the-hotkey.md",
+        "---\nid: 01JF3A0000000000000000000A\ntitle: Finish the hotkey\nabout: project:app\nfor: agents\ncreated: 2026-12-11T09:00:00Z\nby: cli\n---\nNext time you're here, finish the hotkey recorder.\n\n## 2026-12-11 10:00 UTC\nF13 should work too.\n",
+    );
+    write(
+        &root,
+        "notes/from-codex.md",
+        "---\nid: 01JF3A0000000000000000000B\ntitle: Tests are slow\nabout: project:app\nfor: agents\nby: codex\n---\nRun only the core tests while iterating.\n",
+    );
+    write(
+        &root,
+        "notes/done.md",
+        "---\nid: 01JF3A0000000000000000000C\nabout: project:app\nfor: agents\nacked_by: claude-code\nacked_at: 2026-12-11T12:00:00Z\n---\nAlready read.\n",
+    );
+    write(
+        &root,
+        "notes/private.md",
+        "---\nid: 01JF3A0000000000000000000D\nabout: project:app\n---\nMy own thoughts.\n",
+    );
+    write(
+        &root,
+        "notes/shared.md",
+        "---\nid: 01JF3A0000000000000000000E\nabout: project:app\nshare: agents\n---\nShared, but not a letter.\n",
+    );
+    write(
+        &root,
+        "notes/for-ui.md",
+        "---\nid: 01JF3A0000000000000000000F\nabout: profile:ui\nfor: agents\n---\nOnly when ui loads.\n",
+    );
+    let outside = Vault::open(&root).unwrap().with_cwd(tmp.path());
+    assert_eq!(outside.start().unwrap().text, main);
+    let v = Vault::open(&root)
+        .unwrap()
+        .with_cwd(&folder)
+        .with_agent("claude-code");
+    let text = v.start().unwrap().text;
+    assert!(text.starts_with(&main));
+    insta::assert_snapshot!("start_with_letters", &text[main.len()..]);
+}

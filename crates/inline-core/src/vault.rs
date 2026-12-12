@@ -31,6 +31,14 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// rule, reference or memory.
+    pub fn word(self) -> &'static str {
+        match self {
+            Kind::Rule => "rule",
+            Kind::Reference => "reference",
+            Kind::Memory => "memory",
+        }
+    }
     pub fn dir(self) -> &'static str {
         match self {
             Kind::Rule => "rules",

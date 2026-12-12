@@ -9,6 +9,7 @@ use base64::Engine;
 use serde::Serialize;
 
 use crate::frontmatter::Doc;
+use crate::links::{Holder, Target};
 use crate::store::Change;
 use crate::util::{image_ext, mime_for_ext, new_id, now_rfc3339, one_line, slug, truncate};
 use crate::vault::{PROFILE_FILE, check_profile_name, default_title};
@@ -25,6 +26,9 @@ pub struct StartResult {
     /// The account check's result there: ok, mismatch, unknown or not_set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<crate::CheckState>,
+    /// Letters shown at the end, waiting for an agent to acknowledge them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub letters: Vec<String>,
     /// Files that couldn't be read. Shown on stderr, never sent as guidance.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<String>,
@@ -33,7 +37,8 @@ pub struct StartResult {
 #[derive(Debug, Clone, Serialize)]
 pub struct GetResult {
     pub id: String,
-    pub kind: Kind,
+    /// rule, reference, memory, note or letter.
+    pub kind: String,
     pub profile: String,
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -113,7 +118,7 @@ impl ImageInput {
             })
     }
 
-    fn load(&self) -> Result<(Vec<u8>, &'static str)> {
+    pub(crate) fn load(&self) -> Result<(Vec<u8>, &'static str)> {
         let (bytes, hint) = match self {
             ImageInput::Path(p) => (
                 fs::read(p).map_err(|e| Error::io(p.display(), e))?,
@@ -228,13 +233,24 @@ impl Vault {
             texts.push(t);
             project = Some(m.project.name.clone());
         }
-        let items = project.iter().cloned().collect();
+        // Letters come last, so Main, the project and its check keep their bytes.
+        let mut targets: Vec<Target> = names.iter().cloned().map(Target::Profile).collect();
+        if let Some(p) = &project {
+            targets.push(Target::Project(p.clone()));
+        }
+        let letters = self.letters_for(&targets);
+        if !letters.is_empty() {
+            texts.push(self.letters_text(&letters));
+        }
+        let mut items: Vec<String> = project.iter().cloned().collect();
+        items.extend(letters.iter().map(|n| n.id.clone()));
         self.log_read("start", names.clone(), items, None);
         Ok(StartResult {
             text: texts.join("\n"),
             profiles: names,
             project,
             account,
+            letters: letters.into_iter().map(|n| n.id).collect(),
             problems,
         })
     }
@@ -242,16 +258,52 @@ impl Vault {
     /// One profile, rendered, as agents receive it.
     pub fn load_profile(&self, name: &str) -> Result<String> {
         let p = self.load_visible(name)?;
-        let text = self.render(&p)?;
-        self.log_read("load", vec![p.name.clone()], Vec::new(), None);
+        let mut text = self.render(&p)?;
+        let letters = self.letters_for(&[Target::Profile(p.name.clone())]);
+        if !letters.is_empty() {
+            text.push('\n');
+            text.push_str(&self.letters_text(&letters));
+        }
+        let items = letters.into_iter().map(|n| n.id).collect();
+        self.log_read("load", vec![p.name.clone()], items, None);
         Ok(text)
     }
 
-    /// A reference's full text and image, or a rule's or memory's details.
+    /// A reference's full text and image, a rule's or memory's details, or a shared
+    /// note or letter, then what it links to. Private notes are never returned.
     pub fn get(&self, id: &str) -> Result<GetResult> {
-        let item = self.find_item(id)?;
+        let not_found = || Error::NotFound(format!("Nothing has the id {}.", id.trim()));
+        let item = match self.find_any(id, false) {
+            Ok(Holder::Item(item)) => item,
+            Ok(Holder::Note(n)) => {
+                if let Some(Target::Profile(p)) = n.about()
+                    && !self.visible(&p)
+                {
+                    return Err(not_found());
+                }
+                let mut text = self.note_agent_text(&n);
+                let holder = Holder::Note(n.clone());
+                text.push_str(&self.linked_text(&holder));
+                let profile = match n.about() {
+                    Some(Target::Profile(p)) => p,
+                    _ => String::new(),
+                };
+                self.log_read("get", Vec::new(), vec![n.id.clone()], None);
+                return Ok(GetResult {
+                    id: n.id.clone(),
+                    kind: if n.is_letter() { "letter" } else { "note" }.into(),
+                    profile,
+                    text,
+                    image_path: None,
+                    mime: None,
+                    image: None,
+                });
+            }
+            Ok(Holder::Project(_)) => return Err(not_found()),
+            Err(e) => return Err(e),
+        };
         if !self.visible(&item.profile) {
-            return Err(Error::NotFound(format!("Nothing has the id {id}.")));
+            return Err(not_found());
         }
         let mut image = None;
         let mut image_path = None;
@@ -304,6 +356,7 @@ impl Vault {
                 t.trim_end().to_string()
             }
         };
+        let text = text + &self.linked_text(&Holder::Item(item.clone()));
         self.log_read(
             "get",
             vec![item.profile.clone()],
@@ -312,7 +365,7 @@ impl Vault {
         );
         Ok(GetResult {
             id: item.id,
-            kind: item.kind,
+            kind: item.kind.word().into(),
             profile: item.profile,
             text,
             image_path,

@@ -1,7 +1,9 @@
 //! Search: a case-insensitive scan of titles and bodies, title matches first.
+//! Agents' search also finds shared notes and letters, never private notes.
 
 use serde::Serialize;
 
+use crate::links::Target;
 use crate::util::{one_line, truncate};
 use crate::vault::check_profile_name;
 use crate::{Result, Vault};
@@ -125,6 +127,43 @@ impl Vault {
                     .sum();
                 scored.push((in_title, count, order, c.hit));
             }
+        }
+        // Shared notes and letters. Private notes never reach agents.
+        let order = usize::MAX;
+        for n in self.agent_notes() {
+            let about = n.about();
+            if let Some(s) = &scope {
+                let Some(Target::Profile(p)) = &about else {
+                    continue;
+                };
+                if p != s && !p.starts_with(&format!("{s}/")) {
+                    continue;
+                }
+            }
+            let title = n.title();
+            let c = Candidate {
+                hit: Hit {
+                    profile: about
+                        .map(|a| a.to_string())
+                        .unwrap_or_else(|| "loose".into()),
+                    section: if n.is_letter() { "Letter" } else { "Note" }.into(),
+                    id: Some(n.id.clone()),
+                    text: truncate(&title, 160),
+                },
+                title,
+                body: n.body().to_string(),
+            };
+            let t = c.title.to_lowercase();
+            let b = c.body.to_lowercase();
+            if !terms.iter().all(|w| t.contains(w) || b.contains(w)) {
+                continue;
+            }
+            let in_title = terms.iter().filter(|w| t.contains(w.as_str())).count() as u32;
+            let count: usize = terms
+                .iter()
+                .map(|w| t.matches(w.as_str()).count() + b.matches(w.as_str()).count())
+                .sum();
+            scored.push((in_title, count, order, c.hit));
         }
         scored.sort_by(|a, b| {
             b.0.cmp(&a.0)
