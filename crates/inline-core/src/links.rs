@@ -349,14 +349,20 @@ const MAX_SUGGESTIONS: usize = 3;
 const LINKED_CAP: usize = 8;
 
 impl Vault {
-    /// Every holder in the vault: profile items, notes, then projects.
-    pub(crate) fn holders(&self) -> Vec<Holder> {
+    /// Every rule, reference and memory in every profile.
+    pub(crate) fn item_holders(&self) -> Vec<Holder> {
         let mut out = Vec::new();
         for name in self.profile_names().unwrap_or_default() {
             if let Ok(p) = self.load(&name) {
                 out.extend(p.items().cloned().map(Holder::Item));
             }
         }
+        out
+    }
+
+    /// Every holder in the vault: profile items, notes, then projects.
+    pub(crate) fn holders(&self) -> Vec<Holder> {
+        let mut out = self.item_holders();
         out.extend(self.notes().0.into_iter().map(Holder::Note));
         out.extend(self.projects().0.into_iter().map(Holder::Project));
         out

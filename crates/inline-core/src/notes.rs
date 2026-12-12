@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 
 use crate::frontmatter::Doc;
-use crate::links::{Link, Target, doc_links};
+use crate::links::{Holder, Link, Target, doc_links};
 use crate::ops::{ImageInput, Names, item_doc};
 use crate::store::Change;
 use crate::util::{new_id, now_rfc3339, one_line, slug, truncate};
@@ -248,9 +248,26 @@ pub(crate) struct Labels {
     done: HashMap<String, String>,
     /// `id:<ID>` to its label, from one read of the vault, built on the first id.
     ids: Option<HashMap<String, String>>,
+    /// Every note, when the caller has already read them, so they aren't read again.
+    notes: Option<Vec<(String, String)>>,
 }
 
 impl Labels {
+    /// Labels for a list whose caller has every note in hand already.
+    pub(crate) fn with_notes(all: &[Note]) -> Labels {
+        Labels {
+            notes: Some(
+                all.iter()
+                    .map(|n| {
+                        let h = Holder::Note(n.clone());
+                        (h.key().to_string().to_ascii_uppercase(), h.label())
+                    })
+                    .collect(),
+            ),
+            ..Labels::default()
+        }
+    }
+
     pub(crate) fn label(&mut self, v: &Vault, t: &Target) -> String {
         let key = t.to_string();
         if let Some(l) = self.done.get(&key) {
@@ -258,11 +275,20 @@ impl Labels {
         }
         let l = match t {
             Target::Id(_) => {
-                let ids = self.ids.get_or_insert_with(|| {
-                    v.holders()
+                let notes = self.notes.take();
+                let ids = self.ids.get_or_insert_with(|| match notes {
+                    // Profile items, then the notes already read.
+                    Some(notes) => v
+                        .item_holders()
                         .into_iter()
                         .map(|h| (h.key().to_string().to_ascii_uppercase(), h.label()))
-                        .collect()
+                        .chain(notes)
+                        .collect(),
+                    None => v
+                        .holders()
+                        .into_iter()
+                        .map(|h| (h.key().to_string().to_ascii_uppercase(), h.label()))
+                        .collect(),
                 });
                 match ids.get(&key.to_ascii_uppercase()) {
                     Some(l) => l.clone(),
@@ -895,22 +921,26 @@ impl Vault {
         notes.iter().map(|n| self.summary(n, &mut labels)).collect()
     }
 
+    /// Summaries of the notes that pass `keep`, reading the notes folder once.
+    fn summaries_where(&self, keep: impl Fn(&Note) -> bool) -> Vec<NoteSummary> {
+        let all = self.notes().0;
+        let mut labels = Labels::with_notes(&all);
+        all.iter()
+            .filter(|n| keep(n))
+            .map(|n| self.summary(n, &mut labels))
+            .collect()
+    }
+
     /// Notes for people, oldest first. Archived notes only with [`NoteFilter::Archived`].
     pub fn note_list(&self, filter: NoteFilter) -> Vec<NoteSummary> {
-        let notes: Vec<Note> = self
-            .notes()
-            .0
-            .into_iter()
-            .filter(|n| match filter {
-                NoteFilter::Archived => n.is_archived(),
-                _ if n.is_archived() => false,
-                NoteFilter::All => true,
-                NoteFilter::Loose => n.about().is_none(),
-                NoteFilter::Letters => n.is_letter(),
-                NoteFilter::Shared => n.is_shared(),
-            })
-            .collect();
-        self.summaries(&notes)
+        self.summaries_where(|n| match filter {
+            NoteFilter::Archived => n.is_archived(),
+            _ if n.is_archived() => false,
+            NoteFilter::All => true,
+            NoteFilter::Loose => n.about().is_none(),
+            NoteFilter::Letters => n.is_letter(),
+            NoteFilter::Shared => n.is_shared(),
+        })
     }
 
     /// Notes about one project, profile or item, oldest first, for its page. Archived
@@ -931,13 +961,9 @@ impl Vault {
     /// Notes whose `remind` date is `today` (`YYYY-MM-DD`) or earlier. The app passes
     /// the local date; files and `inl` keep UTC.
     pub fn notes_due_on(&self, today: &str) -> Vec<NoteSummary> {
-        let notes: Vec<Note> = self
-            .notes()
-            .0
-            .into_iter()
-            .filter(|n| !n.is_archived() && n.remind().is_some_and(|r| r.as_str() <= today))
-            .collect();
-        self.summaries(&notes)
+        self.summaries_where(|n| {
+            !n.is_archived() && n.remind().is_some_and(|r| r.as_str() <= today)
+        })
     }
 
     /// A whole note, with its links checked and its backlinks.
