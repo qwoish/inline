@@ -1,0 +1,311 @@
+//! Projects and the account check, on repos built by hand in temp folders.
+//! Nothing here reads this machine's git or gh settings: every test passes its
+//! own GitEnv.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use inline_core::{CheckState, GitEnv, Vault};
+
+fn write(p: &Path, text: &str) {
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, text).unwrap();
+}
+
+/// A home folder, a gh config folder and a repo, all under one temp folder.
+struct World {
+    _tmp: tempfile::TempDir,
+    root: PathBuf,
+    vault: PathBuf,
+    home: PathBuf,
+    gh: PathBuf,
+    repo: PathBuf,
+}
+
+const TOKEN: &str = "gho_notARealTokenJustForTheTest0000000";
+
+impl World {
+    fn new() -> World {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        let w = World {
+            vault: root.join("vault"),
+            home: root.join("home"),
+            gh: root.join("gh"),
+            repo: root.join("engine").join("current"),
+            root,
+            _tmp: tmp,
+        };
+        fs::create_dir_all(w.repo.join("src")).unwrap();
+        write(&w.repo.join(".git").join("HEAD"), "ref: refs/heads/main\n");
+        w
+    }
+
+    fn env(&self) -> GitEnv {
+        GitEnv {
+            home: Some(self.home.clone()),
+            git_config_nosystem: true,
+            gh_config_dir: Some(self.gh.clone()),
+            ..GitEnv::default()
+        }
+    }
+
+    fn vault(&self) -> Vault {
+        Vault::open(&self.vault).unwrap().with_git_env(self.env())
+    }
+
+    fn repo_config(&self, text: &str) {
+        write(&self.repo.join(".git").join("config"), text);
+    }
+
+    fn global(&self, text: &str) {
+        write(&self.home.join(".gitconfig"), text);
+    }
+
+    /// hosts.yml in gh's current shape, with a token line that must never surface.
+    fn gh_user(&self, user: &str) {
+        write(
+            &self.gh.join("hosts.yml"),
+            &format!(
+                "github.com:\n    users:\n        octo-dev:\n            oauth_token: {TOKEN}\n        work-lab:\n    git_protocol: https\n    oauth_token: {TOKEN}\n    user: {user}\n"
+            ),
+        );
+    }
+
+    fn project(&self, extra: &str) {
+        write(
+            &self.vault.join("projects").join("current.md"),
+            &format!(
+                "---\ntitle: Current\npurpose: The editor app, built on the Lantern engine.\nfolders:\n  - {}\nremotes:\n  - https://github.com/octo-dev/current.git\nprofiles: [ui, nothing-here]\naccount: octo-dev\ncommit_name: octo-dev\ncommit_email: octo-dev@users.noreply.github.com\ntests: not set\ndata: not set\n{extra}---\nAsk before changing anything under engine/.\n",
+                self.repo.display()
+            ),
+        );
+    }
+
+    fn start_in(&self, folder: &Path) -> inline_core::StartResult {
+        self.vault().with_cwd(folder).start().unwrap()
+    }
+
+    /// The text with temp paths replaced, for snapshots.
+    fn clean(&self, text: &str) -> String {
+        text.replace(&self.repo.display().to_string(), "<repo>")
+            .replace(&self.root.display().to_string(), "<tmp>")
+    }
+}
+
+const HELPER_GH: &str = "[credential \"https://github.com\"]\n\thelper =\n\thelper = !gh auth git-credential\n";
+
+fn wrong_account(w: &World) {
+    w.repo_config("[core]\n\tbare = false\n[remote \"origin\"]\n\turl = https://github.com/octo-dev/current.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[user]\n\tname = work-lab\n\temail = work-lab@users.noreply.github.com\n");
+    w.global(HELPER_GH);
+    w.gh_user("work-lab");
+    w.project("");
+}
+
+#[test]
+fn a_wrong_account_warns_with_the_fix() {
+    let w = World::new();
+    wrong_account(&w);
+    let outside = w.start_in(&w.root);
+    let inside = w.start_in(&w.repo.join("src"));
+
+    // Main first and byte-identical, then the project.
+    assert_eq!(outside.project, None);
+    assert!(inside.text.starts_with(&outside.text));
+    assert!(inside.text[outside.text.len()..].starts_with("\n# Project: Current\n"));
+    assert_eq!(inside.project.as_deref(), Some("current"));
+    assert_eq!(inside.account, Some(CheckState::Mismatch));
+    assert!(!inside.text.contains(TOKEN), "a token reached the agent text");
+    insta::assert_snapshot!(
+        "start_wrong_account",
+        w.clean(&inside.text[outside.text.len()..])
+    );
+}
+
+#[test]
+fn an_agreeing_repo_prints_no_check() {
+    let w = World::new();
+    w.repo_config("[remote \"origin\"]\n\turl = https://github.com/octo-dev/current.git\n[user]\n\tname = octo-dev\n\temail = octo-dev@users.noreply.github.com\n");
+    w.global(HELPER_GH);
+    w.gh_user("octo-dev");
+    w.project("");
+    let r = w.start_in(&w.repo);
+    assert_eq!(r.account, Some(CheckState::Ok));
+    assert!(!r.text.contains("Account check"));
+    insta::assert_snapshot!(
+        "start_agreeing",
+        w.clean(&r.text[r.text.find("# Project").unwrap()..])
+    );
+}
+
+#[test]
+fn a_worktree_elsewhere_matches_by_remote() {
+    let w = World::new();
+    wrong_account(&w);
+    // `git worktree add C:\worktrees\wt` leaves a .git file pointing into the main repo.
+    let wt = w.root.join("worktrees").join("wt");
+    let wt_git = w.repo.join(".git").join("worktrees").join("wt");
+    write(&wt_git.join("commondir"), "../..\n");
+    write(&wt_git.join("HEAD"), "ref: refs/heads/feature\n");
+    write(&wt.join(".git"), &format!("gitdir: {}\n", wt_git.display()));
+    fs::create_dir_all(wt.join("src")).unwrap();
+
+    let m = w.vault().match_project(&wt.join("src")).unwrap();
+    assert_eq!(m.project.name, "current");
+    assert_eq!(
+        m.by,
+        inline_core::MatchedBy::Remote("https://github.com/octo-dev/current.git".into())
+    );
+    let c = m.check.unwrap();
+    assert_eq!(c.state, CheckState::Mismatch);
+    assert_eq!(c.facts.repo, wt.display().to_string());
+    // An SSH remote of the same repo matches too.
+    w.repo_config("[remote \"origin\"]\n\turl = git@github.com:OCTO-DEV/current.git\n");
+    assert!(w.vault().match_project(&wt).is_some());
+    // Another repo doesn't.
+    w.repo_config("[remote \"origin\"]\n\turl = https://github.com/octo-dev/other.git\n");
+    assert!(w.vault().match_project(&wt).is_none());
+}
+
+#[test]
+fn include_if_gitdir_and_xdg_and_env() {
+    let w = World::new();
+    w.repo_config("[remote \"origin\"]\n\turl = https://github.com/octo-dev/current.git\n");
+    // XDG first, then ~/.gitconfig wins; includeIf gitdir pulls in the work identity.
+    write(
+        &w.home.join(".config").join("git").join("config"),
+        "[user]\n\tname = from-xdg\n\temail = xdg@example.com\n",
+    );
+    let engine = format!("{}/", w.root.join("engine").display()).replace('\\', "/");
+    w.global(&format!(
+        "[user]\n\temail = global@example.com\n[includeIf \"gitdir:{engine}\"]\n\tpath = engine.gitconfig\n[includeIf \"onbranch:release/**\"]\n\tpath = release.gitconfig\n[includeIf \"hasconfig:remote.*.url:https://github.com/**\"]\n\tpath = never.gitconfig\n{HELPER_GH}"
+    ));
+    write(
+        &w.home.join("engine.gitconfig"),
+        "[user]\n\tname = octo-dev\n\temail = octo-dev@users.noreply.github.com\n",
+    );
+    write(&w.home.join("release.gitconfig"), "[user]\n\tname = release\n");
+    w.gh_user("octo-dev");
+    w.project("");
+    let facts = w.vault().account_facts(&w.repo).unwrap();
+    assert_eq!(facts.commit_name.as_deref(), Some("octo-dev"));
+    assert_eq!(
+        facts.commit_email.as_deref(),
+        Some("octo-dev@users.noreply.github.com")
+    );
+    assert!(
+        facts.notes.iter().any(|n| n.contains("hasconfig")),
+        "an include Inline can't evaluate is said plainly"
+    );
+    assert_eq!(w.start_in(&w.repo).account, Some(CheckState::Ok));
+
+    // GIT_AUTHOR_EMAIL beats every file, and the fix says so.
+    let env = GitEnv {
+        author_email: Some("someone@else.com".into()),
+        ..w.env()
+    };
+    let c = w
+        .vault()
+        .with_git_env(env)
+        .with_cwd(&w.repo)
+        .match_project(&w.repo)
+        .unwrap()
+        .check
+        .unwrap();
+    assert_eq!(c.state, CheckState::Mismatch);
+    assert!(c.notes.iter().any(|n| n.contains("GIT_AUTHOR_EMAIL")));
+}
+
+#[test]
+fn when_it_cant_tell_it_says_so() {
+    let w = World::new();
+    w.project("");
+    w.gh_user("octo-dev");
+    let ok_identity = "[user]\n\tname = octo-dev\n\temail = octo-dev@users.noreply.github.com\n";
+
+    // SSH: the key's account isn't in any file.
+    w.repo_config(&format!(
+        "[remote \"origin\"]\n\turl = git@github.com:octo-dev/current.git\n{ok_identity}"
+    ));
+    w.global("");
+    let r = w.start_in(&w.repo);
+    assert_eq!(r.account, Some(CheckState::Unknown));
+    assert!(r.text.contains("SSH key"));
+    assert!(r.text.contains("Ask the user before pushing."));
+
+    // Git Credential Manager without a username, then with the right one.
+    w.repo_config(&format!(
+        "[remote \"origin\"]\n\turl = https://github.com/octo-dev/current.git\n{ok_identity}"
+    ));
+    w.global("[credential]\n\thelper = manager\n");
+    let r = w.start_in(&w.repo);
+    assert_eq!(r.account, Some(CheckState::Unknown));
+    assert!(r.text.contains("credential.https://github.com.username octo-dev"));
+    w.global("[credential]\n\thelper = manager\n[credential \"https://github.com\"]\n\tusername = octo-dev\n");
+    assert_eq!(w.start_in(&w.repo).account, Some(CheckState::Ok));
+    w.global("[credential]\n\thelper = manager\n\tusername = work-lab\n");
+    let r = w.start_in(&w.repo);
+    assert_eq!(r.account, Some(CheckState::Mismatch));
+    assert!(r.text.contains("would push as work-lab"));
+
+    // gh's helper with GH_TOKEN set: the token's account is unknown, and its value never read.
+    w.global(HELPER_GH);
+    let env = GitEnv {
+        gh_token_var: Some("GH_TOKEN"),
+        ..w.env()
+    };
+    let r = w
+        .vault()
+        .with_git_env(env)
+        .with_cwd(&w.repo)
+        .start()
+        .unwrap();
+    assert_eq!(r.account, Some(CheckState::Unknown));
+    assert!(r.text.contains("GH_TOKEN is set"));
+
+    // No hosts.yml at all.
+    fs::remove_file(w.gh.join("hosts.yml")).unwrap();
+    let r = w.start_in(&w.repo);
+    assert_eq!(r.account, Some(CheckState::Unknown));
+    assert!(r.text.contains("hosts.yml wasn't found"));
+}
+
+#[test]
+fn outside_a_project_start_is_unchanged() {
+    let w = World::new();
+    wrong_account(&w);
+    let plain = Vault::open(&w.vault).unwrap().with_cwd(&w.root).start().unwrap();
+    let r = w.start_in(&w.root);
+    assert_eq!(plain.text, r.text);
+    assert_eq!(r.project, None);
+}
+
+#[test]
+fn draft_reads_the_repo() {
+    let w = World::new();
+    wrong_account(&w);
+    fs::remove_file(w.vault.join("projects").join("current.md")).unwrap();
+    // A folder link carries over into the draft.
+    write(
+        &w.vault.join("inline.toml"),
+        &format!(
+            "[[link]]\nfolder = '{}'\nprofiles = [\"ui\"]\n",
+            w.repo.display()
+        ),
+    );
+    let saved = w.vault().draft_project(&w.repo.join("src")).unwrap();
+    assert_eq!(saved.id, "current");
+    let p = w.vault().project("current").unwrap();
+    assert_eq!(p.folders(), [w.repo.display().to_string()]);
+    assert_eq!(p.remotes(), ["https://github.com/octo-dev/current.git"]);
+    assert_eq!(p.profiles(), ["ui"]);
+    assert_eq!(p.account().as_deref(), Some("work-lab"));
+    assert_eq!(p.commit_name().as_deref(), Some("work-lab"));
+    assert_eq!(p.tests(), None);
+    // A second draft for the same folder is refused, and so is a missing folder.
+    assert!(w.vault().draft_project(&w.repo).is_err());
+    assert!(w.vault().draft_project(&w.root.join("nope")).is_err());
+    // The write went through the log.
+    let log = w.vault().log_entries().unwrap();
+    assert_eq!(log.last().unwrap().action, "draft_project");
+}

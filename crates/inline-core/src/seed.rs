@@ -106,6 +106,69 @@ pub(crate) fn parse(seed: &str) -> Vec<SeedProfile> {
     out
 }
 
+/// The files one seeded profile is made of: profile.md, rules and references.
+fn profile_changes(
+    p: &SeedProfile,
+    names: &mut Names,
+    now: &str,
+    items: &mut Vec<String>,
+) -> Result<Vec<Change>> {
+    let mut changes = Vec::new();
+    let dir = Vault::profile_rel(&p.name);
+    let mut doc = Doc::default();
+    doc.set("title", p.title.clone());
+    doc.set("when", p.when.clone());
+    doc.set(
+        "budget",
+        match p.name.as_str() {
+            "main" => 700u64,
+            "me" => 500u64,
+            _ => 900u64,
+        },
+    );
+    let mut body = String::new();
+    for (heading, lines) in &p.sections {
+        if !body.is_empty() {
+            body.push('\n');
+        }
+        body.push_str(&format!("## {heading}\n"));
+        for l in lines {
+            body.push_str(&format!("- {l}\n"));
+        }
+    }
+    doc.body = body;
+    changes.push(Change::write(
+        format!("{dir}/{PROFILE_FILE}"),
+        doc.to_text()?,
+    ));
+
+    for (level, text, said) in &p.rules {
+        let id = new_id();
+        let mut doc = item_doc(&id);
+        doc.set("level", level.as_str());
+        doc.set_opt("user_said", said.as_deref());
+        doc.set("created", now.to_string());
+        doc.set("by", "seed");
+        doc.body = format!("{}\n", one_line(text));
+        let rel = names.free(&format!("{dir}/rules"), &slug(text), &["md"]);
+        changes.push(Change::write(format!("{rel}.md"), doc.to_text()?));
+        items.push(id);
+    }
+    for (title, summary) in &p.references {
+        let id = new_id();
+        let mut doc = item_doc(&id);
+        doc.set("title", title.clone());
+        doc.set("summary", summary.clone());
+        doc.set("created", now.to_string());
+        doc.set("by", "seed");
+        doc.body = format!("{summary}\n");
+        let rel = names.free(&format!("{dir}/references"), &slug(title), &["md"]);
+        changes.push(Change::write(format!("{rel}.md"), doc.to_text()?));
+        items.push(id);
+    }
+    Ok(changes)
+}
+
 /// Writes the seeded profiles as one operation.
 pub(crate) fn build(vault: &Vault) -> Result<()> {
     let vault = vault.clone().with_agent("seed");
@@ -115,51 +178,7 @@ pub(crate) fn build(vault: &Vault) -> Result<()> {
     let mut names = Names::new(&vault);
     let profiles = parse(SEED);
     for p in &profiles {
-        let dir = Vault::profile_rel(&p.name);
-        let mut doc = Doc::default();
-        doc.set("title", p.title.clone());
-        doc.set("when", p.when.clone());
-        doc.set("budget", if p.name == "main" { 700u64 } else { 900u64 });
-        let mut body = String::new();
-        for (heading, lines) in &p.sections {
-            if !body.is_empty() {
-                body.push('\n');
-            }
-            body.push_str(&format!("## {heading}\n"));
-            for l in lines {
-                body.push_str(&format!("- {l}\n"));
-            }
-        }
-        doc.body = body;
-        changes.push(Change::write(
-            format!("{dir}/{PROFILE_FILE}"),
-            doc.to_text()?,
-        ));
-
-        for (level, text, said) in &p.rules {
-            let id = new_id();
-            let mut doc = item_doc(&id);
-            doc.set("level", level.as_str());
-            doc.set_opt("user_said", said.as_deref());
-            doc.set("created", now.clone());
-            doc.set("by", "seed");
-            doc.body = format!("{}\n", one_line(text));
-            let rel = names.free(&format!("{dir}/rules"), &slug(text), &["md"]);
-            changes.push(Change::write(format!("{rel}.md"), doc.to_text()?));
-            items.push(id);
-        }
-        for (title, summary) in &p.references {
-            let id = new_id();
-            let mut doc = item_doc(&id);
-            doc.set("title", title.clone());
-            doc.set("summary", summary.clone());
-            doc.set("created", now.clone());
-            doc.set("by", "seed");
-            doc.body = format!("{summary}\n");
-            let rel = names.free(&format!("{dir}/references"), &slug(title), &["md"]);
-            changes.push(Change::write(format!("{rel}.md"), doc.to_text()?));
-            items.push(id);
-        }
+        changes.extend(profile_changes(p, &mut names, &now, &mut items)?);
     }
     vault.commit(
         "seed",
@@ -171,6 +190,69 @@ pub(crate) fn build(vault: &Vault) -> Result<()> {
     Ok(())
 }
 
+/// A seeded profile an older vault doesn't have yet, as the files it would add.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SeedAddition {
+    pub profile: String,
+    /// (vault-relative path, text) for every file it would write.
+    pub files: Vec<(String, String)>,
+}
+
+impl Vault {
+    /// What adding a seeded profile (such as `me`) would write. Writes nothing.
+    pub fn seed_preview(&self, name: &str) -> Result<SeedAddition> {
+        let (p, changes) = self.seed_changes(name)?;
+        Ok(SeedAddition {
+            profile: p.name,
+            files: changes
+                .into_iter()
+                .filter_map(|c| {
+                    let text = String::from_utf8(c.bytes?).ok()?;
+                    Some((c.rel, text))
+                })
+                .collect(),
+        })
+    }
+
+    /// Adds a seeded profile that this vault doesn't have, as one operation.
+    pub fn add_seed_profile(&self, name: &str) -> Result<crate::Saved> {
+        let (p, changes) = self.seed_changes(name)?;
+        let rel = format!("{}/{PROFILE_FILE}", Vault::profile_rel(&p.name));
+        let mut items = vec![p.name.clone()];
+        items.extend(changes.iter().filter(|c| c.rel != rel).map(|c| c.rel.clone()));
+        let op = self.commit("seed_profile", vec![p.name.clone()], items, changes, None)?;
+        Ok(crate::Saved {
+            kind: "profile".into(),
+            id: p.name.clone(),
+            message: format!("Added the {} profile from SEED.md.", p.title),
+            profile: p.name,
+            path: self.path(&rel).to_string_lossy().into_owned(),
+            status: None,
+            screenshot: None,
+            op: Some(op),
+        })
+    }
+
+    fn seed_changes(&self, name: &str) -> Result<(SeedProfile, Vec<Change>)> {
+        let name = crate::vault::check_profile_name(name)?;
+        let p = parse(SEED)
+            .into_iter()
+            .find(|p| p.name == name)
+            .ok_or_else(|| crate::Error::NotFound(format!("SEED.md has no profile \"{name}\".")))?;
+        if self.profile_exists(&name) {
+            return Err(crate::Error::Invalid(format!(
+                "This vault already has a {} profile.",
+                p.title
+            )));
+        }
+        let vault = self.clone().with_agent("seed");
+        let mut names = Names::new(&vault);
+        let mut items = Vec::new();
+        let changes = profile_changes(&p, &mut names, &now_rfc3339(), &mut items)?;
+        Ok((p, changes))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,7 +261,14 @@ mod tests {
     fn parses_the_real_seed() {
         let ps = parse(SEED);
         let names: Vec<_> = ps.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(names, ["main", "ui"]);
+        assert_eq!(names, ["main", "ui", "me"]);
+        let me = &ps[2];
+        let headings: Vec<_> = me.sections.iter().map(|(h, _)| h.as_str()).collect();
+        assert_eq!(
+            headings,
+            ["How I work", "My machines", "My tools", "How to talk to me"]
+        );
+        assert!(me.rules.is_empty());
         let main = &ps[0];
         assert_eq!(main.when, "Every agent reads this first, every session.");
         let headings: Vec<_> = main.sections.iter().map(|(h, _)| h.as_str()).collect();

@@ -16,9 +16,15 @@ use crate::{Error, Item, Kind, Level, Result, Vault};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct StartResult {
-    /// Main and the linked profiles, rendered.
+    /// Main, the linked profiles, then the project's lines and its account check.
     pub text: String,
     pub profiles: Vec<String>,
+    /// The project this folder belongs to, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// The account check's result there: ok, mismatch, unknown or not_set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<crate::CheckState>,
     /// Files that couldn't be read. Shown on stderr, never sent as guidance.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<String>,
@@ -53,12 +59,6 @@ pub struct Saved {
     pub op: Option<String>,
     /// One sentence for people: "Saved to UI as a dislike."
     pub message: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct LinkResult {
-    pub folder: String,
-    pub profiles: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -199,7 +199,9 @@ pub(crate) fn item_doc(id: &str) -> Doc {
 }
 
 impl Vault {
-    /// Main plus the profiles linked to the current folder.
+    /// Main, then the profiles linked to the current folder, then the folder's
+    /// project and its account check. Main always comes first and is the same
+    /// bytes everywhere, so prompt caching keeps working.
     pub fn start(&self) -> Result<StartResult> {
         let mut names = vec!["main".to_string()];
         for n in self.linked_profiles()? {
@@ -214,10 +216,25 @@ impl Vault {
             problems.extend(p.problems.iter().cloned());
             texts.push(self.render(&p)?);
         }
-        self.log_read("start", names.clone(), Vec::new(), None);
+        let matched = self.match_project(self.cwd());
+        let mut project = None;
+        let mut account = None;
+        if let Some(m) = &matched {
+            let mut t = self.project_text(&m.project);
+            if let Some(c) = &m.check {
+                t.push_str(&c.agent_text());
+                account = Some(c.state);
+            }
+            texts.push(t);
+            project = Some(m.project.name.clone());
+        }
+        let items = project.iter().cloned().collect();
+        self.log_read("start", names.clone(), items, None);
         Ok(StartResult {
             text: texts.join("\n"),
             profiles: names,
+            project,
+            account,
             problems,
         })
     }

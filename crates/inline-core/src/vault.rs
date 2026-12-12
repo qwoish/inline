@@ -18,6 +18,8 @@ pub struct Vault {
     root: PathBuf,
     agent: String,
     cwd: PathBuf,
+    /// Set by tests so the account check never reads this machine's settings.
+    git_env: Option<std::sync::Arc<crate::gitconfig::GitEnv>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -260,6 +262,7 @@ impl Vault {
             root,
             agent: "cli".to_string(),
             cwd: std::env::current_dir().unwrap_or_default(),
+            git_env: None,
         };
         if !vault.root.join("profiles").is_dir() {
             crate::seed::build(&vault)?;
@@ -279,6 +282,16 @@ impl Vault {
     pub fn with_cwd(mut self, cwd: impl Into<PathBuf>) -> Vault {
         self.cwd = crate::util::absolute(&cwd.into());
         self
+    }
+
+    /// Reads git and gh settings from `env` instead of this process's environment.
+    pub fn with_git_env(mut self, env: crate::gitconfig::GitEnv) -> Vault {
+        self.git_env = Some(std::sync::Arc::new(env));
+        self
+    }
+
+    pub(crate) fn git_env_override(&self) -> Option<&crate::gitconfig::GitEnv> {
+        self.git_env.as_deref()
     }
 
     pub fn root(&self) -> &Path {

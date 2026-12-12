@@ -1,24 +1,21 @@
-//! Project links in `inline.toml`: a folder loads some profiles automatically.
+//! Folder links in `inline.toml`: a folder loads some profiles automatically.
+//! Read-only now: projects (`projects/<name>.md`) replace them, and
+//! `inl project draft` carries a folder's links into its project.
 
 use std::fs;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::store::Change;
-use crate::util::{absolute, folder_contains, norm_folder};
-use crate::vault::check_profile_name;
+use crate::util::folder_contains;
 use crate::{Error, Result, Vault};
 
 pub const LINKS_FILE: &str = "inline.toml";
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 struct LinksFile {
     #[serde(default, rename = "link")]
     links: Vec<Link>,
-    /// Anything else in the file survives a rewrite.
-    #[serde(flatten)]
-    extra: toml::Table,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -36,23 +33,6 @@ impl Vault {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(LinksFile::default()),
             Err(e) => Err(Error::io(path.display(), e)),
         }
-    }
-
-    fn write_links(&self, file: &LinksFile, action: &str, items: Vec<String>) -> Result<()> {
-        let mut text = String::from(
-            "# Project links: agents working in a folder also get these profiles from start.\n",
-        );
-        text.push_str(
-            &toml::to_string(file).map_err(|e| Error::Invalid(format!("inline.toml: {e}")))?,
-        );
-        self.commit(
-            action,
-            Vec::new(),
-            items,
-            vec![Change::write(LINKS_FILE, text)],
-            None,
-        )?;
-        Ok(())
     }
 
     pub fn links(&self) -> Result<Vec<Link>> {
@@ -74,55 +54,18 @@ impl Vault {
         Ok(out)
     }
 
-    /// Links a folder to profiles, replacing any earlier link for the same folder.
-    pub fn link(&self, folder: &Path, profiles: &[String]) -> Result<crate::LinkResult> {
-        if profiles.is_empty() {
-            return Err(Error::Invalid("Name at least one profile to link.".into()));
-        }
-        let mut names = Vec::new();
-        for p in profiles {
-            let n = check_profile_name(p)?;
-            if !self.profile_exists(&n) {
-                return Err(Error::NotFound(format!("No profile named \"{n}\".")));
-            }
-            if !names.contains(&n) {
-                names.push(n);
+    /// Profiles linked to exactly this folder or a folder containing it, for drafting a project.
+    pub(crate) fn links_for(&self, folder: &Path) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for link in self.links().unwrap_or_default() {
+            if folder_contains(&link.folder, folder) {
+                for p in link.profiles {
+                    if !out.contains(&p) {
+                        out.push(p);
+                    }
+                }
             }
         }
-        let folder = absolute(folder).to_string_lossy().into_owned();
-        let mut file = self.read_links()?;
-        file.links
-            .retain(|l| norm_folder(&l.folder) != norm_folder(&folder));
-        file.links.push(Link {
-            folder: folder.clone(),
-            profiles: names.clone(),
-        });
-        self.write_links(&file, "link", vec![folder.clone()])?;
-        Ok(crate::LinkResult {
-            folder,
-            profiles: names,
-        })
-    }
-
-    pub fn unlink(&self, folder: &Path) -> Result<crate::LinkResult> {
-        let folder = absolute(folder).to_string_lossy().into_owned();
-        let mut file = self.read_links()?;
-        let before = file.links.len();
-        let removed: Vec<String> = file
-            .links
-            .iter()
-            .filter(|l| norm_folder(&l.folder) == norm_folder(&folder))
-            .flat_map(|l| l.profiles.clone())
-            .collect();
-        file.links
-            .retain(|l| norm_folder(&l.folder) != norm_folder(&folder));
-        if file.links.len() == before {
-            return Err(Error::NotFound(format!("{folder} isn't linked.")));
-        }
-        self.write_links(&file, "unlink", vec![folder.clone()])?;
-        Ok(crate::LinkResult {
-            folder,
-            profiles: removed,
-        })
+        out
     }
 }

@@ -32,7 +32,7 @@ const PNG: &[u8] = &[
 #[test]
 fn first_use_builds_main_and_ui_from_seed() {
     let (tmp, v) = vault();
-    assert_eq!(v.profile_names().unwrap(), ["main", "ui"]);
+    assert_eq!(v.profile_names().unwrap(), ["main", "me", "ui"]);
     let ui = v.load("ui").unwrap();
     let notes_app = ui
         .rules
@@ -48,6 +48,31 @@ fn first_use_builds_main_and_ui_from_seed() {
     // Seeded rules are the user's own, so none waits for review.
     assert!(ui.rules.iter().all(|r| !r.is_proposed()));
     assert!(tmp.path().join(".inline/log.jsonl").is_file());
+}
+
+#[test]
+fn an_older_vault_gets_me_only_when_asked() {
+    let (tmp, v) = vault();
+    // An older vault: built before Me was seeded.
+    fs::remove_dir_all(tmp.path().join("profiles").join("me")).unwrap();
+    let before = v.start().unwrap().text;
+    assert!(!before.contains("- me:"));
+
+    let preview = v.seed_preview("me").unwrap();
+    assert_eq!(preview.files.len(), 1);
+    assert_eq!(preview.files[0].0, "profiles/me/profile.md");
+    assert!(preview.files[0].1.contains("## My machines\n- One Windows 11 desktop.\n"));
+    assert!(!tmp.path().join("profiles/me").exists(), "a preview writes nothing");
+
+    let saved = v.add_seed_profile("me").unwrap();
+    assert_eq!(saved.id, "me");
+    let after = v.start().unwrap().text;
+    assert!(after.contains("\n- me: Anything about the user"));
+    assert!(v.add_seed_profile("me").is_err(), "never twice");
+    assert!(v.seed_preview("nope").is_err());
+    // Undo takes it away again.
+    v.undo(None).unwrap();
+    assert_eq!(v.start().unwrap().text, before);
 }
 
 #[test]
@@ -220,7 +245,15 @@ fn links_load_profiles_and_locks_hide_them() {
     .unwrap();
     assert!(v.new_profile("x/y", "no parent", None, &[]).is_err());
     assert!(v.new_profile("solo", " ", None, &[]).is_err());
-    v.link(&project, &["roblox".into()]).unwrap();
+    // Folder links are read-only now: written by hand, as an older vault has them.
+    fs::write(
+        tmp.path().join("inline.toml"),
+        format!(
+            "[[link]]\nfolder = '{}'\nprofiles = [\"roblox\"]\n",
+            project.display()
+        ),
+    )
+    .unwrap();
 
     let elsewhere = v.clone().with_cwd(tmp.path());
     let main = elsewhere.start().unwrap();
@@ -256,7 +289,7 @@ fn links_load_profiles_and_locks_hide_them() {
             .starts_with("# UI / Roblox\n")
     );
 
-    v.unlink(&project).unwrap();
+    fs::remove_file(tmp.path().join("inline.toml")).unwrap();
     assert_eq!(in_project.start().unwrap().profiles, ["main"]);
 }
 

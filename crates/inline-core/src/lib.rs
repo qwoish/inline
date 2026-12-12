@@ -3,11 +3,16 @@
 //!
 //! `inl` and the app only call into this crate.
 
+pub mod account;
 mod error;
 mod frontmatter;
+pub mod gitconfig;
 mod links;
 mod ops;
+pub mod plancheck;
+mod project;
 mod render;
+mod review;
 mod search;
 pub mod secrets;
 mod seed;
@@ -18,10 +23,16 @@ mod vault;
 
 pub use error::{Error, Result};
 pub use frontmatter::Doc;
+pub use account::{AccountCheck, AccountFacts, CheckState, Expected, PushSignIn};
+pub use gitconfig::GitEnv;
 pub use ops::{
-    AddRule, GetResult, ImageInput, LinkResult, ProfileSummary, Saved, StartResult, UndoResult,
-    hook_text,
+    AddRule, GetResult, ImageInput, ProfileSummary, Saved, StartResult, UndoResult, hook_text,
 };
+pub use plancheck::{Flag, check_plan};
+pub use project::{MatchedBy, Project, ProjectMatch, ProjectSummary};
+pub use seed::SeedAddition;
+pub use review::{Review, ReviewAnswer, ReviewKind, ReviewStatus, SubmitReview, Submitted};
+pub use util::count_word;
 pub use render::estimate_tokens;
 pub use search::Hit;
 pub use store::LogEntry;
