@@ -757,3 +757,19 @@ fn a_note_about_a_rule_sits_with_its_profile() {
     assert!(text.chars().count() <= inline_core::LETTER_CHARS);
     assert!(w.vault().start().unwrap().text.contains(&text));
 }
+
+#[test]
+fn a_note_can_be_just_a_title() {
+    let w = World::new();
+    let v = w.vault();
+    let saved = v
+        .add_note(NewNote {
+            title: Some("Hotkey ideas".into()),
+            ..note("", Some("project:app"))
+        })
+        .unwrap();
+    let n = v.find_note(&saved.id).unwrap();
+    assert_eq!(n.title(), "Hotkey ideas");
+    assert!(n.body().trim().is_empty());
+    assert!(v.add_note(note("  ", None)).is_err());
+}

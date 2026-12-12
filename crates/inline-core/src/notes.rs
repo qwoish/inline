@@ -581,8 +581,11 @@ impl Vault {
     /// Creates a note, or a letter to agents.
     pub fn add_note(&self, input: NewNote) -> Result<Saved> {
         let body = input.body.trim().to_string();
-        if body.is_empty() && input.image.is_none() {
-            return Err(Error::Invalid("A note needs some text or an image.".into()));
+        let titled = input.title.as_deref().is_some_and(|t| !t.trim().is_empty());
+        if body.is_empty() && input.image.is_none() && !titled {
+            return Err(Error::Invalid(
+                "A note needs a title, some text or an image.".into(),
+            ));
         }
         let about = input
             .about

@@ -104,6 +104,58 @@ impl NotesModel {
     }
 }
 
+/// A project or profile a note can be about or a letter can go to, for Quick capture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub label: String,
+    /// `project:<name>` or `profile:<name>`.
+    pub about: String,
+    pub depth: usize,
+}
+
+/// Projects by title, then profiles in tree order.
+pub fn places(vault: &Vault) -> Vec<Place> {
+    let mut projects: Vec<Place> = vault
+        .projects()
+        .0
+        .into_iter()
+        .map(|p| Place {
+            label: p.title(),
+            about: format!("project:{}", p.name),
+            depth: 0,
+        })
+        .collect();
+    projects.sort_by_key(|p| p.label.to_lowercase());
+    let mut profiles = vault.profile_names().unwrap_or_default();
+    profiles.sort_by(|a, b| profile_order(a, b));
+    projects.extend(profiles.into_iter().filter_map(|n| {
+        let title = vault.load(&n).ok()?.title();
+        Some(Place {
+            label: title,
+            about: format!("profile:{n}"),
+            depth: n.matches('/').count(),
+        })
+    }));
+    projects
+}
+
+/// How many notes `Add to a note` offers.
+pub const RECENT_NOTES: usize = 8;
+
+/// The newest notes (not letters), for `Add to a note`.
+pub fn recent_notes(vault: &Vault) -> Vec<TitleRow> {
+    let mut all = vault.note_list(NoteFilter::All);
+    all.reverse();
+    all.into_iter()
+        .filter(|s| !s.letter)
+        .take(RECENT_NOTES)
+        .map(|s| TitleRow {
+            id: s.id,
+            title: s.title,
+        })
+        .collect()
+}
+
 /// `main` first, then by name, which puts each parent before its children.
 fn profile_order(a: &str, b: &str) -> std::cmp::Ordering {
     (a != "main", a).cmp(&(b != "main", b))

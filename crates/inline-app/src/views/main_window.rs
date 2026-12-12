@@ -19,10 +19,10 @@ use inline_core::setup::{self, ClaudePaths};
 use inline_core::{ReviewStatus, Saved, Vault};
 
 use crate::components::{
-    AgentLine, AgentSheet, Button, ButtonKind, FloatAlign, HomePage, HotkeyNote, IndexHandler,
-    InlineEditor, LineAnchors, MotionPrefs, NOTES_PLACEHOLDER, NeedsYou, OpenedRule, PageFrame,
-    PageHeader, PluginPage, ProfileMenu, ProjectList, ProjectOverview, RequestPage, RuleRow,
-    SearchPanel, SearchRow, Segmented, SettingsPage, SettingsViewData, Sheet, SheetGroup,
+    AgentLine, AgentSheet, Button, ButtonKind, CaptureKind, FloatAlign, HomePage, HotkeyNote,
+    IndexHandler, InlineEditor, LineAnchors, MotionPrefs, NOTES_PLACEHOLDER, NeedsYou, OpenedRule,
+    PageFrame, PageHeader, PluginPage, ProfileMenu, ProjectList, ProjectOverview, RequestPage,
+    RuleRow, SearchPanel, SearchRow, Segmented, SettingsPage, SettingsViewData, Sheet, SheetGroup,
     StrHandler, ToastItem, ToastStack, TopBar, TopBarAnchors, TopBarTab, WaitingLine, count_word,
     dismiss_layer, empty_state, float_at, sentence_case, sync_component_theme,
 };
@@ -33,6 +33,7 @@ use crate::needs::{NeedItem, NeedTarget, ProjectModel, RequestModel};
 use crate::platform;
 use crate::settings::{AppSettings, Appearance};
 use crate::theme::{self, ThemeMode};
+use crate::views::capture_window::CaptureStart;
 
 mod notes;
 
@@ -159,7 +160,7 @@ enum EditTarget {
 }
 
 pub type AppearanceSyncCallback = Rc<dyn Fn(ThemeMode, f32, &mut App) + 'static>;
-pub type OpenCaptureCallback = Rc<dyn Fn(Option<String>, &mut App) + 'static>;
+pub type OpenCaptureCallback = Rc<dyn Fn(CaptureStart, &mut App) + 'static>;
 
 pub struct MainWindow {
     vault: Vault,
@@ -676,8 +677,14 @@ impl MainWindow {
     }
 
     /// Receives a save result from Quick Capture, reloads the vault, and displays a Toast with Undo.
-    pub fn on_capture_saved(&mut self, saved: Saved, cx: &mut Context<Self>) {
+    pub fn on_capture_saved(&mut self, saved: Saved, window: &mut Window, cx: &mut Context<Self>) {
         self.reload_from_vault(cx);
+        // A note saved from the Notes tab or a note page opens, so you see where it went.
+        if matches!(saved.kind.as_str(), "note" | "letter")
+            && matches!(self.active_page, ActivePage::Notes | ActivePage::Note(_))
+        {
+            self.open_note(&saved.id, window, cx);
+        }
         self.push_toast(
             saved.message.trim_end_matches('.').to_string(),
             saved.op.as_ref().map(|_| "Undo".to_string()),
@@ -686,16 +693,46 @@ impl MainWindow {
         );
     }
 
-    /// Quick capture for where you are: the open profile, or none from Home.
+    /// Quick capture for where you are: the open profile; a Note or a
+    /// Letter from the Notes tab; Add to the note you're reading; a Note about the project
+    /// or profile page you're on.
     fn open_capture_here(&mut self, cx: &mut Context<Self>) {
-        if let Some(ref cb) = self.on_open_capture {
-            let preferred = if self.active_page == ActivePage::Home {
-                None
-            } else {
-                Some(self.page.profile_name.clone())
-            };
-            cb(preferred, cx);
-        }
+        let Some(cb) = self.on_open_capture.clone() else {
+            return;
+        };
+        let profile = Some(self.page.profile_name.clone());
+        let start = match &self.active_page {
+            ActivePage::Home => CaptureStart::default(),
+            ActivePage::Notes => CaptureStart {
+                kind: Some(if self.notes.view == 1 {
+                    CaptureKind::Letter
+                } else {
+                    CaptureKind::Note
+                }),
+                ..Default::default()
+            },
+            ActivePage::Note(id) => match self.notes.page.as_ref() {
+                Some(p) if p.letter => CaptureStart {
+                    kind: Some(CaptureKind::Letter),
+                    ..Default::default()
+                },
+                _ => CaptureStart {
+                    kind: Some(CaptureKind::AddToNote),
+                    note: Some(id.clone()),
+                    ..Default::default()
+                },
+            },
+            ActivePage::Project(name) | ActivePage::ProjectAgent(name) => CaptureStart {
+                about: Some(format!("project:{name}")),
+                ..Default::default()
+            },
+            _ => CaptureStart {
+                about: Some(format!("profile:{}", self.page.profile_name)),
+                profile,
+                ..Default::default()
+            },
+        };
+        cb(start, cx);
     }
 
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {
@@ -2079,7 +2116,14 @@ impl MainWindow {
             .on_click(cx.listener(|this, _, _, cx| {
                 this.keyboard_focus = false;
                 if let Some(ref cb) = this.on_open_capture {
-                    cb(Some(this.page.profile_name.clone()), cx);
+                    cb(
+                        CaptureStart {
+                            profile: Some(this.page.profile_name.clone()),
+                            rule: true,
+                            ..Default::default()
+                        },
+                        cx,
+                    );
                 }
             }));
 

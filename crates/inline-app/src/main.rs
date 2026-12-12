@@ -26,10 +26,11 @@ use gpui_component::Root;
 use inline_core::Vault;
 
 use crate::clipboard::ClipboardTracker;
+use crate::components::CaptureKind;
 use crate::hotkey_tray::{AppEvent, HotkeySlot, HotkeyTrayHandle, ThreadOptions};
 use crate::platform::SingleInstanceGuard;
 use crate::settings::{AppSettings, Appearance};
-use crate::views::capture_window::{CaptureInit, CaptureWindow};
+use crate::views::capture_window::{CaptureInit, CaptureStart, CaptureWindow};
 use crate::views::main_window::{LaunchOptions, MainWindow, MainWindowInit};
 use crate::watcher::VaultWatcher;
 
@@ -232,6 +233,17 @@ fn parse_args() -> CliArgs {
                     capture_init.initial_why = Some(w);
                 }
             }
+            "--capture-kind" => {
+                capture_init.start.kind = match args.next().as_deref() {
+                    Some("note") => Some(CaptureKind::Note),
+                    Some("letter") => Some(CaptureKind::Letter),
+                    Some("add") => Some(CaptureKind::AddToNote),
+                    _ => None,
+                };
+            }
+            "--capture-menu" => capture_init.start_menu = Some(false),
+            "--capture-menu2" => capture_init.start_menu = Some(true),
+            "--capture-save" => capture_init.start_save = true,
             "--capture-image" => {
                 if let Some(p) = args.next() {
                     capture_init.initial_image =
@@ -411,7 +423,8 @@ fn main() {
             ..Default::default()
         };
 
-        let main_entity_slot: Rc<std::cell::RefCell<Option<gpui::Entity<MainWindow>>>> =
+        type MainSlot = Option<(gpui::Entity<MainWindow>, gpui::AnyWindowHandle)>;
+        let main_entity_slot: Rc<std::cell::RefCell<MainSlot>> =
             Rc::new(std::cell::RefCell::new(None));
         let main_for_cap = Rc::clone(&main_entity_slot);
 
@@ -423,8 +436,11 @@ fn main() {
                 let clipboard = clipboard.clone();
                 move |window, cx| {
                     let on_saved = Rc::new(move |saved, cx: &mut App| {
-                        if let Some(main_ent) = main_for_cap.borrow().as_ref() {
-                            main_ent.update(cx, |m, cx| m.on_capture_saved(saved, cx));
+                        let slot = main_for_cap.borrow().clone();
+                        if let Some((main_ent, handle)) = slot {
+                            let _ = handle.update(cx, |_, window, cx| {
+                                main_ent.update(cx, |m, cx| m.on_capture_saved(saved, window, cx))
+                            });
                         }
                     });
                     let cap_view = cx.new(|cx| {
@@ -460,11 +476,11 @@ fn main() {
         });
 
         let cap_for_ctrl_n = capture_window;
-        let on_open_capture = Rc::new(move |profile: Option<String>, cx: &mut App| {
+        let on_open_capture = Rc::new(move |start: CaptureStart, cx: &mut App| {
             if let Some(cap_h) = cap_for_ctrl_n {
                 let _ = cap_h.update(cx, |root, window, cx| {
                     if let Ok(cap_ent) = root.view().clone().downcast::<CaptureWindow>() {
-                        cap_ent.update(cx, |c, cx| c.show_capture(profile, window, cx));
+                        cap_ent.update(cx, |c, cx| c.show_capture(start, window, cx));
                     }
                 });
             }
@@ -498,7 +514,7 @@ fn main() {
                     cx,
                 )
             });
-            *main_slot_writer.borrow_mut() = Some(view.clone());
+            *main_slot_writer.borrow_mut() = Some((view.clone(), window.window_handle()));
             cx.new(|cx| Root::new(view, window, cx))
         }) {
             Ok(h) => h,
@@ -559,7 +575,7 @@ fn main() {
                                         root.view().clone().downcast::<CaptureWindow>()
                                     {
                                         cap_ent.update(cx, |c, cx| {
-                                            c.show_capture(None, window, cx);
+                                            c.show_capture(CaptureStart::default(), window, cx);
                                         });
                                     }
                                 });

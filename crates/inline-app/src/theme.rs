@@ -568,6 +568,20 @@ pub fn capture_window_size(ui_scale: f32, has_image: bool) -> Size<Pixels> {
     let h = if has_image { 204.0 } else { 180.0 };
     size(px(capture_width_px() * k), px(h * k))
 }
+/// Quick capture while a menu of `rows` rows is open: tall enough for the menu to open
+/// upward from the footer.
+pub fn capture_window_size_with_menu(ui_scale: f32, has_image: bool, rows: usize) -> Size<Pixels> {
+    let base = capture_window_size(ui_scale, has_image);
+    let k = ui_scale.clamp(0.90, 1.50);
+    // Rows, the menu's padding and border, the gap, the footer and a margin at the top.
+    let menu = rows as f32 * 34.0 + 2.0 * 6.0 + 2.0;
+    let h = (52.0 + FLOAT_GAP_PX + menu + 12.0) * k;
+    size(base.width, px(f32::from(base.height).max(h)))
+}
+/// The widest a footer choice's value gets before it ends in `…`.
+pub fn capture_choice_max_width() -> Rems {
+    r(200.0)
+}
 
 // ---------------------------------------------------------------------------
 // Palettes: Night and Day

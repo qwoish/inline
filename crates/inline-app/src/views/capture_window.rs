@@ -8,17 +8,34 @@ use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Render, Styled, Subscription, Window, div,
 };
-use gpui_component::input::{InputEvent, InputState};
-use inline_core::{AddRule, ImageInput, Level, Saved, Vault, secrets};
+use gpui_component::input::{self as input, InputEvent, InputState};
+use inline_core::{AddRule, ImageInput, Level, NewNote, Saved, Vault, secrets};
 
 use crate::clipboard::{self, CapturedImage, ClipboardTracker};
-use crate::components::{CaptureKind, CapturePanelView, SwitcherEntry, sync_component_theme};
+use crate::components::{
+    Anchor, CaptureKind, CaptureMenu, CapturePanelView, MenuRow, SwitcherEntry,
+    sync_component_theme,
+};
 use crate::hotkey_tray::HotkeyTrayHandle;
 use crate::model::{PageModel, suggest_profile};
+use crate::notes_model::{self, Place, TitleRow};
 use crate::platform;
 use crate::theme::{self, ThemeMode};
 
 pub type SavedCallback = Rc<dyn Fn(Saved, &mut App) + 'static>;
+
+/// Where Quick capture opens from, so its choices start there.
+#[derive(Debug, Clone, Default)]
+pub struct CaptureStart {
+    pub profile: Option<String>,
+    pub kind: Option<CaptureKind>,
+    /// `project:<name>` or `profile:<name>`, for a Note or a Letter.
+    pub about: Option<String>,
+    /// A note's id, for Add to a note.
+    pub note: Option<String>,
+    /// From `Add rule`: a rule, so a Note or Letter picked last time goes back to Dislike.
+    pub rule: bool,
+}
 
 #[derive(Clone)]
 pub struct CaptureInit {
@@ -37,6 +54,12 @@ pub struct CaptureInit {
     pub launch_screenclip: bool,
     /// Starts a snip as soon as the window opens (`--snip`, standalone test runs).
     pub start_snip: bool,
+    /// What it starts as (`--capture-kind`).
+    pub start: CaptureStart,
+    /// Opens a menu at once (`--capture-menu`: Save as; `--capture-menu2`: the second).
+    pub start_menu: Option<bool>,
+    /// Saves at once (`--capture-save`), so a test run can check what gets written.
+    pub start_save: bool,
 }
 
 impl Default for CaptureInit {
@@ -53,6 +76,9 @@ impl Default for CaptureInit {
             hotkeys: None,
             launch_screenclip: true,
             start_snip: false,
+            start: CaptureStart::default(),
+            start_menu: None,
+            start_save: false,
         }
     }
 }
@@ -61,6 +87,17 @@ impl Default for CaptureInit {
 const SNIP_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often a running snip checks whether you came back to Inline.
 const SNIP_POLL: Duration = Duration::from_millis(250);
+
+/// What a menu row sets.
+#[derive(Debug, Clone)]
+enum Pick {
+    Kind(CaptureKind),
+    Profile(usize),
+    /// A Note's subject; None for Loose.
+    About(Option<String>),
+    Letter(String),
+    Note(String),
+}
 
 /// A snip in progress: waiting for a new image on the clipboard.
 struct SnipWait {
@@ -84,6 +121,17 @@ pub struct CaptureWindow {
     kind: CaptureKind,
     profiles: Vec<SwitcherEntry>,
     profile_idx: usize,
+    /// Projects, then profiles: what a Note can be about or a Letter can go to.
+    places: Vec<Place>,
+    /// The newest notes, for Add to a note.
+    recent: Vec<TitleRow>,
+    /// A Note's subject (None: Loose), a Letter's place, and the note to add to.
+    about: Option<String>,
+    letter_to: Option<String>,
+    note_to: Option<String>,
+    menu: Option<CaptureMenu>,
+    picks: Vec<Pick>,
+    anchors: (Anchor, Anchor),
     error: Option<String>,
     theme_mode: ThemeMode,
     ui_scale: f32,
@@ -144,6 +192,8 @@ impl CaptureWindow {
             .iter()
             .position(|p| p.name == suggested)
             .unwrap_or(0);
+        let places = notes_model::places(&vault);
+        let recent = notes_model::recent_notes(&vault);
 
         let sub_title = cx.subscribe_in(&title_input, window, |this, _, ev, window, cx| match ev {
             InputEvent::PressEnter { secondary: false } => {
@@ -175,6 +225,21 @@ impl CaptureWindow {
                 this.start_snip(false, window, cx)
             });
         }
+        let start = init.start.clone();
+        let start_menu = init.start_menu;
+        let start_save = init.start_save;
+        cx.defer_in(window, move |this: &mut Self, window, cx| {
+            this.apply_start(start, window, cx);
+            if let Some(second) = start_menu {
+                this.open_menu(second, window, cx);
+            }
+            if start_save {
+                this.save(window, cx);
+                if let Some(ref e) = this.error {
+                    eprintln!("{e}");
+                }
+            }
+        });
 
         Self {
             vault,
@@ -185,6 +250,14 @@ impl CaptureWindow {
             kind: CaptureKind::Dislike,
             profiles,
             profile_idx,
+            places,
+            recent,
+            about: None,
+            letter_to: None,
+            note_to: None,
+            menu: None,
+            picks: Vec::new(),
+            anchors: (Anchor::default(), Anchor::default()),
             error: None,
             theme_mode,
             ui_scale,
@@ -221,16 +294,20 @@ impl CaptureWindow {
     /// from the tray).
     pub fn show_capture(
         &mut self,
-        preferred_profile: Option<String>,
+        start: CaptureStart,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let preferred_profile = start.profile.clone();
         let fg_app = if preferred_profile.is_none() {
             platform::foreground_app_stem()
         } else {
             None
         };
         self.profiles = PageModel::load(&self.vault, "main").switcher;
+        self.places = notes_model::places(&self.vault);
+        self.recent = notes_model::recent_notes(&self.vault);
+        self.close_menu(window, cx);
         if self.screenshot.is_none()
             && let Some(img) = self.clipboard.recent_image()
         {
@@ -249,8 +326,224 @@ impl CaptureWindow {
         if let Some(idx) = self.profiles.iter().position(|p| p.name == target) {
             self.profile_idx = idx;
         }
+        self.apply_start(start, window, cx);
 
         self.reveal(window, cx);
+    }
+
+    /// Starts the choices where Quick capture was opened: a Note about the page you were
+    /// on, or Add to the note you were reading. Opened elsewhere, a Note or Letter keeps
+    /// what you picked last.
+    fn apply_start(&mut self, start: CaptureStart, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(about) = start.about {
+            self.about = Some(about.clone());
+            self.letter_to = Some(about);
+        }
+        if let Some(id) = start.note {
+            self.note_to = Some(id);
+        }
+        if let Some(kind) = start.kind {
+            self.set_kind(kind, window, cx);
+        } else if start.rule && !self.kind.is_profile_item() {
+            self.set_kind(CaptureKind::Dislike, window, cx);
+        }
+    }
+
+    /// Changes `Save as`, filling in a second choice it hasn't had yet.
+    fn set_kind(&mut self, kind: CaptureKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.kind = kind;
+        let profile_place = self
+            .profiles
+            .get(self.profile_idx)
+            .filter(|p| p.name != "main")
+            .map(|p| format!("profile:{}", p.name));
+        match kind {
+            CaptureKind::Letter if self.letter_to.is_none() => {
+                self.letter_to =
+                    profile_place.or_else(|| self.places.first().map(|p| p.about.clone()));
+            }
+            CaptureKind::AddToNote => {
+                let known = self
+                    .note_to
+                    .as_ref()
+                    .is_some_and(|id| self.recent.iter().any(|n| &n.id == id));
+                if !known && self.note_to.is_none() {
+                    self.note_to = self.recent.first().map(|n| n.id.clone());
+                }
+            }
+            _ => {}
+        }
+        let hint = if kind.is_profile_item() {
+            "Why (optional)"
+        } else {
+            "More (optional)"
+        };
+        self.why_input
+            .update(cx, |s, cx| s.set_placeholder(hint, window, cx));
+        cx.notify();
+    }
+
+    /// The second choice: its word and value.
+    fn second(&self) -> (String, String) {
+        let place = |about: &Option<String>| {
+            about.as_ref().map(|a| {
+                self.places
+                    .iter()
+                    .find(|p| &p.about == a)
+                    .map(|p| p.label.clone())
+                    .unwrap_or_else(|| a.split_once(':').map(|(_, n)| n).unwrap_or(a).to_string())
+            })
+        };
+        match self.kind {
+            CaptureKind::Note => match place(&self.about) {
+                Some(l) => ("about".into(), l),
+                None => (String::new(), "Loose".into()),
+            },
+            CaptureKind::Letter => (
+                "to agents in".into(),
+                place(&self.letter_to).unwrap_or_else(|| "a project".into()),
+            ),
+            CaptureKind::AddToNote => {
+                let title = self.note_to.as_ref().map(|id| {
+                    self.recent
+                        .iter()
+                        .find(|n| &n.id == id)
+                        .map(|n| n.title.clone())
+                        .or_else(|| self.vault.find_note(id).ok().map(|n| n.title()))
+                        .unwrap_or_else(|| "a note".into())
+                });
+                ("to".into(), title.unwrap_or_else(|| "No notes yet".into()))
+            }
+            _ => (
+                "in".into(),
+                self.profiles
+                    .get(self.profile_idx)
+                    .map(|p| p.title.clone())
+                    .unwrap_or_else(|| "Main".to_string()),
+            ),
+        }
+    }
+
+    /// Opens `Save as` (`second` false) or the second choice's menu, upward from it, and
+    /// grows the panel so it fits.
+    fn open_menu(&mut self, second: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.as_ref().is_some_and(|m| m.second == second) {
+            self.close_menu(window, cx);
+            return;
+        }
+        let mut rows = Vec::new();
+        let mut picks = Vec::new();
+        let mut row = |label: String, depth: usize, current: bool, pick: Pick| {
+            rows.push(MenuRow {
+                label,
+                depth,
+                current,
+            });
+            picks.push(pick);
+        };
+        if !second {
+            for k in CaptureKind::ALL {
+                row(k.label().into(), 0, k == self.kind, Pick::Kind(k));
+            }
+        } else {
+            match self.kind {
+                CaptureKind::Note => {
+                    row("Loose".into(), 0, self.about.is_none(), Pick::About(None));
+                    for p in &self.places {
+                        let cur = self.about.as_ref() == Some(&p.about);
+                        row(
+                            p.label.clone(),
+                            p.depth,
+                            cur,
+                            Pick::About(Some(p.about.clone())),
+                        );
+                    }
+                }
+                CaptureKind::Letter => {
+                    for p in &self.places {
+                        let cur = self.letter_to.as_ref() == Some(&p.about);
+                        row(p.label.clone(), p.depth, cur, Pick::Letter(p.about.clone()));
+                    }
+                }
+                CaptureKind::AddToNote => {
+                    for n in &self.recent {
+                        let cur = self.note_to.as_ref() == Some(&n.id);
+                        row(n.title.clone(), 0, cur, Pick::Note(n.id.clone()));
+                    }
+                }
+                _ => {
+                    for (i, p) in self.profiles.iter().enumerate() {
+                        row(
+                            p.title.clone(),
+                            p.depth,
+                            i == self.profile_idx,
+                            Pick::Profile(i),
+                        );
+                    }
+                }
+            }
+        }
+        if rows.is_empty() {
+            return;
+        }
+        let highlighted = rows.iter().position(|r| r.current).unwrap_or(0);
+        let n = rows.len();
+        self.menu = Some(CaptureMenu {
+            rows,
+            highlighted,
+            second,
+        });
+        self.picks = picks;
+        self.resize(Some(n), window);
+        cx.notify();
+    }
+
+    fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.take().is_some() {
+            self.picks.clear();
+            self.resize(None, window);
+            cx.notify();
+        }
+    }
+
+    fn pick(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pick) = self.picks.get(i).cloned() else {
+            return;
+        };
+        self.close_menu(window, cx);
+        match pick {
+            Pick::Kind(k) => self.set_kind(k, window, cx),
+            Pick::Profile(i) => self.profile_idx = i,
+            Pick::About(a) => self.about = a,
+            Pick::Letter(a) => self.letter_to = Some(a),
+            Pick::Note(id) => self.note_to = Some(id),
+        }
+        self.title_input.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+    }
+
+    fn move_highlight(&mut self, down: bool, cx: &mut Context<Self>) -> bool {
+        let Some(m) = self.menu.as_mut() else {
+            return false;
+        };
+        let n = m.rows.len();
+        m.highlighted = if down {
+            (m.highlighted + 1) % n
+        } else {
+            (m.highlighted + n - 1) % n
+        };
+        cx.notify();
+        true
+    }
+
+    /// The panel's size for what it holds, taller while a menu of `menu_rows` is open.
+    fn resize(&self, menu_rows: Option<usize>, window: &mut Window) {
+        let has_image = self.screenshot.is_some();
+        let sz = match menu_rows {
+            Some(n) => theme::capture_window_size_with_menu(self.ui_scale, has_image, n),
+            None => theme::capture_window_size(self.ui_scale, has_image),
+        };
+        window.resize(sz);
     }
 
     /// Shows the panel at its size for what it holds, with focus in the title. A test run
@@ -423,9 +716,13 @@ impl CaptureWindow {
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(i) = self.menu.as_ref().map(|m| m.highlighted) {
+            self.pick(i, window, cx);
+            return;
+        }
         let title = self.title_input.read(cx).value().trim().to_string();
         let why = self.why_input.read(cx).value().trim().to_string();
-        if title.is_empty() {
+        if title.is_empty() && !(self.kind == CaptureKind::AddToNote && self.screenshot.is_some()) {
             self.error = Some("Write a rule or note before saving.".into());
             cx.notify();
             return;
@@ -491,6 +788,41 @@ impl CaptureWindow {
                 img_input,
                 None,
             ),
+            CaptureKind::Note | CaptureKind::Letter => {
+                let letter = self.kind == CaptureKind::Letter;
+                let about = if letter {
+                    self.letter_to.clone()
+                } else {
+                    self.about.clone()
+                };
+                if letter && about.is_none() {
+                    self.error = Some("Pick who the letter is for.".into());
+                    cx.notify();
+                    return;
+                }
+                self.vault.add_note(NewNote {
+                    title: Some(title),
+                    body: why_opt.unwrap_or_default(),
+                    about,
+                    letter,
+                    share: false,
+                    remind: None,
+                    image: img_input,
+                })
+            }
+            CaptureKind::AddToNote => {
+                let Some(id) = self.note_to.clone() else {
+                    self.error = Some("There's no note to add to yet. Save this as a Note.".into());
+                    cx.notify();
+                    return;
+                };
+                let text = match why_opt {
+                    Some(w) if !title.is_empty() => format!("{title}\n\n{w}"),
+                    Some(w) => w,
+                    None => title,
+                };
+                self.vault.append_note(&id, &text, img_input)
+            }
         };
 
         match result {
@@ -502,6 +834,7 @@ impl CaptureWindow {
                     .update(cx, |s, cx| s.set_value("", window, cx));
                 self.screenshot = None;
                 self.error = None;
+                self.recent = notes_model::recent_notes(&self.vault);
                 if let Some(ref cb) = self.on_saved {
                     cb(saved, cx);
                 }
@@ -518,10 +851,14 @@ impl CaptureWindow {
         let key = ev.keystroke.key.as_str();
         let mods = ev.keystroke.modifiers;
         if key == "escape" {
-            self.hide(window, cx);
+            if self.menu.is_some() {
+                self.close_menu(window, cx);
+            } else {
+                self.hide(window, cx);
+            }
         } else if key == "tab" && !mods.control && !mods.alt {
-            self.kind = self.kind.next();
-            cx.notify();
+            self.close_menu(window, cx);
+            self.set_kind(self.kind.next(), window, cx);
         } else if key == "enter" && mods.control {
             self.save(window, cx);
         }
@@ -537,36 +874,54 @@ impl Focusable for CaptureWindow {
 impl Render for CaptureWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = self.theme_mode.palette();
-        let profile_title = self
-            .profiles
-            .get(self.profile_idx)
-            .map(|p| p.title.clone())
-            .unwrap_or_else(|| "Main".to_string());
+        let (word, value) = self.second();
         let shot_path = self.screenshot.as_ref().map(|s| s.preview_path.clone());
+        let weak = cx.entity().downgrade();
 
         div()
             .size_full()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
+            // An open menu takes the arrows and Enter before the title field does.
+            .capture_action(cx.listener(|this, _: &input::MoveUp, _, cx| {
+                if this.move_highlight(false, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &input::MoveDown, _, cx| {
+                if this.move_highlight(true, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &input::Enter, window, cx| {
+                if let Some(i) = this.menu.as_ref().map(|m| m.highlighted) {
+                    cx.stop_propagation();
+                    this.pick(i, window, cx);
+                }
+            }))
             .child(
                 CapturePanelView::new(
                     pal,
                     self.title_input.clone(),
                     self.why_input.clone(),
                     self.kind,
-                    profile_title,
+                    (word.into(), value.into()),
                 )
+                .menu(self.menu.clone(), self.anchors.clone())
+                .on_pick(Rc::new(
+                    move |i: &usize, window: &mut Window, cx: &mut App| {
+                        let i = *i;
+                        let _ = weak.update(cx, |this, cx| this.pick(i, window, cx));
+                    },
+                ))
+                .on_dismiss(cx.listener(|this, _, window, cx| this.close_menu(window, cx)))
                 .screenshot(shot_path)
                 .error(self.error.clone())
-                .on_cycle_kind(cx.listener(|this, _, _, cx| {
-                    this.kind = this.kind.next();
-                    cx.notify();
+                .on_cycle_kind(cx.listener(|this, _, window, cx| {
+                    this.open_menu(false, window, cx);
                 }))
-                .on_cycle_profile(cx.listener(|this, _, _, cx| {
-                    if !this.profiles.is_empty() {
-                        this.profile_idx = (this.profile_idx + 1) % this.profiles.len();
-                        cx.notify();
-                    }
+                .on_cycle_profile(cx.listener(|this, _, window, cx| {
+                    this.open_menu(true, window, cx);
                 }))
                 .on_clear_screenshot(cx.listener(|this, _, _, cx| {
                     this.screenshot = None;

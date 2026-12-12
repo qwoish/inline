@@ -33,7 +33,7 @@ use gpui::{
 use crate::theme::{self, Palette, TextStyleToken, TextStyled, ThemeMode};
 
 pub use agent_view::{AgentLine, AgentSheet};
-pub use capture_panel::{CaptureKind, CapturePanelView};
+pub use capture_panel::{CaptureKind, CaptureMenu, CapturePanelView, MenuRow};
 pub use card_strip::{CardEntry, CardStrip};
 pub use home_page::HomePage;
 pub use inline_editor::InlineEditor;
