@@ -171,6 +171,7 @@ impl RenderOnce for GalleryGrid {
                             .id(tid)
                             .relative()
                             .flex_1()
+                            .w_0()
                             .min_w_0()
                             .h(tile_h)
                             .rounded(theme::r_panel())
@@ -180,16 +181,24 @@ impl RenderOnce for GalleryGrid {
                             .on_hover(on_hover)
                             .when_some(cb, |el, cb| el.on_click(move |_, w, cx| cb(&pid, w, cx)))
                             .child(
-                                img(photo.thumb_path.clone())
-                                    .size_full()
-                                    .object_fit(ObjectFit::Contain),
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .rounded(theme::r_panel())
+                                    .overflow_hidden()
+                                    .child(
+                                        img(photo.thumb_path.clone())
+                                            .size_full()
+                                            .rounded(theme::r_panel())
+                                            .object_fit(ObjectFit::Contain),
+                                    ),
                             )
                             .child(ring),
                     );
                 }
                 // Empty spacers keep partial last-row tiles the same width as tiles above.
                 for _ in chunk.len()..cols {
-                    row = row.child(div().flex_1().min_w_0());
+                    row = row.child(div().flex_1().w_0().min_w_0());
                 }
                 rows = rows.child(row);
             }
@@ -354,6 +363,7 @@ impl RenderOnce for PhotoPanel {
         let (ih, on_ihover) = motion::hover("photo-panel-image", window, cx);
         let big = div()
             .id("photo-panel-image")
+            .relative()
             .w_full()
             .h(img_max_h)
             .flex_shrink_0()
@@ -369,9 +379,17 @@ impl RenderOnce for PhotoPanel {
                 el.on_click(move |ev, w, cx| f(ev, w, cx))
             })
             .child(
-                img(photo.image_path.clone())
-                    .size_full()
-                    .object_fit(ObjectFit::Contain),
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(theme::r_row())
+                    .overflow_hidden()
+                    .child(
+                        img(photo.image_path.clone())
+                            .size_full()
+                            .rounded(theme::r_row())
+                            .object_fit(ObjectFit::Contain),
+                    ),
             );
 
         // User's words large in quotes, then the rule it belongs to (without echoing identical text).
@@ -583,6 +601,7 @@ impl RenderOnce for AddPhotoCard {
         let stacked = theme::layout_width(window) < theme::SHEET_STACK_WIDTH;
 
         let preview = div()
+            .relative()
             .flex_shrink_0()
             .w(theme::add_photo_preview_w())
             .h(theme::add_photo_preview_h())
@@ -592,9 +611,17 @@ impl RenderOnce for AddPhotoCard {
             .border_color(pal.line_strong)
             .overflow_hidden()
             .child(
-                img(self.preview_path)
-                    .size_full()
-                    .object_fit(ObjectFit::Contain),
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(theme::r_ctl())
+                    .overflow_hidden()
+                    .child(
+                        img(self.preview_path)
+                            .size_full()
+                            .rounded(theme::r_ctl())
+                            .object_fit(ObjectFit::Contain),
+                    ),
             );
 
         let mut seg = Segmented::new(

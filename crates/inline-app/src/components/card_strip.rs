@@ -68,55 +68,96 @@ impl CardStrip {
 /// 1 photo fills width, 2 split evenly, 3 use 2fr left + two stacked 1fr right.
 fn photo_collage(photos: &[PathBuf], pal: Palette) -> AnyElement {
     let gap = theme::card_photo_gap();
-    let tile = |path: PathBuf| {
+    let rad = theme::r_card();
+    let tile = |path: PathBuf, round_tl: bool, round_tr: bool| {
         div()
+            .relative()
             .size_full()
             .overflow_hidden()
             .bg(pal.surface_hi)
-            .child(img(path).size_full().object_fit(ObjectFit::Cover))
+            .when(round_tl, |d| d.rounded_tl(rad))
+            .when(round_tr, |d| d.rounded_tr(rad))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .overflow_hidden()
+                    .when(round_tl, |d| d.rounded_tl(rad))
+                    .when(round_tr, |d| d.rounded_tr(rad))
+                    .child(
+                        img(path)
+                            .size_full()
+                            .object_fit(ObjectFit::Cover)
+                            .when(round_tl, |i| i.rounded_tl(rad))
+                            .when(round_tr, |i| i.rounded_tr(rad)),
+                    ),
+            )
     };
-    let inner: AnyElement = match photos {
-        [p0] => tile(p0.clone()).into_any_element(),
-        [p0, p1] => div()
-            .size_full()
-            .flex()
-            .flex_row()
-            .gap(gap)
-            .child(div().flex_1().h_full().min_w_0().child(tile(p0.clone())))
-            .child(div().flex_1().h_full().min_w_0().child(tile(p1.clone())))
-            .into_any_element(),
-        [p0, p1, p2, ..] => {
-            let mut left = div()
-                .h_full()
-                .min_w_0()
-                .flex_basis(gpui::relative(0.0))
-                .child(tile(p0.clone()));
-            left.style().flex_grow = Some(2.0);
-            let mut right = div()
-                .h_full()
-                .min_w_0()
-                .flex_basis(gpui::relative(0.0))
-                .flex()
-                .flex_col()
-                .gap(gap)
-                .child(div().flex_1().w_full().min_h_0().child(tile(p1.clone())))
-                .child(div().flex_1().w_full().min_h_0().child(tile(p2.clone())));
-            right.style().flex_grow = Some(1.0);
-            div()
-                .size_full()
-                .flex()
-                .flex_row()
-                .gap(gap)
-                .child(left)
-                .child(right)
-                .into_any_element()
-        }
-        [] => div().into_any_element(),
-    };
+    let inner: AnyElement =
+        match photos {
+            [p0] => tile(p0.clone(), true, true).into_any_element(),
+            [p0, p1] => {
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_row()
+                    .gap(gap)
+                    .child(div().flex_1().w_0().h_full().min_w_0().child(tile(
+                        p0.clone(),
+                        true,
+                        false,
+                    )))
+                    .child(div().flex_1().w_0().h_full().min_w_0().child(tile(
+                        p1.clone(),
+                        false,
+                        true,
+                    )))
+                    .into_any_element()
+            }
+            [p0, p1, p2, ..] => {
+                let mut left = div()
+                    .h_full()
+                    .w_0()
+                    .min_w_0()
+                    .flex_basis(gpui::relative(0.0))
+                    .child(tile(p0.clone(), true, false));
+                left.style().flex_grow = Some(2.0);
+                let mut right =
+                    div()
+                        .h_full()
+                        .w_0()
+                        .min_w_0()
+                        .flex_basis(gpui::relative(0.0))
+                        .flex()
+                        .flex_col()
+                        .gap(gap)
+                        .child(div().flex_1().w_full().min_h_0().child(tile(
+                            p1.clone(),
+                            false,
+                            true,
+                        )))
+                        .child(div().flex_1().w_full().min_h_0().child(tile(
+                            p2.clone(),
+                            false,
+                            false,
+                        )));
+                right.style().flex_grow = Some(1.0);
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_row()
+                    .gap(gap)
+                    .child(left)
+                    .child(right)
+                    .into_any_element()
+            }
+            [] => div().into_any_element(),
+        };
     div()
         .w_full()
         .h(theme::card_photo_height())
         .flex_shrink_0()
+        .rounded_t(rad)
         .overflow_hidden()
         .bg(pal.surface_hi)
         .child(inner)

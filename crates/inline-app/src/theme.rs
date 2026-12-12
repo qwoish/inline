@@ -183,9 +183,6 @@ pub fn s24() -> Rems {
 pub fn s32() -> Rems {
     r(32.0)
 }
-pub fn s48() -> Rems {
-    r(48.0)
-}
 pub fn s64() -> Rems {
     r(64.0)
 }
@@ -349,7 +346,7 @@ pub fn column_max_width() -> Rems {
     r(1000.0)
 }
 pub fn page_pad_top() -> Rems {
-    s48()
+    r(36.0)
 }
 pub fn page_pad_x(narrow: bool) -> Rems {
     if narrow { r(24.0) } else { r(48.0) }
@@ -358,7 +355,7 @@ pub fn page_pad_bottom() -> Rems {
     s64()
 }
 pub fn block_gap() -> Rems {
-    r(32.0)
+    r(28.0)
 }
 pub fn heading_gap() -> Rems {
     r(12.0)
@@ -406,7 +403,7 @@ pub fn card_gap() -> Rems {
     r(16.0)
 }
 pub fn card_min_height() -> Rems {
-    r(232.0)
+    r(216.0)
 }
 pub fn card_photo_height() -> Rems {
     r(132.0)
@@ -454,7 +451,7 @@ pub fn gallery_panel_image_max_h() -> Rems {
     r(300.0)
 }
 pub fn gallery_narrow_image_max_h() -> Rems {
-    r(360.0)
+    r(260.0)
 }
 pub fn gallery_grid_gap() -> Rems {
     r(GALLERY_GRID_GAP_PX)
