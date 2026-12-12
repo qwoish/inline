@@ -12,7 +12,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use inline_core::setup::{self, ClaudePaths};
 use inline_core::{
     AddRule, CheckState, Error, ImageInput, Level, LinkList, NewNote, NoteFilter, NoteSummary,
-    ReviewKind, SubmitReview, Vault,
+    PhotoKind, ReviewKind, SubmitReview, Vault,
 };
 use serde::Serialize;
 
@@ -55,8 +55,16 @@ enum Cmd {
         #[arg(long)]
         profile: Option<String>,
     },
-    /// A reference, rule or memory by id (a 6+ character prefix works).
-    Get { id: String },
+    /// One or more references, rules, memories or notes by id (a 6+ character prefix works).
+    Get {
+        #[arg(required = true, num_args = 1..)]
+        ids: Vec<String>,
+    },
+    /// A profile's liked, disliked and reference photos.
+    Gallery {
+        #[command(subcommand)]
+        cmd: GalleryCmd,
+    },
     /// Rules.
     Rule {
         #[command(subcommand)]
@@ -128,6 +136,28 @@ enum Cmd {
     Setup {
         #[command(subcommand)]
         cmd: SetupCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum GalleryCmd {
+    /// List a profile's photos: Disliked, Liked and References.
+    List { profile: String },
+    /// Add a liked or disliked photo to a profile, in your words.
+    Add {
+        profile: String,
+        image: PathBuf,
+        #[arg(
+            long,
+            conflicts_with = "disliked",
+            required_unless_present = "disliked"
+        )]
+        liked: bool,
+        #[arg(long, conflicts_with = "liked", required_unless_present = "liked")]
+        disliked: bool,
+        /// What you liked or disliked about it, in your own words.
+        #[arg(long)]
+        said: String,
     },
 }
 
@@ -514,17 +544,27 @@ fn run(cli: Cli) -> Result<i32, Error> {
                 }
             }
         }
-        Cmd::Get { id } => {
-            let r = open()?.get(&id)?;
+        Cmd::Get { ids } => {
+            let results = open()?.get_many(&ids)?;
             if json {
-                print_json(&r)?;
+                if results.len() == 1 {
+                    print_json(&results[0])?;
+                } else {
+                    print_json(&results)?;
+                }
             } else {
-                println!("{}", r.text);
-                if let Some(p) = r.image_path {
-                    println!("Image: {p}");
+                for (i, r) in results.into_iter().enumerate() {
+                    if i > 0 {
+                        println!();
+                    }
+                    println!("{}", r.text);
+                    if let Some(p) = r.image_path {
+                        println!("Image: {p}");
+                    }
                 }
             }
         }
+        Cmd::Gallery { cmd } => return gallery(open()?, cmd, json),
         Cmd::Rule {
             cmd:
                 RuleCmd::Add {
@@ -1129,4 +1169,61 @@ fn old_link(folder: Option<&str>) -> Error {
     Error::Invalid(format!(
         "Folder links now live in project files, and inline.toml is only read. Run `inl project draft {folder}`, then list the profiles under profiles: in the file it writes. (inl link add links items, see inl link --help.)"
     ))
+}
+
+fn gallery(v: Vault, cmd: GalleryCmd, json: bool) -> Result<i32, Error> {
+    match cmd {
+        GalleryCmd::List { profile } => {
+            let p = v.load(&profile)?;
+            let photos = v.profile_photos(&p);
+            if json {
+                print_json(&photos)?;
+            } else if photos.is_empty() {
+                println!("No photos in {}.", p.title());
+            } else {
+                let mut first = true;
+                for kind in PhotoKind::ORDER {
+                    let group: Vec<_> = photos.iter().filter(|ph| ph.kind == kind).collect();
+                    if group.is_empty() {
+                        continue;
+                    }
+                    if !first {
+                        println!();
+                    }
+                    first = false;
+                    println!("{}", kind.heading());
+                    for ph in group {
+                        match &ph.user_said {
+                            Some(said) => println!("  {}  \u{201c}{said}\u{201d}", ph.id),
+                            None => println!("  {}  {}", ph.id, ph.text),
+                        }
+                        if ph.user_said.as_deref() != Some(ph.text.as_str())
+                            && ph.user_said.is_some()
+                        {
+                            println!("      {}", ph.text);
+                        }
+                        println!("      {}", ph.image_path.display());
+                    }
+                }
+            }
+        }
+        GalleryCmd::Add {
+            profile,
+            image,
+            liked,
+            disliked: _,
+            said,
+        } => {
+            let saved = v.add_photo(&profile, liked, ImageInput::Path(image), &said)?;
+            if json {
+                print_json(&saved)?;
+            } else {
+                println!(
+                    "{} Id {}. Undo with: inl undo {}",
+                    saved.message, saved.id, saved.id
+                );
+            }
+        }
+    }
+    Ok(0)
 }

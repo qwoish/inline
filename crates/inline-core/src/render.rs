@@ -117,6 +117,11 @@ impl Vault {
             });
         }
         push_lines(&mut out, "Profiles (load with load_profile)", &links);
+        if let Some(line) = self.photos_agent_line(profile) {
+            out.push('\n');
+            out.push_str(&line);
+            out.push('\n');
+        }
         Ok(out)
     }
 }

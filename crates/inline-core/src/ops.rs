@@ -274,6 +274,37 @@ impl Vault {
     /// A reference's full text and image, a rule's or memory's details, or a shared
     /// note or letter, then what it links to. Private notes are never returned.
     pub fn get(&self, id: &str) -> Result<GetResult> {
+        let r = self.get_one(id)?;
+        let profiles = if r.profile.is_empty() {
+            Vec::new()
+        } else {
+            vec![r.profile.clone()]
+        };
+        self.log_read("get", profiles, vec![r.id.clone()], None);
+        Ok(r)
+    }
+
+    /// Fetches one or more items by id in one call, returning every item and its image.
+    pub fn get_many<S: AsRef<str>>(&self, ids: &[S]) -> Result<Vec<GetResult>> {
+        if ids.is_empty() {
+            return Err(Error::Invalid("Give at least one id.".into()));
+        }
+        let mut results = Vec::with_capacity(ids.len());
+        let mut profiles = Vec::new();
+        let mut items = Vec::with_capacity(ids.len());
+        for id in ids {
+            let r = self.get_one(id.as_ref())?;
+            if !r.profile.is_empty() && !profiles.contains(&r.profile) {
+                profiles.push(r.profile.clone());
+            }
+            items.push(r.id.clone());
+            results.push(r);
+        }
+        self.log_read("get", profiles, items, None);
+        Ok(results)
+    }
+
+    fn get_one(&self, id: &str) -> Result<GetResult> {
         // Word for word what find_any says for an id nobody has.
         let shown = id.trim();
         let shown = shown
@@ -296,7 +327,6 @@ impl Vault {
                     Some(Target::Profile(p)) => p,
                     _ => String::new(),
                 };
-                self.log_read("get", Vec::new(), vec![n.id.clone()], None);
                 return Ok(GetResult {
                     id: n.id.clone(),
                     kind: if n.is_letter() { "letter" } else { "note" }.into(),
@@ -328,7 +358,24 @@ impl Vault {
             }
             Kind::Reference => {
                 let mut t = format!("# {}\n", one_line(&item.title()));
-                if let Some(s) = item.doc.get_str("summary") {
+                let linked_rule = item
+                    .doc
+                    .get_str("rule")
+                    .and_then(|rid| self.find_item(&rid).ok());
+                if let Some(rule) = linked_rule {
+                    let heading = rule.level().map(|l| l.heading()).unwrap_or("Rules");
+                    t.push_str(&format!(
+                        "Rule in {} ({heading}): {}\n",
+                        rule.profile,
+                        one_line(&rule.text())
+                    ));
+                    if let Some(u) = rule.doc.get_str("user_said") {
+                        t.push_str(&format!("The user said: \"{}\"\n", one_line(&u)));
+                    }
+                    if let Some(w) = rule.doc.get_str("why") {
+                        t.push_str(&format!("Why: {}\n", one_line(&w)));
+                    }
+                } else if let Some(s) = item.doc.get_str("summary") {
                     t.push_str(&format!("{}\n", one_line(&s)));
                 }
                 let body = item.text();
@@ -365,12 +412,6 @@ impl Vault {
             }
         };
         let text = text + &self.linked_text(&Holder::Item(item.clone()));
-        self.log_read(
-            "get",
-            vec![item.profile.clone()],
-            vec![item.id.clone()],
-            None,
-        );
         Ok(GetResult {
             id: item.id,
             kind: item.kind.word().into(),

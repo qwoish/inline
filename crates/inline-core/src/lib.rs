@@ -7,6 +7,7 @@ pub mod account;
 mod error;
 mod folder_links;
 mod frontmatter;
+mod gallery;
 pub mod gitconfig;
 mod links;
 mod notes;
@@ -26,6 +27,7 @@ mod vault;
 pub use account::{AccountCheck, AccountFacts, CheckState, Expected, PushSignIn};
 pub use error::{Error, Result};
 pub use frontmatter::Doc;
+pub use gallery::{Photo, PhotoKind};
 pub use gitconfig::GitEnv;
 pub use links::{Backlink, Holder, Link, LinkList, LinkView, Target};
 pub use notes::{

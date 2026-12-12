@@ -68,11 +68,13 @@ fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             "get",
-            "A reference's full text or image, or a rule's details, by id.",
+            "One or more references, rules, memories or notes by id, returning every item and image.",
             schema(json!({
                 "type": "object",
-                "properties": {"id": {"type": "string"}},
-                "required": ["id"]
+                "properties": {
+                    "id": {"type": "string", "description": "One id (or several separated by spaces)."},
+                    "ids": {"type": "array", "items": {"type": "string"}, "description": "Several ids to fetch in one call."}
+                }
             })),
         ),
         Tool::new(
@@ -212,11 +214,38 @@ impl Server {
             }
             "get" => {
                 let v = self.vault(agent, None)?;
-                let r = v.get(&need(args, "id")?)?;
-                let mut out = vec![ContentBlock::text(r.text)];
-                if let (Some(bytes), Some(mime)) = (r.image, r.mime) {
-                    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
-                    out.push(ContentBlock::image(data, mime));
+                let mut ids: Vec<String> = Vec::new();
+                if let Some(Value::Array(arr)) = args.get("ids") {
+                    for x in arr {
+                        if let Some(s) = x.as_str() {
+                            ids.extend(
+                                s.split(|c: char| c.is_whitespace() || c == ',')
+                                    .filter(|p| !p.is_empty())
+                                    .map(str::to_string),
+                            );
+                        }
+                    }
+                }
+                if let Some(s) = arg(args, "id") {
+                    ids.extend(
+                        s.split(|c: char| c.is_whitespace() || c == ',')
+                            .filter(|p| !p.is_empty())
+                            .map(str::to_string),
+                    );
+                }
+                if ids.is_empty() {
+                    return Err(inline_core::Error::Invalid(
+                        "Missing \"id\" or \"ids\".".into(),
+                    ));
+                }
+                let results = v.get_many(&ids)?;
+                let mut out = Vec::with_capacity(results.len() * 2);
+                for r in results {
+                    out.push(ContentBlock::text(r.text));
+                    if let (Some(bytes), Some(mime)) = (r.image, r.mime) {
+                        let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+                        out.push(ContentBlock::image(data, mime));
+                    }
                 }
                 Ok(out)
             }

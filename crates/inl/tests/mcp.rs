@@ -170,6 +170,44 @@ fn start_load_profile_add_rule_over_stdio() {
     assert_eq!(image["mimeType"], "image/png");
     assert_eq!(image["data"], PNG_B64);
 
+    // Add a second screenshot rule and fetch both in one multi-id MCP get call.
+    let added2 = c.call(
+        "add_rule",
+        json!({
+            "profile": "ui",
+            "level": "prefer",
+            "text": "Big calm profile cards.",
+            "user_said": "I like big calm cards",
+            "screenshot": PNG_B64
+        }),
+    );
+    assert_ne!(added2["isError"], json!(true), "{added2}");
+    let ui2 = text(&c.call("load_profile", json!({"name": "ui"})));
+    let photos_line = ui2.lines().last().expect("profile ends with Photos line");
+    assert!(
+        photos_line.starts_with("Photos: 1 disliked, 1 liked (get "),
+        "{photos_line}"
+    );
+    let photo_ids: Vec<&str> = photos_line
+        .split("(get ")
+        .nth(1)
+        .unwrap()
+        .trim_end_matches(')')
+        .split_whitespace()
+        .collect();
+    assert_eq!(photo_ids.len(), 2);
+    let multi = c.call("get", json!({"ids": photo_ids}));
+    assert_ne!(multi["isError"], json!(true), "{multi}");
+    let images: Vec<_> = multi["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|b| b["type"] == "image")
+        .collect();
+    assert_eq!(images.len(), 2);
+    assert_eq!(images[0]["data"], PNG_B64);
+    assert_eq!(images[1]["data"], PNG_B64);
+
     // A rule the agent thought up itself waits for review.
     let idea = c.call(
         "add_rule",

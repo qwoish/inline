@@ -380,3 +380,80 @@ fn notes_letters_and_links_from_the_command_line() {
     assert_eq!(old.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&old.stderr).contains("inl project draft"));
 }
+
+#[test]
+fn gallery_add_list_and_multi_get() {
+    let tmp = tempfile::tempdir().unwrap();
+    let vault = tmp.path().join("vault");
+    let png: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8,
+        0xCF, 0xC0, 0xF0, 0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99, 0x3D, 0x1D, 0x00, 0x00,
+        0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    let img_a = tmp.path().join("bad.png");
+    let img_b = tmp.path().join("good.png");
+    std::fs::write(&img_a, png).unwrap();
+    std::fs::write(&img_b, png).unwrap();
+
+    let a = inl(
+        &vault,
+        &[
+            "--json",
+            "gallery",
+            "add",
+            "ui",
+            img_a.to_str().unwrap(),
+            "--disliked",
+            "--said",
+            "Too much grey box clutter.",
+        ],
+    );
+    assert!(a.status.success(), "{}", String::from_utf8_lossy(&a.stderr));
+    let va: serde_json::Value = serde_json::from_slice(&a.stdout).unwrap();
+    let shot_a = va["screenshot"].as_str().unwrap().to_string();
+
+    let b = inl(
+        &vault,
+        &[
+            "--json",
+            "gallery",
+            "add",
+            "ui",
+            img_b.to_str().unwrap(),
+            "--liked",
+            "--said",
+            "Big calm profile cards.",
+        ],
+    );
+    assert!(b.status.success(), "{}", String::from_utf8_lossy(&b.stderr));
+    let vb: serde_json::Value = serde_json::from_slice(&b.stdout).unwrap();
+    let shot_b = vb["screenshot"].as_str().unwrap().to_string();
+
+    let list = inl(&vault, &["gallery", "list", "ui"]);
+    assert!(list.status.success());
+    let list_out = String::from_utf8_lossy(&list.stdout);
+    assert!(list_out.contains("Disliked"), "{list_out}");
+    assert!(list_out.contains("Liked"), "{list_out}");
+    assert!(list_out.contains(&shot_a), "{list_out}");
+    assert!(list_out.contains(&shot_b), "{list_out}");
+
+    // Multi-id `inl get` returns every item and image.
+    let got = inl(&vault, &["--json", "get", &shot_a, &shot_b]);
+    assert!(got.status.success());
+    let arr: serde_json::Value = serde_json::from_slice(&got.stdout).unwrap();
+    assert_eq!(arr.as_array().unwrap().len(), 2);
+    assert_eq!(arr[0]["id"], shot_a);
+    assert_eq!(arr[1]["id"], shot_b);
+    assert!(arr[0]["image_path"].as_str().is_some());
+    assert!(arr[1]["image_path"].as_str().is_some());
+
+    // Plain-text multi-id get prints both items and Image: lines.
+    let plain = inl(&vault, &["get", &shot_a, &shot_b]);
+    assert!(plain.status.success());
+    let text = String::from_utf8_lossy(&plain.stdout);
+    assert!(text.contains("Too much grey box clutter."), "{text}");
+    assert!(text.contains("Big calm profile cards."), "{text}");
+    assert_eq!(text.matches("Image: ").count(), 2);
+}
