@@ -1,10 +1,16 @@
-//! `inl mcp`: the MCP server AI clients launch over stdio. Six tools.
+//! `inl mcp`: the MCP server AI clients launch over stdio. Six tools for guidance,
+//! two for requests for review.
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::Engine;
-use inline_core::{AddRule, ImageInput, Level, Vault};
+use inline_core::{AddRule, ImageInput, Level, ReviewKind, SubmitReview, Vault};
+
+/// The longest `get_review` waits in one call. Hosts time out long tool calls, so a
+/// wait stays well under a minute; ask again for longer.
+pub const MAX_WAIT_SECS: u64 = 40;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
     JsonObject, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
@@ -28,7 +34,7 @@ fn tools() -> Vec<Tool> {
     vec![
         Tool::new(
             "start",
-            "Main guidance plus profiles linked to the current folder. Call it first, every task, and follow it.",
+            "Main guidance, then this folder's project and its account check. Call it first, every task, and follow it.",
             schema(json!({
                 "type": "object",
                 "properties": {
@@ -101,6 +107,33 @@ fn tools() -> Vec<Tool> {
                     "source": {"type": "string", "description": "Reference: the URL it came from, if from the web."}
                 },
                 "required": ["kind", "profile"]
+            })),
+        ),
+        Tool::new(
+            "submit_for_review",
+            "Send the user something to review: a plan before you build it, evidence that work is done, or a plugin idea. Returns an id at once; plans are checked against Main on arrival. Ask for the answer with get_review.",
+            schema(json!({
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string", "enum": ["plan", "evidence", "plugin"]},
+                    "title": {"type": "string"},
+                    "body": {"type": "string", "description": "The plan or report, in Markdown."},
+                    "attach": {"type": "array", "items": {"type": "string"}, "description": "File paths to attach, such as screenshots."},
+                    "folder": {"type": "string", "description": "The project folder you work in, if not the current one."}
+                },
+                "required": ["kind", "title"]
+            })),
+        ),
+        Tool::new(
+            "get_review",
+            "The user's answer to a request for review: pending, approved, sent back or dismissed, with their notes. wait (seconds, at most 40) waits for an answer; if it runs out, ask again.",
+            schema(json!({
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "wait": {"type": "integer", "minimum": 0, "maximum": MAX_WAIT_SECS}
+                },
+                "required": ["id"]
             })),
         ),
     ]
@@ -228,6 +261,47 @@ impl Server {
                 };
                 text(format!("{} Id {}.", saved.message, saved.id))
             }
+            "submit_for_review" => {
+                let v = self.vault(agent, arg(args, "folder"))?;
+                let attach: Vec<PathBuf> = match args.get("attach") {
+                    Some(Value::Array(a)) => a
+                        .iter()
+                        .filter_map(|x| x.as_str())
+                        .filter(|x| !x.trim().is_empty())
+                        .map(PathBuf::from)
+                        .collect(),
+                    Some(Value::String(s)) if !s.trim().is_empty() => vec![PathBuf::from(s)],
+                    _ => Vec::new(),
+                };
+                let s = v.submit_review(SubmitReview {
+                    kind: ReviewKind::parse(&need(args, "kind")?)?,
+                    title: need(args, "title")?,
+                    body: arg(args, "body").unwrap_or_default(),
+                    attach,
+                })?;
+                let mut out = s.message.clone();
+                for f in &s.flags {
+                    out.push_str(&format!(
+                        "\n- {} (line {}): \"{}\". {}",
+                        f.label, f.line, f.quote, f.rule
+                    ));
+                }
+                out.push_str(&format!("\nId: {}", s.id));
+                text(out)
+            }
+            "get_review" => {
+                let v = self.vault(agent, None)?;
+                let wait = args
+                    .get("wait")
+                    .and_then(|w| w.as_u64().or_else(|| w.as_str()?.trim().parse().ok()))
+                    .map(|w| Duration::from_secs(w.min(MAX_WAIT_SECS)));
+                let a = v.get_review(&need(args, "id")?, wait)?;
+                let mut out = format!("{}: {}", a.status.words(), a.message);
+                if let Some(n) = &a.notes {
+                    out.push_str(&format!("\nThe user's notes: {n}"));
+                }
+                text(out)
+            }
             other => Err(inline_core::Error::Invalid(format!(
                 "Unknown tool {other}."
             ))),
@@ -267,7 +341,15 @@ impl ServerHandler for Server {
             .or_else(|| context.meta.client_info().map(|i| i.name))
             .unwrap_or_else(|| "mcp".into());
         let args = request.arguments.unwrap_or_default();
-        let result = match self.run(&agent, &request.name, &args) {
+        // Off the runtime's thread, so a get_review wait doesn't stall the connection.
+        let root = self.root.clone();
+        let name = request.name.to_string();
+        let outcome =
+            tokio::task::spawn_blocking(move || Server::new(root).run(&agent, &name, &args))
+                .await
+                .map_err(|e| inline_core::Error::Io(format!("tool call stopped: {e}")))
+                .and_then(|r| r);
+        let result = match outcome {
             Ok(content) => CallToolResult::success(content),
             Err(e) => CallToolResult::error(vec![ContentBlock::text(e.to_string())]),
         };

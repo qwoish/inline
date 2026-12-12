@@ -61,8 +61,15 @@ fn an_older_vault_gets_me_only_when_asked() {
     let preview = v.seed_preview("me").unwrap();
     assert_eq!(preview.files.len(), 1);
     assert_eq!(preview.files[0].0, "profiles/me/profile.md");
-    assert!(preview.files[0].1.contains("## My machines\n- One Windows 11 desktop.\n"));
-    assert!(!tmp.path().join("profiles/me").exists(), "a preview writes nothing");
+    assert!(
+        preview.files[0]
+            .1
+            .contains("## My machines\n- One Windows 11 desktop.\n")
+    );
+    assert!(
+        !tmp.path().join("profiles/me").exists(),
+        "a preview writes nothing"
+    );
 
     let saved = v.add_seed_profile("me").unwrap();
     assert_eq!(saved.id, "me");

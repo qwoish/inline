@@ -93,7 +93,8 @@ impl World {
     }
 }
 
-const HELPER_GH: &str = "[credential \"https://github.com\"]\n\thelper =\n\thelper = !gh auth git-credential\n";
+const HELPER_GH: &str =
+    "[credential \"https://github.com\"]\n\thelper =\n\thelper = !gh auth git-credential\n";
 
 fn wrong_account(w: &World) {
     w.repo_config("[core]\n\tbare = false\n[remote \"origin\"]\n\turl = https://github.com/octo-dev/current.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[user]\n\tname = work-lab\n\temail = work-lab@users.noreply.github.com\n");
@@ -115,7 +116,10 @@ fn a_wrong_account_warns_with_the_fix() {
     assert!(inside.text[outside.text.len()..].starts_with("\n# Project: Current\n"));
     assert_eq!(inside.project.as_deref(), Some("current"));
     assert_eq!(inside.account, Some(CheckState::Mismatch));
-    assert!(!inside.text.contains(TOKEN), "a token reached the agent text");
+    assert!(
+        !inside.text.contains(TOKEN),
+        "a token reached the agent text"
+    );
     insta::assert_snapshot!(
         "start_wrong_account",
         w.clean(&inside.text[outside.text.len()..])
@@ -184,7 +188,10 @@ fn include_if_gitdir_and_xdg_and_env() {
         &w.home.join("engine.gitconfig"),
         "[user]\n\tname = octo-dev\n\temail = octo-dev@users.noreply.github.com\n",
     );
-    write(&w.home.join("release.gitconfig"), "[user]\n\tname = release\n");
+    write(
+        &w.home.join("release.gitconfig"),
+        "[user]\n\tname = release\n",
+    );
     w.gh_user("octo-dev");
     w.project("");
     let facts = w.vault().account_facts(&w.repo).unwrap();
@@ -240,7 +247,10 @@ fn when_it_cant_tell_it_says_so() {
     w.global("[credential]\n\thelper = manager\n");
     let r = w.start_in(&w.repo);
     assert_eq!(r.account, Some(CheckState::Unknown));
-    assert!(r.text.contains("credential.https://github.com.username octo-dev"));
+    assert!(
+        r.text
+            .contains("credential.https://github.com.username octo-dev")
+    );
     w.global("[credential]\n\thelper = manager\n[credential \"https://github.com\"]\n\tusername = octo-dev\n");
     assert_eq!(w.start_in(&w.repo).account, Some(CheckState::Ok));
     w.global("[credential]\n\thelper = manager\n\tusername = work-lab\n");
@@ -274,7 +284,11 @@ fn when_it_cant_tell_it_says_so() {
 fn outside_a_project_start_is_unchanged() {
     let w = World::new();
     wrong_account(&w);
-    let plain = Vault::open(&w.vault).unwrap().with_cwd(&w.root).start().unwrap();
+    let plain = Vault::open(&w.vault)
+        .unwrap()
+        .with_cwd(&w.root)
+        .start()
+        .unwrap();
     let r = w.start_in(&w.root);
     assert_eq!(plain.text, r.text);
     assert_eq!(r.project, None);

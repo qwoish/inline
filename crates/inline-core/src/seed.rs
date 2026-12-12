@@ -219,7 +219,12 @@ impl Vault {
         let (p, changes) = self.seed_changes(name)?;
         let rel = format!("{}/{PROFILE_FILE}", Vault::profile_rel(&p.name));
         let mut items = vec![p.name.clone()];
-        items.extend(changes.iter().filter(|c| c.rel != rel).map(|c| c.rel.clone()));
+        items.extend(
+            changes
+                .iter()
+                .filter(|c| c.rel != rel)
+                .map(|c| c.rel.clone()),
+        );
         let op = self.commit("seed_profile", vec![p.name.clone()], items, changes, None)?;
         Ok(crate::Saved {
             kind: "profile".into(),

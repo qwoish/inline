@@ -1,5 +1,6 @@
 //! `inl rule keep` and `inl rule discard` as a person runs them.
 
+use std::path::Path;
 use std::process::{Command, Output};
 
 fn inl(vault: &std::path::Path, args: &[&str]) -> Output {
@@ -67,4 +68,206 @@ fn keep_and_discard_proposed_rules() {
     assert!(inl(vault, &["undo", &b]).status.success());
     let out = inl(vault, &["get", &b]);
     assert!(String::from_utf8_lossy(&out.stdout).contains("Status: proposed"));
+}
+
+/// `inl` with git and gh settings taken only from a scratch home and gh folder.
+fn inl_isolated(vault: &Path, home: &Path, cwd: &Path, args: &[&str]) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_inl"));
+    cmd.arg("--vault").arg(vault).args(args).current_dir(cwd);
+    for v in [
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_CONFIG_COUNT",
+        "XDG_CONFIG_HOME",
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL",
+    ] {
+        cmd.env_remove(v);
+    }
+    cmd.env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GH_CONFIG_DIR", home.join("gh"));
+    cmd.output().expect("run inl")
+}
+
+fn put(p: &Path, text: &str) {
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+#[test]
+fn start_in_a_project_and_draft() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (vault, home, repo) = (
+        tmp.path().join("vault"),
+        tmp.path().join("home"),
+        tmp.path().join("work").join("knock"),
+    );
+    put(&repo.join(".git").join("HEAD"), "ref: refs/heads/main\n");
+    put(
+        &repo.join(".git").join("config"),
+        "[remote \"origin\"]\n\turl = https://github.com/octo-dev/knock.git\n[user]\n\tname = octo-dev\n\temail = octo-dev@users.noreply.github.com\n",
+    );
+    put(
+        &home.join(".gitconfig"),
+        "[credential \"https://github.com\"]\n\thelper =\n\thelper = !gh auth git-credential\n",
+    );
+    put(
+        &home.join("gh").join("hosts.yml"),
+        "github.com:\n    user: work-lab\n",
+    );
+
+    let plain = inl_isolated(&vault, &home, tmp.path(), &["start"]);
+    assert!(plain.status.success());
+
+    let out = inl_isolated(
+        &vault,
+        &home,
+        tmp.path(),
+        &["project", "draft", repo.to_str().unwrap()],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with("Drafted the Knock project"));
+
+    // The draft took gh's account; the user corrects it to the one the repo should use.
+    let file = vault.join("projects").join("knock.md");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("account: work-lab"));
+    std::fs::write(
+        &file,
+        text.replace("account: work-lab", "account: octo-dev"),
+    )
+    .unwrap();
+
+    let out = inl_isolated(&vault, &home, &repo, &["start"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.starts_with(String::from_utf8_lossy(&plain.stdout).as_ref()));
+    assert!(stdout.contains("This repo would push as work-lab, but the project says octo-dev."));
+    assert!(stdout.contains("  gh auth switch --hostname github.com --user octo-dev\n"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("doesn't match its project"));
+
+    let json = inl_isolated(&vault, &home, &repo, &["--json", "start"]);
+    let v: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(v["project"], "knock");
+    assert_eq!(v["account"], "mismatch");
+
+    // Fixed: gh is on the right account, and nothing more is printed.
+    put(
+        &home.join("gh").join("hosts.yml"),
+        "github.com:\n    user: octo-dev\n",
+    );
+    let out = inl_isolated(&vault, &home, &repo, &["start"]);
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("Account check"));
+
+    let list = inl_isolated(&vault, &home, tmp.path(), &["project", "list"]);
+    assert!(String::from_utf8_lossy(&list.stdout).starts_with("knock  Knock\n"));
+    let show = inl_isolated(&vault, &home, tmp.path(), &["project", "show", "knock"]);
+    assert!(
+        String::from_utf8_lossy(&show.stdout)
+            .contains("Account check: commits and pushes go out as the project says.")
+    );
+
+    // Old link commands point to projects now.
+    let link = inl_isolated(
+        &vault,
+        &home,
+        tmp.path(),
+        &["link", ".", "--profiles", "ui"],
+    );
+    assert_eq!(link.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&link.stderr).contains("inl project draft"));
+}
+
+#[test]
+fn review_submit_and_get() {
+    let tmp = tempfile::tempdir().unwrap();
+    let vault = tmp.path().join("vault");
+    let plan = tmp.path().join("plan.md");
+    std::fs::write(
+        &plan,
+        "# Stage 3\n- Restyle the Home page.\n- This takes a week.\n",
+    )
+    .unwrap();
+    let out = inl(
+        &vault,
+        &[
+            "--agent",
+            "claude-code",
+            "--json",
+            "review",
+            "submit",
+            "--kind",
+            "plan",
+            "--title",
+            "Stage 3 plan",
+            "--file",
+            plan.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let id = v["id"].as_str().unwrap().to_string();
+    let checks: Vec<&str> = v["flags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["check"].as_str().unwrap())
+        .collect();
+    assert_eq!(checks, ["done_when", "mock", "estimate", "tests"]);
+
+    let pending = inl(&vault, &["review", "get", &id, "--wait", "1"]);
+    assert_eq!(pending.status.code(), Some(7));
+    assert!(String::from_utf8_lossy(&pending.stdout).starts_with("pending\n"));
+
+    inline_core::Vault::open(&vault)
+        .unwrap()
+        .answer_review(
+            &id,
+            inline_core::ReviewStatus::SentBack,
+            Some("No estimates."),
+        )
+        .unwrap();
+    let back = inl(&vault, &["review", "get", &id[..12]]);
+    assert_eq!(back.status.code(), Some(3));
+    let out = String::from_utf8_lossy(&back.stdout);
+    assert!(out.starts_with("sent back\n"));
+    assert!(out.contains("Notes: No estimates."));
+    assert_eq!(
+        inl(&vault, &["review", "get", "01ZZZZZZZZ"]).status.code(),
+        Some(2)
+    );
+}
+
+#[test]
+fn me_is_shown_before_it_is_added() {
+    let tmp = tempfile::tempdir().unwrap();
+    let vault = tmp.path();
+    inl(vault, &["start"]);
+    std::fs::remove_dir_all(vault.join("profiles").join("me")).unwrap();
+    let preview = inl(vault, &["profile", "seed", "me"]);
+    let out = String::from_utf8_lossy(&preview.stdout);
+    assert!(out.starts_with("Would add profiles/me/profile.md:\n"));
+    assert!(out.contains("Nothing written yet."));
+    assert!(!vault.join("profiles").join("me").exists());
+    let added = inl(vault, &["profile", "seed", "me", "--yes"]);
+    assert!(
+        String::from_utf8_lossy(&added.stdout).starts_with("Added the Me profile from SEED.md.")
+    );
+    assert!(
+        String::from_utf8_lossy(&inl(vault, &["start"]).stdout)
+            .contains("- me: Anything about the user")
+    );
 }

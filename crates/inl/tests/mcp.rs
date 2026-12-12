@@ -112,7 +112,16 @@ fn start_load_profile_add_rule_over_stdio() {
         .collect();
     assert_eq!(
         names,
-        ["start", "load_profile", "search", "get", "add_rule", "save"]
+        [
+            "start",
+            "load_profile",
+            "search",
+            "get",
+            "add_rule",
+            "save",
+            "submit_for_review",
+            "get_review"
+        ]
     );
 
     let start = c.call("start", json!({}));
@@ -178,6 +187,52 @@ fn start_load_profile_add_rule_over_stdio() {
     );
     assert_eq!(refused["isError"], json!(true));
     assert!(text(&refused).contains("AWS key"));
+
+    // A plan for review: an id at once, its flags, then the answer.
+    let sent = c.call(
+        "submit_for_review",
+        json!({
+            "kind": "plan",
+            "title": "Stage 3 plan",
+            "body": "# Stage 3\n1. Store reviews in SQLite.\n2. Run the tests.\n\nDone when it works.\n"
+        }),
+    );
+    assert_ne!(sent["isError"], json!(true), "{sent}");
+    let sent = text(&sent);
+    assert!(sent.contains("New database (line 2)"), "{sent}");
+    let id = sent
+        .lines()
+        .last()
+        .unwrap()
+        .trim_start_matches("Id: ")
+        .to_string();
+    assert!(text(&c.call("get_review", json!({"id": id, "wait": 0}))).starts_with("pending:"));
+
+    // A waiting get_review doesn't block other calls, and returns once the user answers.
+    let wait_id = c.next_id;
+    c.next_id += 1;
+    c.send(
+        json!({"jsonrpc": "2.0", "id": wait_id, "method": "tools/call",
+        "params": {"name": "get_review", "arguments": {"id": id, "wait": 30}}}),
+    );
+    let start_again = text(&c.call("start", json!({})));
+    assert!(start_again.starts_with("# Main\n"));
+    inline_core::Vault::open(tmp.path())
+        .unwrap()
+        .answer_review(&id, inline_core::ReviewStatus::Approved, Some("Use files."))
+        .unwrap();
+    let answer = loop {
+        let line = c
+            .lines
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the wait's reply");
+        let v: Value = serde_json::from_str(&line).unwrap();
+        if v.get("id") == Some(&json!(wait_id)) {
+            break text(&v["result"]);
+        }
+    };
+    assert!(answer.starts_with("approved:"), "{answer}");
+    assert!(answer.contains("Use files."));
 
     drop(c.stdin);
     let _ = c.child.wait();

@@ -235,7 +235,9 @@ impl Vault {
     pub fn review(&self, id: &str) -> Result<Review> {
         let want = id.trim().to_ascii_uppercase();
         if want.len() < 6 {
-            return Err(Error::Invalid("Give at least 6 characters of the id.".into()));
+            return Err(Error::Invalid(
+                "Give at least 6 characters of the id.".into(),
+            ));
         }
         let mut found: Vec<Review> = self
             .reviews()
@@ -246,7 +248,9 @@ impl Vault {
             return Ok(found.swap_remove(i));
         }
         match found.len() {
-            0 => Err(Error::NotFound(format!("No request for review has the id {id}."))),
+            0 => Err(Error::NotFound(format!(
+                "No request for review has the id {id}."
+            ))),
             1 => Ok(found.remove(0)),
             n => Err(Error::Invalid(format!(
                 "{n} requests start with {id}. Give more of the id."
@@ -317,7 +321,11 @@ impl Vault {
             doc.set(
                 "attachments",
                 yaml_serde::Value::Sequence(
-                    names.iter().cloned().map(yaml_serde::Value::String).collect(),
+                    names
+                        .iter()
+                        .cloned()
+                        .map(yaml_serde::Value::String)
+                        .collect(),
                 ),
             );
         }
@@ -336,7 +344,10 @@ impl Vault {
         let flagged = match flags.len() {
             0 => String::new(),
             1 => " Inline flagged one line for the user.".into(),
-            n => format!(" Inline flagged {} lines for the user.", crate::util::count_word(n)),
+            n => format!(
+                " Inline flagged {} lines for the user.",
+                crate::util::count_word(n)
+            ),
         };
         Ok(Submitted {
             message: format!(
@@ -401,7 +412,9 @@ impl Vault {
         notes: Option<&str>,
     ) -> Result<String> {
         if status == ReviewStatus::Pending {
-            return Err(Error::Invalid("Answer with approve, send back or dismiss.".into()));
+            return Err(Error::Invalid(
+                "Answer with approve, send back or dismiss.".into(),
+            ));
         }
         let mut r = self.review(id)?;
         if r.status() != ReviewStatus::Pending {

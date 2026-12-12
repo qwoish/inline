@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use inline_core::setup::{self, ClaudePaths};
-use inline_core::{AddRule, Error, ImageInput, Level, Vault};
+use inline_core::{AddRule, CheckState, Error, ImageInput, Level, ReviewKind, SubmitReview, Vault};
 use serde::Serialize;
 
 #[derive(Parser)]
@@ -35,7 +35,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Main, plus the profiles linked to this folder. Run it first, every task.
+    /// Main, then this folder's project and its account check. Run it first, every task.
     Start {
         /// Format for a Claude Code SessionStart hook (reads the hook's JSON on stdin).
         #[arg(long)]
@@ -84,15 +84,28 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ProfileCmd,
     },
-    /// Link a project folder to profiles that `start` loads there automatically.
-    Link {
-        folder: PathBuf,
-        /// Comma-separated profile names.
-        #[arg(long, value_delimiter = ',', required = true)]
-        profiles: Vec<String>,
+    /// Projects: a folder's purpose, profiles, account, tests and notes for agents.
+    Project {
+        #[command(subcommand)]
+        cmd: ProjectCmd,
     },
-    /// Remove a folder's link.
-    Unlink { folder: PathBuf },
+    /// Send the user something to review (a plan, finished work, a plugin idea), and read the answer.
+    Review {
+        #[command(subcommand)]
+        cmd: ReviewCmd,
+    },
+    /// Replaced by projects: inline.toml links are read, never written. Use `inl project draft`.
+    #[command(hide = true)]
+    Link {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        rest: Vec<String>,
+    },
+    /// Replaced by projects. Edit or remove the project file instead.
+    #[command(hide = true)]
+    Unlink {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        rest: Vec<String>,
+    },
     /// Restore the previous version of an item, or undo the last change.
     Undo { id: Option<String> },
     /// Recent loads and writes.
@@ -148,6 +161,65 @@ enum ProfileCmd {
     },
     /// List profiles with their size.
     Ls,
+    /// Add a profile from SEED.md that this vault doesn't have yet (such as me).
+    /// Shows the files first; --yes writes them.
+    Seed {
+        name: String,
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ProjectCmd {
+    /// Write a draft project from a repo's settings, for you to correct.
+    Draft { folder: PathBuf },
+    /// Every project.
+    List,
+    /// A project as agents receive it, with its account check.
+    Show { name: String },
+}
+
+#[derive(Subcommand)]
+enum ReviewCmd {
+    /// Send something for review. Prints its id at once; ask for the answer with `inl review get`.
+    Submit {
+        #[arg(long)]
+        kind: KindArg,
+        #[arg(long)]
+        title: String,
+        /// The text to review, or - to read it from stdin.
+        #[arg(long)]
+        file: PathBuf,
+        /// A file to attach (a screenshot, a log). Repeat for more.
+        #[arg(long)]
+        attach: Vec<PathBuf>,
+    },
+    /// The answer: pending, approved, sent back or dismissed, with the user's notes.
+    /// Exit codes: 0 approved, 3 sent back, 4 dismissed, 7 still pending.
+    Get {
+        id: String,
+        /// Wait up to this many seconds for an answer. Running out says pending.
+        #[arg(long)]
+        wait: Option<u64>,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum KindArg {
+    Plan,
+    Evidence,
+    Plugin,
+}
+
+impl From<KindArg> for ReviewKind {
+    fn from(k: KindArg) -> ReviewKind {
+        match k {
+            KindArg::Plan => ReviewKind::Plan,
+            KindArg::Evidence => ReviewKind::Evidence,
+            KindArg::Plugin => ReviewKind::Plugin,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -202,7 +274,8 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let json = cli.json;
     match run(cli) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(0) => ExitCode::SUCCESS,
+        Ok(code) => ExitCode::from(code as u8),
         Err(e) => {
             if json {
                 println!(
@@ -264,7 +337,20 @@ fn show_plan(plan: &setup::Plan, yes: bool) -> Result<(), Error> {
     Ok(())
 }
 
-fn run(cli: Cli) -> Result<(), Error> {
+/// A file's text, or stdin for `-`.
+fn read_stdin_or_file(path: &Path) -> Result<String, Error> {
+    if path.as_os_str() == "-" {
+        let mut s = String::new();
+        std::io::stdin()
+            .read_to_string(&mut s)
+            .map_err(|e| Error::Io(format!("stdin: {e}")))?;
+        return Ok(s);
+    }
+    std::fs::read_to_string(path).map_err(|e| Error::Io(format!("{}: {e}", path.display())))
+}
+
+/// Runs a command and returns its exit code (0, or a review's status code).
+fn run(cli: Cli) -> Result<i32, Error> {
     let root = cli.vault.clone().unwrap_or_else(Vault::default_root);
     let agent = cli
         .agent
@@ -288,6 +374,11 @@ fn run(cli: Cli) -> Result<(), Error> {
                 print!("{}", inline_core::hook_text(&r));
             } else {
                 print!("{}", r.text);
+            }
+            if r.account == Some(CheckState::Mismatch) && !json && !hook {
+                eprintln!(
+                    "inl: this repo's account doesn't match its project. See Account check above."
+                );
             }
         }
         Cmd::Load { profile } => {
@@ -450,22 +541,149 @@ fn run(cli: Cli) -> Result<(), Error> {
                 }
             }
         }
-        Cmd::Link { folder, profiles } => {
-            let r = open()?.link(&folder, &profiles)?;
-            if json {
-                print_json(&r)?;
+        Cmd::Link { .. } | Cmd::Unlink { .. } => {
+            return Err(Error::Invalid(
+                "Folder links now live in project files, and inline.toml is only read. Run `inl project draft <folder>`, then list the profiles under profiles: in the file it writes.".into(),
+            ));
+        }
+        Cmd::Profile {
+            cmd: ProfileCmd::Seed { name, yes },
+        } => {
+            let v = open()?;
+            if yes {
+                let saved = v.add_seed_profile(&name)?;
+                if json {
+                    print_json(&saved)?;
+                } else {
+                    println!(
+                        "{} Undo with: inl undo {}",
+                        saved.message,
+                        saved.op.unwrap_or_default()
+                    );
+                }
             } else {
-                println!("Linked {} to {}.", r.folder, r.profiles.join(", "));
+                let preview = v.seed_preview(&name)?;
+                if json {
+                    print_json(&preview)?;
+                } else {
+                    for (rel, text) in &preview.files {
+                        println!("Would add {rel}:\n");
+                        for line in text.lines() {
+                            println!("  {line}");
+                        }
+                        println!();
+                    }
+                    println!(
+                        "Nothing written yet. Run again with --yes to add it. Undo works as usual."
+                    );
+                }
             }
         }
-        Cmd::Unlink { folder } => {
-            let r = open()?.unlink(&folder)?;
-            if json {
-                print_json(&r)?;
-            } else {
-                println!("Unlinked {}.", r.folder);
+        Cmd::Project { cmd } => match cmd {
+            ProjectCmd::Draft { folder } => {
+                let saved = open()?.draft_project(&folder)?;
+                if json {
+                    print_json(&saved)?;
+                } else {
+                    println!("{}", saved.message);
+                }
             }
-        }
+            ProjectCmd::List => {
+                let list = open()?.project_list();
+                if json {
+                    print_json(&list)?;
+                } else if list.is_empty() {
+                    println!("No projects yet. Draft one with: inl project draft <folder>");
+                } else {
+                    for p in list {
+                        println!("{}  {}", p.name, p.title);
+                        if let Some(purpose) = p.purpose {
+                            println!("    {purpose}");
+                        }
+                        for f in p.folders {
+                            println!("    {f}");
+                        }
+                    }
+                }
+            }
+            ProjectCmd::Show { name } => {
+                let v = open()?;
+                let p = v.project(&name)?;
+                let check = v.check_project(&p);
+                let mut text = v.project_text(&p);
+                if let Some(c) = &check {
+                    text.push_str(&c.agent_text());
+                }
+                if json {
+                    print_json(&serde_json::json!({
+                        "name": p.name,
+                        "title": p.title(),
+                        "folders": p.folders(),
+                        "remotes": p.remotes(),
+                        "profiles": p.profiles(),
+                        "account": p.account(),
+                        "text": text,
+                        "check": check,
+                    }))?;
+                } else {
+                    print!("{text}");
+                    match check.map(|c| c.state) {
+                        Some(CheckState::Ok) => {
+                            println!(
+                                "\nAccount check: commits and pushes go out as the project says."
+                            )
+                        }
+                        None if p.expected().is_empty() => {
+                            println!("\nAccount check: the project names no account.")
+                        }
+                        None => println!("\nAccount check: none of its folders is a git repo."),
+                        _ => {}
+                    }
+                }
+            }
+        },
+        Cmd::Review { cmd } => match cmd {
+            ReviewCmd::Submit {
+                kind,
+                title,
+                file,
+                attach,
+            } => {
+                let body = read_stdin_or_file(&file)?;
+                let s = open()?.submit_review(SubmitReview {
+                    kind: kind.into(),
+                    title,
+                    body,
+                    attach,
+                })?;
+                if json {
+                    print_json(&s)?;
+                } else {
+                    println!("{}", s.id);
+                    println!("{}", s.message.replace("get_review", "inl review get"));
+                    for f in &s.flags {
+                        println!("  {} (line {}): \"{}\"", f.label, f.line, f.quote);
+                    }
+                    println!(
+                        "Ask for the answer with: inl review get {} --wait 300",
+                        s.id
+                    );
+                }
+            }
+            ReviewCmd::Get { id, wait } => {
+                let a = open()?.get_review(&id, wait.map(Duration::from_secs))?;
+                if json {
+                    print_json(&a)?;
+                } else {
+                    println!("{}", a.status.words());
+                    println!("{}", a.message);
+                    if let Some(n) = &a.notes {
+                        println!("Notes: {n}");
+                    }
+                }
+                return Ok(a.status.exit_code());
+            }
+        },
         Cmd::Undo { id } => {
             let r = open()?.undo(id.as_deref())?;
             if json {
@@ -536,5 +754,5 @@ fn run(cli: Cli) -> Result<(), Error> {
             }
         },
     }
-    Ok(())
+    Ok(0)
 }

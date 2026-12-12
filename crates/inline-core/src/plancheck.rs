@@ -40,34 +40,48 @@ const NOT_ESTIMATE: [&str; 9] = [
 ];
 
 static DEP_TOOL: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"(?i)\b(?:cargo add|npm (?:i|install)|pnpm add|yarn add|pip install|go get|dotnet add package|winget install|choco install)\b")
+    re(
+        r"(?i)\b(?:cargo add|npm (?:i|install)|pnpm add|yarn add|pip install|go get|dotnet add package|winget install|choco install)\b",
+    )
 });
 static DEP_PHRASE: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"(?i)\b(?:new|add|adds|adding|introduce|introduces|use|uses|using|with|pull in|bring in|adopt|switch to|depend on)\b[^.;]{0,48}?\b(?P<what>crates?|dependency|dependencies|package|library|framework|service|daemon|database|server process)\b")
+    re(
+        r"(?i)\b(?:new|add|adds|adding|introduce|introduces|use|uses|using|with|pull in|bring in|adopt|switch to|depend on)\b[^.;]{0,48}?\b(?P<what>crates?|dependency|dependencies|package|library|framework|service|daemon|database|server process)\b",
+    )
 });
 static DATABASE: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"(?i)\b(?:sqlite|postgres(?:ql)?|mysql|mariadb|redis|mongo(?:db)?|elasticsearch|kafka|rabbitmq|dynamodb|supabase|firebase)\b")
+    re(
+        r"(?i)\b(?:sqlite|postgres(?:ql)?|mysql|mariadb|redis|mongo(?:db)?|elasticsearch|kafka|rabbitmq|dynamodb|supabase|firebase)\b",
+    )
 });
 static NEGATED: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?i)\b(?:no|not|without|never|don't|do not|avoid|instead of|rather than|nor|zero)\b")
 });
 static ASKED: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"(?i)\bask(?:ed|ing)?\b(?:\s+\w+){0,3}\s+(?:first|before)\b|\bask(?:ed|ing)? (?:the user|you|me)\b|\bwith your (?:ok|okay|yes|approval)\b|\bif you (?:agree|approve|say yes)\b|\b(?:user|your)(?:'s)? (?:approval|ok|go-ahead)\b|\bapproved by\b")
+    re(
+        r"(?i)\bask(?:ed|ing)?\b(?:\s+\w+){0,3}\s+(?:first|before)\b|\bask(?:ed|ing)? (?:the user|you|me)\b|\bwith your (?:ok|okay|yes|approval)\b|\bif you (?:agree|approve|say yes)\b|\b(?:user|your)(?:'s)? (?:approval|ok|go-ahead)\b|\bapproved by\b",
+    )
 });
 static TESTS: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?i)\btest(?:s|ing|ed)?\b|\bclippy\b|\bpytest\b|\bjest\b|\bvitest\b|\bplaywright\b")
 });
 static UI: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"(?i)\b(?:ui|user interface|screens?|pages?|windows?|buttons?|layouts?|css|html|components?|dialogs?|panels?|front-?end|styling|restyle|redesign|visual)\b")
+    re(
+        r"(?i)\b(?:ui|user interface|screens?|pages?|windows?|buttons?|layouts?|css|html|components?|dialogs?|panels?|front-?end|styling|restyle|redesign|visual)\b",
+    )
 });
 static MOCK: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"(?i)\bmock(?:s|ed|ing|up|ups|-up|-ups)?\b|\bprototype\b|\bwireframes?\b|\bsketch(?:es)?\b|\bcomp\b")
+    re(
+        r"(?i)\bmock(?:s|ed|ing|up|ups|-up|-ups)?\b|\bprototype\b|\bwireframes?\b|\bsketch(?:es)?\b|\bcomp\b",
+    )
 });
 static STAGE: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?i)^\s{0,3}(?:#{1,6}\s*|\*\*\s*)?(?:stage|phase|milestone|part)\s+[\w.]+\b")
 });
 static DONE_WHEN: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"(?i)\bdone when\b|\bdone:|\bfinished when\b|\bexit criteria\b|\bacceptance criteria\b|\bdefinition of done\b|\bcomplete when\b")
+    re(
+        r"(?i)\bdone when\b|\bdone:|\bfinished when\b|\bexit criteria\b|\bacceptance criteria\b|\bdefinition of done\b|\bcomplete when\b",
+    )
 });
 static LIST_MARKER: LazyLock<Regex> =
     LazyLock::new(|| re(r"^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?"));
@@ -75,18 +89,21 @@ static LIST_MARKER: LazyLock<Regex> =
 /// A line as quoted in a flag: no list marker, no heading marks, trimmed.
 fn quoted(line: &str) -> String {
     let l = LIST_MARKER.replace(line, "");
-    l.trim().trim_start_matches('#').trim().trim_matches('*').trim().to_string()
+    l.trim()
+        .trim_start_matches('#')
+        .trim()
+        .trim_matches('*')
+        .trim()
+        .to_string()
 }
 
 const RULE_ESTIMATE: &str = "Main: never give time estimates in hours, days, weeks or months.";
-const RULE_ASK: &str =
-    "Main: ask first before adding a new service, database or major dependency. Nothing in the plan says it asked.";
+const RULE_ASK: &str = "Main: ask first before adding a new service, database or major dependency. Nothing in the plan says it asked.";
 const RULE_TESTS: &str =
     "Main: run it, or its tests, before saying it's done. No step in the plan runs the tests.";
 const RULE_MOCK: &str =
     "Main: for anything visual, make a quick HTML mock and get a yes first. No step makes a mock.";
-const RULE_DONE: &str =
-    "Main: plan in short stages that each end in something usable. This one doesn't say when it's done.";
+const RULE_DONE: &str = "Main: plan in short stages that each end in something usable. This one doesn't say when it's done.";
 
 /// Runs every check on a plan's text.
 pub fn check_plan(text: &str) -> Vec<Flag> {
@@ -254,10 +271,7 @@ mod tests {
             "About 6 hours of work.",
         ] {
             let found = checks(&format!("{line}\nRun the tests.\nDone when it works.\n"));
-            assert!(
-                found.iter().any(|(c, _)| c == "estimate"),
-                "missed: {line}"
-            );
+            assert!(found.iter().any(|(c, _)| c == "estimate"), "missed: {line}");
         }
         for line in [
             "Logs are kept for 30 days.",
@@ -305,13 +319,18 @@ mod tests {
     fn stages() {
         let mut plan = String::new();
         for i in 1..=7 {
-            plan.push_str(&format!("## Stage {i}\n- Build part {i} and run the tests.\n"));
+            plan.push_str(&format!(
+                "## Stage {i}\n- Build part {i} and run the tests.\n"
+            ));
             if i != 3 {
                 plan.push_str("Done when it works.\n");
             }
         }
         let f = check_plan(&plan);
-        assert!(f.iter().any(|f| f.check == "stages" && f.quote == "Stage 6"));
+        assert!(
+            f.iter()
+                .any(|f| f.check == "stages" && f.quote == "Stage 6")
+        );
         let no_done: Vec<&str> = f
             .iter()
             .filter(|f| f.check == "done_when")
@@ -322,7 +341,8 @@ mod tests {
 
     #[test]
     fn code_fences_are_skipped() {
-        let f = checks("Run the tests.\n```\nsleep for 2 days\ncargo add serde\n```\nDone when ok.\n");
+        let f =
+            checks("Run the tests.\n```\nsleep for 2 days\ncargo add serde\n```\nDone when ok.\n");
         assert_eq!(f, []);
     }
 }

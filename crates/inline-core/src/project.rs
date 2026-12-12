@@ -342,8 +342,11 @@ impl Vault {
 
         let mut doc = Doc::default();
         doc.set("title", default_title(&name));
+        doc.set("purpose", "not set");
         let top_s = top.to_string_lossy().into_owned();
         doc.set("folders", yaml_list(std::slice::from_ref(&top_s)));
+        // A folder link from inline.toml carries over.
+        doc.set("profiles", yaml_list(&self.links_for(&top)));
         let mut source = "folder only";
         if let Some(r) = &repo {
             let cfg = Config::load(&env, Some(r));
@@ -361,22 +364,15 @@ impl Vault {
             if !remotes.is_empty() {
                 doc.set("remotes", yaml_list(&remotes));
             }
-            let linked = self.links_for(&top);
-            if !linked.is_empty() {
-                doc.set("profiles", yaml_list(&linked));
-            }
-            let account = facts
-                .push_account
-                .clone()
-                .map(|a| {
-                    source = "the account pushes sign in as";
-                    a
-                })
-                .or_else(|| {
-                    facts.gh_user.clone().inspect(|_| {
-                        source = "gh's active account";
-                    })
-                });
+            let account = if let Some(a) = facts.push_account.clone() {
+                source = "the account pushes sign in as";
+                Some(a)
+            } else if let Some(g) = facts.gh_user.clone() {
+                source = "gh's active account";
+                Some(g)
+            } else {
+                None
+            };
             doc.set("account", account.unwrap_or_else(|| "not set".into()));
             doc.set_opt("commit_name", facts.commit_name.as_deref());
             doc.set_opt("commit_email", facts.commit_email.as_deref());

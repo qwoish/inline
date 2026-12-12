@@ -49,7 +49,8 @@ fn submit_answer_undo() {
     assert_eq!(a.status, ReviewStatus::Approved);
     assert_eq!(a.notes.as_deref(), Some("Go ahead."));
     assert!(
-        v.answer_review(&s.id, ReviewStatus::SentBack, None).is_err(),
+        v.answer_review(&s.id, ReviewStatus::SentBack, None)
+            .is_err(),
         "an answered request can't be answered again"
     );
 

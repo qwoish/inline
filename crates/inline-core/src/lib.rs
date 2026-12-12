@@ -21,21 +21,21 @@ mod store;
 mod util;
 mod vault;
 
+pub use account::{AccountCheck, AccountFacts, CheckState, Expected, PushSignIn};
 pub use error::{Error, Result};
 pub use frontmatter::Doc;
-pub use account::{AccountCheck, AccountFacts, CheckState, Expected, PushSignIn};
 pub use gitconfig::GitEnv;
 pub use ops::{
     AddRule, GetResult, ImageInput, ProfileSummary, Saved, StartResult, UndoResult, hook_text,
 };
 pub use plancheck::{Flag, check_plan};
 pub use project::{MatchedBy, Project, ProjectMatch, ProjectSummary};
-pub use seed::SeedAddition;
-pub use review::{Review, ReviewAnswer, ReviewKind, ReviewStatus, SubmitReview, Submitted};
-pub use util::count_word;
 pub use render::estimate_tokens;
+pub use review::{Review, ReviewAnswer, ReviewKind, ReviewStatus, SubmitReview, Submitted};
 pub use search::Hit;
+pub use seed::SeedAddition;
 pub use store::LogEntry;
+pub use util::count_word;
 pub use vault::{Item, Kind, Level, Profile, Vault};
 
 /// Sent to every MCP client as `instructions`, and printed by `inl setup`.

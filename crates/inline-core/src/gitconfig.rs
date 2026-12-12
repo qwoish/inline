@@ -127,8 +127,7 @@ fn system_candidates() -> Vec<PathBuf> {
             }
         }
     }
-    let install =
-        install.or_else(|| var_path("ProgramFiles").map(|p| p.join("Git")));
+    let install = install.or_else(|| var_path("ProgramFiles").map(|p| p.join("Git")));
     if let Some(i) = install {
         out.push(i.join("etc").join("gitconfig"));
     }
@@ -183,20 +182,14 @@ impl Repo {
                     .ok()
                     .map(|c| {
                         let p = PathBuf::from(c.trim());
-                        crate::util::absolute(&if p.is_absolute() {
-                            p
-                        } else {
-                            git_dir.join(p)
-                        })
+                        crate::util::absolute(&if p.is_absolute() { p } else { git_dir.join(p) })
                     })
                     .unwrap_or_else(|| git_dir.clone());
-                let branch = fs::read_to_string(git_dir.join("HEAD"))
-                    .ok()
-                    .and_then(|h| {
-                        h.trim()
-                            .strip_prefix("ref: refs/heads/")
-                            .map(str::to_string)
-                    });
+                let branch = fs::read_to_string(git_dir.join("HEAD")).ok().and_then(|h| {
+                    h.trim()
+                        .strip_prefix("ref: refs/heads/")
+                        .map(str::to_string)
+                });
                 return Some(Repo {
                     top: dir,
                     git_dir,
@@ -320,7 +313,8 @@ impl Config {
         match kind {
             "gitdir" | "gitdir/i" => {
                 let Some(r) = repo else { return Some(false) };
-                let mut pat = slashes(&expand(pattern, dir, self.home.as_deref(), true).to_string_lossy());
+                let mut pat =
+                    slashes(&expand(pattern, dir, self.home.as_deref(), true).to_string_lossy());
                 if pattern.starts_with("./") || pattern.starts_with("~/") || is_abs(&pat) {
                     // Already absolute.
                 } else {
@@ -363,16 +357,12 @@ impl Config {
     /// The last value and the file it came from.
     pub fn get_with_origin(&self, key: &str) -> Option<(String, String)> {
         let key = normalize_key(key);
-        self.entries
-            .iter()
-            .rev()
-            .find(|e| e.key == key)
-            .map(|e| {
-                (
-                    e.value.clone().unwrap_or_else(|| "true".into()),
-                    e.origin.clone(),
-                )
-            })
+        self.entries.iter().rev().find(|e| e.key == key).map(|e| {
+            (
+                e.value.clone().unwrap_or_else(|| "true".into()),
+                e.origin.clone(),
+            )
+        })
     }
 
     pub fn get_bool(&self, key: &str) -> bool {
@@ -398,7 +388,9 @@ impl Config {
 
     /// Entries whose key starts with `prefix`, in order.
     pub fn with_prefix<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = &'a Entry> + 'a {
-        self.entries.iter().filter(move |e| e.key.starts_with(prefix))
+        self.entries
+            .iter()
+            .filter(move |e| e.key.starts_with(prefix))
     }
 }
 

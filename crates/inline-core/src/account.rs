@@ -89,7 +89,10 @@ impl RemoteUrl {
 
 fn looks_like_drive(s: &str) -> bool {
     let b = s.as_bytes();
-    b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() && (b.len() == 2 || b[2] == b'\\' || b[2] == b'/')
+    b.len() >= 2
+        && b[1] == b':'
+        && b[0].is_ascii_alphabetic()
+        && (b.len() == 2 || b[2] == b'\\' || b[2] == b'/')
 }
 
 /// How pushes to the remote sign in.
@@ -430,7 +433,12 @@ pub fn gh_active_user(path: &Path, host: &str) -> (bool, Option<String>) {
         }
         let indent = line.len() - trimmed.len();
         if indent == 0 {
-            let key = trimmed.split(':').next().unwrap_or("").trim().trim_matches(['"', '\'']);
+            let key = trimmed
+                .split(':')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_matches(['"', '\'']);
             in_host = key.eq_ignore_ascii_case(host);
             child_indent = None;
             continue;
@@ -600,7 +608,9 @@ pub fn check(expected: &Expected, facts: &AccountFacts) -> AccountCheck {
             let g = facts.gh_user.clone().unwrap_or_default();
             if !(facts.push == PushSignIn::Gh && mismatch) {
                 mismatch = true;
-                sentences.push(format!("gh is signed in as {g}, but the project says {acct}."));
+                sentences.push(format!(
+                    "gh is signed in as {g}, but the project says {acct}."
+                ));
             }
             if !commands.contains(&switch) {
                 commands.insert(0, switch.clone());
@@ -651,8 +661,14 @@ pub fn check(expected: &Expected, facts: &AccountFacts) -> AccountCheck {
                 .find(|(f, _, _)| *f == field)
                 .map(|(_, h, w)| if have { h.clone() } else { w.clone() })
         };
-        let have = person(pick("name", true).as_deref(), pick("email", true).as_deref());
-        let want = person(pick("name", false).as_deref(), pick("email", false).as_deref());
+        let have = person(
+            pick("name", true).as_deref(),
+            pick("email", true).as_deref(),
+        );
+        let want = person(
+            pick("name", false).as_deref(),
+            pick("email", false).as_deref(),
+        );
         sentences.push(format!(
             "Commits would be authored as {have}, but the project says {want}."
         ));
@@ -746,7 +762,10 @@ mod tests {
     #[test]
     fn remote_urls() {
         let h = RemoteUrl::parse("https://github.com/Octo-Dev/current.git").unwrap();
-        assert_eq!((h.host.as_str(), h.owner.as_str(), h.path.as_str()), ("github.com", "Octo-Dev", "Octo-Dev/current"));
+        assert_eq!(
+            (h.host.as_str(), h.owner.as_str(), h.path.as_str()),
+            ("github.com", "Octo-Dev", "Octo-Dev/current")
+        );
         assert!(!h.ssh);
         let s = RemoteUrl::parse("git@github.com:octo-dev/current.git").unwrap();
         assert!(s.ssh && s.same_repo(&h) && s.user.is_none());
@@ -761,14 +780,33 @@ mod tests {
 
     #[test]
     fn credential_sections() {
-        assert!(credential_url_matches("https://github.com", "https://github.com/a/b"));
-        assert!(!credential_url_matches("https://gitlab.com", "https://github.com/a/b"));
-        assert!(credential_url_matches("https://github.com/a", "https://github.com/a/b"));
-        assert!(!credential_url_matches("https://github.com/c", "https://github.com/a/b"));
-        assert!(credential_url_matches("https://*.example.com", "https://git.example.com/a"));
+        assert!(credential_url_matches(
+            "https://github.com",
+            "https://github.com/a/b"
+        ));
+        assert!(!credential_url_matches(
+            "https://gitlab.com",
+            "https://github.com/a/b"
+        ));
+        assert!(credential_url_matches(
+            "https://github.com/a",
+            "https://github.com/a/b"
+        ));
+        assert!(!credential_url_matches(
+            "https://github.com/c",
+            "https://github.com/a/b"
+        ));
+        assert!(credential_url_matches(
+            "https://*.example.com",
+            "https://git.example.com/a"
+        ));
         assert!(is_gh_helper("!gh auth git-credential"));
-        assert!(is_gh_helper("!'C:\\Program Files\\GitHub CLI\\gh.exe' auth git-credential"));
+        assert!(is_gh_helper(
+            "!'C:\\Program Files\\GitHub CLI\\gh.exe' auth git-credential"
+        ));
         assert!(is_gcm("manager"));
-        assert!(is_gcm("C:/Program\\ Files/Git/mingw64/bin/git-credential-manager.exe"));
+        assert!(is_gcm(
+            "C:/Program\\ Files/Git/mingw64/bin/git-credential-manager.exe"
+        ));
     }
 }
