@@ -1,12 +1,12 @@
-//! `inl mcp`: the MCP server AI clients launch over stdio. Six tools for guidance,
-//! two for requests for review.
+//! `inl mcp`: the MCP server AI clients launch over stdio. Six tools for guidance
+//! (save also takes notes and letters), ack for letters, and two for requests for review.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine;
-use inline_core::{AddRule, ImageInput, Level, ReviewKind, SubmitReview, Vault};
+use inline_core::{AddRule, ImageInput, Level, NewNote, ReviewKind, SubmitReview, Vault};
 
 /// The longest `get_review` waits in one call. Hosts time out long tool calls, so a
 /// wait stays well under a minute; ask again for longer.
@@ -93,20 +93,32 @@ fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             "save",
-            "Save durable knowledge: a memory (one fact), a reference (with a one-line summary), or a new profile (needs when). Never secrets or personal data.",
+            "Save durable knowledge: a memory (one fact), a reference (with a one-line summary), a new profile (needs when), a note, or a letter to the next agents in a project or profile (needs about). Never secrets or personal data.",
             schema(json!({
                 "type": "object",
                 "properties": {
-                    "kind": {"type": "string", "enum": ["memory", "reference", "profile"]},
-                    "profile": {"type": "string", "description": "Where to save; for kind profile, the new profile's name (ui/roblox for a child)."},
-                    "title": {"type": "string", "description": "The fact, the reference title, or the profile title."},
+                    "kind": {"type": "string", "enum": ["memory", "reference", "profile", "note", "letter"]},
+                    "profile": {"type": "string", "description": "Memory, reference: where to save. Profile: the new profile's name (ui/roblox for a child)."},
+                    "title": {"type": "string", "description": "The fact, the reference title, or the profile, note or letter title."},
                     "body": {"type": "string"},
                     "summary": {"type": "string", "description": "Reference: the one line agents see."},
                     "when": {"type": "string", "description": "Profile: when agents should load it."},
-                    "file": {"type": "string", "description": "Reference: an image file path, or base64 image data."},
+                    "about": {"type": "string", "description": "Note, letter: project:<name>, profile:<name> or id:<id>. A letter needs a project or profile."},
+                    "share": {"type": "boolean", "description": "Note: let agents find it. Notes are private to the user otherwise."},
+                    "remind": {"type": "string", "description": "Note: a date (YYYY-MM-DD) when it comes back to the user."},
+                    "file": {"type": "string", "description": "Reference, note, letter: an image file path, or base64 image data."},
                     "source": {"type": "string", "description": "Reference: the URL it came from, if from the web."}
                 },
-                "required": ["kind", "profile"]
+                "required": ["kind"]
+            })),
+        ),
+        Tool::new(
+            "ack",
+            "Acknowledge a letter shown to you at start or load_profile, once you've read it and acted on it. It stops showing.",
+            schema(json!({
+                "type": "object",
+                "properties": {"id": {"type": "string"}},
+                "required": ["id"]
             })),
         ),
         Tool::new(
@@ -225,8 +237,24 @@ impl Server {
             }
             "save" => {
                 let v = self.vault(agent, None)?;
+                let kind = need(args, "kind")?;
+                if kind == "note" || kind == "letter" {
+                    let image = arg(args, "file")
+                        .map(|f| ImageInput::from_arg(&f))
+                        .transpose()?;
+                    let saved = v.add_note(NewNote {
+                        title: arg(args, "title"),
+                        body: arg(args, "body").unwrap_or_default(),
+                        about: arg(args, "about"),
+                        letter: kind == "letter",
+                        share: arg(args, "share").is_some_and(|s| s == "true"),
+                        remind: arg(args, "remind"),
+                        image,
+                    })?;
+                    return text(format!("{} Id {}.", saved.message, saved.id));
+                }
                 let profile = need(args, "profile")?;
-                let saved = match need(args, "kind")?.as_str() {
+                let saved = match kind.as_str() {
                     "memory" => v.save_memory(
                         &profile,
                         &arg(args, "title")
@@ -255,11 +283,15 @@ impl Server {
                     )?,
                     other => {
                         return Err(inline_core::Error::Invalid(format!(
-                            "Unknown kind \"{other}\": use memory, reference or profile."
+                            "Unknown kind \"{other}\": use memory, reference, profile, note or letter."
                         )));
                     }
                 };
                 text(format!("{} Id {}.", saved.message, saved.id))
+            }
+            "ack" => {
+                let v = self.vault(agent, None)?;
+                text(v.ack(&need(args, "id")?)?.message)
             }
             "submit_for_review" => {
                 let v = self.vault(agent, arg(args, "folder"))?;

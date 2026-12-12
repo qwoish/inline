@@ -271,3 +271,112 @@ fn me_is_shown_before_it_is_added() {
             .contains("- me: Anything about the user")
     );
 }
+
+#[test]
+fn notes_letters_and_links_from_the_command_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let vault = tmp.path().join("vault");
+    let app = tmp.path().join("app");
+    std::fs::create_dir_all(app.join("docs")).unwrap();
+    std::fs::write(app.join("docs").join("plan.md"), "plan").unwrap();
+    assert!(inl(&vault, &["profile", "ls"]).status.success());
+    std::fs::create_dir_all(vault.join("projects")).unwrap();
+    std::fs::write(
+        vault.join("projects").join("app.md"),
+        format!("---\ntitle: App\nfolders:\n  - {}\n---\n", app.display()),
+    )
+    .unwrap();
+    let json = |args: &[&str]| -> serde_json::Value {
+        let mut all = vec!["--json"];
+        all.extend_from_slice(args);
+        let out = inl(&vault, &all);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let letter = json(&[
+        "note",
+        "add",
+        "Finish the hotkey.",
+        "--about",
+        "project:app",
+        "--letter",
+    ])["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let note = json(&["note", "add", "Loose thought.", "--remind", "2026-01-02"])["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let start = |args: &[&str]| -> String {
+        let mut all = vec!["start", "--folder"];
+        let f = app.to_string_lossy().into_owned();
+        all.push(&f);
+        all.extend_from_slice(args);
+        String::from_utf8(inl(&vault, &all).stdout).unwrap()
+    };
+    assert!(start(&[]).contains("# Letter: Finish the hotkey."));
+    assert!(
+        inl(&vault, &["--agent", "codex", "ack", &letter])
+            .status
+            .success()
+    );
+    assert!(!start(&[]).contains("# Letter"));
+    let shown = String::from_utf8(inl(&vault, &["note", "show", &letter]).stdout).unwrap();
+    assert!(
+        shown.contains("Letter, acknowledged by codex at "),
+        "{shown}"
+    );
+    assert!(inl(&vault, &["note", "resend", &letter]).status.success());
+    assert!(start(&[]).contains("# Letter: Finish the hotkey."));
+
+    assert!(
+        inl(&vault, &["note", "append", &note, "Second thought."])
+            .status
+            .success()
+    );
+    let due = json(&["note", "due"]);
+    assert_eq!(due[0]["id"], note.as_str());
+    assert_eq!(
+        json(&["note", "list", "--letters"])
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let plan = app.join("docs").join("plan.md");
+    json(&[
+        "link",
+        "add",
+        &note,
+        &plan.to_string_lossy(),
+        "--why",
+        "the plan",
+    ]);
+    json(&["link", "add", &note, &letter]);
+    let list = json(&["link", "list", &note]);
+    assert_eq!(list["links"][0]["to"], "project-file:app/docs/plan.md");
+    assert_eq!(list["links"][1]["to"], format!("id:{letter}"));
+    let back = json(&["link", "list", &letter]);
+    assert_eq!(back["backlinks"][0]["from"], format!("id:{note}"));
+    assert_eq!(back["backlinks"][0]["private"], true);
+    json(&["link", "remove", &note, "project-file:app/docs/plan.md"]);
+    assert_eq!(
+        json(&["link", "list", &note])["links"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // The old folder-link form still explains itself.
+    let old = inl(&vault, &["link", "C:\\games", "--profiles", "roblox"]);
+    assert_eq!(old.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&old.stderr).contains("inl project draft"));
+}

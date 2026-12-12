@@ -934,7 +934,7 @@ fn strip_folder(folder: &Path, path: &Path) -> Option<String> {
 }
 
 fn join_rel(folder: &Path, rel: &str) -> PathBuf {
-    let mut p = folder.to_path_buf();
+    let mut p = absolute(folder);
     for part in rel.split('/') {
         p.push(part);
     }

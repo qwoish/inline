@@ -119,6 +119,7 @@ fn start_load_profile_add_rule_over_stdio() {
             "get",
             "add_rule",
             "save",
+            "ack",
             "submit_for_review",
             "get_review"
         ]
@@ -241,4 +242,78 @@ fn start_load_profile_add_rule_over_stdio() {
     let log = std::fs::read_to_string(tmp.path().join(".inline/log.jsonl")).unwrap();
     assert!(log.contains(r#""agent":"e2e-client","action":"add_rule""#));
     assert!(log.contains(r#""agent":"e2e-client","action":"start""#));
+}
+
+#[test]
+fn notes_and_letters_over_stdio() {
+    let tmp = tempfile::tempdir().unwrap();
+    let vault = tmp.path().join("vault");
+    let app = tmp.path().join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    inline_core::Vault::open(&vault).unwrap();
+    std::fs::create_dir_all(vault.join("projects")).unwrap();
+    std::fs::write(
+        vault.join("projects").join("app.md"),
+        format!("---\ntitle: App\nfolders:\n  - {}\n---\n", app.display()),
+    )
+    .unwrap();
+    let mut c = Client::start(&vault);
+    c.request(
+        "initialize",
+        json!({
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "e2e-client", "version": "1.0"}
+        }),
+    );
+    c.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    let folder = app.to_string_lossy().into_owned();
+
+    let saved = text(&c.call(
+        "save",
+        json!({"kind": "letter", "about": "project:app", "title": "Finish the hotkey", "body": "Record F13 too."}),
+    ));
+    assert!(saved.starts_with("Letter saved."), "{saved}");
+    let id = saved
+        .trim_end_matches('.')
+        .rsplit("Id ")
+        .next()
+        .unwrap()
+        .to_string();
+    let refused = c.call("save", json!({"kind": "letter", "body": "To nobody."}));
+    assert_eq!(refused["isError"], json!(true));
+
+    for _ in 0..2 {
+        let s = text(&c.call("start", json!({"folder": folder})));
+        assert!(s.contains("# Letter: Finish the hotkey\n"), "{s}");
+        assert!(s.contains(&format!("the MCP tool ack with id {id}.")));
+    }
+    assert!(!text(&c.call("start", json!({}))).contains("# Letter"));
+
+    // A private note can't be found; a shared one can.
+    c.call(
+        "save",
+        json!({"kind": "note", "body": "Wombat, just for me."}),
+    );
+    c.call(
+        "save",
+        json!({"kind": "note", "body": "Numbat, for agents.", "share": true}),
+    );
+    assert_eq!(
+        text(&c.call("search", json!({"query": "wombat"}))),
+        "No matches."
+    );
+    assert!(text(&c.call("search", json!({"query": "numbat"}))).contains("Note, get "));
+
+    let acked = text(&c.call("ack", json!({"id": id})));
+    assert!(acked.starts_with("Acknowledged."), "{acked}");
+    assert!(!text(&c.call("start", json!({"folder": folder}))).contains("# Letter"));
+
+    drop(c.stdin);
+    let _ = c.child.wait();
+    let v = inline_core::Vault::open(&vault).unwrap();
+    assert_eq!(
+        v.note_show(&id).unwrap().summary.acked_by.as_deref(),
+        Some("e2e-client")
+    );
 }

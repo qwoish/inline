@@ -10,7 +10,10 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use inline_core::setup::{self, ClaudePaths};
-use inline_core::{AddRule, CheckState, Error, ImageInput, Level, ReviewKind, SubmitReview, Vault};
+use inline_core::{
+    AddRule, CheckState, Error, ImageInput, Level, LinkList, NewNote, NoteFilter, NoteSummary,
+    ReviewKind, SubmitReview, Vault,
+};
 use serde::Serialize;
 
 #[derive(Parser)]
@@ -94,11 +97,17 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ReviewCmd,
     },
-    /// Replaced by projects: inline.toml links are read, never written. Use `inl project draft`.
-    #[command(hide = true)]
+    /// Notes: private unless shared, or a letter to future agents.
+    Note {
+        #[command(subcommand)]
+        cmd: NoteCmd,
+    },
+    /// Say you've read a letter. It stops showing at start until the user re-sends it.
+    Ack { id: String },
+    /// Typed links from a rule, reference, memory, note or project.
     Link {
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        rest: Vec<String>,
+        #[command(subcommand)]
+        cmd: LinkCmd,
     },
     /// Replaced by projects. Edit or remove the project file instead.
     #[command(hide = true)]
@@ -168,6 +177,88 @@ enum ProfileCmd {
         #[arg(long)]
         yes: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum NoteCmd {
+    /// Write a note. It's private unless --share or --letter.
+    Add {
+        /// The text, or - to read it from stdin.
+        text: String,
+        /// Default: the first line.
+        #[arg(long)]
+        title: Option<String>,
+        /// What it's about: project:<name>, profile:<name> or id:<id>. Leave out for a loose note.
+        #[arg(long)]
+        about: Option<String>,
+        /// A letter to agents in that project or profile, shown at every start until one acknowledges it.
+        #[arg(long)]
+        letter: bool,
+        /// Let agents find and read it.
+        #[arg(long)]
+        share: bool,
+        /// A date (YYYY-MM-DD) when it should come back to you.
+        #[arg(long)]
+        remind: Option<String>,
+        /// An image file.
+        #[arg(long)]
+        image: Option<PathBuf>,
+    },
+    /// Add a dated entry at the end of a note. The rest of it is untouched.
+    Append {
+        /// The note's id, id prefix or file name.
+        note: String,
+        /// The text, or - to read it from stdin.
+        text: Option<String>,
+        /// An image file.
+        #[arg(long)]
+        image: Option<PathBuf>,
+    },
+    /// Every note, oldest first.
+    List {
+        /// Only notes about nothing in particular.
+        #[arg(long)]
+        loose: bool,
+        /// Only letters.
+        #[arg(long, conflicts_with = "loose")]
+        letters: bool,
+        /// Only notes shared with agents.
+        #[arg(long, conflicts_with_all = ["loose", "letters"])]
+        shared: bool,
+    },
+    /// A whole note, with who acknowledged a letter, its links and what links to it.
+    Show { note: String },
+    /// Notes whose reminder date has come.
+    Due,
+    /// Show an acknowledged letter to agents again.
+    Resend { id: String },
+    /// Share a note with agents, or with --off make it private again.
+    Share {
+        id: String,
+        #[arg(long)]
+        off: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum LinkCmd {
+    /// Link an item to a target: id:, profile:, project:, url:, file: or project-file:<project>/<path>.
+    /// A web address, a path or an id also work as they are.
+    Add {
+        /// An id, or project:<name>.
+        item: String,
+        target: String,
+        /// Why it's linked, in a few words.
+        #[arg(long)]
+        why: Option<String>,
+    },
+    /// Remove a link.
+    Remove { item: String, target: String },
+    /// An item's links, checked, and what links to it. profile:<name> lists what links to a profile.
+    List { item: String },
+    /// Folder links moved to project files.
+    #[command(external_subcommand)]
+    Old(Vec<String>),
 }
 
 #[derive(Subcommand)]
@@ -541,10 +632,11 @@ fn run(cli: Cli) -> Result<i32, Error> {
                 }
             }
         }
-        Cmd::Link { .. } | Cmd::Unlink { .. } => {
-            return Err(Error::Invalid(
-                "Folder links now live in project files, and inline.toml is only read. Run `inl project draft <folder>`, then list the profiles under profiles: in the file it writes.".into(),
-            ));
+        Cmd::Link {
+            cmd: LinkCmd::Old(rest),
+        } => return Err(old_link(rest.first().map(String::as_str))),
+        Cmd::Unlink { .. } => {
+            return Err(old_link(None));
         }
         Cmd::Profile {
             cmd: ProfileCmd::Seed { name, yes },
@@ -684,6 +776,16 @@ fn run(cli: Cli) -> Result<i32, Error> {
                 return Ok(a.status.exit_code());
             }
         },
+        Cmd::Note { cmd } => return note(open()?, cmd, json),
+        Cmd::Ack { id } => {
+            let r = open()?.ack(&id)?;
+            if json {
+                print_json(&r)?;
+            } else {
+                println!("{}", r.message);
+            }
+        }
+        Cmd::Link { cmd } => return link(open()?, cmd, json),
         Cmd::Undo { id } => {
             let r = open()?.undo(id.as_deref())?;
             if json {
@@ -755,4 +857,239 @@ fn run(cli: Cli) -> Result<i32, Error> {
         },
     }
     Ok(0)
+}
+
+/// Text from an argument, or stdin for `-`.
+fn text_arg(text: &str) -> Result<String, Error> {
+    if text == "-" {
+        read_stdin_or_file(Path::new("-"))
+    } else {
+        Ok(text.to_string())
+    }
+}
+
+fn note_line(n: &NoteSummary) {
+    println!("{}  {}", n.id, n.title);
+    let mut parts = vec![format!("{}.", n.state)];
+    match &n.about_label {
+        Some(a) => parts.push(format!("About {a}.")),
+        None => parts.push("Loose.".into()),
+    }
+    if let Some(r) = &n.remind {
+        parts.push(format!("Remind {r}."));
+    }
+    println!("    {}", parts.join(" "));
+}
+
+fn note(v: Vault, cmd: NoteCmd, json: bool) -> Result<i32, Error> {
+    match cmd {
+        NoteCmd::Add {
+            text,
+            title,
+            about,
+            letter,
+            share,
+            remind,
+            image,
+        } => {
+            let saved = v.add_note(NewNote {
+                title,
+                body: text_arg(&text)?,
+                about,
+                letter,
+                share,
+                remind,
+                image: image.map(ImageInput::Path),
+            })?;
+            if json {
+                print_json(&saved)?;
+            } else {
+                println!("{} Id {}.", saved.message, saved.id);
+            }
+        }
+        NoteCmd::Append { note, text, image } => {
+            let text = match text {
+                Some(t) => text_arg(&t)?,
+                None => String::new(),
+            };
+            let saved = v.append_note(&note, &text, image.map(ImageInput::Path))?;
+            if json {
+                print_json(&saved)?;
+            } else {
+                println!(
+                    "{} Undo with: inl undo {}",
+                    saved.message,
+                    saved.op.unwrap_or_default()
+                );
+            }
+        }
+        NoteCmd::List {
+            loose,
+            letters,
+            shared,
+        } => {
+            let filter = if loose {
+                NoteFilter::Loose
+            } else if letters {
+                NoteFilter::Letters
+            } else if shared {
+                NoteFilter::Shared
+            } else {
+                NoteFilter::All
+            };
+            let list = v.note_list(filter);
+            if json {
+                print_json(&list)?;
+            } else if list.is_empty() {
+                println!("No notes yet. Write one with: inl note add \"...\"");
+            } else {
+                list.iter().for_each(note_line);
+            }
+        }
+        NoteCmd::Due => {
+            let list = v.notes_due();
+            if json {
+                print_json(&list)?;
+            } else if list.is_empty() {
+                println!("No reminders due.");
+            } else {
+                list.iter().for_each(note_line);
+            }
+        }
+        NoteCmd::Show { note } => {
+            let n = v.note_show(&note)?;
+            if json {
+                print_json(&n)?;
+                return Ok(0);
+            }
+            let s = &n.summary;
+            println!("# {}", s.title);
+            println!("Id {}. {}", s.id, s.path);
+            match &s.about_label {
+                Some(a) => println!("About {a}."),
+                None => println!("A loose note."),
+            }
+            println!("{}.", s.state);
+            if s.letter && s.acked_by.is_some() {
+                println!("Re-send it with: inl note resend {}", s.id);
+            }
+            if let Some(r) = &s.remind {
+                println!("Remind: {r}");
+            }
+            match (&n.by, &n.created) {
+                (Some(by), Some(at)) => println!("Added by {by} at {at}."),
+                (Some(by), None) => println!("Added by {by}."),
+                _ => {}
+            }
+            let body = n.body.trim();
+            if !body.is_empty() {
+                println!("\n{body}");
+            }
+            print_links(&n.links, true);
+        }
+        NoteCmd::Resend { id } => {
+            let r = v.resend(&id)?;
+            if json {
+                print_json(&r)?;
+            } else {
+                println!("{}", r.message);
+            }
+        }
+        NoteCmd::Share { id, off } => {
+            let r = v.set_note_share(&id, !off)?;
+            if json {
+                print_json(&r)?;
+            } else {
+                println!("{}", r.message);
+            }
+        }
+    }
+    Ok(0)
+}
+
+fn print_links(list: &LinkList, blank_first: bool) {
+    let key = list.key.to_string();
+    let item = key.strip_prefix("id:").unwrap_or(&key);
+    if blank_first && (!list.links.is_empty() || !list.backlinks.is_empty()) {
+        println!();
+    }
+    if !list.links.is_empty() {
+        println!("Links:");
+    }
+    for l in &list.links {
+        let why = l
+            .why
+            .as_deref()
+            .map(|w| format!(" ({w})"))
+            .unwrap_or_default();
+        if !l.missing {
+            println!("  {}{why}\n      {}", l.to, l.what);
+            continue;
+        }
+        println!(
+            "  {}{why}\n      Missing: {}",
+            l.to,
+            l.problem.as_deref().unwrap_or("")
+        );
+        if let Some(s) = l.suggestions.first() {
+            let others: Vec<String> = l.suggestions[1..].iter().map(|t| t.to_string()).collect();
+            println!("      Same name in the project: {s}");
+            if !others.is_empty() {
+                println!("      Also: {}", others.join(", "));
+            }
+            println!("      Relink with:");
+            println!("        inl link add {item} \"{s}\"");
+            println!("        inl link remove {item} \"{}\"", l.to);
+        }
+    }
+    if !list.backlinks.is_empty() {
+        println!("Linked from:");
+    }
+    for b in &list.backlinks {
+        let why = b
+            .why
+            .as_deref()
+            .map(|w| format!(" ({w})"))
+            .unwrap_or_default();
+        let private = if b.private { ", private" } else { "" };
+        println!("  {}{why}\n      {}{private}", b.what, b.from);
+    }
+}
+
+fn link(v: Vault, cmd: LinkCmd, json: bool) -> Result<i32, Error> {
+    let saved = match cmd {
+        LinkCmd::Add { item, target, why } => v.add_link(&item, &target, why.as_deref())?,
+        LinkCmd::Remove { item, target } => v.remove_link(&item, &target)?,
+        LinkCmd::List { item } => {
+            let list = v.link_list(&item)?;
+            if json {
+                print_json(&list)?;
+            } else {
+                println!("{}", list.what);
+                if list.links.is_empty() && list.backlinks.is_empty() {
+                    println!("No links, and nothing links here.");
+                }
+                print_links(&list, false);
+            }
+            return Ok(0);
+        }
+        LinkCmd::Old(rest) => return Err(old_link(rest.first().map(String::as_str))),
+    };
+    if json {
+        print_json(&saved)?;
+    } else {
+        match &saved.op {
+            Some(op) => println!("{} Undo with: inl undo {op}", saved.message),
+            None => println!("{}", saved.message),
+        }
+    }
+    Ok(0)
+}
+
+/// `inl link <folder> --profiles …` and `inl unlink` from before projects.
+fn old_link(folder: Option<&str>) -> Error {
+    let folder = folder.unwrap_or("<folder>");
+    Error::Invalid(format!(
+        "Folder links now live in project files, and inline.toml is only read. Run `inl project draft {folder}`, then list the profiles under profiles: in the file it writes. (inl link add links items, see inl link --help.)"
+    ))
 }
