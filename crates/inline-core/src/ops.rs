@@ -272,13 +272,19 @@ impl Vault {
     /// A reference's full text and image, a rule's or memory's details, or a shared
     /// note or letter, then what it links to. Private notes are never returned.
     pub fn get(&self, id: &str) -> Result<GetResult> {
-        let not_found = || Error::NotFound(format!("Nothing has the id {}.", id.trim()));
+        // Word for word what find_any says for an id nobody has.
+        let shown = id.trim();
+        let shown = shown
+            .strip_prefix("id:")
+            .or_else(|| shown.strip_prefix("ID:"))
+            .unwrap_or(shown)
+            .trim()
+            .to_string();
+        let not_found = || Error::NotFound(format!("Nothing has the id {shown}."));
         let item = match self.find_any(id, false) {
             Ok(Holder::Item(item)) => item,
             Ok(Holder::Note(n)) => {
-                if let Some(Target::Profile(p)) = n.about()
-                    && !self.visible(&p)
-                {
+                if self.note_hidden(&n) {
                     return Err(not_found());
                 }
                 let mut text = self.note_agent_text(&n);

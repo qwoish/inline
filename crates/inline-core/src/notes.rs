@@ -65,9 +65,9 @@ impl Note {
             s == "agents" || s == "true"
         })
     }
-    /// Agents may see it: it's shared, or it's a letter.
+    /// Agents may see it: it's shared, or it's a letter the user has let through.
     pub fn agents_see(&self) -> bool {
-        self.is_letter() || self.is_shared()
+        (self.is_letter() && !self.is_proposed()) || self.is_shared()
     }
     /// `YYYY-MM-DD`, when it should come back to the user.
     pub fn remind(&self) -> Option<String> {
@@ -79,9 +79,13 @@ impl Note {
     pub fn acked_at(&self) -> Option<String> {
         self.doc.get_str("acked_at")
     }
-    /// A letter no agent has acknowledged yet.
+    /// A letter an agent wrote, waiting for the user to send it on.
+    pub fn is_proposed(&self) -> bool {
+        self.doc.get_str("status").as_deref() == Some("proposed")
+    }
+    /// A sent letter no agent has acknowledged yet.
     pub fn is_waiting(&self) -> bool {
-        self.is_letter() && self.acked_by().is_none()
+        self.is_letter() && !self.is_proposed() && self.acked_by().is_none()
     }
     pub fn links(&self) -> Vec<Link> {
         doc_links(&self.doc)
@@ -355,7 +359,20 @@ impl Vault {
 
         let id = new_id();
         let mut names = Names::new(self);
-        let stem = names.free(NOTES_DIR, &slug(&title), &["md"]);
+        // A folder left by an older note of the same name would mix their images.
+        let base = slug(&title);
+        let mut n = 1;
+        let stem = loop {
+            let b = if n == 1 {
+                base.clone()
+            } else {
+                format!("{base}-{n}")
+            };
+            if !self.path(&format!("{NOTES_DIR}/{b}")).exists() {
+                break names.free(NOTES_DIR, &b, &["md"]);
+            }
+            n += 1;
+        };
         let name = stem.rsplit('/').next().unwrap_or(&stem).to_string();
         let mut changes = Vec::new();
         let mut text = body.clone();
@@ -373,8 +390,14 @@ impl Vault {
         if let Some(a) = &about {
             doc.set("about", a.to_string());
         }
+        // A letter an agent writes reaches every later agent, so it waits for the
+        // user to send it, like a rule an agent thought up itself.
+        let proposed = input.letter && !by_user(self.agent());
         if input.letter {
             doc.set("for", "agents");
+        }
+        if proposed {
+            doc.set("status", "proposed");
         }
         if input.share {
             doc.set("share", "agents");
@@ -398,6 +421,9 @@ impl Vault {
         let op = self.commit(action, profiles.clone(), vec![id.clone()], changes, None)?;
         let place = about.as_ref().map(|a| self.about_label(a));
         let message = match (input.letter, &place, input.share) {
+            (true, Some(p), _) if proposed => {
+                format!("Letter proposed for {p}. The user sends it on before agents see it.")
+            }
             (true, Some(p), _) => format!(
                 "Letter saved. Agents see it at every start in {p} until one acknowledges it."
             ),
@@ -479,6 +505,7 @@ impl Vault {
             match (n.acked_by(), n.acked_at()) {
                 (Some(by), Some(at)) => format!("Letter, acknowledged by {by} at {at}"),
                 (Some(by), None) => format!("Letter, acknowledged by {by}"),
+                _ if n.is_proposed() => "Letter, waiting for you to send it".to_string(),
                 _ => "Letter, waiting for an agent".to_string(),
             }
         } else if n.is_shared() {
@@ -643,6 +670,13 @@ impl Vault {
     /// An agent says it has read a letter. It stops showing until the user re-sends it.
     pub fn ack(&self, id: &str) -> Result<Saved> {
         let mut n = self.find_note(id)?;
+        if !n.agents_see() {
+            // Agents call this: a note they can't see isn't there for them.
+            return Err(Error::NotFound(format!(
+                "No note has the id or name {}.",
+                id.trim().trim_start_matches("id:")
+            )));
+        }
         if !n.is_letter() {
             return Err(Error::Invalid(format!(
                 "{} is a note, not a letter, so there's nothing to acknowledge.",
@@ -669,19 +703,22 @@ impl Vault {
         ))
     }
 
-    /// Shows an acknowledged letter again, at every start, until an agent acknowledges it.
+    /// Shows an acknowledged letter again, or sends on a letter an agent proposed. It
+    /// shows at every start until an agent acknowledges it.
     pub fn resend(&self, id: &str) -> Result<Saved> {
         let mut n = self.find_note(id)?;
         if !n.is_letter() {
             return Err(Error::Invalid(format!("{} isn't a letter.", n.id)));
         }
-        if n.acked_by().is_none() {
+        let proposed = n.is_proposed();
+        if n.acked_by().is_none() && !proposed {
             return Ok(self.note_saved(
                 &n,
                 None,
                 "No agent has acknowledged it yet, so it's still showing.".into(),
             ));
         }
+        n.doc.remove("status");
         n.doc.remove("acked_by");
         n.doc.remove("acked_at");
         let op = self.commit(
@@ -694,7 +731,12 @@ impl Vault {
         Ok(self.note_saved(
             &n,
             Some(op),
-            "Re-sent. Agents see it again until one acknowledges it.".into(),
+            if proposed {
+                "Sent. Agents see it until one acknowledges it."
+            } else {
+                "Re-sent. Agents see it again until one acknowledges it."
+            }
+            .into(),
         ))
     }
 
@@ -742,11 +784,16 @@ impl Vault {
         self.notes()
             .0
             .into_iter()
-            .filter(|n| n.agents_see())
-            .filter(|n| match n.about() {
-                Some(Target::Profile(p)) => self.visible(&p),
-                _ => true,
-            })
+            .filter(|n| n.agents_see() && !self.note_hidden(n))
             .collect()
+    }
+
+    /// A note about a profile, or an item in a profile, locked to other folders.
+    pub(crate) fn note_hidden(&self, n: &Note) -> bool {
+        match n.about() {
+            Some(Target::Profile(p)) => !self.visible(&p),
+            Some(Target::Id(id)) => self.find_item(&id).is_ok_and(|i| !self.visible(&i.profile)),
+            _ => false,
+        }
     }
 }

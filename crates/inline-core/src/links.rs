@@ -644,6 +644,14 @@ impl Vault {
         let mut holder = self.holder(item)?;
         let old = self.find_link(&holder, old)?;
         let new = self.check_target(self.read_target(new)?)?;
+        if new == holder.key() {
+            return Err(Error::Invalid("An item can't link to itself.".into()));
+        }
+        if new != old && holder.links().iter().any(|l| l.to == new) {
+            return Err(Error::Invalid(format!(
+                "It already links to {new}. Remove the link to {old} instead."
+            )));
+        }
         let rel = holder.rel().to_string();
         let mut seq = links_seq(holder.doc(), &rel)?;
         for v in seq.iter_mut() {
@@ -820,10 +828,7 @@ impl Vault {
             h.is_private()
                 || match h {
                     Holder::Item(i) => !self.visible(&i.profile),
-                    Holder::Note(n) => match n.about() {
-                        Some(Target::Profile(p)) => !self.visible(&p),
-                        _ => false,
-                    },
+                    Holder::Note(n) => self.note_hidden(n),
                     Holder::Project(_) => false,
                 }
         };

@@ -230,7 +230,7 @@ enum NoteCmd {
     Show { note: String },
     /// Notes whose reminder date has come.
     Due,
-    /// Show an acknowledged letter to agents again.
+    /// Send on a letter an agent proposed, or show an acknowledged letter again.
     Resend { id: String },
     /// Share a note with agents, or with --off make it private again.
     Share {

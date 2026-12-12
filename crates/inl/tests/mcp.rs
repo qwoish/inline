@@ -273,7 +273,11 @@ fn notes_and_letters_over_stdio() {
         "save",
         json!({"kind": "letter", "about": "project:app", "title": "Finish the hotkey", "body": "Record F13 too."}),
     ));
-    assert!(saved.starts_with("Letter saved."), "{saved}");
+    // A letter an agent writes waits for the user to send it on.
+    assert!(
+        saved.starts_with("Letter proposed for the App project."),
+        "{saved}"
+    );
     let id = saved
         .trim_end_matches('.')
         .rsplit("Id ")
@@ -282,6 +286,11 @@ fn notes_and_letters_over_stdio() {
         .to_string();
     let refused = c.call("save", json!({"kind": "letter", "body": "To nobody."}));
     assert_eq!(refused["isError"], json!(true));
+    assert!(!text(&c.call("start", json!({"folder": folder}))).contains("# Letter"));
+    inline_core::Vault::open(&vault)
+        .unwrap()
+        .resend(&id)
+        .unwrap();
 
     for _ in 0..2 {
         let s = text(&c.call("start", json!({"folder": folder})));

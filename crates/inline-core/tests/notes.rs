@@ -279,6 +279,27 @@ fn a_letter_shows_on_every_start_until_acknowledged() {
     v.ack(&letter).unwrap();
     assert!(!v.start().unwrap().text.contains("# Letter"));
 
+    // A letter an agent writes waits until the user sends it on.
+    let proposed = w
+        .vault()
+        .with_agent("codex")
+        .add_note(NewNote {
+            letter: true,
+            ..note("Codex says: rerun the snapshots.", Some("project:app"))
+        })
+        .unwrap();
+    assert!(proposed.message.starts_with("Letter proposed"));
+    assert!(!v.start().unwrap().text.contains("rerun the snapshots"));
+    assert!(v.get(&proposed.id).is_err(), "agents can't read it yet");
+    assert!(v.ack(&proposed.id).is_err());
+    assert_eq!(
+        w.vault().note_show(&proposed.id).unwrap().summary.state,
+        "Letter, waiting for you to send it"
+    );
+    w.vault().resend(&proposed.id).unwrap();
+    assert!(v.start().unwrap().text.contains("rerun the snapshots"));
+    v.ack(&proposed.id).unwrap();
+
     // A note isn't a letter, and a letter needs a project or a profile.
     let plain = w.note(note("Just a note.", Some("project:app")));
     assert!(v.ack(&plain).is_err());
