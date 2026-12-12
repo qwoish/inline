@@ -1,5 +1,6 @@
-//! Live vault folder watcher: watches `profiles/` with a short debounce so
-//! rules added by agents or `inl rule add` appear automatically in the open window.
+//! Live vault folder watcher: watches the vault with a short debounce so rules,
+//! projects and requests for review added by agents or `inl` appear in the open window.
+//! Inline's own bookkeeping under `.inline/` is ignored.
 
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -29,14 +30,9 @@ impl VaultWatcher {
                 return;
             };
 
-            let profiles_dir = vault_root.join("profiles");
-            let watch_target = if profiles_dir.is_dir() {
-                profiles_dir
-            } else {
-                vault_root
-            };
+            let own = vault_root.join(".inline");
             if watcher
-                .watch(&watch_target, RecursiveMode::Recursive)
+                .watch(&vault_root, RecursiveMode::Recursive)
                 .is_err()
             {
                 return;
@@ -51,7 +47,7 @@ impl VaultWatcher {
                 }
                 match raw_rx.recv_timeout(Duration::from_millis(50)) {
                     Ok(Ok(ev)) => {
-                        if is_relevant(&ev.kind) {
+                        if is_relevant(&ev.kind) && ev.paths.iter().any(|p| !p.starts_with(&own)) {
                             pending = Some(Instant::now());
                         }
                     }

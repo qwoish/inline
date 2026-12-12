@@ -285,15 +285,14 @@ impl RenderOnce for Sheet {
     }
 }
 
-/// The one sentence about what's waiting, with its one action. As a strip it
-/// sits on its own `surface`; on a profile page it sits on the page.
+/// The one sentence about what's waiting, with its one action. Home's strip
+/// puts it on a `surface` (`NeedsYou`); on a profile page it sits on the page.
 #[derive(IntoElement)]
 pub struct WaitingLine {
     palette: Palette,
     sentence: SharedString,
     action: SharedString,
     accent: bool,
-    strip: bool,
     on_action: Option<ClickHandler>,
 }
 
@@ -308,7 +307,6 @@ impl WaitingLine {
             sentence: sentence.into(),
             action: action.into(),
             accent: true,
-            strip: false,
             on_action: None,
         }
     }
@@ -316,11 +314,6 @@ impl WaitingLine {
     /// `Done` in Review is quiet; `Review them` is the accent.
     pub fn accent(mut self, accent: bool) -> Self {
         self.accent = accent;
-        self
-    }
-
-    pub fn strip(mut self, strip: bool) -> Self {
-        self.strip = strip;
         self
     }
 
@@ -334,7 +327,7 @@ impl WaitingLine {
 }
 
 impl RenderOnce for WaitingLine {
-    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let pal = self.palette;
         div()
             .w_full()
@@ -342,14 +335,6 @@ impl RenderOnce for WaitingLine {
             .flex_wrap()
             .items_baseline()
             .gap_x(theme::s12())
-            .when(self.strip, |el| {
-                el.py(theme::strip_pad_y())
-                    .px(theme::strip_pad_x())
-                    .rounded(theme::r_panel())
-                    .bg(pal.surface)
-                    .border(theme::hairline(window))
-                    .border_color(pal.edge)
-            })
             .child(
                 div()
                     .text_token(theme::BODY_MEDIUM)

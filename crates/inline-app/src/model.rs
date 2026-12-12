@@ -7,15 +7,20 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use inline_core::{Item, Level, Profile, Vault, estimate_tokens};
 
 use crate::components::{
-    CardEntry, ReviewActions, RuleLead, SwitcherEntry, WaitingData, count_word, sentence_case,
+    CardEntry, ReviewActions, RuleLead, SwitcherEntry, count_word, sentence_case,
 };
+use crate::needs::{NeedItem, ProjectRow, build_needs, project_rows};
 use crate::plugin_ui::{PluginUiSpec, sample_knock_plugin};
 
 #[derive(Debug, Clone)]
 pub struct HomeModel {
     pub cards: Vec<CardEntry>,
     pub plugins: Vec<PluginUiSpec>,
-    pub waiting: Option<WaitingData>,
+    /// Needs you: requests, account mismatches, then rules waiting.
+    pub needs: Vec<NeedItem>,
+    pub projects: Vec<ProjectRow>,
+    /// Project files Inline couldn't read, said under Projects.
+    pub project_problems: Vec<String>,
 }
 
 impl HomeModel {
@@ -56,10 +61,13 @@ impl HomeModel {
             plugins.push(sample_knock_plugin(accepted_plugin_ids));
         }
 
+        let (projects, project_problems) = vault.projects();
         Self {
             cards,
             plugins,
-            waiting: build_home_waiting(&loaded),
+            needs: build_needs(vault, &loaded, &projects),
+            projects: project_rows(&projects),
+            project_problems,
         }
     }
 }
@@ -118,36 +126,9 @@ fn peek_lines(profile: &Profile, n: usize) -> Vec<String> {
     out
 }
 
-/// "Three new rules from claude-code in UI." across every profile.
-fn build_home_waiting(profiles: &[Profile]) -> Option<WaitingData> {
-    let mut first: Option<String> = None;
-    let mut places: Vec<String> = Vec::new();
-    let mut items: Vec<&Item> = Vec::new();
-    for p in profiles {
-        let waiting = review_items(p);
-        if waiting.is_empty() {
-            continue;
-        }
-        first.get_or_insert_with(|| p.name.clone());
-        places.push(p.title());
-        items.extend(waiting);
-    }
-    let profile_name = first?;
-    let place = match places.as_slice() {
-        [one] => one.clone(),
-        [a, b] => format!("{a} and {b}"),
-        [a, b, rest @ ..] => format!("{a}, {b} and {} more", count_word(rest.len())),
-        [] => return None,
-    };
-    Some(WaitingData {
-        profile_name,
-        sentence: format!("{} in {place}.", waiting_phrase(&items)),
-    })
-}
-
 /// Items waiting for review, as Review shows them: a rule's own screenshot is part of the
 /// rule, not an item of its own.
-fn review_items(profile: &Profile) -> Vec<&Item> {
+pub(crate) fn review_items(profile: &Profile) -> Vec<&Item> {
     profile
         .items()
         .filter(|i| i.needs_review() && i.doc.get_str("rule").is_none())
@@ -155,7 +136,7 @@ fn review_items(profile: &Profile) -> Vec<&Item> {
 }
 
 /// "Three new rules from claude-code": counts in words, the agent named when there is one.
-fn waiting_phrase(items: &[&Item]) -> String {
+pub(crate) fn waiting_phrase(items: &[&Item]) -> String {
     let n = items.len();
     let all_rules = items.iter().all(|i| i.level().is_some());
     let noun = match (all_rules, n) {
@@ -804,7 +785,7 @@ fn split_skill_bullet(line: &str) -> (String, String) {
     }
 }
 
-fn now_unix_secs() -> u64 {
+pub(crate) fn now_unix_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -1002,7 +983,12 @@ mod tests {
             .collect();
         assert_eq!(
             tree,
-            vec![("main", 0, false), ("ui", 0, true), ("ui/roblox", 1, false)]
+            vec![
+                ("main", 0, false),
+                ("me", 0, false),
+                ("ui", 0, true),
+                ("ui/roblox", 1, false)
+            ]
         );
         let raw_profile = vault.load("ui").unwrap();
         assert_eq!(ui_page.rendered_text, vault.render(&raw_profile).unwrap());
@@ -1021,20 +1007,30 @@ mod tests {
 
         let home_plain = HomeModel::load(&vault, false, &[]);
         assert!(home_plain.plugins.is_empty());
-        assert_eq!(home_plain.cards.len(), 3);
+        assert_eq!(home_plain.cards.len(), 4);
         assert_eq!(home_plain.cards[0].name, "main");
-        assert_eq!(home_plain.cards[2].parent_prefix.as_deref(), Some("UI / "));
+        assert_eq!(home_plain.cards[3].parent_prefix.as_deref(), Some("UI / "));
         assert_eq!(
-            home_plain.cards[2].peek,
+            home_plain.cards[3].peek,
             vec!["Use Offset for top-level layout.".to_string()]
         );
         assert!(home_plain.cards[1].peek.len() <= 3);
-        let waiting = home_plain.waiting.as_ref().expect("cross-vault waiting");
-        assert_eq!(waiting.profile_name, "ui");
+        let needs: Vec<(&str, &str)> = home_plain
+            .needs
+            .iter()
+            .map(|n| (n.key.as_str(), n.strip_sentence.as_str()))
+            .collect();
         assert_eq!(
-            waiting.sentence,
-            "Two new rules from claude-code in UI and Roblox UI."
+            needs,
+            vec![
+                ("rules:ui", "One new rule from claude-code in UI."),
+                (
+                    "rules:ui/roblox",
+                    "One new rule from claude-code in Roblox UI."
+                ),
+            ]
         );
+        assert!(home_plain.projects.is_empty());
 
         let home_with_sample = HomeModel::load(&vault, true, &[]);
         assert_eq!(home_with_sample.plugins.len(), 1);

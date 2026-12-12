@@ -347,7 +347,7 @@ impl Vault {
         doc.set("folders", yaml_list(std::slice::from_ref(&top_s)));
         // A folder link from inline.toml carries over.
         doc.set("profiles", yaml_list(&self.links_for(&top)));
-        let mut source = "folder only";
+        let mut source = "It isn't a git repo, so it has no account.".to_string();
         if let Some(r) = &repo {
             let cfg = Config::load(&env, Some(r));
             let facts = account::facts_from(&env, r, &cfg);
@@ -365,10 +365,10 @@ impl Vault {
                 doc.set("remotes", yaml_list(&remotes));
             }
             let account = if let Some(a) = facts.push_account.clone() {
-                source = "the account pushes sign in as";
+                source = format!("Its account, {a}, is the one pushes from there sign in as.");
                 Some(a)
             } else if let Some(g) = facts.gh_user.clone() {
-                source = "gh's active account";
+                source = format!("Its account, {g}, is gh's active account.");
                 Some(g)
             } else {
                 None
@@ -377,7 +377,7 @@ impl Vault {
             doc.set_opt("commit_name", facts.commit_name.as_deref());
             doc.set_opt("commit_email", facts.commit_email.as_deref());
             if account_is_unset(&doc) {
-                source = "nothing: no file says which account pushes";
+                source = "Its account isn't set: no file says which account pushes.".into();
             }
         }
         doc.set("tests", "not set");
@@ -397,7 +397,7 @@ impl Vault {
             id: name.clone(),
             profile: String::new(),
             message: format!(
-                "Drafted the {} project from {}. Its account came from {source}. Check every line, then fix what's wrong: {path}",
+                "Drafted the {} project from {}. {source} Check every line, then fix what's wrong: {path}",
                 default_title(&name),
                 top.display()
             ),

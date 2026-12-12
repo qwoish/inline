@@ -20,6 +20,7 @@ pub struct AgentLine {
     budget: Option<u64>,
     copied: bool,
     focused: bool,
+    intro: Option<String>,
     on_copy: Option<ClickHandler>,
 }
 
@@ -38,12 +39,20 @@ impl AgentLine {
             budget,
             copied,
             focused: false,
+            intro: None,
             on_copy: None,
         }
     }
 
     pub fn focused(mut self, focused: bool) -> Self {
         self.focused = focused;
+        self
+    }
+
+    /// Replaces "Sent when an agent calls load_profile(…)." (a project page says when
+    /// `start` sends its lines). Ends with a space.
+    pub fn intro(mut self, intro: impl Into<String>) -> Self {
+        self.intro = Some(intro.into());
         self
     }
 
@@ -56,7 +65,9 @@ impl AgentLine {
 impl RenderOnce for AgentLine {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let pal = self.palette;
-        let intro = if self.profile_name == "main" {
+        let intro = if let Some(intro) = self.intro {
+            intro
+        } else if self.profile_name == "main" {
             "Sent to every agent by start(). ".to_string()
         } else {
             format!(
@@ -121,6 +132,7 @@ impl RenderOnce for AgentLine {
 pub struct AgentSheet {
     palette: Palette,
     text: String,
+    danger: Vec<String>,
 }
 
 impl AgentSheet {
@@ -128,7 +140,14 @@ impl AgentSheet {
         Self {
             palette,
             text: text.into(),
+            danger: Vec::new(),
         }
+    }
+
+    /// Whole lines shown in `danger` (the account check's sentences).
+    pub fn danger_lines(mut self, lines: Vec<String>) -> Self {
+        self.danger = lines;
+        self
     }
 }
 
@@ -140,6 +159,15 @@ impl RenderOnce for AgentSheet {
         for raw in self.text.lines() {
             if raw.is_empty() {
                 lines = lines.child(div().h(theme::CODE.line()));
+                continue;
+            }
+            if self.danger.iter().any(|d| d == raw) {
+                lines = lines.child(
+                    div()
+                        .text_token(theme::CODE)
+                        .text_color(pal.danger)
+                        .child(SharedString::from(raw.to_string())),
+                );
                 continue;
             }
             let ranges = muted_ranges(raw);

@@ -375,6 +375,36 @@ pub fn strip_pad_x() -> Rems {
     r(20.0)
 }
 
+/// Command box: 14 tall, 16 wide.
+pub fn cmd_box_pad_y() -> Rems {
+    r(14.0)
+}
+pub fn cmd_box_pad_x() -> Rems {
+    r(16.0)
+}
+
+/// Marked plan lines: 6 × 12 padding, a 2 px accent bar.
+pub fn plan_line_pad_y() -> Rems {
+    r(6.0)
+}
+pub fn plan_line_pad_x() -> Rems {
+    r(12.0)
+}
+pub fn mark_bar() -> Rems {
+    r(2.0)
+}
+/// How long `Show in plan` flashes the line.
+pub const MARK_FLASH_MS: u64 = 1200;
+/// The notes input on a request page grows from three lines to eight.
+pub const NOTES_MIN_ROWS: usize = 3;
+pub const NOTES_MAX_ROWS: usize = 8;
+pub fn notes_pad_y() -> Rems {
+    r(12.0)
+}
+pub fn notes_pad_x() -> Rems {
+    r(14.0)
+}
+
 pub fn card_strip_height() -> Rems {
     r(200.0)
 }

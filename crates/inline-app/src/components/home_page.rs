@@ -1,25 +1,21 @@
-//! Home: the waiting strip, the profile card strips, and Plugins.
+//! Home: Needs you and Projects (passed in), the profile card strips, and
+//! Plugins.
 
 use gpui::{
-    App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 
-use crate::components::{CardEntry, CardStrip, StrHandler, WaitingLine, focus_ring, motion};
+use crate::components::needs_you::block_heading;
+use crate::components::{CardEntry, CardStrip, StrHandler, focus_ring, motion};
 use crate::plugin_ui::PluginUiSpec;
 use crate::theme::{self, Palette, TextStyled};
-
-#[derive(Debug, Clone)]
-pub struct WaitingData {
-    /// The profile `Review them` opens.
-    pub profile_name: String,
-    pub sentence: String,
-}
 
 #[derive(IntoElement)]
 pub struct HomePage {
     palette: Palette,
-    waiting: Option<WaitingData>,
+    /// Needs you and Projects, above Profiles.
+    before: Vec<AnyElement>,
     cards: Vec<CardEntry>,
     plugins: Vec<PluginUiSpec>,
     /// Keyboard focus across cards, then plugins.
@@ -27,27 +23,26 @@ pub struct HomePage {
     pinned: Option<usize>,
     on_open_profile: Option<StrHandler>,
     on_open_plugin: Option<StrHandler>,
-    on_review: Option<StrHandler>,
 }
 
 impl HomePage {
-    pub fn new(
-        palette: Palette,
-        waiting: Option<WaitingData>,
-        cards: Vec<CardEntry>,
-        plugins: Vec<PluginUiSpec>,
-    ) -> Self {
+    pub fn new(palette: Palette, cards: Vec<CardEntry>, plugins: Vec<PluginUiSpec>) -> Self {
         Self {
             palette,
-            waiting,
+            before: Vec::new(),
             cards,
             plugins,
             focused: None,
             pinned: None,
             on_open_profile: None,
             on_open_plugin: None,
-            on_review: None,
         }
+    }
+
+    /// A block above Profiles (Needs you, then Projects).
+    pub fn before(mut self, el: impl IntoElement) -> Self {
+        self.before.push(el.into_any_element());
+        self
     }
 
     pub fn focused(mut self, focused: Option<usize>) -> Self {
@@ -71,23 +66,10 @@ impl HomePage {
         self
     }
 
-    pub fn on_review(mut self, f: StrHandler) -> Self {
-        self.on_review = Some(f);
-        self
-    }
-
     /// Cards per strip row at the current window width.
     pub fn per_row(window: &Window) -> usize {
         theme::cards_per_row(theme::column_width_for(theme::layout_width(window)))
     }
-}
-
-fn block_heading(label: &'static str, pal: Palette) -> impl IntoElement {
-    div()
-        .mb(theme::heading_gap())
-        .text_token(theme::SMALL_STRONG)
-        .text_color(pal.muted)
-        .child(label)
 }
 
 impl RenderOnce for HomePage {
@@ -95,16 +77,6 @@ impl RenderOnce for HomePage {
         let pal = self.palette;
         let per_row = Self::per_row(window);
         let card_count = self.cards.len();
-
-        let waiting = self.waiting.map(|w| {
-            let target = w.profile_name;
-            let cb = self.on_review.clone();
-            let mut line = WaitingLine::new(pal, w.sentence, "Review them").strip(true);
-            if let Some(cb) = cb {
-                line = line.on_action(move |_, window, cx| cb(&target, window, cx));
-            }
-            line
-        });
 
         let mut strips = div().flex().flex_col().gap(theme::card_gap());
         for (row, chunk) in self.cards.chunks(per_row).enumerate() {
@@ -188,7 +160,7 @@ impl RenderOnce for HomePage {
             .flex()
             .flex_col()
             .gap(theme::block_gap())
-            .when_some(waiting, |el, w| el.child(w))
+            .children(self.before)
             .child(profiles)
             .when_some(plugins, |el, p| el.child(p))
     }

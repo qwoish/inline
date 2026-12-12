@@ -16,18 +16,20 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState};
 use inline_core::setup::{self, ClaudePaths};
-use inline_core::{Saved, Vault};
+use inline_core::{ReviewStatus, Saved, Vault};
 
 use crate::components::{
-    AgentLine, AgentSheet, Button, ButtonKind, FloatAlign, HomePage, HotkeyNote, InlineEditor,
-    MotionPrefs, OpenedRule, PageFrame, PageHeader, PluginPage, ProfileMenu, RuleRow, SearchPanel,
-    SearchRow, Segmented, SettingsPage, SettingsViewData, Sheet, SheetGroup, StrHandler, ToastItem,
-    ToastStack, TopBar, TopBarAnchors, TopBarTab, WaitingLine, count_word, dismiss_layer,
-    empty_state, float_at, sentence_case, sync_component_theme,
+    AgentLine, AgentSheet, Button, ButtonKind, FloatAlign, HomePage, HotkeyNote, IndexHandler,
+    InlineEditor, LineAnchors, MotionPrefs, NOTES_PLACEHOLDER, NeedsYou, OpenedRule, PageFrame,
+    PageHeader, PluginPage, ProfileMenu, ProjectList, ProjectOverview, RequestPage, RuleRow,
+    SearchPanel, SearchRow, Segmented, SettingsPage, SettingsViewData, Sheet, SheetGroup,
+    StrHandler, ToastItem, ToastStack, TopBar, TopBarAnchors, TopBarTab, WaitingLine, count_word,
+    dismiss_layer, empty_state, float_at, sentence_case, sync_component_theme,
 };
 use crate::hotkey_tray::{AppEvent, HotkeySlot, HotkeyTrayHandle};
 use crate::keys::{self, Hotkey, Mods};
 use crate::model::{HomeModel, PageModel, RowData, RowSource};
+use crate::needs::{NeedItem, NeedTarget, ProjectModel, RequestModel};
 use crate::platform;
 use crate::settings::{AppSettings, Appearance};
 use crate::theme::{self, ThemeMode};
@@ -55,6 +57,19 @@ pub struct LaunchOptions {
     pub start_recording: bool,
     /// Records this key as if pressed (`--press-hotkey`), for screenshots of the result.
     pub press_hotkey: Option<String>,
+    /// Opens this project's page (`--project`).
+    pub start_project: Option<String>,
+    /// With `--project`, opens its Agent view (`--project-agent`).
+    pub start_project_agent: bool,
+    /// Opens the first fix on the page (`--show-fix`), for screenshots.
+    pub start_show_fix: bool,
+    /// Opens a request for review by id, or `first` (`--request`).
+    pub start_request: Option<String>,
+    /// With `--request`, answers it as if its button were clicked (`--answer approve` or
+    /// `send-back`), for checks and screenshots of the result.
+    pub start_answer: Option<ReviewStatus>,
+    /// Clicks the toast's Undo after this many milliseconds (`--undo-after`).
+    pub undo_after_ms: Option<u64>,
 }
 
 impl Default for LaunchOptions {
@@ -77,6 +92,12 @@ impl Default for LaunchOptions {
             start_review: false,
             start_recording: false,
             press_hotkey: None,
+            start_project: None,
+            start_project_agent: false,
+            start_show_fix: false,
+            start_request: None,
+            start_answer: None,
+            undo_after_ms: None,
         }
     }
 }
@@ -88,6 +109,12 @@ enum ActivePage {
     Plugin(String),
     AgentView,
     Settings,
+    /// A project's Overview, by name.
+    Project(String),
+    /// A project's Agent view.
+    ProjectAgent(String),
+    /// A request for review, by id.
+    Request(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,6 +181,16 @@ pub struct MainWindow {
     focus_handle: FocusHandle,
     _appearance_sub: Subscription,
     _activation_sub: Subscription,
+    /// The open project page.
+    project: Option<ProjectModel>,
+    /// The open request page.
+    request: Option<RequestModel>,
+    /// The Needs you item (`account:<name>`) or project page (`project`) whose fix is open.
+    open_fix: Option<String>,
+    notes_input: Entity<InputState>,
+    line_anchors: LineAnchors,
+    /// The plan line `Show in plan` is flashing.
+    hot_line: Option<usize>,
 }
 
 pub struct MainWindowInit {
@@ -223,11 +260,19 @@ impl MainWindow {
                 _ => {}
             });
 
-        // Switching to another app while recording a hotkey cancels it.
+        // Switching to another app while recording a hotkey cancels it. Coming back re-reads
+        // the account checks, so a fix run in a terminal shows at once.
         let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() {
+            if window.is_window_active() {
+                this.reload_from_vault(cx);
+            } else {
                 this.cancel_recording(cx);
             }
+        });
+        let notes_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .auto_grow(theme::NOTES_MIN_ROWS, theme::NOTES_MAX_ROWS)
+                .placeholder(NOTES_PLACEHOLDER)
         });
         let appearance_sub = cx.observe_window_appearance(window, |this, window, cx| {
             if this.settings.appearance == Appearance::FollowWindows {
@@ -322,7 +367,46 @@ impl MainWindow {
             focus_handle,
             _appearance_sub: appearance_sub,
             _activation_sub: activation_sub,
+            project: None,
+            request: None,
+            open_fix: None,
+            notes_input,
+            line_anchors: LineAnchors::default(),
+            hot_line: None,
         };
+
+        if let Some(name) = opts.start_project.clone() {
+            this.open_project(&name, cx);
+            if opts.start_project_agent {
+                this.active_page = ActivePage::ProjectAgent(name);
+            } else if opts.start_show_fix {
+                this.open_fix = Some("project".into());
+            }
+        } else if let Some(id) = opts.start_request.clone() {
+            let id = if id == "first" {
+                this.home
+                    .needs
+                    .iter()
+                    .find_map(|n| match &n.target {
+                        NeedTarget::Request(id) => Some(id.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default()
+            } else {
+                id
+            };
+            this.open_request(&id, window, cx);
+            if let Some(status) = opts.start_answer {
+                this.answer_request(status, window, cx);
+            }
+        } else if opts.start_show_fix {
+            this.open_fix = this
+                .home
+                .needs
+                .iter()
+                .find(|n| matches!(n.target, NeedTarget::Account(_)))
+                .map(|n| n.key.clone());
+        }
 
         if opts.start_review && this.active_page == ActivePage::Profile {
             this.review_mode = this.page.review_count() > 0;
@@ -340,6 +424,25 @@ impl MainWindow {
             {
                 this.on_key_recorded(hk.key.vk, hk.mods, cx);
             }
+        }
+
+        if let Some(ms) = opts.undo_after_ms {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(ms))
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    let last = view
+                        .toasts
+                        .iter()
+                        .rev()
+                        .find_map(|t| t.undo_op.clone().map(|op| (t.id, op)));
+                    if let Some((id, op)) = last {
+                        view.handle_toast_undo(id, &op, cx);
+                    }
+                });
+            })
+            .detach();
         }
 
         if let Some(edit_idx) = opts.start_edit_index
@@ -363,7 +466,155 @@ impl MainWindow {
         if self.search_open {
             self.refresh_search(cx);
         }
+        match self.active_page.clone() {
+            ActivePage::Project(name) | ActivePage::ProjectAgent(name) => {
+                self.project = ProjectModel::load(&self.vault, &name).ok();
+            }
+            ActivePage::Request(id) => {
+                self.request = RequestModel::load(&self.vault, &id).ok();
+            }
+            _ => {}
+        }
         cx.notify();
+    }
+
+    fn open_project(&mut self, name: &str, cx: &mut Context<Self>) {
+        match ProjectModel::load(&self.vault, name) {
+            Ok(m) => {
+                self.project = Some(m);
+                self.active_page = ActivePage::Project(name.to_string());
+                self.open_fix = None;
+                self.copied = false;
+                self.menu_open = false;
+                self.search_open = false;
+                self.scroll_handle.set_offset(gpui::Point::default());
+                cx.notify();
+            }
+            Err(e) => self.push_toast(e, None, None, cx),
+        }
+    }
+
+    fn open_request(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match RequestModel::load(&self.vault, id) {
+            Ok(m) => {
+                let placeholder =
+                    format!("Notes for {} (optional). Sent with either answer.", m.by);
+                self.notes_input.update(cx, |s, cx| {
+                    s.set_value("", window, cx);
+                    s.set_placeholder(placeholder, window, cx);
+                });
+                self.active_page = ActivePage::Request(m.id.clone());
+                self.request = Some(m);
+                self.hot_line = None;
+                self.line_anchors.borrow_mut().clear();
+                self.menu_open = false;
+                self.search_open = false;
+                self.scroll_handle.set_offset(gpui::Point::default());
+                cx.notify();
+            }
+            Err(e) => self.push_toast(e.to_string(), None, None, cx),
+        }
+    }
+
+    /// A Needs you item's first action.
+    fn need_action(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.need(key) else {
+            return;
+        };
+        match item.target {
+            NeedTarget::Request(id) => self.open_request(&id, window, cx),
+            NeedTarget::Rules(profile) => self.review_profile_from_home(&profile, cx),
+            NeedTarget::Account(_) => {
+                self.open_fix = if self.open_fix.as_deref() == Some(key) {
+                    None
+                } else {
+                    Some(key.to_string())
+                };
+                cx.notify();
+            }
+        }
+    }
+
+    fn need(&self, key: &str) -> Option<NeedItem> {
+        self.home.needs.iter().find(|n| n.key == key).cloned()
+    }
+
+    fn copy_commands(&mut self, commands: &[String], cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(commands.join("\n")));
+        self.push_toast("Copied the commands.".into(), None, None, cx);
+    }
+
+    /// Approve or Send back, then Home with a toast and Undo.
+    fn answer_request(
+        &mut self,
+        status: ReviewStatus,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(m) = self.request.clone() else {
+            return;
+        };
+        let notes = self.notes_input.read(cx).value().to_string();
+        match self.vault.answer_review(&m.id, status, Some(&notes)) {
+            Ok(op) => {
+                self.notes_input
+                    .update(cx, |s, cx| s.set_value("", window, cx));
+                self.request = None;
+                self.go_home(cx);
+                let message = match status {
+                    ReviewStatus::Approved => format!("Approved. {} has your answer.", m.by),
+                    ReviewStatus::SentBack => format!("Sent back. {} has your notes.", m.by),
+                    _ => format!("Dismissed. {} has your answer.", m.by),
+                };
+                self.push_toast(message, Some("Undo".into()), Some(op), cx);
+            }
+            Err(e) => self.push_toast(e.to_string(), None, None, cx),
+        }
+    }
+
+    /// Scrolls a marked line to a third of the way down and flashes it.
+    fn show_in_plan(&mut self, line: usize, cx: &mut Context<Self>) {
+        let bounds = self.line_anchors.borrow().get(&line).copied();
+        if let Some(b) = bounds {
+            let view = self.scroll_handle.bounds();
+            let offset = self.scroll_handle.offset();
+            let max = self.scroll_handle.max_offset();
+            let want = offset.y - (b.top() - view.top()) + view.size.height / 3.0;
+            let y = want.min(gpui::Pixels::ZERO).max(-max.height);
+            self.scroll_handle.set_offset(gpui::point(offset.x, y));
+        }
+        self.hot_line = Some(line);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(theme::MARK_FLASH_MS))
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.hot_line == Some(line) {
+                    view.hot_line = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Main and the project's lines, as `start` gives them in its folders: exactly `start`'s
+    /// text from the project's first folder when it exists (so inline.toml links come too).
+    fn project_start_text(&self) -> Option<String> {
+        let m = self.project.as_ref()?;
+        if let Some(folder) = m.folders.iter().map(PathBuf::from).find(|f| f.is_dir())
+            && let Ok(started) = self.vault.clone().with_cwd(folder).start()
+            && started.project.as_deref() == Some(m.name.as_str())
+        {
+            return Some(started.text);
+        }
+        let main = self
+            .vault
+            .load("main")
+            .and_then(|p| self.vault.render(&p))
+            .unwrap_or_default();
+        Some(format!("{main}\n{}", m.agent_text))
     }
 
     /// Receives a save result from Quick Capture, reloads the vault, and displays a Toast with Undo.
@@ -400,6 +651,7 @@ impl MainWindow {
         self.cancel_edit_silent();
         self.home_focused = None;
         self.pinned_card = None;
+        self.open_fix = None;
         self.scroll_handle.set_offset(gpui::Point::default());
         cx.notify();
     }
@@ -526,8 +778,11 @@ impl MainWindow {
     fn go_back(&mut self, cx: &mut Context<Self>) {
         match self.active_page {
             ActivePage::Settings | ActivePage::Plugin(_) => {
-                let target = match self.return_page {
+                let target = match &self.return_page {
                     ActivePage::Home => ActivePage::Home,
+                    p @ (ActivePage::Project(_)
+                    | ActivePage::ProjectAgent(_)
+                    | ActivePage::Request(_)) => p.clone(),
                     _ => ActivePage::Profile,
                 };
                 self.active_page = target;
@@ -540,6 +795,10 @@ impl MainWindow {
                 return;
             }
             ActivePage::Home => return,
+            ActivePage::Project(_) | ActivePage::ProjectAgent(_) | ActivePage::Request(_) => {
+                self.go_home(cx);
+                return;
+            }
             ActivePage::Profile => {}
         }
         if let Some(prev) = self.history.pop() {
@@ -1103,6 +1362,34 @@ impl MainWindow {
         }
     }
 
+    /// Overview / Agent view on a project page.
+    fn toggle_project_agent(&mut self, cx: &mut Context<Self>) {
+        self.active_page = match self.active_page.clone() {
+            ActivePage::Project(n) => ActivePage::ProjectAgent(n),
+            ActivePage::ProjectAgent(n) => ActivePage::Project(n),
+            other => other,
+        };
+        self.copied = false;
+        cx.notify();
+    }
+
+    fn copy_project_text(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = self.project.as_ref().map(|m| m.agent_text.clone()) else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.copied = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            let _ = this.update(cx, |view, cx| {
+                view.copied = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn copy_agent_text(&mut self, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(self.page.rendered_text.clone()));
         self.copied = true;
@@ -1118,6 +1405,20 @@ impl MainWindow {
     }
 
     fn copy_main_and_current(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.active_page,
+            ActivePage::Project(_) | ActivePage::ProjectAgent(_)
+        ) && let Some(text) = self.project_start_text()
+        {
+            let title = self
+                .project
+                .as_ref()
+                .map(|m| m.title.clone())
+                .unwrap_or_default();
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            self.push_toast(format!("Copied Main and {title}"), None, None, cx);
+            return;
+        }
         let mut combined = String::new();
         if let Ok(main_p) = self.vault.load("main")
             && let Ok(text) = self.vault.render(&main_p)
@@ -1140,6 +1441,19 @@ impl MainWindow {
     }
 
     fn open_external_current(&mut self, cx: &mut Context<Self>) {
+        let page_file = match &self.active_page {
+            ActivePage::Project(_) | ActivePage::ProjectAgent(_) => {
+                self.project.as_ref().map(|m| m.path.clone())
+            }
+            ActivePage::Request(_) => self.request.as_ref().map(|m| m.path.clone()),
+            _ => None,
+        };
+        if let Some(path) = page_file {
+            if let Err(e) = platform::open_in_external_editor(&path) {
+                self.push_toast(e, None, None, cx);
+            }
+            return;
+        }
         let path = self
             .open_item_id
             .as_deref()
@@ -1247,6 +1561,8 @@ impl MainWindow {
                     {
                         self.keyboard_focus = true;
                         self.toggle_agent_view(cx);
+                    } else {
+                        self.toggle_project_agent(cx);
                     }
                     return;
                 }
@@ -1327,7 +1643,12 @@ impl MainWindow {
                     cx.notify();
                 } else if matches!(
                     self.active_page,
-                    ActivePage::Settings | ActivePage::Plugin(_) | ActivePage::AgentView
+                    ActivePage::Settings
+                        | ActivePage::Plugin(_)
+                        | ActivePage::AgentView
+                        | ActivePage::Project(_)
+                        | ActivePage::ProjectAgent(_)
+                        | ActivePage::Request(_)
                 ) {
                     self.go_back(cx);
                 } else if self.review_mode {
@@ -1397,7 +1718,10 @@ impl MainWindow {
                     }
                 } else if self.active_page == ActivePage::AgentView {
                     self.copy_agent_text(cx);
-                } else if let Some(idx) = self.focused_row
+                } else if let ActivePage::ProjectAgent(_) = self.active_page {
+                    self.copy_project_text(cx);
+                } else if self.active_page == ActivePage::Profile
+                    && let Some(idx) = self.focused_row
                     && let Some(row) = self.page.flat_rows().get(idx).copied()
                 {
                     if let Some(target) = row.link_target.clone() {
@@ -1719,6 +2043,95 @@ impl MainWindow {
     }
 }
 
+impl MainWindow {
+    /// The project page: header with Overview | Agent view and Edit, then
+    /// the Overview or exactly what `start` adds after Main.
+    fn render_project(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let pal = self.theme_mode.palette();
+        let Some(m) = self.project.clone() else {
+            return vec![empty_state("This project isn't there any more.", pal)];
+        };
+        let agent = matches!(self.active_page, ActivePage::ProjectAgent(_));
+        let modes = Segmented::new(
+            "project-modes",
+            vec!["Overview".into(), "Agent view".into()],
+            usize::from(agent),
+            pal,
+        )
+        .on_select(cx.listener(|this, i: &usize, _, cx| {
+            this.keyboard_focus = false;
+            let want_agent = *i == 1;
+            if want_agent != matches!(this.active_page, ActivePage::ProjectAgent(_)) {
+                this.toggle_project_agent(cx);
+            }
+        }));
+        let edit = Button::new("project-edit", "Edit", pal)
+            .tooltip("Open the project file", Some("Ctrl+Shift+E"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.keyboard_focus = false;
+                this.open_external_current(cx);
+            }));
+        let mut header = PageHeader::new(pal, m.title.clone())
+            .trailing(modes)
+            .trailing(edit);
+        if let Some(p) = &m.purpose {
+            header = header.when(p.clone());
+        }
+        let mut out = vec![header.into_any_element()];
+
+        if agent {
+            out.push(
+                AgentLine::new(pal, m.name.clone(), m.tokens, None, self.copied)
+                    .intro(
+                        "Sent by start() after Main, in this project's folders and any clone of its repo. ",
+                    )
+                    .focused(self.keyboard_focus && !self.menu_open && !self.search_open)
+                    .on_copy(cx.listener(|this, _, _, cx| {
+                        this.keyboard_focus = false;
+                        this.copy_project_text(cx);
+                    }))
+                    .into_any_element(),
+            );
+            let danger = m.danger_lines();
+            out.push(
+                AgentSheet::new(pal, m.agent_text.clone())
+                    .danger_lines(danger)
+                    .into_any_element(),
+            );
+            return out;
+        }
+
+        let fix_open = self.open_fix.as_deref() == Some("project");
+        out.push(
+            ProjectOverview::new(pal, m, fix_open)
+                .on_toggle_fix(Box::new(cx.listener(|this, _, _, cx| {
+                    this.keyboard_focus = false;
+                    this.open_fix = if this.open_fix.as_deref() == Some("project") {
+                        None
+                    } else {
+                        Some("project".into())
+                    };
+                    cx.notify();
+                })))
+                .on_copy(Box::new(cx.listener(|this, _, _, cx| {
+                    let cmds = this
+                        .project
+                        .as_ref()
+                        .and_then(|m| m.check.as_ref())
+                        .map(|c| c.commands.clone())
+                        .unwrap_or_default();
+                    this.copy_commands(&cmds, cx);
+                })))
+                .on_open_profile(Rc::new(cx.listener(|this, name: &str, _, cx| {
+                    this.keyboard_focus = false;
+                    this.navigate_to(name, false, cx);
+                })))
+                .into_any_element(),
+        );
+        out
+    }
+}
+
 /// Finds a stable installed `inl.exe` (PATH, `%USERPROFILE%\.cargo\bin`, or non-target sibling).
 /// Never returns an executable inside a Cargo `target/debug` or `target/release` directory.
 fn find_stable_inl_exe() -> Option<PathBuf> {
@@ -1853,24 +2266,92 @@ impl Render for MainWindow {
                     this.keyboard_focus = false;
                     this.open_plugin(id, cx);
                 }));
-                let review: StrHandler = Rc::new(cx.listener(|this, name: &str, _, cx| {
+                let mut home =
+                    HomePage::new(pal, self.home.cards.clone(), self.home.plugins.clone())
+                        .focused(focused)
+                        .pinned(self.pinned_card)
+                        .on_open_profile(open_profile)
+                        .on_open_plugin(open_plugin);
+                if !self.home.needs.is_empty() {
+                    let action: StrHandler = Rc::new(cx.listener(|this, key: &str, window, cx| {
+                        this.keyboard_focus = false;
+                        this.need_action(key, window, cx);
+                    }));
+                    let copy: StrHandler = Rc::new(cx.listener(|this, key: &str, _, cx| {
+                        if let Some(item) = this.need(key) {
+                            this.copy_commands(&item.commands, cx);
+                        }
+                    }));
+                    let open: StrHandler = Rc::new(cx.listener(|this, key: &str, _, cx| {
+                        this.keyboard_focus = false;
+                        if let Some(NeedTarget::Account(name)) = this.need(key).map(|n| n.target) {
+                            this.open_project(&name, cx);
+                        }
+                    }));
+                    home = home.before(
+                        NeedsYou::new(pal, self.home.needs.clone(), self.open_fix.clone())
+                            .on_action(action)
+                            .on_copy(copy)
+                            .on_open(open),
+                    );
+                }
+                let open_project: StrHandler = Rc::new(cx.listener(|this, name: &str, _, cx| {
                     this.keyboard_focus = false;
-                    this.review_profile_from_home(name, cx);
+                    this.open_project(name, cx);
                 }));
-                frame.child(
-                    HomePage::new(
-                        pal,
-                        self.home.waiting.clone(),
-                        self.home.cards.clone(),
-                        self.home.plugins.clone(),
-                    )
-                    .focused(focused)
-                    .pinned(self.pinned_card)
-                    .on_open_profile(open_profile)
-                    .on_open_plugin(open_plugin)
-                    .on_review(review),
-                )
+                home = home.before(
+                    ProjectList::new(pal, self.home.projects.clone())
+                        .problems(self.home.project_problems.clone())
+                        .on_open(open_project),
+                );
+                frame.child(home)
             }
+
+            ActivePage::Project(_) | ActivePage::ProjectAgent(_) => {
+                frame.children(self.render_project(cx))
+            }
+
+            ActivePage::Request(_) => match self.request.clone() {
+                Some(m) => {
+                    let show: IndexHandler = Rc::new(cx.listener(|this, line: &usize, _, cx| {
+                        this.keyboard_focus = false;
+                        this.show_in_plan(*line, cx);
+                    }));
+                    let open_file: StrHandler = Rc::new(cx.listener(|this, path: &str, _, cx| {
+                        if let Err(e) =
+                            platform::open_in_external_editor(std::path::Path::new(path))
+                        {
+                            this.push_toast(e, None, None, cx);
+                        }
+                    }));
+                    frame.child(
+                        RequestPage::new(
+                            pal,
+                            m,
+                            self.notes_input.clone(),
+                            self.line_anchors.clone(),
+                        )
+                        .hot_line(self.hot_line)
+                        .on_back(Box::new(cx.listener(|this, _, _, cx| {
+                            this.keyboard_focus = false;
+                            this.go_home(cx);
+                        })))
+                        .on_show(show)
+                        .on_open_file(open_file)
+                        .on_send_back(Box::new(cx.listener(|this, _, window, cx| {
+                            this.keyboard_focus = false;
+                            this.answer_request(ReviewStatus::SentBack, window, cx);
+                        })))
+                        .on_approve(Box::new(cx.listener(
+                            |this, _, window, cx| {
+                                this.keyboard_focus = false;
+                                this.answer_request(ReviewStatus::Approved, window, cx);
+                            },
+                        ))),
+                    )
+                }
+                None => frame.child(empty_state("This request isn't there any more.", pal)),
+            },
 
             ActivePage::Plugin(plugin_id) => {
                 match self

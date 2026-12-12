@@ -7,6 +7,7 @@ mod components;
 mod hotkey_tray;
 mod keys;
 mod model;
+mod needs;
 mod platform;
 mod plugin_ui;
 mod settings;
@@ -144,6 +145,32 @@ fn parse_args() -> CliArgs {
                 }
             }
             "--settings" => launch.start_settings_open = true,
+            "--project" => {
+                if let Some(n) = args.next() {
+                    launch.start_project = Some(n);
+                }
+            }
+            "--project-agent" => launch.start_project_agent = true,
+            "--show-fix" => launch.start_show_fix = true,
+            "--request" => {
+                if let Some(id) = args.next() {
+                    launch.start_request = Some(id);
+                }
+            }
+            "--answer" => {
+                launch.start_answer = match args.next().as_deref() {
+                    Some("approve") => Some(inline_core::ReviewStatus::Approved),
+                    Some("send-back") => Some(inline_core::ReviewStatus::SentBack),
+                    _ => None,
+                };
+            }
+            "--undo-after" => {
+                if let Some(ms) = args.next()
+                    && let Ok(ms) = ms.parse::<u64>()
+                {
+                    launch.undo_after_ms = Some(ms);
+                }
+            }
             "--review" => launch.start_review = true,
             "--record-hotkey" => {
                 launch.start_settings_open = true;
