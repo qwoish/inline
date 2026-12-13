@@ -176,11 +176,28 @@ fn parse_args() -> CliArgs {
                     launch.start_note_add = Some(t);
                 }
             }
+            "--note-draft" => {
+                if let Some(t) = args.next() {
+                    launch.start_note_draft = Some(t);
+                }
+            }
             "--note-edit" => {
                 if let Some(i) = args.next()
                     && let Ok(i) = i.parse::<usize>()
                 {
                     launch.start_note_edit = Some(i);
+                }
+            }
+            "--note-edit-text" => {
+                if let Some(t) = args.next() {
+                    launch.start_note_edit_text = Some(t);
+                }
+            }
+            "--note-edit-save-after" => {
+                if let Some(ms) = args.next()
+                    && let Ok(ms) = ms.parse::<u64>()
+                {
+                    launch.start_note_edit_save_after_ms = Some(ms);
                 }
             }
             "--note-menu" => launch.start_note_menu = true,
@@ -280,6 +297,12 @@ fn parse_args() -> CliArgs {
             }
             "--capture-kind" => {
                 capture_init.start.kind = match args.next().as_deref() {
+                    Some("dislike") => Some(CaptureKind::Dislike),
+                    Some("like") => Some(CaptureKind::Like),
+                    Some("never") => Some(CaptureKind::Never),
+                    Some("always") => Some(CaptureKind::Always),
+                    Some("memory") => Some(CaptureKind::Memory),
+                    Some("reference") => Some(CaptureKind::Reference),
                     Some("note") => Some(CaptureKind::Note),
                     Some("letter") => Some(CaptureKind::Letter),
                     Some("add") => Some(CaptureKind::AddToNote),

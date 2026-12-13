@@ -343,6 +343,8 @@ fn file_name(path: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PartView {
     pub date: Option<String>,
+    /// Original UTC entry timestamp (`2026-12-12T14:03:00Z`), used for optimistic conflict checks.
+    pub at_utc: Option<String>,
     pub text: String,
     pub images: Vec<PathBuf>,
 }
@@ -387,6 +389,7 @@ impl NotePage {
                     .and_then(parse_rfc3339_secs)
                     .and_then(platform::local_time)
                     .map(|t| day_and_time(t, now)),
+                at_utc: p.at,
                 text: p.text,
                 images: p.images,
             })

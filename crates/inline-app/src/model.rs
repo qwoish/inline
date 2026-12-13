@@ -233,6 +233,7 @@ pub enum RowSource {
         profile: String,
         section: String,
         index: usize,
+        expected_text: String,
         file_path: PathBuf,
     },
     /// A link to a child or top-level profile.
@@ -448,6 +449,7 @@ fn bullet_row(
             profile: profile.name.clone(),
             section: section.to_string(),
             index,
+            expected_text: edit_text.clone(),
             file_path: profile_path.to_path_buf(),
         },
         lead,

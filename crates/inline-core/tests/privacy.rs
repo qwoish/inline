@@ -71,7 +71,11 @@ fn proposed_letter_with_share_stays_invisible_across_all_agent_surfaces_until_ap
         .add_link(&rule.id, &format!("id:{}", saved.id), Some("quetzal link"))
         .unwrap();
     user_v
-        .add_link(&saved.id, &format!("id:{}", rule.id), Some("quetzal backlink"))
+        .add_link(
+            &saved.id,
+            &format!("id:{}", rule.id),
+            Some("quetzal backlink"),
+        )
         .unwrap();
 
     // Must NOT appear in search, get, get_many, ack, start, load_profile, or links/backlinks.
@@ -92,7 +96,13 @@ fn proposed_letter_with_share_stays_invisible_across_all_agent_surfaces_until_ap
 
     // User approves / sends the letter via resend -> now visible and acknowledgeable.
     user_v.resend(&saved.id).unwrap();
-    assert!(agent_v.start().unwrap().text.contains("Quetzal proposed letter"));
+    assert!(
+        agent_v
+            .start()
+            .unwrap()
+            .text
+            .contains("Quetzal proposed letter")
+    );
     assert!(!agent_v.search("quetzal", None).unwrap().is_empty());
     assert!(agent_v.get(&saved.id).unwrap().text.contains("Quetzal"));
     assert!(agent_v.get(&rule.id).unwrap().text.contains("Quetzal"));
@@ -137,10 +147,12 @@ fn ack_refuses_inaccessible_letters_including_locked_profile_and_archived() {
 
     // Inside secret_dir, agent CAN see and ack it.
     let inside_agent = agent_v.clone().with_cwd(&secret_dir);
-    assert!(inside_agent
-        .load_profile("secret-client")
-        .unwrap()
-        .contains("Locked client letter"));
+    assert!(
+        inside_agent
+            .load_profile("secret-client")
+            .unwrap()
+            .contains("Locked client letter")
+    );
     inside_agent.ack(&locked_letter.id).unwrap();
 
     // Archived letter cannot be acked either.
@@ -218,21 +230,39 @@ fn shared_note_about_private_archived_or_locked_targets_never_leaks_metadata() {
     // Agent reads both shared notes via get, get_many, and search -> zero private metadata!
     for id in [&shared_about_titled.id, &shared_about_body_only.id] {
         let got = agent_v.get(id).unwrap();
-        assert!(!got.text.contains("TopSecretBananaTitle"), "leaked in: {}", got.text);
+        assert!(
+            !got.text.contains("TopSecretBananaTitle"),
+            "leaked in: {}",
+            got.text
+        );
         assert!(
             !got.text.contains("DerivedMangoBodySecret"),
             "leaked body-derived title in: {}",
             got.text
         );
-        assert!(!got.text.contains(&priv_titled.id), "leaked id in: {}", got.text);
-        assert!(!got.text.contains(&priv_body_only.id), "leaked id in: {}", got.text);
+        assert!(
+            !got.text.contains(&priv_titled.id),
+            "leaked id in: {}",
+            got.text
+        );
+        assert!(
+            !got.text.contains(&priv_body_only.id),
+            "leaked id in: {}",
+            got.text
+        );
         assert!(got.text.contains("Public commentary"));
     }
     let hits = agent_v.search("narwhal", None).unwrap();
     assert_eq!(hits.len(), 2);
     for h in &hits {
-        assert!(!h.profile.contains(&priv_titled.id), "leaked id in hit: {h:?}");
-        assert!(!h.profile.contains(&priv_body_only.id), "leaked id in hit: {h:?}");
+        assert!(
+            !h.profile.contains(&priv_titled.id),
+            "leaked id in hit: {h:?}"
+        );
+        assert!(
+            !h.profile.contains(&priv_body_only.id),
+            "leaked id in hit: {h:?}"
+        );
         assert!(!h.text.contains("TopSecretBananaTitle"));
         assert!(!h.text.contains("DerivedMangoBodySecret"));
     }
@@ -378,9 +408,18 @@ fn search_queries_with_fake_secrets_are_redacted_in_log() {
     v.search("normal spacing query", None).unwrap();
 
     let log_raw = fs::read_to_string(tmp.path().join("vault/.inline/log.jsonl")).unwrap();
-    assert!(!log_raw.contains(&fake_aws), "AWS key leaked into log: {log_raw}");
-    assert!(!log_raw.contains(&fake_ghp), "GitHub token leaked into log: {log_raw}");
-    assert!(!log_raw.contains(&fake_pwd), "Password leaked into log: {log_raw}");
+    assert!(
+        !log_raw.contains(&fake_aws),
+        "AWS key leaked into log: {log_raw}"
+    );
+    assert!(
+        !log_raw.contains(&fake_ghp),
+        "GitHub token leaked into log: {log_raw}"
+    );
+    assert!(
+        !log_raw.contains(&fake_pwd),
+        "Password leaked into log: {log_raw}"
+    );
     assert!(log_raw.contains("[redacted: an AWS key]"));
     assert!(log_raw.contains("[redacted: a GitHub token]"));
     assert!(log_raw.contains("[redacted: a password or token]"));

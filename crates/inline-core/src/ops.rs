@@ -874,8 +874,44 @@ impl Vault {
 
     /// Edits an item's primary text in place, preserving all other frontmatter keys and order.
     pub fn edit_item(&self, id: &str, new_text: &str) -> Result<Saved> {
+        self.edit_item_inner(id, None, new_text)
+    }
+
+    /// Optimistic-concurrency version of [`Vault::edit_item`]: refuses with [`Error::Conflict`]
+    /// if the item's text changed on disk since the editor opened it.
+    pub fn edit_item_checked(
+        &self,
+        id: &str,
+        expected_text: &str,
+        new_text: &str,
+    ) -> Result<Saved> {
+        self.edit_item_inner(id, Some(expected_text), new_text)
+    }
+
+    fn edit_item_inner(
+        &self,
+        id: &str,
+        expected_text: Option<&str>,
+        new_text: &str,
+    ) -> Result<Saved> {
         let lock = self.write_lock()?;
         let mut item = self.find_item(id)?;
+        if let Some(exp) = expected_text {
+            let current = match item.kind {
+                Kind::Rule => item.text(),
+                Kind::Memory => item.title(),
+                Kind::Reference => item
+                    .doc
+                    .get_str("summary")
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| item.title()),
+            };
+            if current.trim() != exp.trim() {
+                return Err(Error::Conflict(
+                    "This item changed on disk while you were editing it. Your draft is still here — review the updated item and try again.".into(),
+                ));
+            }
+        }
         let text = one_line(&need(new_text, "The item text")?);
         match item.kind {
             Kind::Rule => {
@@ -997,8 +1033,35 @@ impl Vault {
 
     /// Updates a profile's `when` line in `profile.md`, leaving its body byte-for-byte untouched.
     pub fn edit_profile_when(&self, profile: &str, new_when: &str) -> Result<Saved> {
+        self.edit_profile_when_inner(profile, None, new_when)
+    }
+
+    /// Optimistic-concurrency version of [`Vault::edit_profile_when`]: refuses with
+    /// [`Error::Conflict`] if `when` changed on disk since editing began.
+    pub fn edit_profile_when_checked(
+        &self,
+        profile: &str,
+        expected_when: &str,
+        new_when: &str,
+    ) -> Result<Saved> {
+        self.edit_profile_when_inner(profile, Some(expected_when), new_when)
+    }
+
+    fn edit_profile_when_inner(
+        &self,
+        profile: &str,
+        expected_when: Option<&str>,
+        new_when: &str,
+    ) -> Result<Saved> {
         let lock = self.write_lock()?;
         let mut p = self.load(profile)?;
+        if let Some(exp) = expected_when
+            && p.when().trim() != exp.trim()
+        {
+            return Err(Error::Conflict(
+                "This profile's description changed on disk while you were editing it. Your draft is still here — review the updated profile and try again.".into(),
+            ));
+        }
         let when = one_line(&need(new_when, "The when line")?);
         p.doc.set("when", when);
         let rel = format!("{}/{PROFILE_FILE}", Vault::profile_rel(&p.name));
@@ -1031,6 +1094,37 @@ impl Vault {
         bullet_index: usize,
         new_text: Option<&str>,
     ) -> Result<Saved> {
+        self.edit_profile_bullet_inner(profile, section_label, bullet_index, None, new_text)
+    }
+
+    /// Optimistic-concurrency version of [`Vault::edit_profile_bullet`]: verifies that bullet
+    /// `#bullet_index` still matches `expected_text` before replacing or removing it, refusing
+    /// with [`Error::Conflict`] if an external edit shifted or altered the bullet.
+    pub fn edit_profile_bullet_checked(
+        &self,
+        profile: &str,
+        section_label: &str,
+        bullet_index: usize,
+        expected_text: &str,
+        new_text: Option<&str>,
+    ) -> Result<Saved> {
+        self.edit_profile_bullet_inner(
+            profile,
+            section_label,
+            bullet_index,
+            Some(expected_text),
+            new_text,
+        )
+    }
+
+    fn edit_profile_bullet_inner(
+        &self,
+        profile: &str,
+        section_label: &str,
+        bullet_index: usize,
+        expected_text: Option<&str>,
+        new_text: Option<&str>,
+    ) -> Result<Saved> {
         let lock = self.write_lock()?;
         let mut p = self.load(profile)?;
         let replacement = match new_text {
@@ -1051,6 +1145,14 @@ impl Vault {
             }
             if in_section && !line.trim().is_empty() {
                 if idx == bullet_index {
+                    if let Some(exp) = expected_text {
+                        let current = line.trim().trim_start_matches(['-', '*', ' ']).trim();
+                        if current != exp.trim() {
+                            return Err(Error::Conflict(
+                                "This profile changed on disk while you were editing it. Your draft is still here — review the updated list and try again.".into(),
+                            ));
+                        }
+                    }
                     modified = true;
                     if let Some(ref rep) = replacement {
                         out_lines.push(rep.clone());
@@ -1064,6 +1166,11 @@ impl Vault {
             }
         }
         if !modified {
+            if expected_text.is_some() {
+                return Err(Error::Conflict(
+                    "This line changed or was removed on disk while you were editing it. Your draft is still here — review the updated list and try again.".into(),
+                ));
+            }
             return Err(Error::NotFound(format!(
                 "No bullet #{bullet_index} in section \"{section_label}\"."
             )));

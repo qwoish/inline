@@ -37,9 +37,7 @@ fn simultaneous_appends_to_same_note_retain_every_entry() {
             let id = note.id.clone();
             let barrier = Arc::clone(&barrier);
             handles.push(thread::spawn(move || {
-                let vault = Vault::open(&root)
-                    .unwrap()
-                    .with_agent(format!("agent-{w}"));
+                let vault = Vault::open(&root).unwrap().with_agent(format!("agent-{w}"));
                 barrier.wait();
                 vault
                     .append_note(&id, &format!("round-{round}-worker-{w}-payload"), None)
@@ -82,9 +80,7 @@ fn simultaneous_creations_with_identical_titles_allocate_distinct_files() {
         let root = root.clone();
         let barrier = Arc::clone(&barrier);
         handles.push(thread::spawn(move || {
-            let vault = Vault::open(&root)
-                .unwrap()
-                .with_agent(format!("agent-{w}"));
+            let vault = Vault::open(&root).unwrap().with_agent(format!("agent-{w}"));
             barrier.wait();
             let n = vault
                 .add_note(NewNote {
@@ -111,8 +107,16 @@ fn simultaneous_creations_with_identical_titles_allocate_distinct_files() {
     let mut rule_paths = HashSet::new();
     for h in handles {
         let (n, r) = h.join().unwrap();
-        assert!(note_paths.insert(n.path.clone()), "duplicate note path: {}", n.path);
-        assert!(rule_paths.insert(r.path.clone()), "duplicate rule path: {}", r.path);
+        assert!(
+            note_paths.insert(n.path.clone()),
+            "duplicate note path: {}",
+            n.path
+        );
+        assert!(
+            rule_paths.insert(r.path.clone()),
+            "duplicate rule path: {}",
+            r.path
+        );
     }
 
     let notes = v.note_list(NoteFilter::All);
@@ -120,10 +124,7 @@ fn simultaneous_creations_with_identical_titles_allocate_distinct_files() {
     for w in 0..workers {
         let expected = format!("Note body from worker {w}.");
         assert!(
-            v.notes()
-                .0
-                .iter()
-                .any(|n| n.body().contains(&expected)),
+            v.notes().0.iter().any(|n| n.body().contains(&expected)),
             "missing created note for worker {w}"
         );
     }
@@ -330,5 +331,9 @@ fn lock_recovers_immediately_after_holder_process_is_killed() {
             ..NewNote::default()
         })
         .unwrap();
-    assert!(fs::read_to_string(&saved.path).unwrap().contains("Lock recovered."));
+    assert!(
+        fs::read_to_string(&saved.path)
+            .unwrap()
+            .contains("Lock recovered.")
+    );
 }

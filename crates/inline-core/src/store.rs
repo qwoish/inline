@@ -238,7 +238,11 @@ impl Vault {
             let dir = entry.path();
             let marker = dir.join(PENDING_MARKER);
             if marker.is_file() {
-                pending_dirs.push((entry.file_name().to_string_lossy().into_owned(), dir, marker));
+                pending_dirs.push((
+                    entry.file_name().to_string_lossy().into_owned(),
+                    dir,
+                    marker,
+                ));
             }
         }
         if pending_dirs.is_empty() {
@@ -450,15 +454,7 @@ impl Vault {
         let mut applied = 0usize;
         for (idx, p) in planned.iter().enumerate() {
             let path = self.path(&p.meta.path);
-            let step: Result<()> = (|| {
-                #[cfg(test)]
-                check_fail(FailPoint::ApplyChange(idx))?;
-                let _ = idx;
-                match &p.change.bytes {
-                    Some(bytes) => atomic_write(&path, bytes),
-                    None => fs::remove_file(&path).map_err(|e| Error::io(path.display(), e)),
-                }
-            })();
+            let step: Result<()> = apply_planned_change(idx, &path, p.change.bytes.as_deref());
             match step {
                 Ok(()) => applied += 1,
                 Err(orig_err) => {
@@ -789,6 +785,16 @@ impl Vault {
     }
 }
 
+fn apply_planned_change(idx: usize, path: &std::path::Path, bytes: Option<&[u8]>) -> Result<()> {
+    #[cfg(test)]
+    check_fail(FailPoint::ApplyChange(idx))?;
+    let _ = idx;
+    match bytes {
+        Some(b) => atomic_write(path, b),
+        None => fs::remove_file(path).map_err(|e| Error::io(path.display(), e)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -818,7 +824,10 @@ mod tests {
         assert!(err.to_string().contains("HistoryBackup"));
 
         assert_eq!(fs::read_to_string(&note.path).unwrap(), before_file);
-        assert_eq!(fs::read_to_string(tmp.path().join(LOG)).unwrap(), before_log);
+        assert_eq!(
+            fs::read_to_string(tmp.path().join(LOG)).unwrap(),
+            before_log
+        );
     }
 
     #[test]
@@ -841,7 +850,10 @@ mod tests {
         assert!(err.to_string().contains("LogAppend"));
 
         assert_eq!(fs::read_to_string(&note.path).unwrap(), before_file);
-        assert_eq!(fs::read_to_string(tmp.path().join(LOG)).unwrap(), before_log);
+        assert_eq!(
+            fs::read_to_string(tmp.path().join(LOG)).unwrap(),
+            before_log
+        );
         // No dangling pending markers remain after a clean rollback.
         assert_eq!(v.recover_interrupted().unwrap(), RecoveryReport::default());
     }
@@ -888,7 +900,10 @@ mod tests {
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
-        assert_eq!(refs_after, refs_before, "screenshot files must be rolled back");
+        assert_eq!(
+            refs_after, refs_before,
+            "screenshot files must be rolled back"
+        );
         assert_eq!(rules_after, rules_before, "rule file must not exist");
     }
 
@@ -948,7 +963,10 @@ mod tests {
         );
         let msg = err.to_string();
         assert!(msg.contains("disk full"), "original error preserved: {msg}");
-        assert!(msg.contains("rollback also failed"), "rollback error surfaced: {msg}");
+        assert!(
+            msg.contains("rollback also failed"),
+            "rollback error surfaced: {msg}"
+        );
         assert!(marker.is_file(), "marker kept for subsequent recovery");
         drop(lock);
 

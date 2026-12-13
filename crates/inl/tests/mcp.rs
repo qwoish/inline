@@ -428,7 +428,10 @@ fn mcp_enforces_proposed_letter_privacy_about_redaction_and_search_log_redaction
             "share": true
         }),
     ));
-    assert!(proposed_reply.starts_with("Letter proposed"), "{proposed_reply}");
+    assert!(
+        proposed_reply.starts_with("Letter proposed"),
+        "{proposed_reply}"
+    );
     let letter_id = proposed_reply
         .trim_end_matches('.')
         .rsplit("Id ")
@@ -440,8 +443,14 @@ fn mcp_enforces_proposed_letter_privacy_about_redaction_and_search_log_redaction
         text(&c.call("search", json!({"query": "Tapir"}))),
         "No matches."
     );
-    assert_eq!(c.call("get", json!({"id": letter_id}))["isError"], json!(true));
-    assert_eq!(c.call("ack", json!({"id": letter_id}))["isError"], json!(true));
+    assert_eq!(
+        c.call("get", json!({"id": letter_id}))["isError"],
+        json!(true)
+    );
+    assert_eq!(
+        c.call("ack", json!({"id": letter_id}))["isError"],
+        json!(true)
+    );
     assert!(!text(&c.call("start", json!({"folder": folder}))).contains("Tapir"));
 
     // 2. MCP get and search on shared note about private note never leak private title/id.
@@ -465,6 +474,9 @@ fn mcp_enforces_proposed_letter_privacy_about_redaction_and_search_log_redaction
     let _ = c.child.wait();
 
     let log = std::fs::read_to_string(vault.join(".inline/log.jsonl")).unwrap();
-    assert!(!log.contains(&fake_key), "MCP search leaked secret into log");
+    assert!(
+        !log.contains(&fake_key),
+        "MCP search leaked secret into log"
+    );
     assert!(log.contains("[redacted: an Anthropic API key]"));
 }

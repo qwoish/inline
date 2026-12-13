@@ -378,6 +378,18 @@ impl RenderOnce for DatedParts {
             );
             shown += 1;
         }
+        // If an external edit removed the entry being edited while its draft/conflict editor
+        // is still open, keep the editor visible so the user's draft is never lost.
+        if let Some((_, orphan_editor)) = editing {
+            sheet = sheet.child(
+                div()
+                    .w_full()
+                    .py(theme::part_pad_y())
+                    .when(shown > 0, |el| el.border_t(line).border_color(pal.line))
+                    .child(div().max_w(theme::reading_width()).child(orphan_editor)),
+            );
+            shown += 1;
+        }
         if let Some(last) = self.last {
             sheet = sheet.child(
                 div()

@@ -87,6 +87,13 @@ impl Default for CaptureInit {
 const SNIP_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often a running snip checks whether you came back to Inline.
 const SNIP_POLL: Duration = Duration::from_millis(250);
+/// Shown when an image is attached and Save as is Memory (memories are text-only).
+const MEMORY_IMAGE_NOTICE: &str = "Memories are text-only and can't keep the attached image. Click the image to remove it, or save as a Reference or Note.";
+
+/// True when Quick Capture has an image attached while a text-only kind (Memory) is selected.
+fn memory_image_conflict(kind: CaptureKind, has_image: bool) -> bool {
+    kind == CaptureKind::Memory && has_image
+}
 
 /// What a menu row sets.
 #[derive(Debug, Clone)]
@@ -402,7 +409,18 @@ impl CaptureWindow {
         };
         self.why_input
             .update(cx, |s, cx| s.set_placeholder(hint, window, cx));
+        self.sync_memory_image_notice();
         cx.notify();
+    }
+
+    fn sync_memory_image_notice(&mut self) {
+        if memory_image_conflict(self.kind, self.screenshot.is_some()) {
+            if self.error.is_none() {
+                self.error = Some(MEMORY_IMAGE_NOTICE.into());
+            }
+        } else if self.error.as_deref() == Some(MEMORY_IMAGE_NOTICE) {
+            self.error = None;
+        }
     }
 
     /// The second choice: its word and value.
@@ -785,7 +803,10 @@ impl CaptureWindow {
             }
             let _ = this.update_in(cx, |this, window, cx| {
                 match image {
-                    Some(img) => this.screenshot = Some(img),
+                    Some(img) => {
+                        this.screenshot = Some(img);
+                        this.sync_memory_image_notice();
+                    }
                     None => {
                         this.error = Some("The snip didn't come through. Try Snip again.".into());
                     }
@@ -816,6 +837,8 @@ impl CaptureWindow {
             self.error = Some(format!(
                 "This looks like {kind}. Inline won't store secrets."
             ));
+        } else if memory_image_conflict(self.kind, self.screenshot.is_some()) {
+            self.error = Some(MEMORY_IMAGE_NOTICE.into());
         } else {
             self.error = None;
         }
@@ -825,6 +848,11 @@ impl CaptureWindow {
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(i) = self.menu.as_ref().map(|m| m.highlighted) {
             self.pick(i, window, cx);
+            return;
+        }
+        if memory_image_conflict(self.kind, self.screenshot.is_some()) {
+            self.error = Some(MEMORY_IMAGE_NOTICE.into());
+            cx.notify();
             return;
         }
         let title = self.title_input.read(cx).value().trim().to_string();
@@ -1030,12 +1058,30 @@ impl Render for CaptureWindow {
                 .on_cycle_profile(cx.listener(|this, _, window, cx| {
                     this.open_menu(true, window, cx);
                 }))
-                .on_clear_screenshot(cx.listener(|this, _, _, cx| {
+                .on_clear_screenshot(cx.listener(|this, _, window, cx| {
                     this.screenshot = None;
+                    this.sync_memory_image_notice();
+                    this.resize(None, window);
                     cx.notify();
                 }))
                 .on_snip(cx.listener(|this, _, window, cx| this.start_snip(true, window, cx)))
                 .on_save(cx.listener(|this, _, window, cx| this.save(window, cx))),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_rejects_attached_images_while_other_kinds_keep_them() {
+        assert!(memory_image_conflict(CaptureKind::Memory, true));
+        assert!(!memory_image_conflict(CaptureKind::Memory, false));
+        for kind in CaptureKind::ALL {
+            if kind != CaptureKind::Memory {
+                assert!(!memory_image_conflict(kind, true));
+            }
+        }
     }
 }

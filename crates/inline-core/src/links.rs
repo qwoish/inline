@@ -870,8 +870,7 @@ impl Vault {
             })
             .collect();
         let hidden = |h: &Holder| -> bool {
-            !self.agent_can_see_holder(h)
-                || matches!(h, Holder::Item(i) if i.is_proposed())
+            !self.agent_can_see_holder(h) || matches!(h, Holder::Item(i) if i.is_proposed())
         };
         let mut lines = Vec::new();
         for l in holder.links() {

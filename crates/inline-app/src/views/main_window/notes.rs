@@ -240,6 +240,14 @@ impl MainWindow {
 
     // ---- Changing a note -----------------------------------------------------------------
 
+    /// True while the open note has unfinished draft text, an attached image, or an active inline editor.
+    pub(super) fn has_active_note_draft(&self, cx: &gpui::App) -> bool {
+        if self.notes.add_image.is_some() || self.edit_target.is_some() {
+            return true;
+        }
+        !self.notes.add_input.read(cx).value().trim().is_empty()
+    }
+
     fn note_id(&self) -> Option<String> {
         self.notes.page.as_ref().map(|p| p.id.clone())
     }
@@ -268,7 +276,15 @@ impl MainWindow {
         let Some(title) = self.notes.page.as_ref().map(|p| p.title.clone()) else {
             return;
         };
-        self.start_editor(EditTarget::NoteTitle, title, false, window, cx);
+        self.start_editor(
+            EditTarget::NoteTitle {
+                expected: title.clone(),
+            },
+            title,
+            false,
+            window,
+            cx,
+        );
     }
 
     pub(super) fn begin_edit_note_part(
@@ -277,16 +293,26 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(text) = self
+        let Some(part) = self
             .notes
             .page
             .as_ref()
             .and_then(|p| p.parts.get(index))
-            .map(|p| p.text.clone())
+            .cloned()
         else {
             return;
         };
-        self.start_editor(EditTarget::NotePart(index), text, true, window, cx);
+        self.start_editor(
+            EditTarget::NotePart {
+                index,
+                expected_at: part.at_utc,
+                expected_text: part.text.clone(),
+            },
+            part.text,
+            true,
+            window,
+            cx,
+        );
     }
 
     /// The add box's `Enter`: a dated entry, with the pasted image.
@@ -660,8 +686,27 @@ impl MainWindow {
                 .update(cx, |s, cx| s.set_value(text, window, cx));
             self.add_entry(window, cx);
         }
+        if let Some(draft) = opts.start_note_draft.clone() {
+            self.notes
+                .add_input
+                .update(cx, |s, cx| s.set_value(draft, window, cx));
+        }
         if let Some(i) = opts.start_note_edit {
             self.begin_edit_note_part(i, window, cx);
+            if let Some(draft) = opts.start_note_edit_text.clone()
+                && let Some(input) = &self.edit_input
+            {
+                input.update(cx, |s, cx| s.set_value(draft, window, cx));
+            }
+            if let Some(ms) = opts.start_note_edit_save_after_ms {
+                cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(ms))
+                        .await;
+                    let _ = this.update_in(cx, |view, window, cx| view.save_edit(window, cx));
+                })
+                .detach();
+            }
         }
         if opts.start_note_menu {
             self.notes.menu_open = true;
@@ -781,7 +826,7 @@ impl MainWindow {
             })),
         )];
 
-        let editing_title = matches!(self.edit_target, Some(EditTarget::NoteTitle));
+        let editing_title = matches!(self.edit_target, Some(EditTarget::NoteTitle { .. }));
         let title_editor = if editing_title && let Some(input) = &self.edit_input {
             Some(
                 InlineEditor::new("note-title-editor", pal, input.clone())
@@ -874,7 +919,7 @@ impl MainWindow {
         }
 
         let editing_part = match self.edit_target {
-            Some(EditTarget::NotePart(i)) => self.edit_input.as_ref().map(|input| {
+            Some(EditTarget::NotePart { index: i, .. }) => self.edit_input.as_ref().map(|input| {
                 (
                     i,
                     InlineEditor::new("note-part-editor", pal, input.clone())

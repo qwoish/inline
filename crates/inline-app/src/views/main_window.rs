@@ -85,8 +85,14 @@ pub struct LaunchOptions {
     pub start_letter_agents: bool,
     /// With `--note`, adds this as an entry through the add box (`--note-add`).
     pub start_note_add: Option<String>,
+    /// With `--note`, pre-fills the add box without submitting (`--note-draft`).
+    pub start_note_draft: Option<String>,
     /// With `--note`, edits this part in place (`--note-edit`; 0 is the text at the top).
     pub start_note_edit: Option<usize>,
+    /// With `--note-edit`, sets the open editor's draft text (`--note-edit-text`).
+    pub start_note_edit_text: Option<String>,
+    /// With `--note-edit`, tries to save the open editor after this many milliseconds (`--note-edit-save-after`).
+    pub start_note_edit_save_after_ms: Option<u64>,
     /// With `--note`, opens its `…` menu (`--note-menu`).
     pub start_note_menu: bool,
     /// With `--note`, opens `Link…` with this typed (`--note-link`).
@@ -137,7 +143,10 @@ impl Default for LaunchOptions {
             start_note: None,
             start_letter_agents: false,
             start_note_add: None,
+            start_note_draft: None,
             start_note_edit: None,
+            start_note_edit_text: None,
+            start_note_edit_save_after_ms: None,
             start_note_menu: false,
             start_note_link: None,
             start_gallery: false,
@@ -174,15 +183,24 @@ enum ActivePage {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum EditTarget {
-    When,
+    When {
+        expected: String,
+    },
     Row {
         row_id: String,
         source: RowSource,
+        expected: String,
     },
     /// The open note's title.
-    NoteTitle,
+    NoteTitle {
+        expected: String,
+    },
     /// One part of the open note: the text at the top, or a dated entry.
-    NotePart(usize),
+    NotePart {
+        index: usize,
+        expected_at: Option<String>,
+        expected_text: String,
+    },
 }
 
 pub type AppearanceSyncCallback = Rc<dyn Fn(ThemeMode, f32, &mut App) + 'static>;
@@ -672,7 +690,7 @@ impl MainWindow {
                 self.scroll_handle.set_offset(gpui::Point::default());
                 cx.notify();
             }
-            Err(e) => self.push_toast(e.to_string(), None, None, cx),
+            Err(e) => self.push_toast(e, None, None, cx),
         }
     }
 
@@ -729,6 +747,10 @@ impl MainWindow {
                 };
                 self.push_toast(message, Some("Undo".into()), Some(op), cx);
             }
+            Err(inline_core::Error::Conflict(msg)) => {
+                self.reload_from_vault(cx);
+                self.push_toast(msg, None, None, cx);
+            }
             Err(e) => self.push_toast(e.to_string(), None, None, cx),
         }
     }
@@ -779,12 +801,16 @@ impl MainWindow {
     }
 
     /// Receives a save result from Quick Capture, reloads the vault, and displays a Toast with Undo.
+    /// Preserves any unfinished draft, attached image, or active inline edit on the open note.
     pub fn on_capture_saved(&mut self, saved: Saved, window: &mut Window, cx: &mut Context<Self>) {
+        let should_open = should_open_note_after_capture(
+            &self.active_page,
+            &saved.kind,
+            &saved.id,
+            self.has_active_note_draft(cx),
+        );
         self.reload_from_vault(cx);
-        // A note saved from the Notes tab or a note page opens, so you see where it went.
-        if matches!(saved.kind.as_str(), "note" | "letter")
-            && matches!(self.active_page, ActivePage::Notes | ActivePage::Note(_))
-        {
+        if should_open {
             self.open_note(&saved.id, window, cx);
         }
         self.push_toast(
@@ -1175,7 +1201,15 @@ impl MainWindow {
 
     fn begin_edit_when(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let initial = self.page.when.clone();
-        self.start_editor(EditTarget::When, initial, false, window, cx);
+        self.start_editor(
+            EditTarget::When {
+                expected: initial.clone(),
+            },
+            initial,
+            false,
+            window,
+            cx,
+        );
     }
 
     fn begin_edit_row(
@@ -1187,7 +1221,11 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         self.start_editor(
-            EditTarget::Row { row_id, source },
+            EditTarget::Row {
+                row_id,
+                source,
+                expected: initial.clone(),
+            },
             initial,
             false,
             window,
@@ -1216,7 +1254,7 @@ impl MainWindow {
             InputEvent::PressEnter { secondary: true } => this.save_edit(window, cx),
             // A note's title saves on Enter.
             InputEvent::PressEnter { secondary: false }
-                if this.edit_target == Some(EditTarget::NoteTitle) =>
+                if matches!(this.edit_target, Some(EditTarget::NoteTitle { .. })) =>
             {
                 this.save_edit(window, cx)
             }
@@ -1255,29 +1293,50 @@ impl MainWindow {
         };
         let value = input.read(cx).value().to_string();
         let result = match target {
-            EditTarget::When => self
-                .vault
-                .edit_profile_when(&self.page.profile_name, &value),
-            EditTarget::Row { source, .. } => match source {
-                RowSource::Item { id, .. } => self.vault.edit_item(&id, &value),
+            EditTarget::When { expected } => {
+                self.vault
+                    .edit_profile_when_checked(&self.page.profile_name, &expected, &value)
+            }
+            EditTarget::Row {
+                source, expected, ..
+            } => match source {
+                RowSource::Item { id, .. } => self.vault.edit_item_checked(&id, &expected, &value),
                 RowSource::ProfileBullet {
                     profile,
                     section,
                     index,
+                    expected_text,
                     ..
-                } => self
-                    .vault
-                    .edit_profile_bullet(&profile, &section, index, Some(&value)),
+                } => self.vault.edit_profile_bullet_checked(
+                    &profile,
+                    &section,
+                    index,
+                    &expected_text,
+                    Some(&value),
+                ),
                 RowSource::ProfileLink { .. } => return,
             },
-            EditTarget::NoteTitle | EditTarget::NotePart(_) => {
+            EditTarget::NoteTitle { expected } => {
                 let Some(id) = self.notes.page.as_ref().map(|p| p.id.clone()) else {
                     return;
                 };
-                match target {
-                    EditTarget::NotePart(i) => self.vault.edit_note_part(&id, i, &value),
-                    _ => self.vault.set_note_title(&id, &value),
-                }
+                self.vault.set_note_title_checked(&id, &expected, &value)
+            }
+            EditTarget::NotePart {
+                index,
+                expected_at,
+                expected_text,
+            } => {
+                let Some(id) = self.notes.page.as_ref().map(|p| p.id.clone()) else {
+                    return;
+                };
+                self.vault.edit_note_part_checked(
+                    &id,
+                    index,
+                    expected_at.as_deref(),
+                    &expected_text,
+                    &value,
+                )
             }
         };
         match result {
@@ -1291,6 +1350,12 @@ impl MainWindow {
                     saved.op,
                     cx,
                 );
+            }
+            Err(inline_core::Error::Conflict(msg)) => {
+                // Keep the editor and user's draft intact while showing the latest vault state.
+                self.edit_error = Some(msg);
+                self.reload_from_vault(cx);
+                cx.notify();
             }
             Err(e) => {
                 self.edit_error = Some(e.to_string());
@@ -1313,6 +1378,10 @@ impl MainWindow {
                     cx,
                 );
             }
+            Err(inline_core::Error::Conflict(msg)) => {
+                self.reload_from_vault(cx);
+                self.push_toast(msg, None, None, cx);
+            }
             Err(e) => self.push_toast(e.to_string(), None, None, cx),
         }
     }
@@ -1330,6 +1399,10 @@ impl MainWindow {
                     saved.op,
                     cx,
                 );
+            }
+            Err(inline_core::Error::Conflict(msg)) => {
+                self.reload_from_vault(cx);
+                self.push_toast(msg, None, None, cx);
             }
             Err(e) => self.push_toast(e.to_string(), None, None, cx),
         }
@@ -1349,6 +1422,10 @@ impl MainWindow {
                     cx,
                 );
             }
+            Err(inline_core::Error::Conflict(msg)) => {
+                self.reload_from_vault(cx);
+                self.push_toast(msg, None, None, cx);
+            }
             Err(e) => self.push_toast(e.to_string(), None, None, cx),
         }
     }
@@ -1359,6 +1436,10 @@ impl MainWindow {
             Ok(_) => {
                 self.reload_from_vault(cx);
                 self.push_toast("Restored".to_string(), None, None, cx);
+            }
+            Err(inline_core::Error::Conflict(msg)) => {
+                self.reload_from_vault(cx);
+                self.push_toast(msg, None, None, cx);
             }
             Err(e) => self.push_toast(e.to_string(), None, None, cx),
         }
@@ -1392,10 +1473,15 @@ impl MainWindow {
                 profile,
                 section,
                 index,
+                expected_text,
                 ..
-            } => self
-                .vault
-                .edit_profile_bullet(profile, section, *index, None),
+            } => self.vault.edit_profile_bullet_checked(
+                profile,
+                section,
+                *index,
+                expected_text,
+                None,
+            ),
             RowSource::ProfileLink { .. } => return,
         };
         match result {
@@ -1408,6 +1494,10 @@ impl MainWindow {
                     saved.op,
                     cx,
                 );
+            }
+            Err(inline_core::Error::Conflict(msg)) => {
+                self.reload_from_vault(cx);
+                self.push_toast(msg, None, None, cx);
             }
             Err(e) => self.push_toast(e.to_string(), None, None, cx),
         }
@@ -1425,6 +1515,10 @@ impl MainWindow {
                     saved.op,
                     cx,
                 );
+            }
+            Err(inline_core::Error::Conflict(msg)) => {
+                self.reload_from_vault(cx);
+                self.push_toast(msg, None, None, cx);
             }
             Err(e) => self.push_toast(e.to_string(), None, None, cx),
         }
@@ -2239,7 +2333,7 @@ impl MainWindow {
         let agent_view = self.active_page == ActivePage::AgentView;
         let gallery_view = self.active_page == ActivePage::Gallery;
         let has_photos = self.page.has_photos();
-        let editing_when = matches!(self.edit_target, Some(EditTarget::When));
+        let editing_when = matches!(self.edit_target, Some(EditTarget::When { .. }));
         let when_editor = if editing_when && let Some(input) = &self.edit_input {
             Some(
                 InlineEditor::new("when-editor", pal, input.clone())
@@ -2398,7 +2492,24 @@ impl MainWindow {
             );
         }
 
+        let editing_row_id = match &self.edit_target {
+            Some(EditTarget::Row { row_id, .. }) => Some(row_id.as_str()),
+            _ => None,
+        };
+        let mut rendered_edit_row = false;
+
         if self.page.sections.is_empty() {
+            if let (Some(row_id), Some(input)) = (editing_row_id, &self.edit_input) {
+                let editor = InlineEditor::new(format!("orphan-{row_id}"), pal, input.clone())
+                    .error(self.edit_error.clone())
+                    .on_save(cx.listener(|this, _, window, cx| this.save_edit(window, cx)))
+                    .on_cancel(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx)))
+                    .into_any_element();
+                out.push(
+                    ProfileSection::new(pal, "Unsaved edit".to_string(), vec![editor])
+                        .into_any_element(),
+                );
+            }
             out.push(empty_state(
                 format!(
                     "Nothing in {} yet. Tell an agent \u{201c}add this as a rule\u{201d}, or use Add rule.",
@@ -2414,6 +2525,9 @@ impl MainWindow {
             let mut rows = Vec::with_capacity(sec.rows.len());
             for row in &sec.rows {
                 if !self.review_mode || row.needs_review() {
+                    if editing_row_id == Some(row.id.as_str()) {
+                        rendered_edit_row = true;
+                    }
                     rows.push(self.render_row(row, flat_idx, cx));
                 }
                 flat_idx += 1;
@@ -2421,6 +2535,19 @@ impl MainWindow {
             if !rows.is_empty() {
                 out.push(ProfileSection::new(pal, sec.label.clone(), rows).into_any_element());
             }
+        }
+        if !rendered_edit_row
+            && let (Some(row_id), Some(input)) = (editing_row_id, &self.edit_input)
+        {
+            let editor = InlineEditor::new(format!("orphan-{row_id}"), pal, input.clone())
+                .error(self.edit_error.clone())
+                .on_save(cx.listener(|this, _, window, cx| this.save_edit(window, cx)))
+                .on_cancel(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx)))
+                .into_any_element();
+            out.push(
+                ProfileSection::new(pal, "Unsaved edit".to_string(), vec![editor])
+                    .into_any_element(),
+            );
         }
         if !self.review_mode {
             let target = inline_core::Target::Profile(self.page.profile_name.clone());
@@ -3026,5 +3153,80 @@ fn note_index(slot: HotkeySlot) -> usize {
     match slot {
         HotkeySlot::Show => 0,
         HotkeySlot::Snip => 1,
+    }
+}
+
+/// Whether saving a note or letter in Quick Capture should navigate the main window to it.
+/// Never replaces an already-open note (which would wipe drafts) and never navigates away
+/// from a note that has unfinished draft text, an attached image, or an active inline edit.
+fn should_open_note_after_capture(
+    active: &ActivePage,
+    saved_kind: &str,
+    saved_id: &str,
+    has_active_note_draft: bool,
+) -> bool {
+    if !matches!(saved_kind, "note" | "letter") {
+        return false;
+    }
+    match active {
+        ActivePage::Notes => true,
+        ActivePage::Note(cur) => cur != saved_id && !has_active_note_draft,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capture_save_preserves_open_note_draft_and_same_note_state() {
+        // Adding to the currently open note reloads in place without calling open_note.
+        assert!(!should_open_note_after_capture(
+            &ActivePage::Note("n1".into()),
+            "note",
+            "n1",
+            false,
+        ));
+        assert!(!should_open_note_after_capture(
+            &ActivePage::Note("n1".into()),
+            "note",
+            "n1",
+            true,
+        ));
+        // Saving a different note while a draft/image/edit is active keeps the user's draft.
+        assert!(!should_open_note_after_capture(
+            &ActivePage::Note("n1".into()),
+            "note",
+            "n2",
+            true,
+        ));
+        // Saving a different note with no active draft navigates to the new note.
+        assert!(should_open_note_after_capture(
+            &ActivePage::Note("n1".into()),
+            "note",
+            "n2",
+            false,
+        ));
+        // From the Notes list, saving a note or letter opens it.
+        assert!(should_open_note_after_capture(
+            &ActivePage::Notes,
+            "letter",
+            "l1",
+            false,
+        ));
+        // Saving a rule/memory/reference never navigates away.
+        assert!(!should_open_note_after_capture(
+            &ActivePage::Notes,
+            "rule",
+            "r1",
+            false,
+        ));
+        assert!(!should_open_note_after_capture(
+            &ActivePage::Profile,
+            "note",
+            "n2",
+            false,
+        ));
     }
 }

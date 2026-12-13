@@ -29,8 +29,16 @@ fn edit_a_then_edit_b_same_file_refuses_undo_a() {
             ..NewNote::default()
         })
         .unwrap();
-    let op_a = v.append_note(&note.id, "Entry A", None).unwrap().op.unwrap();
-    let _op_b = v.append_note(&note.id, "Entry B", None).unwrap().op.unwrap();
+    let op_a = v
+        .append_note(&note.id, "Entry A", None)
+        .unwrap()
+        .op
+        .unwrap();
+    let _op_b = v
+        .append_note(&note.id, "Entry B", None)
+        .unwrap()
+        .op
+        .unwrap();
 
     // Attempting to undo A directly must refuse instead of wiping Entry B.
     let err = v.undo(Some(&op_a)).unwrap_err();
@@ -127,7 +135,12 @@ fn creation_followed_by_modification_refuses_undo_of_creation() {
     let err = v.undo(Some(&create_op)).unwrap_err();
     assert!(matches!(err, Error::Conflict(_)), "got {err:?}");
     assert!(Path::new(&created.path).is_file());
-    assert!(v.find_note(&created.id).unwrap().body().contains("V2 addition."));
+    assert!(
+        v.find_note(&created.id)
+            .unwrap()
+            .body()
+            .contains("V2 addition.")
+    );
 }
 
 #[test]
@@ -205,7 +218,10 @@ fn sequential_undo_and_redo_and_multi_file_preflight_validation() {
     let err = v.undo(Some(&r1.op)).unwrap_err();
     assert!(matches!(err, Error::Conflict(_)), "got {err:?}");
     assert!(moved_rule_path.is_file(), "rule stays intact");
-    assert!(moved_shot_path.is_file(), "screenshot must not be partially moved back");
+    assert!(
+        moved_shot_path.is_file(),
+        "screenshot must not be partially moved back"
+    );
 }
 
 #[test]
@@ -347,6 +363,196 @@ fn journal_recovery_rolls_back_interrupted_op_is_idempotent_and_preserves_newer_
     );
     assert!(hist3.join(".unresolved.json").is_file());
     assert!(!hist3.join(".pending.json").exists());
+}
+
+#[test]
+fn checked_note_part_edit_detects_shift_and_concurrent_modifications_while_allowing_unrelated_appends()
+ {
+    let (_tmp, v) = vault();
+    let note = v
+        .add_note(NewNote {
+            title: Some("Editing target".into()),
+            body: "Opening paragraph.".into(),
+            ..NewNote::default()
+        })
+        .unwrap();
+    v.append_note(&note.id, "Entry one.", None).unwrap();
+    v.append_note(&note.id, "Entry two.", None).unwrap();
+
+    let before = v.find_note(&note.id).unwrap();
+    let parts = v.note_parts(&before);
+    assert_eq!(parts.len(), 3);
+    let target_at = parts[2].at.clone();
+    let target_text = parts[2].text.clone();
+    assert_eq!(target_text, "Entry two.");
+
+    // 1. Unrelated external append at the end: editing part 2 still matches its expected
+    // timestamp and text, succeeds, and preserves the external addition!
+    v.append_note(&note.id, "Entry three from elsewhere.", None)
+        .unwrap();
+    v.edit_note_part_checked(
+        &note.id,
+        2,
+        target_at.as_deref(),
+        &target_text,
+        "Entry two revised.",
+    )
+    .unwrap();
+    let after_ok = v.find_note(&note.id).unwrap();
+    let parts_ok = v.note_parts(&after_ok);
+    assert_eq!(parts_ok.len(), 4);
+    assert_eq!(parts_ok[2].text, "Entry two revised.");
+    assert_eq!(parts_ok[3].text, "Entry three from elsewhere.");
+
+    // 2. Remove an earlier entry (entry one, index 1) externally while the editor still
+    // holds index 2 ("Entry two revised."). Now index 2 is "Entry three from elsewhere.".
+    // Checked edit must REFUSE instead of overwriting Entry three!
+    let raw = fs::read_to_string(&note.path).unwrap();
+    let heading_one = parts_ok[1]
+        .at
+        .as_deref()
+        .unwrap()
+        .replace('T', " ")
+        .trim_end_matches('Z')
+        .to_string();
+    let heading_one = &heading_one[..16]; // YYYY-MM-DD HH:MM
+    let entry_one_block = format!("\n\n## {heading_one} UTC\nEntry one.");
+    assert!(raw.contains(&entry_one_block), "raw:\n{raw}");
+    let removed_one = raw.replacen(&entry_one_block, "", 1);
+    fs::write(&note.path, &removed_one).unwrap();
+    let shifted_note = v.find_note(&note.id).unwrap();
+    let shifted_parts = v.note_parts(&shifted_note);
+    assert_eq!(shifted_parts.len(), 3);
+    assert_eq!(shifted_parts[2].text, "Entry three from elsewhere.");
+
+    let err = v
+        .edit_note_part_checked(
+            &note.id,
+            2,
+            parts_ok[2].at.as_deref(),
+            "Entry two revised.",
+            "User draft that must not hit Entry three.",
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::Conflict(_)),
+        "expected Conflict, got {err:?}"
+    );
+    let after_shift = v.find_note(&note.id).unwrap();
+    assert!(
+        after_shift.body().contains("Entry three from elsewhere."),
+        "shifted entry must remain untouched"
+    );
+    assert!(
+        !after_shift
+            .body()
+            .contains("User draft that must not hit Entry three."),
+        "conflicting draft must not be written"
+    );
+
+    // 3. Modify the same entry externally while editing it -> Conflict, external edit survives.
+    let current = v.find_note(&note.id).unwrap();
+    let p0_text = v.note_parts(&current)[0].text.clone();
+    v.edit_note_part(&note.id, 0, "Opening paragraph updated externally.")
+        .unwrap();
+    let err2 = v
+        .edit_note_part_checked(&note.id, 0, None, &p0_text, "My stale edit.")
+        .unwrap_err();
+    assert!(matches!(err2, Error::Conflict(_)), "got {err2:?}");
+    let after_ext = v.find_note(&note.id).unwrap();
+    assert_eq!(
+        v.note_parts(&after_ext)[0].text,
+        "Opening paragraph updated externally."
+    );
+
+    // 4. Title conflict detection.
+    v.set_note_title(&note.id, "Renamed externally").unwrap();
+    let err3 = v
+        .set_note_title_checked(&note.id, "Editing target", "My stale title")
+        .unwrap_err();
+    assert!(matches!(err3, Error::Conflict(_)), "got {err3:?}");
+    assert_eq!(v.find_note(&note.id).unwrap().title(), "Renamed externally");
+}
+
+#[test]
+fn checked_profile_bullet_when_and_item_edits_refuse_conflicts() {
+    let (_tmp, v) = vault();
+    let main_path = v.root().join("profiles/main/profile.md");
+    let raw = fs::read_to_string(&main_path).unwrap();
+    let with_bullets = format!(
+        "{}\n## Communication\n- First bullet.\n- Second bullet.\n- Third bullet.\n",
+        raw.trim_end()
+    );
+    fs::write(&main_path, with_bullets).unwrap();
+
+    // External edit removes the first bullet so index 1 shifts from "Second bullet." to "Third bullet.".
+    let shifted = fs::read_to_string(&main_path)
+        .unwrap()
+        .replace("- First bullet.\n", "");
+    fs::write(&main_path, shifted).unwrap();
+
+    let err = v
+        .edit_profile_bullet_checked(
+            "main",
+            "Communication",
+            1,
+            "Second bullet.",
+            Some("Updated second bullet."),
+        )
+        .unwrap_err();
+    assert!(matches!(err, Error::Conflict(_)), "got {err:?}");
+    let disk = fs::read_to_string(&main_path).unwrap();
+    assert!(
+        disk.contains("- Third bullet."),
+        "shifted bullet must stay intact"
+    );
+    assert!(!disk.contains("Updated second bullet."));
+
+    // Checked edit succeeds when expected text matches the current bullet at index 1.
+    v.edit_profile_bullet_checked(
+        "main",
+        "Communication",
+        1,
+        "Third bullet.",
+        Some("Third bullet refined."),
+    )
+    .unwrap();
+    assert!(
+        fs::read_to_string(&main_path)
+            .unwrap()
+            .contains("- Third bullet refined.")
+    );
+
+    // Checked profile `when` edit detects external changes.
+    let current_when = v.load("main").unwrap().when();
+    v.edit_profile_when("main", "External when description.")
+        .unwrap();
+    let err_when = v
+        .edit_profile_when_checked("main", &current_when, "Stale when edit.")
+        .unwrap_err();
+    assert!(matches!(err_when, Error::Conflict(_)), "got {err_when:?}");
+    assert_eq!(v.load("main").unwrap().when(), "External when description.");
+
+    // Checked rule item edit detects external changes.
+    let rule = v
+        .add_rule(AddRule {
+            profile: "ui".into(),
+            level: Level::Prefer,
+            text: "Original rule text.".into(),
+            why: None,
+            user_said: Some("original".into()),
+            screenshot: None,
+        })
+        .unwrap();
+    v.edit_item(&rule.id, "Externally updated rule.").unwrap();
+    let err_item = v
+        .edit_item_checked(&rule.id, "Original rule text.", "Stale UI edit.")
+        .unwrap_err();
+    assert!(matches!(err_item, Error::Conflict(_)), "got {err_item:?}");
+    assert_eq!(
+        v.find_item(&rule.id).unwrap().doc.body.trim(),
+        "Externally updated rule."
+    );
 }
 
 fn sha256_of(bytes: &[u8]) -> String {

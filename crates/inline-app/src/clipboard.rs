@@ -52,6 +52,7 @@ impl CapturedImage {
     }
 
     /// Exact encoded bytes that will be saved to the vault.
+    #[cfg(test)]
     pub fn bytes(&self) -> &[u8] {
         &self.image.bytes
     }
@@ -399,14 +400,22 @@ mod tests {
         // 1. Copy an image without opening Quick Capture.
         let seq1 = cb.set_image([255, 0, 0, 255]);
         tracker.poll_at(t0);
-        let img1 = tracker.recent_image_at(t0 + Duration::from_secs(5)).unwrap();
+        let img1 = tracker
+            .recent_image_at(t0 + Duration::from_secs(5))
+            .unwrap();
         assert_eq!(img1.sequence(), Some(seq1));
-        assert_eq!(img1.preview().bytes, img1.bytes(), "preview bytes == save bytes");
+        assert_eq!(
+            img1.preview().bytes,
+            img1.bytes(),
+            "preview bytes == save bytes"
+        );
 
         // 2. Replace with a second image -> preview & bytes both update to image 2.
         let seq2 = cb.set_image([0, 255, 0, 255]);
         tracker.poll_at(t0 + Duration::from_secs(6));
-        let img2 = tracker.recent_image_at(t0 + Duration::from_secs(7)).unwrap();
+        let img2 = tracker
+            .recent_image_at(t0 + Duration::from_secs(7))
+            .unwrap();
         assert_eq!(img2.sequence(), Some(seq2));
         assert_ne!(img1.bytes(), img2.bytes());
         assert_ne!(img1.preview().id(), img2.preview().id());
@@ -414,17 +423,33 @@ mod tests {
 
         // 3. Copy ordinary text -> previous image is immediately invalidated (even before poll!).
         cb.set_text();
-        assert!(tracker.recent_image_at(t0 + Duration::from_secs(8)).is_none());
+        assert!(
+            tracker
+                .recent_image_at(t0 + Duration::from_secs(8))
+                .is_none()
+        );
         tracker.poll_at(t0 + Duration::from_secs(8));
-        assert!(tracker.recent_image_at(t0 + Duration::from_secs(9)).is_none());
+        assert!(
+            tracker
+                .recent_image_at(t0 + Duration::from_secs(9))
+                .is_none()
+        );
 
         // 4. Copy another image, then clear clipboard -> invalidated.
         cb.set_image([0, 0, 255, 255]);
         tracker.poll_at(t0 + Duration::from_secs(10));
-        assert!(tracker.recent_image_at(t0 + Duration::from_secs(11)).is_some());
+        assert!(
+            tracker
+                .recent_image_at(t0 + Duration::from_secs(11))
+                .is_some()
+        );
         cb.clear();
         tracker.poll_at(t0 + Duration::from_secs(12));
-        assert!(tracker.recent_image_at(t0 + Duration::from_secs(13)).is_none());
+        assert!(
+            tracker
+                .recent_image_at(t0 + Duration::from_secs(13))
+                .is_none()
+        );
 
         // 5. Image freshness expiration after 30 seconds drops cached bytes from memory.
         cb.set_image([128, 128, 0, 255]);

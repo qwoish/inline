@@ -828,15 +828,51 @@ impl Vault {
     /// Changes one part of a note: 0 is the text at the top, then the entries in order.
     /// Its images stay. An entry left with no words and no image is taken out.
     pub fn edit_note_part(&self, spec: &str, index: usize, text: &str) -> Result<Saved> {
+        self.edit_note_part_inner(spec, index, None, text)
+    }
+
+    /// Optimistic-concurrency version of [`Vault::edit_note_part`]: verifies that part `index`
+    /// still has the timestamp (`expected_at`) and text (`expected_text`) the editor saw before
+    /// writing, refusing with [`Error::Conflict`] if the file changed externally.
+    pub fn edit_note_part_checked(
+        &self,
+        spec: &str,
+        index: usize,
+        expected_at: Option<&str>,
+        expected_text: &str,
+        text: &str,
+    ) -> Result<Saved> {
+        self.edit_note_part_inner(spec, index, Some((expected_at, expected_text)), text)
+    }
+
+    fn edit_note_part_inner(
+        &self,
+        spec: &str,
+        index: usize,
+        expected: Option<(Option<&str>, &str)>,
+        text: &str,
+    ) -> Result<Saved> {
         let lock = self.write_lock()?;
         let mut n = self.find_note(spec)?;
         let parts = self.note_parts(&n);
         let Some(p) = parts.get(index) else {
+            if expected.is_some() {
+                return Err(Error::Conflict(
+                    "This entry changed or was removed on disk while you were editing it. Your draft is still here — review the updated note and try again.".into(),
+                ));
+            }
             return Err(Error::NotFound(format!(
                 "{} has no part {index}.",
                 n.title()
             )));
         };
+        if let Some((exp_at, exp_text)) = expected
+            && (p.at.as_deref() != exp_at || p.text != exp_text)
+        {
+            return Err(Error::Conflict(
+                "This entry changed on disk while you were editing it. Your draft is still here — review the updated note and try again.".into(),
+            ));
+        }
         let body = n.body().to_string();
         let t = text.trim();
         let last = p.whole.end >= body.len();
@@ -880,8 +916,35 @@ impl Vault {
 
     /// Gives a note a new title. Its file keeps its name, so its images stay where they are.
     pub fn set_note_title(&self, spec: &str, title: &str) -> Result<Saved> {
+        self.set_note_title_inner(spec, None, title)
+    }
+
+    /// Optimistic-concurrency version of [`Vault::set_note_title`]: refuses with
+    /// [`Error::Conflict`] if the title changed on disk since editing began.
+    pub fn set_note_title_checked(
+        &self,
+        spec: &str,
+        expected_title: &str,
+        title: &str,
+    ) -> Result<Saved> {
+        self.set_note_title_inner(spec, Some(expected_title), title)
+    }
+
+    fn set_note_title_inner(
+        &self,
+        spec: &str,
+        expected_title: Option<&str>,
+        title: &str,
+    ) -> Result<Saved> {
         let lock = self.write_lock()?;
         let mut n = self.find_note(spec)?;
+        if let Some(exp) = expected_title
+            && n.title() != one_line(exp)
+        {
+            return Err(Error::Conflict(
+                "This note's title changed on disk while you were editing it. Your draft is still here — review the updated note and try again.".into(),
+            ));
+        }
         let title = one_line(title);
         if title.is_empty() {
             return Err(Error::Invalid("A note needs a title.".into()));
