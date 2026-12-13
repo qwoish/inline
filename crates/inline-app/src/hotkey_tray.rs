@@ -104,6 +104,23 @@ impl HotkeyTrayHandle {
         opts: ThreadOptions,
         event_tx: async_channel::Sender<AppEvent>,
     ) -> Self {
+        Self::spawn_with_backend(show, snip, opts, event_tx, || {
+            GlobalHotKeyManager::new()
+                .map(|m| Box::new(WinHotkeyBackend(m)) as Box<dyn HotkeyBackend>)
+                .map_err(|e| format!("Windows hotkeys didn't start ({e})."))
+        })
+    }
+
+    fn spawn_with_backend<F>(
+        show: String,
+        snip: Option<String>,
+        opts: ThreadOptions,
+        event_tx: async_channel::Sender<AppEvent>,
+        make_backend: F,
+    ) -> Self
+    where
+        F: FnOnce() -> Result<Box<dyn HotkeyBackend>, String> + Send + 'static,
+    {
         let (tid_tx, tid_rx) = mpsc::channel();
         let (status_tx, status_rx) = mpsc::channel::<[Option<String>; 2]>();
         let (cmd_tx, cmd_rx) = mpsc::channel::<Cmd>();
@@ -113,7 +130,7 @@ impl HotkeyTrayHandle {
             let tid = unsafe { GetCurrentThreadId() };
             let _ = tid_tx.send(tid);
 
-            let mut hotkeys = Hotkeys::new(opts.hotkeys);
+            let mut hotkeys = Hotkeys::new(opts.hotkeys, make_backend);
             let mut init_errs: [Option<String>; 2] = [hotkeys.error.clone(), None];
             if init_errs[0].is_none() {
                 for (slot, spec) in [
@@ -238,20 +255,49 @@ impl HotkeyTrayHandle {
     }
 }
 
+#[derive(Debug)]
+enum HotkeyRegError {
+    AlreadyRegistered,
+    Other(String),
+}
+
+trait HotkeyBackend {
+    fn register(&mut self, hk: HotKey) -> Result<(), HotkeyRegError>;
+    fn unregister(&mut self, hk: HotKey) -> Result<(), String>;
+}
+
+struct WinHotkeyBackend(GlobalHotKeyManager);
+
+impl HotkeyBackend for WinHotkeyBackend {
+    fn register(&mut self, hk: HotKey) -> Result<(), HotkeyRegError> {
+        self.0.register(hk).map_err(|e| match e {
+            global_hotkey::Error::AlreadyRegistered(_) => HotkeyRegError::AlreadyRegistered,
+            other => HotkeyRegError::Other(other.to_string()),
+        })
+    }
+
+    fn unregister(&mut self, hk: HotKey) -> Result<(), String> {
+        self.0.unregister(hk).map_err(|e| e.to_string())
+    }
+}
+
 /// The registered hotkeys, one per slot.
 struct Hotkeys {
-    manager: Option<GlobalHotKeyManager>,
+    manager: Option<Box<dyn HotkeyBackend>>,
     enabled: bool,
     error: Option<String>,
     active: [Option<HotKey>; 2],
 }
 
 impl Hotkeys {
-    fn new(enabled: bool) -> Self {
+    fn new<F>(enabled: bool, make_backend: F) -> Self
+    where
+        F: FnOnce() -> Result<Box<dyn HotkeyBackend>, String>,
+    {
         let (manager, error) = if enabled {
-            match GlobalHotKeyManager::new() {
+            match make_backend() {
                 Ok(m) => (Some(m), None),
-                Err(e) => (None, Some(format!("Windows hotkeys didn't start ({e})."))),
+                Err(e) => (None, Some(e)),
             }
         } else {
             (None, None)
@@ -268,7 +314,7 @@ impl Hotkeys {
         if !self.enabled {
             return Ok(());
         }
-        let Some(ref mgr) = self.manager else {
+        let Some(ref mut mgr) = self.manager else {
             return Err(self
                 .error
                 .clone()
@@ -286,10 +332,12 @@ impl Hotkeys {
                 self.active[slot.index()] = Some(hk);
                 Ok(())
             }
-            Err(global_hotkey::Error::AlreadyRegistered(_)) => {
+            Err(HotkeyRegError::AlreadyRegistered) => {
                 Err(format!("{spec} is already taken by another app."))
             }
-            Err(e) => Err(format!("Windows wouldn't register {spec} ({e}).")),
+            Err(HotkeyRegError::Other(e)) => {
+                Err(format!("Windows wouldn't register {spec} ({e})."))
+            }
         }
     }
 
@@ -300,7 +348,7 @@ impl Hotkeys {
     }
 
     fn clear(&mut self) {
-        if let Some(ref mgr) = self.manager {
+        if let Some(ref mut mgr) = self.manager {
             for hk in self.active.iter_mut().filter_map(Option::take) {
                 let _ = mgr.unregister(hk);
             }
@@ -469,14 +517,48 @@ fn make_tray_icon() -> Option<Icon> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
+    use std::sync::{Arc, Mutex};
 
-    /// A combination nobody presses, so the test can't take a key the user uses.
+    /// A combination nobody presses, used with a simulated registry so automated tests never
+    /// register real Windows global hotkeys on the user's desktop.
     const RARE: &str = "Ctrl+Alt+Shift+F23";
+
+    #[derive(Clone, Default)]
+    struct SimulatedRegistry(Arc<Mutex<HashSet<u32>>>);
+
+    impl SimulatedRegistry {
+        fn register(&self, hk: HotKey) -> Result<(), HotkeyRegError> {
+            let mut set = self.0.lock().unwrap();
+            if set.insert(hk.id()) {
+                Ok(())
+            } else {
+                Err(HotkeyRegError::AlreadyRegistered)
+            }
+        }
+
+        fn unregister(&self, hk: HotKey) -> Result<(), String> {
+            self.0.lock().unwrap().remove(&hk.id());
+            Ok(())
+        }
+    }
+
+    impl HotkeyBackend for SimulatedRegistry {
+        fn register(&mut self, hk: HotKey) -> Result<(), HotkeyRegError> {
+            SimulatedRegistry::register(self, hk)
+        }
+
+        fn unregister(&mut self, hk: HotKey) -> Result<(), String> {
+            SimulatedRegistry::unregister(self, hk)
+        }
+    }
 
     #[test]
     fn pausing_frees_the_key_and_a_taken_key_is_refused() {
+        let registry = SimulatedRegistry::default();
+        let backend = registry.clone();
         let (tx, _rx) = async_channel::unbounded();
-        let handle = HotkeyTrayHandle::spawn(
+        let handle = HotkeyTrayHandle::spawn_with_backend(
             RARE.into(),
             None,
             ThreadOptions {
@@ -484,21 +566,21 @@ mod tests {
                 hotkeys: true,
             },
             tx,
+            move || Ok(Box::new(backend)),
         );
         assert_eq!(handle.initial_errors, [None, None]);
-        let other = GlobalHotKeyManager::new().unwrap();
         let rare = keys::parse(RARE).unwrap().to_global();
-        assert!(other.register(rare).is_err(), "Inline holds the key");
+        assert!(registry.register(rare).is_err(), "Inline holds the key");
 
         // Paused while recording: someone else can have it.
         handle.set(HotkeySlot::Show, None).unwrap();
-        other.register(rare).unwrap();
+        registry.register(rare).unwrap();
 
         // Now it's taken, and Inline says so plainly.
         let err = handle.set(HotkeySlot::Show, Some(RARE.into())).unwrap_err();
         assert_eq!(err, format!("{RARE} is already taken by another app."));
 
-        other.unregister(rare).unwrap();
+        registry.unregister(rare).unwrap();
         handle.set(HotkeySlot::Show, Some(RARE.into())).unwrap();
         handle.set(HotkeySlot::Show, None).unwrap();
         handle.shutdown();
@@ -506,10 +588,11 @@ mod tests {
 
     #[test]
     fn test_runs_never_register_hotkeys() {
-        // Its own combination, so the two tests can run at once.
         const RARE: &str = "Ctrl+Alt+Shift+F22";
+        let registry = SimulatedRegistry::default();
+        let backend = registry.clone();
         let (tx, _rx) = async_channel::unbounded();
-        let handle = HotkeyTrayHandle::spawn(
+        let handle = HotkeyTrayHandle::spawn_with_backend(
             RARE.into(),
             None,
             ThreadOptions {
@@ -517,12 +600,12 @@ mod tests {
                 hotkeys: false,
             },
             tx,
+            move || Ok(Box::new(backend)),
         );
-        let other = GlobalHotKeyManager::new().unwrap();
         let rare = keys::parse(RARE).unwrap().to_global();
-        other.register(rare).unwrap();
+        registry.register(rare).unwrap();
         assert_eq!(handle.set(HotkeySlot::Show, Some(RARE.into())), Ok(()));
-        other.unregister(rare).unwrap();
+        registry.unregister(rare).unwrap();
         handle.shutdown();
     }
 }
