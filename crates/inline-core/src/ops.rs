@@ -317,7 +317,7 @@ impl Vault {
         let item = match self.find_any(id, false) {
             Ok(Holder::Item(item)) => item,
             Ok(Holder::Note(n)) => {
-                if self.note_hidden(&n) {
+                if !self.agent_can_see_note(&n) {
                     return Err(not_found());
                 }
                 let mut text = self.note_agent_text(&n);
@@ -361,7 +361,8 @@ impl Vault {
                 let linked_rule = item
                     .doc
                     .get_str("rule")
-                    .and_then(|rid| self.find_item(&rid).ok());
+                    .and_then(|rid| self.find_item(&rid).ok())
+                    .filter(|r| self.visible(&r.profile));
                 if let Some(rule) = linked_rule {
                     let heading = rule.level().map(|l| l.heading()).unwrap_or("Rules");
                     t.push_str(&format!(

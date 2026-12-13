@@ -141,11 +141,21 @@ impl Vault {
                 }
             }
             let title = n.title();
+            let profile = match &about {
+                Some(Target::Project(p)) => format!("project:{p}"),
+                Some(Target::Profile(p)) => format!("profile:{p}"),
+                Some(t @ Target::Id(_)) => {
+                    if self.agent_about_label(t).is_some() {
+                        t.to_string()
+                    } else {
+                        "note".into()
+                    }
+                }
+                _ => "loose".into(),
+            };
             let c = Candidate {
                 hit: Hit {
-                    profile: about
-                        .map(|a| a.to_string())
-                        .unwrap_or_else(|| "loose".into()),
+                    profile,
                     section: if n.is_letter() { "Letter" } else { "Note" }.into(),
                     id: Some(n.id.clone()),
                     text: truncate(&title, 160),

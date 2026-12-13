@@ -129,10 +129,9 @@ impl Note {
             s == "agents" || s == "true"
         })
     }
-    /// Agents may see it: it's shared, or it's a letter the user has let through. An
-    /// archived note is put away, from agents too.
+    /// Agents may see it: it's not archived or proposed, and it's either a letter or shared.
     pub fn agents_see(&self) -> bool {
-        !self.is_archived() && ((self.is_letter() && !self.is_proposed()) || self.is_shared())
+        !self.is_archived() && !self.is_proposed() && (self.is_letter() || self.is_shared())
     }
     /// Put away: off every list and out of agents' reach, until it's brought back.
     pub fn is_archived(&self) -> bool {
@@ -529,7 +528,10 @@ impl Vault {
     }
 
     /// Checks what a note is about, and gives an id its full form.
-    fn check_about(&self, about: &str) -> Result<Target> {
+    /// When `allow_private` is false (agent callers), private, archived, proposed or
+    /// folder-locked targets are refused identically to missing targets so agents cannot
+    /// probe or leak metadata via save confirmations.
+    fn check_about(&self, about: &str, allow_private: bool) -> Result<Target> {
         let s = about.trim();
         let t = if s.contains(':') {
             Target::parse(s)?
@@ -537,7 +539,9 @@ impl Vault {
             Target::Id(s.to_ascii_uppercase())
         };
         match t {
-            Target::Id(_) | Target::Profile(_) | Target::Project(_) => self.check_target(t),
+            Target::Id(_) | Target::Profile(_) | Target::Project(_) => {
+                self.check_target_for_caller(t, allow_private)
+            }
             _ => Err(Error::Invalid(
                 "A note is about a project, a profile or an item: use project:<name>, profile:<name> or id:<id>. Link files and web addresses with inl link add.".into(),
             )),
@@ -563,7 +567,28 @@ impl Vault {
         }
     }
 
-    /// Writes an image into `notes/<name>/` and returns the change and its file name.
+    /// Human-readable "about" label filtered through agent visibility rules.
+    /// Returns `None` if the target is private, archived, proposed, or locked to other folders.
+    pub(crate) fn agent_about_label(&self, t: &Target) -> Option<String> {
+        match t {
+            Target::Project(p) => Some(match self.project(p) {
+                Ok(p) => format!("the {} project", p.title()),
+                Err(_) => format!("the {p} project"),
+            }),
+            Target::Profile(p) => self.visible(p).then(|| match self.load(p) {
+                Ok(p) => format!("the {} profile", p.title()),
+                Err(_) => format!("the {p} profile"),
+            }),
+            Target::Id(id) => match self.find_any(id, false) {
+                Ok(h) if self.agent_can_see_holder(&h) => match &h {
+                    Holder::Item(i) if i.is_proposed() => None,
+                    _ => Some(h.label()),
+                },
+                _ => None,
+            },
+            _ => None,
+        }
+    }
     fn note_image(
         &self,
         names: &mut Names,
@@ -588,12 +613,13 @@ impl Vault {
                 "A note needs a title, some text or an image.".into(),
             ));
         }
+        let allow_private = by_user(self.agent());
         let about = input
             .about
             .as_deref()
             .map(str::trim)
             .filter(|a| !a.is_empty())
-            .map(|a| self.check_about(a))
+            .map(|a| self.check_about(a, allow_private))
             .transpose()?;
         if input.letter && !matches!(about, Some(Target::Project(_) | Target::Profile(_))) {
             return Err(Error::Invalid(
@@ -684,7 +710,13 @@ impl Vault {
             changes,
             None,
         )?;
-        let place = about.as_ref().map(|a| self.about_label(a));
+        let place = about.as_ref().and_then(|a| {
+            if allow_private {
+                Some(self.about_label(a))
+            } else {
+                self.agent_about_label(a)
+            }
+        });
         let message = match (input.letter, &place, input.share) {
             (true, Some(p), _) if proposed => {
                 format!("Letter proposed for {p}. The user sends it on before agents see it.")
@@ -702,7 +734,7 @@ impl Vault {
             id,
             profile: profiles.into_iter().next().unwrap_or_default(),
             path: self.path(&rel).to_string_lossy().into_owned(),
-            status: None,
+            status: proposed.then(|| "proposed".to_string()),
             screenshot: None,
             op: Some(op),
             message,
@@ -1036,7 +1068,11 @@ impl Vault {
         self.notes()
             .0
             .into_iter()
-            .filter(|n| n.is_waiting() && n.about().is_some_and(|a| targets.contains(&a)))
+            .filter(|n| {
+                n.is_waiting()
+                    && self.agent_can_see_note(n)
+                    && n.about().is_some_and(|a| targets.contains(&a))
+            })
             .collect()
     }
 
@@ -1100,10 +1136,14 @@ impl Vault {
                 format!("that load {}", labels.label(self, &Target::Profile(p))),
                 "each time that profile loads",
             ),
-            Some(t) => (
-                format!("working in {}", labels.label(self, &t)),
+            Some(Target::Project(p)) => (
+                format!("working in {}", labels.label(self, &Target::Project(p))),
                 "at every start there",
             ),
+            Some(t) => match self.agent_about_label(&t) {
+                Some(label) => (format!("working in {label}"), "at every start there"),
+                None => (String::new(), ""),
+            },
             None => (String::new(), ""),
         };
         let head = format!(
@@ -1146,21 +1186,23 @@ impl Vault {
     /// A shared note or a letter, as `get` gives it to agents.
     pub(crate) fn note_agent_text(&self, n: &Note) -> String {
         let mut t = format!("# {}\n", n.title());
-        let about = n.about().map(|a| self.about_label(&a));
+        let raw_about = n.about();
+        let about = raw_about.as_ref().and_then(|a| self.agent_about_label(a));
         let line = if n.is_letter() {
             let state = match (n.acked_by(), n.acked_at()) {
                 (Some(by), Some(at)) => format!("Acknowledged by {by} at {at}."),
                 (Some(by), None) => format!("Acknowledged by {by}."),
                 _ => format!("Waiting: acknowledge it with inl ack {}.", n.id),
             };
-            format!(
-                "A letter to agents about {}. {state}",
-                about.unwrap_or_default()
-            )
-        } else {
             match about {
-                Some(a) => format!("A note about {a}, shared with agents."),
-                None => "A loose note, shared with agents.".into(),
+                Some(a) => format!("A letter to agents about {a}. {state}"),
+                None => format!("A letter to agents. {state}"),
+            }
+        } else {
+            match (about, raw_about) {
+                (Some(a), _) => format!("A note about {a}, shared with agents."),
+                (None, Some(_)) => "A note, shared with agents.".into(),
+                (None, None) => "A loose note, shared with agents.".into(),
             }
         };
         t.push_str(&line);
@@ -1178,7 +1220,7 @@ impl Vault {
     pub fn ack(&self, id: &str) -> Result<Saved> {
         let lock = self.write_lock()?;
         let mut n = self.find_note(id)?;
-        if !n.agents_see() {
+        if !self.agent_can_see_note(&n) {
             // Agents call this: a note they can't see isn't there for them.
             return Err(Error::NotFound(format!(
                 "No note has the id or name {}.",
@@ -1297,15 +1339,37 @@ impl Vault {
         self.notes()
             .0
             .into_iter()
-            .filter(|n| n.agents_see() && !self.note_hidden(n))
+            .filter(|n| self.agent_can_see_note(n))
             .collect()
     }
 
-    /// A note about a profile, or an item in a profile, locked to other folders.
+    /// Centralised agent-visibility check for a note: must be visible to agents (shared or
+    /// approved letter, not archived, not proposed) and not scoped to a folder-locked profile.
+    pub(crate) fn agent_can_see_note(&self, n: &Note) -> bool {
+        n.agents_see() && !self.note_hidden(n)
+    }
+
+    /// A note about a profile, an item in a profile, or another note locked to other folders.
     pub(crate) fn note_hidden(&self, n: &Note) -> bool {
+        let mut seen = std::collections::HashSet::new();
+        self.note_hidden_rec(n, &mut seen)
+    }
+
+    fn note_hidden_rec(&self, n: &Note, seen: &mut std::collections::HashSet<String>) -> bool {
+        if !seen.insert(n.id.to_ascii_uppercase()) {
+            return false;
+        }
         match n.about() {
             Some(Target::Profile(p)) => !self.visible(&p),
-            Some(Target::Id(id)) => self.find_item(&id).is_ok_and(|i| !self.visible(&i.profile)),
+            Some(Target::Id(id)) => {
+                if let Ok(item) = self.find_item(&id) {
+                    return !self.visible(&item.profile);
+                }
+                if let Ok(other) = self.find_note(&id) {
+                    return self.note_hidden_rec(&other, seen);
+                }
+                false
+            }
             _ => false,
         }
     }

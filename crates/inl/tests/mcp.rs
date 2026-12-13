@@ -364,3 +364,107 @@ fn notes_and_letters_over_stdio() {
         Some("e2e-client")
     );
 }
+
+#[test]
+fn mcp_enforces_proposed_letter_privacy_about_redaction_and_search_log_redaction() {
+    let tmp = tempfile::tempdir().unwrap();
+    let vault = tmp.path().join("vault");
+    let app = tmp.path().join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    let user_v = inline_core::Vault::open(&vault).unwrap();
+    std::fs::create_dir_all(vault.join("projects")).unwrap();
+    std::fs::write(
+        vault.join("projects").join("app.md"),
+        format!("---\ntitle: App\nfolders:\n  - {}\n---\n", app.display()),
+    )
+    .unwrap();
+
+    // User creates a private note (no explicit title: body-derived) and a shared note about it.
+    let priv_note = user_v
+        .add_note(inline_core::NewNote {
+            title: Some("temp".into()),
+            body: "SecretCapybaraLine from private note.".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let raw = std::fs::read_to_string(&priv_note.path).unwrap();
+    let no_title: String = raw
+        .lines()
+        .filter(|l| !l.starts_with("title:"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(&priv_note.path, no_title).unwrap();
+
+    let shared_note = user_v
+        .add_note(inline_core::NewNote {
+            title: Some("Public wrapper".into()),
+            body: "Safe content (axolotl).".into(),
+            about: Some(format!("id:{}", priv_note.id)),
+            share: true,
+            ..Default::default()
+        })
+        .unwrap();
+
+    let mut c = Client::start(&vault);
+    c.request(
+        "initialize",
+        json!({
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "privacy-agent", "version": "1.0"}
+        }),
+    );
+    c.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    let folder = app.to_string_lossy().into_owned();
+
+    // 1. Agent proposes a letter WITH share: true via MCP save.
+    let proposed_reply = text(&c.call(
+        "save",
+        json!({
+            "kind": "letter",
+            "about": "project:app",
+            "title": "UnapprovedTapirLetter",
+            "body": "Tapir instructions before approval.",
+            "share": true
+        }),
+    ));
+    assert!(proposed_reply.starts_with("Letter proposed"), "{proposed_reply}");
+    let letter_id = proposed_reply
+        .trim_end_matches('.')
+        .rsplit("Id ")
+        .next()
+        .unwrap()
+        .to_string();
+
+    assert_eq!(
+        text(&c.call("search", json!({"query": "Tapir"}))),
+        "No matches."
+    );
+    assert_eq!(c.call("get", json!({"id": letter_id}))["isError"], json!(true));
+    assert_eq!(c.call("ack", json!({"id": letter_id}))["isError"], json!(true));
+    assert!(!text(&c.call("start", json!({"folder": folder}))).contains("Tapir"));
+
+    // 2. MCP get and search on shared note about private note never leak private title/id.
+    let got_shared = text(&c.call("get", json!({"id": shared_note.id})));
+    assert!(got_shared.contains("Safe content (axolotl)."));
+    assert!(!got_shared.contains("SecretCapybaraLine"), "{got_shared}");
+    assert!(!got_shared.contains(&priv_note.id), "{got_shared}");
+    let search_shared = text(&c.call("search", json!({"query": "axolotl"})));
+    assert!(!search_shared.contains(&priv_note.id), "{search_shared}");
+
+    // 3. MCP search with a generated fake secret never writes the raw secret to log.jsonl.
+    let fake_key = format!(
+        "sk-ant-{}",
+        (0..28)
+            .map(|i| (b'a' + (i * 7 % 26) as u8) as char)
+            .collect::<String>()
+    );
+    let _ = c.call("search", json!({"query": format!("find {fake_key}")}));
+
+    drop(c.stdin);
+    let _ = c.child.wait();
+
+    let log = std::fs::read_to_string(vault.join(".inline/log.jsonl")).unwrap();
+    assert!(!log.contains(&fake_key), "MCP search leaked secret into log");
+    assert!(log.contains("[redacted: an Anthropic API key]"));
+}

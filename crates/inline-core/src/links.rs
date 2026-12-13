@@ -393,8 +393,19 @@ impl Vault {
         out
     }
 
+    /// Centralised agent-visibility predicate for any vault holder.
+    pub(crate) fn agent_can_see_holder(&self, h: &Holder) -> bool {
+        match h {
+            Holder::Item(i) => self.visible(&i.profile),
+            Holder::Note(n) => self.agent_can_see_note(n),
+            Holder::Project(_) => true,
+            Holder::Profile(p, _) => self.visible(&p.name),
+        }
+    }
+
     /// A rule, reference, memory or note by id or a 6+ character prefix.
-    /// With `private` false, private notes are treated as if they weren't there.
+    /// With `private` false, private/archived/proposed notes and items in profiles locked
+    /// to other folders are treated as if they weren't there.
     pub(crate) fn find_any(&self, id: &str, private: bool) -> Result<Holder> {
         let raw = id.trim();
         let raw = raw
@@ -419,6 +430,9 @@ impl Vault {
             None
         };
         for name in self.profile_names()? {
+            if !private && !self.visible(&name) {
+                continue;
+            }
             let Ok(p) = self.load(&name) else { continue };
             for item in p.items() {
                 if let Some(h) = consider(&item.id, Holder::Item(item.clone())) {
@@ -427,7 +441,7 @@ impl Vault {
             }
         }
         for n in self.notes().0 {
-            if !private && !n.agents_see() {
+            if !private && !self.agent_can_see_note(&n) {
                 continue;
             }
             let id = n.id.clone();
@@ -519,15 +533,20 @@ impl Vault {
 
     /// Checks a target exists, and gives an id its full form.
     pub(crate) fn check_target(&self, t: Target) -> Result<Target> {
+        self.check_target_for_caller(t, true)
+    }
+
+    /// Checks a target exists, respecting agent visibility when `allow_private` is false.
+    pub(crate) fn check_target_for_caller(&self, t: Target, allow_private: bool) -> Result<Target> {
         match t {
-            Target::Id(id) => match self.find_any(&id, true)? {
+            Target::Id(id) => match self.find_any(&id, allow_private)? {
                 Holder::Item(i) => Ok(Target::Id(i.id.to_ascii_uppercase())),
                 Holder::Note(n) => Ok(Target::Id(n.id.to_ascii_uppercase())),
                 Holder::Project(p) => Ok(Target::Project(p.name)),
                 Holder::Profile(p, _) => Ok(Target::Profile(p.name)),
             },
             Target::Profile(p) => {
-                if self.profile_exists(&p) {
+                if self.profile_exists(&p) && (allow_private || self.visible(&p)) {
                     Ok(Target::Profile(p))
                 } else {
                     Err(Error::NotFound(format!("No profile named \"{p}\".")))
@@ -851,13 +870,8 @@ impl Vault {
             })
             .collect();
         let hidden = |h: &Holder| -> bool {
-            h.is_private()
-                || match h {
-                    Holder::Item(i) => !self.visible(&i.profile),
-                    Holder::Note(n) => self.note_hidden(n),
-                    Holder::Project(_) => false,
-                    Holder::Profile(p, _) => !self.visible(&p.name),
-                }
+            !self.agent_can_see_holder(h)
+                || matches!(h, Holder::Item(i) if i.is_proposed())
         };
         let mut lines = Vec::new();
         for l in holder.links() {
