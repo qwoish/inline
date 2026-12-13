@@ -299,7 +299,7 @@ impl MainWindow {
             .notes
             .add_image
             .as_ref()
-            .map(|i| ImageInput::Bytes(i.png_bytes.clone()));
+            .map(|i| ImageInput::Bytes(i.to_vec()));
         if text.is_empty() && image.is_none() {
             return;
         }
@@ -898,26 +898,34 @@ impl MainWindow {
                 false
             });
             let weak = cx.entity().downgrade();
+            let note_id_at_paste = p.id.clone();
             let on_paste: PasteHandler = Rc::new(move |_, cx| {
                 if !platform::clipboard_has_image() {
                     return false;
                 }
-                let Some(img) = clipboard::read_pasted_image() else {
-                    return false;
-                };
-                weak.update(cx, |this, cx| {
-                    this.notes.add_image = Some(img);
-                    cx.notify();
+                let weak = weak.clone();
+                let target_note = note_id_at_paste.clone();
+                cx.spawn(async move |cx| {
+                    let img = cx
+                        .background_executor()
+                        .spawn(async move { clipboard::read_pasted_image() })
+                        .await;
+                    if let Some(img) = img {
+                        let _ = weak.update(cx, |this, cx| {
+                            if this.note_id().as_deref() == Some(target_note.as_str()) {
+                                this.notes.add_image = Some(img);
+                                cx.notify();
+                            }
+                        });
+                    }
                 })
-                .is_ok()
+                .detach();
+                true
             });
             AddBox::new(
                 pal,
                 self.notes.add_input.clone(),
-                self.notes
-                    .add_image
-                    .as_ref()
-                    .map(|i| i.preview_path.clone()),
+                self.notes.add_image.as_ref().map(|i| i.preview()),
             )
             .on_submit(Box::new(
                 cx.listener(|this, _, window, cx| this.add_entry(window, cx)),

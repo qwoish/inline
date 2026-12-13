@@ -37,11 +37,13 @@ use crate::watcher::VaultWatcher;
 
 struct CliArgs {
     vault: Option<PathBuf>,
+    settings: Option<PathBuf>,
     hotkey_override: Option<String>,
     launch: LaunchOptions,
     window_size: Option<(f32, f32)>,
     allow_multiple: bool,
     no_tray: bool,
+    no_clipboard: bool,
     /// Opens windows outside every monitor without focus (for screenshots while you work).
     offscreen: bool,
     minimized: bool,
@@ -52,11 +54,13 @@ struct CliArgs {
 fn parse_args() -> CliArgs {
     let mut args = std::env::args().skip(1);
     let mut vault = None;
+    let mut settings = None;
     let mut hotkey_override = None;
     let mut launch = LaunchOptions::default();
     let mut window_size = None;
     let mut allow_multiple = false;
     let mut no_tray = false;
+    let mut no_clipboard = false;
     let mut offscreen = false;
     let mut minimized = false;
     let mut standalone_capture = false;
@@ -67,6 +71,11 @@ fn parse_args() -> CliArgs {
             "--vault" => {
                 if let Some(v) = args.next() {
                     vault = Some(PathBuf::from(v));
+                }
+            }
+            "--settings-file" => {
+                if let Some(s) = args.next() {
+                    settings = Some(PathBuf::from(s));
                 }
             }
             "--hotkey" => {
@@ -247,7 +256,11 @@ fn parse_args() -> CliArgs {
             "--no-screenclip" => capture_init.launch_screenclip = false,
             "--allow-multiple" => allow_multiple = true,
             "--no-tray" => no_tray = true,
-            "--offscreen" => offscreen = true,
+            "--no-clipboard" => no_clipboard = true,
+            "--offscreen" => {
+                offscreen = true;
+                no_clipboard = true;
+            }
             "--minimized" => minimized = true,
             "--capture" => {
                 standalone_capture = true;
@@ -288,11 +301,13 @@ fn parse_args() -> CliArgs {
 
     CliArgs {
         vault,
+        settings,
         hotkey_override,
         launch,
         window_size,
         allow_multiple,
         no_tray,
+        no_clipboard,
         offscreen,
         minimized,
         standalone_capture,
@@ -313,7 +328,11 @@ fn main() {
         }
     };
 
-    let settings_path = AppSettings::default_path();
+    if !cli.offscreen {
+        let _ = clipboard::cleanup_legacy_temp_previews(&std::env::temp_dir());
+    }
+
+    let settings_path = cli.settings.unwrap_or_else(AppSettings::default_path);
     let mut settings = AppSettings::load(&settings_path);
     if let Some(hk) = cli.hotkey_override {
         settings.hotkey = hk;
@@ -348,11 +367,12 @@ fn main() {
     } else {
         Some(VaultWatcher::spawn(root.clone(), event_tx.clone()))
     };
-    let clipboard = if cli.standalone_capture {
+    let clipboard = if cli.standalone_capture || cli.no_clipboard {
         ClipboardTracker::default()
     } else {
         ClipboardTracker::start()
     };
+    let clipboard_for_shutdown = clipboard.clone();
 
     let app = Application::new().with_assets(assets::InlineAssets);
     app.run(move |cx: &mut App| {
@@ -647,6 +667,10 @@ fn main() {
                         });
                     }
                     AppEvent::TrayQuit => {
+                        clipboard_for_shutdown.shutdown();
+                        if !cli.offscreen {
+                            let _ = clipboard::cleanup_legacy_temp_previews(&std::env::temp_dir());
+                        }
                         if let Some(ref hk) = hk_for_shutdown {
                             hk.shutdown();
                         }

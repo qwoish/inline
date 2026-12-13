@@ -3,13 +3,13 @@
 //! - `PhotoPanel`: the app's one side panel (440 px wide on the right, or an in-place view below 900 px).
 //! - `AddPhotoCard`: in-place card at the top of a profile page after pasting or dropping an image.
 
-use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
-    AnimationExt, App, ClickEvent, ElementId, Entity, InteractiveElement, IntoElement, ObjectFit,
-    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, StyledImage,
-    Window, div, img, prelude::FluentBuilder, svg,
+    AnimationExt, App, ClickEvent, ElementId, Entity, Image, InteractiveElement, IntoElement,
+    ObjectFit, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage, Window, div, img, prelude::FluentBuilder, svg,
 };
 use gpui_component::input::InputState;
 use inline_core::PhotoKind;
@@ -545,7 +545,7 @@ impl RenderOnce for PhotoPanel {
 #[derive(IntoElement)]
 pub struct AddPhotoCard {
     palette: Palette,
-    preview_path: PathBuf,
+    preview: Arc<Image>,
     liked: bool,
     input: Entity<InputState>,
     error: Option<String>,
@@ -557,13 +557,13 @@ pub struct AddPhotoCard {
 impl AddPhotoCard {
     pub fn new(
         palette: Palette,
-        preview_path: PathBuf,
+        preview: Arc<Image>,
         liked: bool,
         input: Entity<InputState>,
     ) -> Self {
         Self {
             palette,
-            preview_path,
+            preview,
             liked,
             input,
             error: None,
@@ -617,7 +617,7 @@ impl RenderOnce for AddPhotoCard {
                     .rounded(theme::r_ctl())
                     .overflow_hidden()
                     .child(
-                        img(self.preview_path)
+                        img(self.preview)
                             .size_full()
                             .rounded(theme::r_ctl())
                             .object_fit(ObjectFit::Contain),

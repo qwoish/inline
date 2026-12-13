@@ -3,12 +3,12 @@
 //! choice (`in`, `about`, `to agents in` or `to`) and `Save`. Each choice opens a `float`
 //! menu upward from it.
 
-use std::path::PathBuf;
+use std::sync::Arc;
 
 use gpui::{
-    App, ClickEvent, ElementId, Entity, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img,
-    prelude::FluentBuilder, svg,
+    App, ClickEvent, ElementId, Entity, Image, InteractiveElement, IntoElement, ObjectFit,
+    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, StyledImage,
+    Window, div, img, prelude::FluentBuilder, svg,
 };
 use gpui_component::input::InputState;
 
@@ -102,7 +102,7 @@ pub struct CapturePanelView {
     palette: Palette,
     title_input: Entity<InputState>,
     why_input: Entity<InputState>,
-    screenshot: Option<PathBuf>,
+    screenshot: Option<Arc<Image>>,
     kind: CaptureKind,
     /// The second choice: its word (empty for `Loose`) and its value.
     second: (SharedString, SharedString),
@@ -146,8 +146,8 @@ impl CapturePanelView {
         }
     }
 
-    pub fn screenshot(mut self, path: Option<PathBuf>) -> Self {
-        self.screenshot = path;
+    pub fn screenshot(mut self, image: Option<Arc<Image>>) -> Self {
+        self.screenshot = image;
         self
     }
 
@@ -395,7 +395,7 @@ impl RenderOnce for CapturePanelView {
             .flex()
             .items_start()
             .gap(theme::s16())
-            .when_some(self.screenshot, |el, shot_path| {
+            .when_some(self.screenshot, |el, shot| {
                 el.child(
                     div()
                         .id("capture-screenshot-thumb")
@@ -410,7 +410,7 @@ impl RenderOnce for CapturePanelView {
                         .when_some(self.on_clear_screenshot, |thumb, f| {
                             thumb.on_click(move |ev, window, cx| f(ev, window, cx))
                         })
-                        .child(img(shot_path).size_full().object_fit(ObjectFit::Cover)),
+                        .child(img(shot).size_full().object_fit(ObjectFit::Cover)),
                 )
             })
             .child(

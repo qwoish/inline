@@ -70,6 +70,9 @@ impl Default for AppSettings {
 
 impl AppSettings {
     pub fn default_path() -> PathBuf {
+        if let Some(p) = std::env::var_os("INLINE_SETTINGS").filter(|v| !v.is_empty()) {
+            return PathBuf::from(p);
+        }
         let base = std::env::var_os("APPDATA")
             .or_else(|| std::env::var_os("USERPROFILE"))
             .map(PathBuf::from)

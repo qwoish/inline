@@ -4,11 +4,13 @@
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Bounds, ElementId, Entity, InteractiveElement, IntoElement, KeyDownEvent,
-    ObjectFit, ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
-    StyledImage, Window, canvas, div, img, prelude::FluentBuilder,
+    AnyElement, App, Bounds, ElementId, Entity, Image, InteractiveElement, IntoElement,
+    KeyDownEvent, ObjectFit, ParentElement, Pixels, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, Window, canvas, div, img,
+    prelude::FluentBuilder,
 };
 use gpui_component::input::{Enter, Input, InputState, Paste};
 
@@ -400,7 +402,7 @@ pub type PasteHandler = Rc<dyn Fn(&mut Window, &mut App) -> bool + 'static>;
 pub struct AddBox {
     palette: Palette,
     input: Entity<InputState>,
-    image: Option<PathBuf>,
+    image: Option<Arc<Image>>,
     on_submit: Option<ClickHandler>,
     on_key: Option<KeyHandler>,
     on_paste: Option<PasteHandler>,
@@ -408,7 +410,7 @@ pub struct AddBox {
 }
 
 impl AddBox {
-    pub fn new(palette: Palette, input: Entity<InputState>, image: Option<PathBuf>) -> Self {
+    pub fn new(palette: Palette, input: Entity<InputState>, image: Option<Arc<Image>>) -> Self {
         Self {
             palette,
             input,
@@ -445,7 +447,7 @@ impl RenderOnce for AddBox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pal = self.palette;
         let line = theme::hairline(window);
-        let thumb = self.image.map(|path| {
+        let thumb = self.image.map(|shot| {
             let (h, on_hover) = motion::hover("add-box-image", window, cx);
             let drop = self.on_drop_image;
             div().flex().mb(theme::s8()).child(
@@ -461,7 +463,7 @@ impl RenderOnce for AddBox {
                     .tooltip(move |_, cx| tooltip_view("Click to remove the image", None, pal, cx))
                     .when_some(drop, |el, f| el.on_click(move |ev, w, cx| f(ev, w, cx)))
                     .child(
-                        img(path)
+                        img(shot)
                             .h(theme::add_thumb_height())
                             .object_fit(ObjectFit::Contain),
                     ),

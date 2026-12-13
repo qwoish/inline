@@ -772,7 +772,10 @@ impl CaptureWindow {
         cx.spawn_in(window, async move |this, cx| {
             let mut image = None;
             for _ in 0..10 {
-                image = clipboard::read_snip(seq);
+                image = cx
+                    .background_executor()
+                    .spawn(async move { clipboard::read_snip(seq) })
+                    .await;
                 if image.is_some() {
                     break;
                 }
@@ -848,7 +851,7 @@ impl CaptureWindow {
         let img_input = self
             .screenshot
             .as_ref()
-            .map(|s| ImageInput::Bytes(s.png_bytes.clone()));
+            .map(|s| ImageInput::Bytes(s.to_vec()));
 
         let result = match self.kind {
             CaptureKind::Dislike => self.vault.add_rule(AddRule {
@@ -979,7 +982,7 @@ impl Render for CaptureWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = self.theme_mode.palette();
         let (word, value) = self.second();
-        let shot_path = self.screenshot.as_ref().map(|s| s.preview_path.clone());
+        let shot = self.screenshot.as_ref().map(|s| s.preview());
         let weak = cx.entity().downgrade();
 
         div()
@@ -1019,7 +1022,7 @@ impl Render for CaptureWindow {
                     },
                 ))
                 .on_dismiss(cx.listener(|this, _, window, cx| this.close_menu(window, cx)))
-                .screenshot(shot_path)
+                .screenshot(shot)
                 .error(self.error.clone())
                 .on_cycle_kind(cx.listener(|this, _, window, cx| {
                     this.open_menu(false, window, cx);

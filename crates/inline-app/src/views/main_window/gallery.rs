@@ -332,12 +332,29 @@ impl MainWindow {
         cx.notify();
     }
 
-    /// `Ctrl+V` on a profile page: if the clipboard has an image, open the in-place add card.
+    /// `Ctrl+V` on a profile page: if the clipboard has an image, encode it off the UI thread
+    /// and open the in-place add card.
     pub(super) fn paste_photo_here(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(img) = clipboard::read_pasted_image() else {
+        if !platform::clipboard_has_image() {
             return false;
-        };
-        self.begin_add_photo(img, window, cx);
+        }
+        let profile_at_paste = self.page.profile_name.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let img = cx
+                .background_executor()
+                .spawn(async move { clipboard::read_pasted_image() })
+                .await;
+            if let Some(img) = img {
+                let _ = this.update_in(cx, |view, window, cx| {
+                    if view.page.profile_name == profile_at_paste
+                        && matches!(view.active_page, ActivePage::Profile | ActivePage::Gallery)
+                    {
+                        view.begin_add_photo(img, window, cx);
+                    }
+                });
+            }
+        })
+        .detach();
         true
     }
 
@@ -397,7 +414,7 @@ impl MainWindow {
         match self.vault.add_photo(
             &profile,
             self.gallery.add_liked,
-            ImageInput::Bytes(img.png_bytes),
+            ImageInput::Bytes(img.to_vec()),
             &words,
         ) {
             Ok(saved) => {
@@ -439,7 +456,7 @@ impl MainWindow {
         Some(
             AddPhotoCard::new(
                 pal,
-                img.preview_path.clone(),
+                img.preview(),
                 self.gallery.add_liked,
                 self.gallery.add_input.clone(),
             )
