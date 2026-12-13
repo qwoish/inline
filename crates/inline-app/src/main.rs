@@ -237,6 +237,9 @@ fn parse_args() -> CliArgs {
                 launch.start_gallery = true;
                 launch.start_home = false;
             }
+            "--bench-4c" => {
+                launch.bench_4c = true;
+            }
             "--show-fix" => launch.start_show_fix = true,
             "--request" => {
                 if let Some(id) = args.next() {

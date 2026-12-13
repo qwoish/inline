@@ -366,6 +366,37 @@ impl Vault {
         Ok(out)
     }
 
+    /// Loads only `profiles/<name>/profile.md` without reading rule/reference/memory files.
+    pub fn load_profile_header(&self, name: &str) -> Result<Doc> {
+        let name = check_profile_name(name)?;
+        let rel = Self::profile_rel(&name);
+        let file = self.path(&rel).join(PROFILE_FILE);
+        let text = match fs::read_to_string(&file) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(Error::NotFound(format!("No profile named \"{name}\".")));
+            }
+            Err(e) => return Err(Error::io(file.display(), e)),
+        };
+        Doc::parse(&text).map_err(|e| Error::Invalid(format!("{}: {e}", file.display())))
+    }
+
+    /// Reads only a profile's title from `profile.md` (falls back to default title).
+    pub fn profile_title(&self, name: &str) -> String {
+        self.load_profile_header(name)
+            .ok()
+            .and_then(|d| d.get_str("title"))
+            .unwrap_or_else(|| default_title(name))
+    }
+
+    /// Reads only a profile's `when` line from `profile.md`.
+    pub fn profile_when(&self, name: &str) -> String {
+        self.load_profile_header(name)
+            .ok()
+            .and_then(|d| d.get_str("when"))
+            .unwrap_or_default()
+    }
+
     /// Loads a profile whatever its lock says. Use [`Vault::load_visible`] for agents.
     pub fn load(&self, name: &str) -> Result<Profile> {
         let name = check_profile_name(name)?;
@@ -390,20 +421,62 @@ impl Vault {
             children: Vec::new(),
             problems: Vec::new(),
         };
+        let mut raw_entries: Vec<(Kind, PathBuf, String)> = Vec::new();
         for kind in [Kind::Rule, Kind::Reference, Kind::Memory] {
-            let items = read_items(
-                &dir.join(kind.dir()),
-                &rel,
-                &name,
-                kind,
-                &mut profile.problems,
-            )?;
-            match kind {
-                Kind::Rule => profile.rules = items,
-                Kind::Reference => profile.references = items,
-                Kind::Memory => profile.memory = items,
+            let kdir = dir.join(kind.dir());
+            match fs::read_dir(&kdir) {
+                Ok(entries) => {
+                    for entry in entries.flatten() {
+                        let fname = entry.file_name().to_string_lossy().into_owned();
+                        if !fname.ends_with(".md") || fname.starts_with('.') {
+                            continue;
+                        }
+                        let item_rel = format!("{rel}/{}/{fname}", kind.dir());
+                        raw_entries.push((kind, entry.path(), item_rel));
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(Error::io(kdir.display(), e)),
             }
         }
+        let name_owned = name.clone();
+        let results = crate::util::par_map(raw_entries, |(kind, path, item_rel)| {
+            let text = match fs::read_to_string(&path) {
+                Ok(t) => t,
+                Err(e) => return Err(format!("{item_rel}: {e}")),
+            };
+            let doc = match Doc::parse(&text) {
+                Ok(d) => d,
+                Err(e) => return Err(format!("{item_rel}: {e}")),
+            };
+            let id = doc.get_str("id").unwrap_or_else(|| item_rel.clone());
+            Ok(Item {
+                kind,
+                id,
+                profile: name_owned.clone(),
+                rel: item_rel,
+                doc,
+            })
+        });
+        for r in results {
+            match r {
+                Ok(item) => match item.kind {
+                    Kind::Rule => profile.rules.push(item),
+                    Kind::Reference => profile.references.push(item),
+                    Kind::Memory => profile.memory.push(item),
+                },
+                Err(prob) => profile.problems.push(prob),
+            }
+        }
+        profile
+            .rules
+            .sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.rel.cmp(&b.rel)));
+        profile
+            .references
+            .sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.rel.cmp(&b.rel)));
+        profile
+            .memory
+            .sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.rel.cmp(&b.rel)));
         if let Ok(entries) = fs::read_dir(&dir) {
             for entry in entries.flatten() {
                 let fname = entry.file_name().to_string_lossy().into_owned();
@@ -461,26 +534,110 @@ impl Vault {
                 "Give at least 6 characters of the id.".into(),
             ));
         }
-        let mut found: Vec<Item> = Vec::new();
+        let mut files: Vec<(PathBuf, String, String, Kind)> = Vec::new();
         for name in self.profile_names()? {
-            let Ok(p) = self.load(&name) else { continue };
-            for item in p.items() {
-                let have = item.id.to_ascii_uppercase();
-                if have == want {
-                    return Ok(item.clone());
-                }
-                if have.starts_with(&want) {
-                    found.push(item.clone());
+            let rel_base = Self::profile_rel(&name);
+            let dir = self.path(&rel_base);
+            for kind in [Kind::Rule, Kind::Reference, Kind::Memory] {
+                let kdir = dir.join(kind.dir());
+                let Ok(entries) = fs::read_dir(&kdir) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    let fname = entry.file_name().to_string_lossy().into_owned();
+                    if !fname.ends_with(".md") || fname.starts_with('.') {
+                        continue;
+                    }
+                    let rel = format!("{rel_base}/{}/{fname}", kind.dir());
+                    files.push((entry.path(), rel, name.clone(), kind));
                 }
             }
         }
-        match found.len() {
+        let matches: Vec<Item> = crate::util::par_map(files, |(path, rel, profile, kind)| {
+            let text = fs::read_to_string(&path).ok()?;
+            let fm = crate::frontmatter::frontmatter_slice(&text)?;
+            if !crate::frontmatter::ascii_contains_ignore_case(fm, &want) {
+                return None;
+            }
+            let doc = Doc::parse(&text).ok()?;
+            let item_id = doc.get_str("id").unwrap_or_else(|| rel.clone());
+            if item_id.to_ascii_uppercase().starts_with(&want) {
+                Some(Item {
+                    kind,
+                    id: item_id,
+                    profile,
+                    rel,
+                    doc,
+                })
+            } else {
+                None
+            }
+        })
+        .into_iter()
+        .flatten()
+        .collect();
+        if let Some(exact) = matches.iter().find(|i| i.id.to_ascii_uppercase() == want) {
+            return Ok(exact.clone());
+        }
+        match matches.len() {
             0 => Err(Error::NotFound(format!("Nothing has the id {id}."))),
-            1 => Ok(found.remove(0)),
+            1 => Ok(matches[0].clone()),
             n => Err(Error::Invalid(format!(
                 "{n} items start with {id}. Give more of the id."
             ))),
         }
+    }
+
+    /// Loads only profile items whose frontmatter contains a `links:` key (for fast backlinks).
+    pub(crate) fn items_with_links(&self) -> Vec<Item> {
+        let Ok(names) = self.profile_names() else {
+            return Vec::new();
+        };
+        let mut files: Vec<(PathBuf, String, String, Kind)> = Vec::new();
+        for name in names {
+            let rel_base = Self::profile_rel(&name);
+            let dir = self.path(&rel_base);
+            for kind in [Kind::Rule, Kind::Reference, Kind::Memory] {
+                let kdir = dir.join(kind.dir());
+                let Ok(entries) = fs::read_dir(&kdir) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    let fname = entry.file_name().to_string_lossy().into_owned();
+                    if !fname.ends_with(".md") || fname.starts_with('.') {
+                        continue;
+                    }
+                    let rel = format!("{rel_base}/{}/{fname}", kind.dir());
+                    files.push((entry.path(), rel, name.clone(), kind));
+                }
+            }
+        }
+        let mut out: Vec<Item> = crate::util::par_map(files, |(path, rel, profile, kind)| {
+            let text = fs::read_to_string(&path).ok()?;
+            let fm = crate::frontmatter::frontmatter_slice(&text)?;
+            if !crate::frontmatter::frontmatter_has_key(fm, "links") {
+                return None;
+            }
+            let doc = Doc::parse(&text).ok()?;
+            let id = doc.get_str("id").unwrap_or_else(|| rel.clone());
+            Some(Item {
+                kind,
+                id,
+                profile,
+                rel,
+                doc,
+            })
+        })
+        .into_iter()
+        .flatten()
+        .collect();
+        out.sort_by(|a, b| {
+            a.profile
+                .cmp(&b.profile)
+                .then_with(|| a.id.cmp(&b.id))
+                .then_with(|| a.rel.cmp(&b.rel))
+        });
+        out
     }
 }
 
@@ -509,53 +666,6 @@ fn collect_profiles(dir: &Path, prefix: &str, out: &mut Vec<String>) -> Result<(
         }
     }
     Ok(())
-}
-
-fn read_items(
-    dir: &Path,
-    profile_rel: &str,
-    profile: &str,
-    kind: Kind,
-    problems: &mut Vec<String>,
-) -> Result<Vec<Item>> {
-    let entries = match fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(Error::io(dir.display(), e)),
-    };
-    let mut items = Vec::new();
-    for entry in entries.flatten() {
-        let fname = entry.file_name().to_string_lossy().into_owned();
-        if !fname.ends_with(".md") || fname.starts_with('.') {
-            continue;
-        }
-        let rel = format!("{profile_rel}/{}/{fname}", kind.dir());
-        let text = match fs::read_to_string(entry.path()) {
-            Ok(t) => t,
-            Err(e) => {
-                problems.push(format!("{rel}: {e}"));
-                continue;
-            }
-        };
-        let doc = match Doc::parse(&text) {
-            Ok(d) => d,
-            Err(e) => {
-                problems.push(format!("{rel}: {e}"));
-                continue;
-            }
-        };
-        let id = doc.get_str("id").unwrap_or_else(|| rel.clone());
-        items.push(Item {
-            kind,
-            id,
-            profile: profile.to_string(),
-            rel,
-            doc,
-        });
-    }
-    // Ids are ULIDs, so this is creation order, and stable.
-    items.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.rel.cmp(&b.rel)));
-    Ok(items)
 }
 
 #[cfg(test)]

@@ -248,6 +248,49 @@ pub fn simple_diff(old: &str, new: &str) -> String {
     out
 }
 
+/// Maps `items` with `f`, using scoped worker threads only when the batch is large enough
+/// to benefit from parallel file I/O/parsing (preserving input order).
+pub(crate) fn par_map<T, R, F>(items: Vec<T>, f: F) -> Vec<R>
+where
+    T: Send,
+    R: Send,
+    F: Fn(T) -> R + Sync,
+{
+    const MIN_PARALLEL: usize = 64;
+    if items.len() < MIN_PARALLEL {
+        return items.into_iter().map(f).collect();
+    }
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(2, 8)
+        .min(items.len());
+    let chunk_size = items.len().div_ceil(workers);
+    let mut iter = items.into_iter();
+    let mut batches: Vec<Vec<T>> = Vec::with_capacity(workers);
+    loop {
+        let batch: Vec<T> = iter.by_ref().take(chunk_size).collect();
+        if batch.is_empty() {
+            break;
+        }
+        batches.push(batch);
+    }
+    let f_ref = &f;
+    std::thread::scope(|s| {
+        let handles: Vec<_> = batches
+            .into_iter()
+            .map(|batch| s.spawn(move || batch.into_iter().map(f_ref).collect::<Vec<R>>()))
+            .collect();
+        let mut out = Vec::new();
+        for h in handles {
+            if let Ok(part) = h.join() {
+                out.extend(part);
+            }
+        }
+        out
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

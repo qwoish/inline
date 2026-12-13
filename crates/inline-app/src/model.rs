@@ -104,6 +104,18 @@ impl HomeModel {
         include_sample_plugins: bool,
         accepted_plugin_ids: &[String],
     ) -> Self {
+        Self::load_with_data(vault, thumbs, include_sample_plugins, accepted_plugin_ids).0
+    }
+
+    /// Loads Home along with the loaded profiles and projects so callers (`MainWindow`)
+    /// can reuse them for `PageModel`, `SearchSnapshot`, and activation account checks
+    /// without re-reading the vault from disk.
+    pub fn load_with_data(
+        vault: &Vault,
+        thumbs: &ThumbCache,
+        include_sample_plugins: bool,
+        accepted_plugin_ids: &[String],
+    ) -> (Self, Vec<Profile>, Vec<inline_core::Project>) {
         let all_names = vault.profile_names().unwrap_or_default();
         let mut titles: HashMap<String, String> = HashMap::new();
         let mut loaded = Vec::with_capacity(all_names.len());
@@ -135,7 +147,7 @@ impl HomeModel {
         }
 
         let (projects, project_problems) = vault.projects();
-        Self {
+        let home = Self {
             cards,
             plugins,
             needs: build_needs(
@@ -146,7 +158,8 @@ impl HomeModel {
             ),
             projects: project_rows(&projects),
             project_problems,
-        }
+        };
+        (home, loaded, projects)
     }
 }
 
@@ -291,28 +304,67 @@ impl RowData {
 }
 
 impl PageModel {
+    /// Builds only the profile switcher list by reading `profile.md` headers (no item files).
+    pub fn switcher_only(vault: &Vault, current: &str) -> Vec<SwitcherEntry> {
+        let all_names = vault.profile_names().unwrap_or_default();
+        let mut switcher = Vec::with_capacity(all_names.len());
+        for name in all_names {
+            let title = vault.profile_title(&name);
+            switcher.push(SwitcherEntry {
+                is_current: name == current,
+                depth: name.matches('/').count(),
+                name,
+                title,
+            });
+        }
+        switcher
+    }
+
     /// Loads a profile and switcher data from `vault`.
+    #[cfg(test)]
     pub fn load(vault: &Vault, profile_name: &str) -> Self {
         Self::load_with_thumbs(vault, profile_name, &ThumbCache::default())
     }
 
+    /// Builds a `PageModel` reusing already-loaded profiles (avoiding duplicate disk reads).
+    pub fn from_loaded_profiles(
+        vault: &Vault,
+        profile_name: &str,
+        thumbs: &ThumbCache,
+        profiles: &[Profile],
+    ) -> Self {
+        let mut titles: HashMap<String, String> = HashMap::with_capacity(profiles.len());
+        let mut switcher = Vec::with_capacity(profiles.len());
+        for p in profiles {
+            let title = p.title();
+            titles.insert(p.name.clone(), title.clone());
+            switcher.push(SwitcherEntry {
+                name: p.name.clone(),
+                title,
+                depth: p.name.matches('/').count(),
+                is_current: p.name == profile_name,
+            });
+        }
+        if let Some(profile) = profiles.iter().find(|p| p.name == profile_name) {
+            return Self::from_profile(vault, profile, thumbs, &titles, switcher);
+        }
+        Self::load_with_thumbs(vault, profile_name, thumbs)
+    }
+
     pub fn load_with_thumbs(vault: &Vault, profile_name: &str, thumbs: &ThumbCache) -> Self {
-        let now_secs = now_unix_secs();
         let all_names = vault.profile_names().unwrap_or_default();
 
-        let mut titles: HashMap<String, String> = HashMap::new();
+        let mut titles: HashMap<String, String> = HashMap::with_capacity(all_names.len());
         let mut switcher = Vec::with_capacity(all_names.len());
         for name in &all_names {
-            if let Ok(p) = vault.load(name) {
-                let title = p.title();
-                titles.insert(name.clone(), title.clone());
-                switcher.push(SwitcherEntry {
-                    name: name.clone(),
-                    title,
-                    depth: name.matches('/').count(),
-                    is_current: name == profile_name,
-                });
-            }
+            let title = vault.profile_title(name);
+            titles.insert(name.clone(), title.clone());
+            switcher.push(SwitcherEntry {
+                name: name.clone(),
+                title,
+                depth: name.matches('/').count(),
+                is_current: name == profile_name,
+            });
         }
         let parent_prefix = parent_prefix(profile_name, &titles);
 
@@ -341,18 +393,33 @@ impl PageModel {
             }
         };
 
-        let rendered_text = vault.render(&profile).unwrap_or_default();
+        Self::from_profile(vault, &profile, thumbs, &titles, switcher)
+    }
+
+    fn from_profile(
+        vault: &Vault,
+        profile: &Profile,
+        thumbs: &ThumbCache,
+        titles: &HashMap<String, String>,
+        switcher: Vec<SwitcherEntry>,
+    ) -> Self {
+        let now_secs = now_unix_secs();
+        let parent_prefix = parent_prefix(&profile.name, titles);
+        let profile_path = vault
+            .profile_file_path(&profile.name)
+            .unwrap_or_else(|_| vault.root().to_path_buf());
+        let rendered_text = vault.render(profile).unwrap_or_default();
         let tokens = estimate_tokens(&rendered_text);
         let budget = profile.budget();
-        let ref_images = collect_reference_images(vault, &profile);
-        let sections = build_sections(vault, &profile, &profile_path, &ref_images, now_secs);
+        let ref_images = collect_reference_images(vault, profile);
+        let sections = build_sections(vault, profile, &profile_path, &ref_images, now_secs);
         let photos: Vec<PhotoEntry> = vault
-            .profile_photos(&profile)
+            .profile_photos(profile)
             .into_iter()
             .filter(|p| p.image_path.is_file())
             .map(|p| PhotoEntry::from_core(p, thumbs))
             .collect();
-        let waiting_items = review_items(&profile);
+        let waiting_items = review_items(profile);
         let waiting =
             (!waiting_items.is_empty()).then(|| format!("{}.", waiting_phrase(&waiting_items)));
 

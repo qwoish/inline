@@ -21,8 +21,11 @@ impl Vault {
                     prefix.push('/');
                 }
                 prefix.push_str(seg);
-                titles.push(match self.load(&prefix) {
-                    Ok(p) => one_line(&p.title()),
+                titles.push(match self.load_profile_header(&prefix) {
+                    Ok(doc) => one_line(
+                        &doc.get_str("title")
+                            .unwrap_or_else(|| crate::vault::default_title(&prefix)),
+                    ),
                     Err(_) => crate::vault::default_title(&prefix),
                 });
             }
@@ -105,11 +108,21 @@ impl Vault {
         };
         let mut links = Vec::new();
         for child in children {
-            if !self.visible(&child) {
+            let Ok(doc) = self.load_profile_header(&child) else {
+                continue;
+            };
+            let lock = doc.get_list("lock");
+            if !lock.is_empty()
+                && !lock
+                    .iter()
+                    .any(|f| crate::util::folder_contains(f, self.cwd()))
+            {
                 continue;
             }
-            let Ok(p) = self.load(&child) else { continue };
-            let when = one_line(&p.when());
+            if child.contains('/') && !self.visible(&child) {
+                continue;
+            }
+            let when = one_line(&doc.get_str("when").unwrap_or_default());
             links.push(if when.is_empty() {
                 format!("- {child}")
             } else {

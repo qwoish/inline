@@ -379,8 +379,18 @@ impl Vault {
     }
 
     fn profile_holder(&self, name: &str) -> Result<Holder> {
-        let p = self.load(name)?;
-        let rel = format!("{}/{PROFILE_FILE}", Vault::profile_rel(&p.name));
+        let name = crate::vault::check_profile_name(name)?;
+        let doc = self.load_profile_header(&name)?;
+        let rel = format!("{}/{PROFILE_FILE}", Vault::profile_rel(&name));
+        let p = Profile {
+            name,
+            doc,
+            rules: Vec::new(),
+            references: Vec::new(),
+            memory: Vec::new(),
+            children: Vec::new(),
+            problems: Vec::new(),
+        };
         Ok(Holder::Profile(Box::new(p), rel))
     }
 
@@ -390,6 +400,35 @@ impl Vault {
         out.extend(self.notes().0.into_iter().map(Holder::Note));
         out.extend(self.projects().0.into_iter().map(Holder::Project));
         out.extend(self.profile_holders());
+        out
+    }
+
+    /// Only holders whose frontmatter declares a `links:` key, in canonical holder order
+    /// (profile items, notes, projects, profiles). Used for fast backlink discovery.
+    fn holders_with_links(&self) -> Vec<Holder> {
+        let mut out: Vec<Holder> = self
+            .items_with_links()
+            .into_iter()
+            .map(Holder::Item)
+            .collect();
+        out.extend(
+            self.notes_by_meta(|m| (m.flags & crate::notes::META_FLAG_LINKS) != 0)
+                .0
+                .into_iter()
+                .map(Holder::Note),
+        );
+        out.extend(
+            self.projects()
+                .0
+                .into_iter()
+                .filter(|p| !doc_links(&p.doc).is_empty())
+                .map(Holder::Project),
+        );
+        out.extend(
+            self.profile_holders()
+                .into_iter()
+                .filter(|h| !h.links().is_empty()),
+        );
         out
     }
 
@@ -429,18 +468,62 @@ impl Vault {
             }
             None
         };
+        let mut item_files: Vec<(PathBuf, String, String, Kind)> = Vec::new();
         for name in self.profile_names()? {
             if !private && !self.visible(&name) {
                 continue;
             }
-            let Ok(p) = self.load(&name) else { continue };
-            for item in p.items() {
-                if let Some(h) = consider(&item.id, Holder::Item(item.clone())) {
-                    return Ok(h);
+            let rel_base = Vault::profile_rel(&name);
+            let dir = self.path(&rel_base);
+            for kind in [Kind::Rule, Kind::Reference, Kind::Memory] {
+                let kdir = dir.join(kind.dir());
+                let Ok(entries) = std::fs::read_dir(&kdir) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    let fname = entry.file_name().to_string_lossy().into_owned();
+                    if !fname.ends_with(".md") || fname.starts_with('.') {
+                        continue;
+                    }
+                    let rel = format!("{rel_base}/{}/{fname}", kind.dir());
+                    item_files.push((entry.path(), rel, name.clone(), kind));
                 }
             }
         }
-        for n in self.notes().0 {
+        let matched_items: Vec<crate::Item> =
+            crate::util::par_map(item_files, |(path, rel, profile, kind)| {
+                let text = std::fs::read_to_string(&path).ok()?;
+                let fm = crate::frontmatter::frontmatter_slice(&text)?;
+                if !crate::frontmatter::ascii_contains_ignore_case(fm, &want) {
+                    return None;
+                }
+                let doc = crate::Doc::parse(&text).ok()?;
+                let item_id = doc.get_str("id").unwrap_or_else(|| rel.clone());
+                if item_id.to_ascii_uppercase().starts_with(&want) {
+                    Some(crate::Item {
+                        kind,
+                        id: item_id,
+                        profile,
+                        rel,
+                        doc,
+                    })
+                } else {
+                    None
+                }
+            })
+            .into_iter()
+            .flatten()
+            .collect();
+        for item in matched_items {
+            let item_id = item.id.clone();
+            if let Some(h) = consider(&item_id, Holder::Item(item)) {
+                return Ok(h);
+            }
+        }
+        for n in self
+            .notes_by_meta(|m| m.id.is_empty() || m.id.to_ascii_uppercase().starts_with(&want))
+            .0
+        {
             if !private && !self.agent_can_see_note(&n) {
                 continue;
             }
@@ -775,19 +858,23 @@ impl Vault {
     pub fn link_list(&self, spec: &str) -> Result<LinkList> {
         let h = self.holder(spec)?;
         let (key, what, links) = (h.key(), h.label(), h.links());
-        let holders = self.holders();
-        let projects: Vec<Project> = holders
-            .iter()
-            .filter_map(|h| match h {
-                Holder::Project(p) => Some(p.clone()),
-                _ => None,
-            })
-            .collect();
+        let needs_projects = links.iter().any(|l| {
+            matches!(
+                l.to,
+                Target::Project(_) | Target::File(_) | Target::ProjectFile { .. }
+            )
+        });
+        let projects = if needs_projects {
+            self.projects().0
+        } else {
+            Vec::new()
+        };
         let views = links
             .into_iter()
-            .map(|l| self.view(l, &holders, &projects, true))
+            .map(|l| self.view_direct(l, &projects, true))
             .collect();
-        let backlinks = backlinks(&holders, &key)
+        let linkers = self.holders_with_links();
+        let backlinks = backlinks(&linkers, &key)
             .into_iter()
             .map(|(h, why)| Backlink {
                 from: h.key(),
@@ -804,7 +891,7 @@ impl Vault {
         })
     }
 
-    fn view(&self, l: Link, holders: &[Holder], projects: &[Project], suggest: bool) -> LinkView {
+    fn view_direct(&self, l: Link, projects: &[Project], suggest: bool) -> LinkView {
         let mut v = LinkView {
             to: l.to.clone(),
             why: l.why,
@@ -814,9 +901,9 @@ impl Vault {
             suggestions: Vec::new(),
         };
         match &l.to {
-            Target::Id(id) => match holders.iter().find(|h| h.key() == l.to) {
-                Some(h) => v.what = h.label(),
-                None => {
+            Target::Id(id) => match self.find_any(id, true) {
+                Ok(h) => v.what = h.label(),
+                Err(_) => {
                     v.what = id.clone();
                     v.missing = true;
                     v.problem = Some(format!("Nothing has the id {id} any more."));
@@ -861,25 +948,28 @@ impl Vault {
     /// The short "Linked:" list that ends `get`: the item's links, then what links
     /// to it. Private notes, and items in profiles hidden from this folder, are left out.
     pub(crate) fn linked_text(&self, holder: &Holder) -> String {
-        let holders = self.holders();
-        let projects: Vec<Project> = holders
-            .iter()
-            .filter_map(|h| match h {
-                Holder::Project(p) => Some(p.clone()),
-                _ => None,
-            })
-            .collect();
+        let links = holder.links();
+        let needs_projects = links.iter().any(|l| {
+            matches!(
+                l.to,
+                Target::Project(_) | Target::File(_) | Target::ProjectFile { .. }
+            )
+        });
+        let projects = if needs_projects {
+            self.projects().0
+        } else {
+            Vec::new()
+        };
         let hidden = |h: &Holder| -> bool {
             !self.agent_can_see_holder(h) || matches!(h, Holder::Item(i) if i.is_proposed())
         };
         let mut lines = Vec::new();
-        for l in holder.links() {
+        for l in links {
             let why = l.why.clone();
             let line = match &l.to {
-                Target::Id(_) => match holders.iter().find(|h| h.key() == l.to) {
-                    Some(h) if hidden(h) => continue,
-                    Some(h) => format!("{} (get {})", h.label(), h.id()),
-                    None => continue,
+                Target::Id(id) => match self.find_any(id, false) {
+                    Ok(h) if !hidden(&h) => format!("{} (get {})", h.label(), h.id()),
+                    _ => continue,
                 },
                 Target::Profile(p) => {
                     if !self.profile_exists(p) || !self.visible(p) {
@@ -893,7 +983,7 @@ impl Vault {
                 },
                 Target::Url(u) => u.clone(),
                 Target::File(_) | Target::ProjectFile { .. } => {
-                    let v = self.view(l.clone(), &holders, &projects, false);
+                    let v = self.view_direct(l.clone(), &projects, false);
                     if v.missing {
                         format!("File {} (missing)", v.what)
                     } else {
@@ -906,7 +996,8 @@ impl Vault {
                 None => format!("- {line}"),
             });
         }
-        for (h, why) in backlinks(&holders, &holder.key()) {
+        let linkers = self.holders_with_links();
+        for (h, why) in backlinks(&linkers, &holder.key()) {
             if hidden(h) {
                 continue;
             }

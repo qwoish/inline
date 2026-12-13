@@ -128,13 +128,13 @@ pub fn places(vault: &Vault) -> Vec<Place> {
     projects.sort_by_key(|p| p.label.to_lowercase());
     let mut profiles = vault.profile_names().unwrap_or_default();
     profiles.sort_by(|a, b| profile_order(a, b));
-    projects.extend(profiles.into_iter().filter_map(|n| {
-        let title = vault.load(&n).ok()?.title();
-        Some(Place {
+    projects.extend(profiles.into_iter().map(|n| {
+        let title = vault.profile_title(&n);
+        Place {
             label: title,
             about: format!("profile:{n}"),
             depth: n.matches('/').count(),
-        })
+        }
     }));
     projects
 }
@@ -244,13 +244,7 @@ impl LinkRow {
             .map(|l| {
                 let (title, open) = match &l.to {
                     Target::Id(id) => (label_words(&l.what), LinkOpen::Id(id.clone())),
-                    Target::Profile(p) => (
-                        vault
-                            .load(p)
-                            .map(|p| p.title())
-                            .unwrap_or_else(|_| p.clone()),
-                        LinkOpen::Profile(p.clone()),
-                    ),
+                    Target::Profile(p) => (vault.profile_title(p), LinkOpen::Profile(p.clone())),
                     Target::Project(p) => (label_words(&l.what), LinkOpen::Project(p.clone())),
                     Target::Url(u) => (url_title(u), LinkOpen::Url(u.clone())),
                     Target::File(_) | Target::ProjectFile { .. } => {

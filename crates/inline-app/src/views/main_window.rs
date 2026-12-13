@@ -111,6 +111,8 @@ pub struct LaunchOptions {
     pub start_needs_expanded: bool,
     /// Prints the time to build/load Gallery thumbnails and exits (`--bench-gallery`).
     pub bench_gallery: bool,
+    /// Runs the performance benchmarks on the open vault and exits (`--bench-4c`).
+    pub bench_4c: bool,
 }
 
 impl Default for LaunchOptions {
@@ -156,6 +158,7 @@ impl Default for LaunchOptions {
             start_paste_liked: false,
             start_needs_expanded: false,
             bench_gallery: false,
+            bench_4c: false,
         }
     }
 }
@@ -246,7 +249,11 @@ pub struct MainWindow {
     search_input: Entity<InputState>,
     search_rows: Vec<SearchRow>,
     search_selected: usize,
+    search_snapshot: Option<inline_core::SearchSnapshot>,
     _search_sub: Subscription,
+    /// Cached project list and lightweight vault directory stamp for fast window activation.
+    projects_cache: Vec<inline_core::Project>,
+    vault_stamp: VaultStamp,
     theme_mode: ThemeMode,
     reduce_motion: bool,
     focused_row: Option<usize>,
@@ -319,9 +326,13 @@ impl MainWindow {
         sync_component_theme(theme_mode.palette(), settings.ui_scale, cx);
 
         let thumbs = ThumbCache::default();
-        let home = HomeModel::load(&vault, &thumbs, opts.sample_plugins, &[]);
         let load_t0 = std::time::Instant::now();
-        let page = PageModel::load_with_thumbs(&vault, &opts.profile, &thumbs);
+        let (home, loaded_profiles, projects_cache) =
+            HomeModel::load_with_data(&vault, &thumbs, opts.sample_plugins, &[]);
+        let page =
+            PageModel::from_loaded_profiles(&vault, &opts.profile, &thumbs, &loaded_profiles);
+        let search_snapshot = Some(Vault::search_snapshot_from_profiles(&loaded_profiles));
+        let vault_stamp = VaultStamp::capture(&vault);
         let load_elapsed = load_t0.elapsed();
         let open_item_id = opts.open_index.and_then(|idx| {
             page.flat_rows()
@@ -350,7 +361,7 @@ impl MainWindow {
         // the account checks, so a fix run in a terminal shows at once.
         let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
-                this.reload_from_vault(cx);
+                this.on_window_activated(cx);
             } else {
                 this.cancel_recording(cx);
             }
@@ -445,7 +456,10 @@ impl MainWindow {
             search_input,
             search_rows: Vec::new(),
             search_selected: 0,
+            search_snapshot,
             _search_sub: search_sub,
+            projects_cache,
+            vault_stamp,
             theme_mode,
             reduce_motion,
             focused_row: None,
@@ -603,6 +617,11 @@ impl MainWindow {
             }
         }
 
+        if opts.bench_4c {
+            this.run_bench_4c(load_elapsed, window, cx);
+            cx.defer(|cx| cx.quit());
+        }
+
         if let Some(edit_idx) = opts.start_edit_index
             && let Some(row) = this.page.flat_rows().get(edit_idx).copied().cloned()
             && row.link_target.is_none()
@@ -613,16 +632,192 @@ impl MainWindow {
         this
     }
 
+    /// Called when the main window becomes active.
+    /// Re-checks project git/gh accounts immediately without rescanning thousands of vault
+    /// files when the vault itself has not changed on disk.
+    fn on_window_activated(&mut self, cx: &mut Context<Self>) {
+        let now_stamp = VaultStamp::capture(&self.vault);
+        if now_stamp != self.vault_stamp {
+            self.reload_from_vault(cx);
+            return;
+        }
+        crate::needs::refresh_account_needs(
+            &self.vault,
+            &self.projects_cache,
+            &mut self.home.needs,
+        );
+        match self.active_page.clone() {
+            ActivePage::Project(name) | ActivePage::ProjectAgent(name) => {
+                self.project = ProjectModel::load(&self.vault, &name).ok();
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// The benchmarks (`--bench-4c`): measures real desktop paths in release mode.
+    fn run_bench_4c(
+        &mut self,
+        initial_load: Duration,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        fn stats_ms(samples: &[f64]) -> (f64, f64, f64, f64) {
+            let mut s = samples.to_vec();
+            s.sort_by(|a, b| a.total_cmp(b));
+            let n = s.len();
+            let med = if n % 2 == 1 {
+                s[n / 2]
+            } else {
+                (s[n / 2 - 1] + s[n / 2]) / 2.0
+            };
+            let p95_idx = ((n as f64 * 0.95).ceil() as usize)
+                .saturating_sub(1)
+                .min(n - 1);
+            (med, s[p95_idx], s[0], s[n - 1])
+        }
+        fn print_row(label: &str, cold: f64, warm: &[f64]) {
+            let (med, p95, min, max) = stats_ms(warm);
+            println!(
+                "bench_4c {label}: cold={cold:.2}ms warm_median={med:.2}ms warm_p95={p95:.2}ms min={min:.2}ms max={max:.2}ms n={}",
+                warm.len()
+            );
+        }
+
+        // 1. Initial load (cold from constructor + 5 warm reloads of HomeModel + PageModel + SearchSnapshot)
+        let cold_init = initial_load.as_secs_f64() * 1000.0;
+        let mut warm_init = Vec::new();
+        for _ in 0..5 {
+            let t = std::time::Instant::now();
+            let (_h, profs, _projs) = HomeModel::load_with_data(
+                &self.vault,
+                &self.thumbs,
+                self.sample_plugins,
+                &self.accepted_plugin_ids,
+            );
+            let _p = PageModel::from_loaded_profiles(&self.vault, "main", &self.thumbs, &profs);
+            let _s = Vault::search_snapshot_from_profiles(&profs);
+            warm_init.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        print_row("initial_load", cold_init, &warm_init);
+
+        // 2. Profile navigation
+        let t = std::time::Instant::now();
+        self.navigate_to("ui", true, cx);
+        let cold_nav = t.elapsed().as_secs_f64() * 1000.0;
+        let mut warm_nav = Vec::new();
+        for i in 0..10 {
+            let target = if i % 2 == 0 { "main" } else { "ui" };
+            let t = std::time::Instant::now();
+            self.navigate_to(target, false, cx);
+            warm_nav.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        print_row("profile_nav", cold_nav, &warm_nav);
+
+        // 3. Search per keystroke (15 keystrokes/queries)
+        let queries = [
+            "t",
+            "ty",
+            "typ",
+            "typo",
+            "typog",
+            "typogr",
+            "typogra",
+            "typograp",
+            "typograph",
+            "typography",
+            "in:ui spacing",
+            "is:dislike layout",
+            "by:bench caching",
+            "validation",
+            "accessibility",
+        ];
+        self.search_input
+            .update(cx, |s, cx| s.set_value(queries[0], window, cx));
+        let t = std::time::Instant::now();
+        self.refresh_search(cx);
+        let cold_search = t.elapsed().as_secs_f64() * 1000.0;
+        let mut warm_search = Vec::new();
+        for q in &queries {
+            self.search_input
+                .update(cx, |s, cx| s.set_value(*q, window, cx));
+            let t = std::time::Instant::now();
+            self.refresh_search(cx);
+            warm_search.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        print_row("search_keystroke", cold_search, &warm_search);
+
+        // 4. Note opening & 5. Link/backlink resolution
+        let sample_note_id = self
+            .vault
+            .note_list(inline_core::NoteFilter::All)
+            .first()
+            .map(|n| n.id.clone());
+        if let Some(id) = sample_note_id {
+            let t = std::time::Instant::now();
+            let _ = crate::notes_model::NotePage::load(&self.vault, &id);
+            let cold_note = t.elapsed().as_secs_f64() * 1000.0;
+            let mut warm_note = Vec::new();
+            for _ in 0..7 {
+                let t = std::time::Instant::now();
+                let _ = crate::notes_model::NotePage::load(&self.vault, &id);
+                warm_note.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            print_row("note_open", cold_note, &warm_note);
+
+            let t = std::time::Instant::now();
+            let _ = self.vault.link_list(&id);
+            let cold_links = t.elapsed().as_secs_f64() * 1000.0;
+            let mut warm_links = Vec::new();
+            for _ in 0..7 {
+                let t = std::time::Instant::now();
+                let _ = self.vault.link_list(&id);
+                warm_links.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            print_row("links_resolve", cold_links, &warm_links);
+        }
+
+        // 6. Watcher reload (`reload_from_vault`)
+        self.active_page = ActivePage::Home;
+        let t = std::time::Instant::now();
+        self.reload_from_vault(cx);
+        let cold_watcher = t.elapsed().as_secs_f64() * 1000.0;
+        let mut warm_watcher = Vec::new();
+        for _ in 0..5 {
+            let t = std::time::Instant::now();
+            self.reload_from_vault(cx);
+            warm_watcher.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        print_row("watcher_reload", cold_watcher, &warm_watcher);
+
+        // 7. Window activation reload
+        let t = std::time::Instant::now();
+        self.on_window_activated(cx);
+        let cold_act = t.elapsed().as_secs_f64() * 1000.0;
+        let mut warm_act = Vec::new();
+        for _ in 0..10 {
+            let t = std::time::Instant::now();
+            self.on_window_activated(cx);
+            warm_act.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        print_row("window_activation", cold_act, &warm_act);
+    }
+
     /// Reloads Home and the current profile from disk (called by live vault watcher or after Capture saves).
     pub fn reload_from_vault(&mut self, cx: &mut Context<Self>) {
         let name = self.page.profile_name.clone();
-        self.home = HomeModel::load(
+        let (home, loaded_profiles, projects) = HomeModel::load_with_data(
             &self.vault,
             &self.thumbs,
             self.sample_plugins,
             &self.accepted_plugin_ids,
         );
-        self.page = PageModel::load_with_thumbs(&self.vault, &name, &self.thumbs);
+        self.home = home;
+        self.page =
+            PageModel::from_loaded_profiles(&self.vault, &name, &self.thumbs, &loaded_profiles);
+        self.search_snapshot = Some(Vault::search_snapshot_from_profiles(&loaded_profiles));
+        self.projects_cache = projects;
+        self.vault_stamp = VaultStamp::capture(&self.vault);
         if self.page.review_count() == 0 {
             self.review_mode = false;
         }
@@ -1158,9 +1353,14 @@ impl MainWindow {
                 .iter()
                 .map(|e| (e.name.clone(), e.title.clone()))
                 .collect();
-            self.vault
-                .search_filtered(&query)
-                .unwrap_or_default()
+            if self.search_snapshot.is_none() {
+                self.search_snapshot = self.vault.search_snapshot().ok();
+            }
+            let raw_hits = match &self.search_snapshot {
+                Some(snap) => snap.query(&query),
+                None => self.vault.search_filtered(&query).unwrap_or_default(),
+            };
+            raw_hits
                 .into_iter()
                 .map(|h| {
                     let pt = titles
@@ -3147,6 +3347,37 @@ fn inl_exe_for_snippets() -> PathBuf {
         .filter(|p| !setup::is_cargo_target_path(p))
         .or_else(find_stable_inl_exe)
         .unwrap_or_else(|| PathBuf::from("inl"))
+}
+
+/// Lightweight mtime+size snapshot of top-level vault folders and the write log,
+/// used to tell whether anything changed on disk before doing a full reload on window activation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VaultStamp {
+    entries: [Option<(u64, u32, u64)>; 5],
+}
+
+impl VaultStamp {
+    fn capture(vault: &Vault) -> Self {
+        let root = vault.root();
+        let paths = [
+            root.join(".inline").join("log.jsonl"),
+            root.join("profiles"),
+            root.join("notes"),
+            root.join("projects"),
+            root.join("reviews"),
+        ];
+        let entries = paths.map(|p| {
+            let meta = std::fs::metadata(p).ok()?;
+            let (s, ns) = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| (d.as_secs(), d.subsec_nanos()))
+                .unwrap_or((0, 0));
+            Some((s, ns, meta.len()))
+        });
+        Self { entries }
+    }
 }
 
 fn note_index(slot: HotkeySlot) -> usize {

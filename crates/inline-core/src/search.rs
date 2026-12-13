@@ -27,7 +27,207 @@ struct Candidate {
     body: String,
 }
 
+struct SnapshotEntry {
+    order: usize,
+    hit: Hit,
+    title_low: String,
+    body_low: String,
+    author_low: String,
+}
+
+/// Reusable in-memory search snapshot of all profiles for interactive desktop search.
+/// Invalidate and rebuild on vault reload so keystrokes never re-read the filesystem.
+pub struct SearchSnapshot {
+    entries: Vec<SnapshotEntry>,
+}
+
+impl SearchSnapshot {
+    /// Runs an interactive query supporting `in:<profile>`, `is:<kind>`, and `by:<agent>`
+    /// filters with identical ranking and ordering to [`Vault::search_filtered`].
+    pub fn query(&self, raw_query: &str) -> Vec<Hit> {
+        let mut in_filter: Option<String> = None;
+        let mut is_filter: Option<String> = None;
+        let mut by_filter: Option<String> = None;
+        let mut terms: Vec<String> = Vec::new();
+
+        for word in raw_query.split_whitespace() {
+            let low = word.to_ascii_lowercase();
+            if let Some(v) = low.strip_prefix("in:").filter(|v| !v.is_empty()) {
+                in_filter = Some(v.to_string());
+            } else if let Some(v) = low.strip_prefix("is:").filter(|v| !v.is_empty()) {
+                is_filter = Some(v.to_string());
+            } else if let Some(v) = low.strip_prefix("by:").filter(|v| !v.is_empty()) {
+                by_filter = Some(v.to_string());
+            } else {
+                terms.push(low);
+            }
+        }
+
+        let mut scored: Vec<(u32, usize, usize, Hit)> = Vec::new();
+        for e in &self.entries {
+            if let Some(scope) = &in_filter
+                && e.hit.profile != *scope
+                && !e.hit.profile.starts_with(&format!("{scope}/"))
+            {
+                continue;
+            }
+            if let Some(want_by) = &by_filter {
+                let norm_author = if e.author_low == "seed" {
+                    "you"
+                } else {
+                    e.author_low.as_str()
+                };
+                if !norm_author.contains(want_by.as_str())
+                    && !e.author_low.contains(want_by.as_str())
+                {
+                    continue;
+                }
+            }
+            if let Some(want_is) = &is_filter
+                && !matches_is_filter(&e.hit.section, want_is)
+            {
+                continue;
+            }
+            if !terms
+                .iter()
+                .all(|w| e.title_low.contains(w) || e.body_low.contains(w))
+            {
+                continue;
+            }
+            let in_title = terms
+                .iter()
+                .filter(|w| e.title_low.contains(w.as_str()))
+                .count() as u32;
+            let count: usize = terms
+                .iter()
+                .map(|w| {
+                    e.title_low.matches(w.as_str()).count() + e.body_low.matches(w.as_str()).count()
+                })
+                .sum();
+            scored.push((in_title, count, e.order, e.hit.clone()));
+        }
+        scored.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then(b.1.cmp(&a.1))
+                .then(a.2.cmp(&b.2))
+                .then_with(|| a.3.id.cmp(&b.3.id))
+        });
+        scored.into_iter().take(MAX_HITS).map(|s| s.3).collect()
+    }
+}
+
+fn profile_snapshot_entries(order: usize, name: &str, p: &crate::Profile) -> Vec<SnapshotEntry> {
+    let p_by = p.doc.get_str("by").unwrap_or_default().to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut push = |hit: Hit, title: String, body: String, author_low: String| {
+        out.push(SnapshotEntry {
+            order,
+            hit,
+            title_low: title.to_lowercase(),
+            body_low: body.to_lowercase(),
+            author_low,
+        });
+    };
+    push(
+        Hit {
+            profile: name.to_string(),
+            section: "Profile".into(),
+            id: None,
+            text: format!("{}: {}", p.title(), one_line(&p.when())),
+        },
+        format!("{} {}", p.title(), name),
+        p.when(),
+        p_by.clone(),
+    );
+    for (heading, content) in p.sections() {
+        for line in content.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let text = line.trim_start_matches(['-', '*', ' ']).to_string();
+            let sec = if heading.is_empty() {
+                "Profile".to_string()
+            } else {
+                heading.clone()
+            };
+            push(
+                Hit {
+                    profile: name.to_string(),
+                    section: sec,
+                    id: None,
+                    text: text.clone(),
+                },
+                String::new(),
+                text,
+                p_by.clone(),
+            );
+        }
+    }
+    for r in &p.rules {
+        let text = r.text();
+        let extra = [r.doc.get_str("why"), r.doc.get_str("user_said")]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let by = r.doc.get_str("by").unwrap_or_default().to_ascii_lowercase();
+        push(
+            Hit {
+                profile: name.to_string(),
+                section: r.level().map(|l| l.heading()).unwrap_or("Rules").into(),
+                id: Some(r.id.clone()),
+                text: truncate(&text, 160),
+            },
+            text,
+            extra,
+            by,
+        );
+    }
+    for (section, items) in [("References", &p.references), ("Memory", &p.memory)] {
+        for i in items {
+            if i.doc.get_str("rule").is_some() {
+                continue;
+            }
+            let title = i.title();
+            let summary = i.doc.get_str("summary").unwrap_or_default();
+            let by = i.doc.get_str("by").unwrap_or_default().to_ascii_lowercase();
+            push(
+                Hit {
+                    profile: name.to_string(),
+                    section: section.into(),
+                    id: Some(i.id.clone()),
+                    text: if summary.is_empty() {
+                        truncate(&title, 160)
+                    } else {
+                        truncate(&format!("{title}: {summary}"), 160)
+                    },
+                },
+                title,
+                format!("{summary} {}", i.text()),
+                by,
+            );
+        }
+    }
+    out
+}
+
 impl Vault {
+    /// Builds an in-memory search snapshot from all profiles (reusable across keystrokes).
+    pub fn search_snapshot(&self) -> Result<SearchSnapshot> {
+        let names = self.profile_names()?;
+        let mut entries = Vec::new();
+        for (order, name) in names.into_iter().enumerate() {
+            let Ok(p) = self.load(&name) else { continue };
+            entries.extend(profile_snapshot_entries(order, &name, &p));
+        }
+        Ok(SearchSnapshot { entries })
+    }
+
+    /// Builds an in-memory search snapshot from already-loaded profiles in tree order.
+    pub fn search_snapshot_from_profiles(profiles: &[crate::Profile]) -> SearchSnapshot {
+        let mut entries = Vec::new();
+        for (order, p) in profiles.iter().enumerate() {
+            entries.extend(profile_snapshot_entries(order, &p.name, p));
+        }
+        SearchSnapshot { entries }
+    }
     /// Searches visible profiles. `profile` limits it to that profile and its children.
     pub fn search(&self, query: &str, profile: Option<&str>) -> Result<Vec<Hit>> {
         let scope = profile.map(check_profile_name).transpose()?;
@@ -361,5 +561,44 @@ fn matches_is_filter(section: &str, filter: &str) -> bool {
         "skill" | "skills" => sec == "skills",
         "profile" | "profiles" => sec == "profile",
         other => sec.contains(other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AddRule, Level};
+
+    #[test]
+    fn search_snapshot_matches_search_filtered_exactly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let v = Vault::open(tmp.path()).unwrap().with_agent("tester");
+        v.add_rule(AddRule {
+            profile: "ui".into(),
+            level: Level::Avoid,
+            text: "Avoid crowded pill clusters.".into(),
+            why: Some("They look noisy.".into()),
+            user_said: Some("no crowded pills".into()),
+            screenshot: None,
+        })
+        .unwrap();
+        v.save_memory("main", "Typography scale", Some("Use 4 sizes only."))
+            .unwrap();
+        let snap = v.search_snapshot().unwrap();
+        for q in [
+            "pill",
+            "in:ui pill",
+            "is:dislike noisy",
+            "by:tester typography",
+            "by:you",
+            "is:memory scale",
+            "nonexistent-term",
+        ] {
+            assert_eq!(
+                snap.query(q),
+                v.search_filtered(q).unwrap(),
+                "mismatch for query: {q}"
+            );
+        }
     }
 }

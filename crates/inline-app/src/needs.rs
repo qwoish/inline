@@ -94,10 +94,9 @@ pub fn build_needs(
                 .project(p)
                 .map(|p| format!(" to agents in {}", p.title()))
                 .unwrap_or_default(),
-            Some(inline_core::Target::Profile(p)) => vault
-                .load(p)
-                .map(|p| format!(" to agents in {}", p.title()))
-                .unwrap_or_default(),
+            Some(inline_core::Target::Profile(p)) => {
+                format!(" to agents in {}", vault.profile_title(p))
+            }
             _ => String::new(),
         };
         let sentence = format!("{by} wrote a letter{to}: \u{201c}{}\u{201d}.", n.title);
@@ -156,6 +155,26 @@ pub fn build_needs(
         });
     }
     out
+}
+
+/// Refreshes ONLY the `account:*` entries in `needs` (used on window activation when
+/// vault files have not changed, so git/gh account fixes appear immediately without
+/// rescanning thousands of vault files).
+pub fn refresh_account_needs(vault: &Vault, projects: &[Project], needs: &mut Vec<NeedItem>) {
+    let mut fresh_accounts = Vec::new();
+    for p in projects {
+        if let Some(check) = vault.check_project(p)
+            && check.state == CheckState::Mismatch
+        {
+            fresh_accounts.push(account_need(p, &check));
+        }
+    }
+    needs.retain(|n| !matches!(n.target, NeedTarget::Account(_)));
+    let insert_at = needs
+        .iter()
+        .position(|n| !matches!(n.target, NeedTarget::Request(_)))
+        .unwrap_or(needs.len());
+    needs.splice(insert_at..insert_at, fresh_accounts);
 }
 
 fn request_need(vault: &Vault, r: &Review, projects: &[Project]) -> NeedItem {

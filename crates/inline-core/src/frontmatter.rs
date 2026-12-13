@@ -106,6 +106,54 @@ impl Doc {
     }
 }
 
+/// Returns the raw YAML frontmatter slice between opening `---` and closing `---`,
+/// without running the YAML parser. Returns `None` if the text has no frontmatter.
+pub(crate) fn frontmatter_slice(text: &str) -> Option<&str> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let rest = text
+        .strip_prefix("---\n")
+        .or_else(|| text.strip_prefix("---\r\n"))?;
+    let mut offset = 0;
+    for line in rest.split_inclusive('\n') {
+        if line.trim_end_matches(['\r', '\n']) == "---" {
+            return Some(&rest[..offset]);
+        }
+        offset += line.len();
+    }
+    None
+}
+
+/// Conservative zero-allocation check for whether a top-level YAML key may exist in
+/// raw frontmatter text. Never returns false when the key is present as a top-level mapping key.
+pub(crate) fn frontmatter_has_key(fm: &str, key: &str) -> bool {
+    for line in fm.lines() {
+        if line.starts_with([' ', '\t', '#']) || line.is_empty() {
+            continue;
+        }
+        let trimmed = line.trim_start_matches(['"', '\'']);
+        if let Some(after) = trimmed.strip_prefix(key) {
+            let after = after.trim_start_matches(['"', '\'']).trim_start();
+            if after.starts_with(':') {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Zero-allocation ASCII case-insensitive substring check.
+pub(crate) fn ascii_contains_ignore_case(haystack: &str, needle: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    if n.len() > h.len() {
+        return false;
+    }
+    h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -555,6 +555,54 @@ fn checked_profile_bullet_when_and_item_edits_refuse_conflicts() {
     );
 }
 
+#[test]
+fn notes_meta_cache_tracks_external_edits_deletions_and_corruption() {
+    let (tmp, v) = vault();
+    let notes_dir = tmp.path().join("notes");
+    fs::create_dir_all(&notes_dir).unwrap();
+    // Write 70 notes directly so the disposable .inline/notes-meta.tsv cache activates (>= 64 notes).
+    for i in 0..70 {
+        let id = format!("01M9RCACHE0000000000000{i:03}");
+        let body = format!(
+            "---\nid: {id}\ntitle: Cached note {i}\ncreated: 2026-12-01T00:00:00Z\n---\nBody {i}.\n"
+        );
+        fs::write(notes_dir.join(format!("note-{i:03}.md")), body).unwrap();
+    }
+    assert!(
+        v.letters_for(&[inline_core::Target::Profile("main".into())])
+            .is_empty()
+    );
+    let cache_path = tmp.path().join(".inline/notes-meta.tsv");
+    assert!(
+        cache_path.is_file(),
+        "notes-meta cache should be created for >= 64 notes"
+    );
+
+    // 1. External in-place edit converts note-042 into a waiting letter (changes file size & mtime).
+    let target_file = notes_dir.join("note-042.md");
+    fs::write(
+        &target_file,
+        "---\nid: 01M9RCACHE0000000000000042\ntitle: Live letter\nfor: agents\nabout: profile:main\ncreated: 2026-12-01T00:00:00Z\n---\nRead me now.\n",
+    )
+    .unwrap();
+    let letters = v.letters_for(&[inline_core::Target::Profile("main".into())]);
+    assert_eq!(letters.len(), 1);
+    assert_eq!(letters[0].id, "01M9RCACHE0000000000000042");
+
+    // 2. Corrupt the cache file -> self-heals cleanly without losing the letter.
+    fs::write(&cache_path, "corrupted garbage\nnot\ta\tvalid\tcache\n").unwrap();
+    let letters2 = v.letters_for(&[inline_core::Target::Profile("main".into())]);
+    assert_eq!(letters2.len(), 1);
+    assert_eq!(letters2[0].id, "01M9RCACHE0000000000000042");
+
+    // 3. Delete the letter file externally -> disappears immediately.
+    fs::remove_file(&target_file).unwrap();
+    assert!(
+        v.letters_for(&[inline_core::Target::Profile("main".into())])
+            .is_empty()
+    );
+}
+
 fn sha256_of(bytes: &[u8]) -> String {
     // Reuse inline-core's logged hash by committing a temp vault write? No, compute via
     // a tiny pure-Rust SHA-256 test helper? Even simpler: let's add sha2 or compute directly.
