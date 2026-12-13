@@ -42,7 +42,7 @@ pub use render::estimate_tokens;
 pub use review::{Review, ReviewAnswer, ReviewKind, ReviewStatus, SubmitReview, Submitted};
 pub use search::Hit;
 pub use seed::SeedAddition;
-pub use store::LogEntry;
+pub use store::{FileChange, LogEntry, RecoveryReport};
 pub use util::count_word;
 pub use vault::{Item, Kind, Level, Profile, Vault};
 
