@@ -425,6 +425,7 @@ impl Vault {
 
     /// Adds a rule. With `user_said` it is live at once; without, it is `proposed`.
     pub fn add_rule(&self, input: AddRule) -> Result<Saved> {
+        let lock = self.write_lock()?;
         let profile = self.load_visible(&input.profile)?;
         let text = one_line(&need(&input.text, "The rule text")?);
         let proposed = input
@@ -478,7 +479,14 @@ impl Vault {
         // The rule goes last, so a screenshot is in place before the rule points to it.
         changes.push(Change::write(rel.clone(), doc.to_text()?));
 
-        let op = self.commit("add_rule", vec![profile.name.clone()], items, changes, None)?;
+        let op = self.commit_locked(
+            &lock,
+            "add_rule",
+            vec![profile.name.clone()],
+            items,
+            changes,
+            None,
+        )?;
         let title = profile.title();
         Ok(Saved {
             kind: "rule".into(),
@@ -500,6 +508,7 @@ impl Vault {
     }
 
     pub fn save_memory(&self, profile: &str, title: &str, body: Option<&str>) -> Result<Saved> {
+        let lock = self.write_lock()?;
         let profile = self.load_visible(profile)?;
         let title = one_line(&need(title, "The memory")?);
         let id = new_id();
@@ -513,7 +522,8 @@ impl Vault {
             .unwrap_or_default();
         let dir = format!("{}/memory", Vault::profile_rel(&profile.name));
         let rel = format!("{}.md", Names::new(self).free(&dir, &slug(&title), &["md"]));
-        let op = self.commit(
+        let op = self.commit_locked(
+            &lock,
             "save_memory",
             vec![profile.name.clone()],
             vec![id.clone()],
@@ -543,6 +553,7 @@ impl Vault {
         image: Option<ImageInput>,
         source: Option<&str>,
     ) -> Result<Saved> {
+        let lock = self.write_lock()?;
         let profile = self.load_visible(profile)?;
         let title = one_line(&need(title, "The reference title")?);
         let body = body.map(str::trim).unwrap_or("");
@@ -597,7 +608,8 @@ impl Vault {
         };
         let rel = format!("{stem}.md");
         changes.push(Change::write(rel.clone(), doc.to_text()?));
-        let op = self.commit(
+        let op = self.commit_locked(
+            &lock,
             "save_reference",
             vec![profile.name.clone()],
             vec![id.clone()],
@@ -624,6 +636,7 @@ impl Vault {
         title: Option<&str>,
         lock: &[PathBuf],
     ) -> Result<Saved> {
+        let write_lock = self.write_lock()?;
         let name = check_profile_name(name)?;
         let when = one_line(&need(when, "A new profile's when line")?);
         if self.profile_exists(&name) {
@@ -660,7 +673,8 @@ impl Vault {
         doc.set("created", now_rfc3339());
         doc.set("by", self.agent().to_string());
         let rel = format!("{}/{PROFILE_FILE}", Vault::profile_rel(&name));
-        let op = self.commit(
+        let op = self.commit_locked(
+            &write_lock,
             "new_profile",
             vec![name.clone()],
             vec![name.clone()],
@@ -744,6 +758,7 @@ impl Vault {
     /// Approves a proposed item (making it live) or marks a newly added agent item reviewed.
     /// Other frontmatter keys and the body are kept untouched.
     pub fn keep(&self, id: &str) -> Result<Saved> {
+        let lock = self.write_lock()?;
         let (item, related) = self.item_with_screenshot(id)?;
         if !item.needs_review() {
             return Err(Error::Invalid(format!(
@@ -768,7 +783,14 @@ impl Vault {
                 changes.push(Change::write(i.rel.clone(), i.doc.to_text()?));
             }
         }
-        let op = self.commit("keep", vec![item.profile.clone()], items, changes, None)?;
+        let op = self.commit_locked(
+            &lock,
+            "keep",
+            vec![item.profile.clone()],
+            items,
+            changes,
+            None,
+        )?;
         let msg = if was_proposed {
             format!("Kept. Agents that load {} see it now.", item.profile)
         } else {
@@ -779,6 +801,7 @@ impl Vault {
 
     /// Drops a proposed rule and its screenshot. The files go to history, so undo can restore them.
     pub fn discard(&self, id: &str) -> Result<Saved> {
+        let lock = self.write_lock()?;
         let (item, related) = self.proposed_with_screenshot(id)?;
         let items = related.iter().map(|i| i.id.clone()).collect();
         let mut changes = Vec::new();
@@ -798,13 +821,21 @@ impl Vault {
                 bytes: None,
             });
         }
-        let op = self.commit("discard", vec![item.profile.clone()], items, changes, None)?;
+        let op = self.commit_locked(
+            &lock,
+            "discard",
+            vec![item.profile.clone()],
+            items,
+            changes,
+            None,
+        )?;
         let msg = "Discarded.".to_string();
         Ok(self.reviewed(&item, op, msg))
     }
 
     /// Removes any item (and its attached screenshot, if any). Files go to history for Undo.
     pub fn remove_item(&self, id: &str) -> Result<Saved> {
+        let lock = self.write_lock()?;
         let (item, related) = self.item_with_screenshot(id)?;
         let items = related.iter().map(|i| i.id.clone()).collect();
         let mut changes = Vec::new();
@@ -828,13 +859,21 @@ impl Vault {
             .load(&item.profile)
             .map(|p| p.title())
             .unwrap_or_else(|_| item.profile.clone());
-        let op = self.commit("remove", vec![item.profile.clone()], items, changes, None)?;
+        let op = self.commit_locked(
+            &lock,
+            "remove",
+            vec![item.profile.clone()],
+            items,
+            changes,
+            None,
+        )?;
         let msg = format!("Removed from {title}.");
         Ok(self.reviewed(&item, op, msg))
     }
 
     /// Edits an item's primary text in place, preserving all other frontmatter keys and order.
     pub fn edit_item(&self, id: &str, new_text: &str) -> Result<Saved> {
+        let lock = self.write_lock()?;
         let mut item = self.find_item(id)?;
         let text = one_line(&need(new_text, "The item text")?);
         match item.kind {
@@ -856,7 +895,8 @@ impl Vault {
                 }
             }
         }
-        let op = self.commit(
+        let op = self.commit_locked(
+            &lock,
             "edit",
             vec![item.profile.clone()],
             vec![item.id.clone()],
@@ -868,6 +908,7 @@ impl Vault {
 
     /// Moves an item (and its attached screenshot, if any) to another profile.
     pub fn move_item(&self, id: &str, target_profile: &str) -> Result<Saved> {
+        let lock = self.write_lock()?;
         let target_name = check_profile_name(target_profile)?;
         let target = self.load(&target_name)?;
         let (item, related) = self.item_with_screenshot(id)?;
@@ -927,7 +968,8 @@ impl Vault {
             }
         }
 
-        let op = self.commit(
+        let op = self.commit_locked(
+            &lock,
             "move",
             vec![item.profile.clone(), target.name.clone()],
             items,
@@ -954,11 +996,13 @@ impl Vault {
 
     /// Updates a profile's `when` line in `profile.md`, leaving its body byte-for-byte untouched.
     pub fn edit_profile_when(&self, profile: &str, new_when: &str) -> Result<Saved> {
+        let lock = self.write_lock()?;
         let mut p = self.load(profile)?;
         let when = one_line(&need(new_when, "The when line")?);
         p.doc.set("when", when);
         let rel = format!("{}/{PROFILE_FILE}", Vault::profile_rel(&p.name));
-        let op = self.commit(
+        let op = self.commit_locked(
+            &lock,
             "edit_profile",
             vec![p.name.clone()],
             vec![p.name.clone()],
@@ -986,6 +1030,7 @@ impl Vault {
         bullet_index: usize,
         new_text: Option<&str>,
     ) -> Result<Saved> {
+        let lock = self.write_lock()?;
         let mut p = self.load(profile)?;
         let replacement = match new_text {
             Some(t) => Some(format!("- {}", one_line(&need(t, "The item text")?))),
@@ -1038,7 +1083,8 @@ impl Vault {
         } else {
             format!("Removed from {}.", p.title())
         };
-        let op = self.commit(
+        let op = self.commit_locked(
+            &lock,
             action,
             vec![p.name.clone()],
             vec![p.name.clone()],

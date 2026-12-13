@@ -128,13 +128,43 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
-        fs::rename(&tmp, path)
+        rename_with_retry(&tmp, path)
     })();
     if let Err(e) = result {
         let _ = fs::remove_file(&tmp);
         return Err(Error::io(path.display(), e));
     }
     Ok(())
+}
+
+/// Renames `from` to `to`, retrying briefly on transient Windows sharing/access violations
+/// caused by concurrent readers or antivirus scanners briefly holding the destination file.
+fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    let delays_ms = [5u64, 10, 20, 40, 80];
+    let mut attempt = 0;
+    loop {
+        match fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) if attempt < delays_ms.len() && is_transient_sharing_err(&e) => {
+                std::thread::sleep(std::time::Duration::from_millis(delays_ms[attempt]));
+                attempt += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn is_transient_sharing_err(e: &std::io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        // ERROR_ACCESS_DENIED (5) or ERROR_SHARING_VIOLATION (32)
+        matches!(e.raw_os_error(), Some(5 | 32))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = e;
+        false
+    }
 }
 
 /// Lowercased, backslash-separated, no trailing separator. Used to compare folders on Windows.

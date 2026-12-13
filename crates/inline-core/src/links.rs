@@ -630,6 +630,7 @@ impl Vault {
 
     /// Adds a link from an item, note or project. Adding the same target again updates its "why".
     pub fn add_link(&self, item: &str, target: &str, why: Option<&str>) -> Result<Saved> {
+        let lock = self.write_lock()?;
         let mut holder = self.holder(item)?;
         let to = self.check_target(self.read_target(target)?)?;
         if to == holder.key() {
@@ -645,7 +646,8 @@ impl Vault {
             return Ok(self.link_saved(&holder, None, format!("Already linked to {to}.")));
         }
         let text = holder.doc().to_text()?;
-        let op = self.commit(
+        let op = self.commit_locked(
+            &lock,
             "link_add",
             holder.profiles(),
             vec![holder.id()],
@@ -657,12 +659,14 @@ impl Vault {
 
     /// Removes a link. The target can be typed in full, or as it was given to `add_link`.
     pub fn remove_link(&self, item: &str, target: &str) -> Result<Saved> {
+        let lock = self.write_lock()?;
         let mut holder = self.holder(item)?;
         let to = self.find_link(&holder, target)?;
         let rel = holder.rel().to_string();
         drop_link(holder.doc_mut(), &rel, &to)?;
         let text = holder.doc().to_text()?;
-        let op = self.commit(
+        let op = self.commit_locked(
+            &lock,
             "link_remove",
             holder.profiles(),
             vec![holder.id()],
@@ -674,6 +678,7 @@ impl Vault {
 
     /// Points a link somewhere else in one change, keeping its place and its "why".
     pub fn relink(&self, item: &str, old: &str, new: &str) -> Result<Saved> {
+        let lock = self.write_lock()?;
         let mut holder = self.holder(item)?;
         let old = self.find_link(&holder, old)?;
         let new = self.check_target(self.read_target(new)?)?;
@@ -700,7 +705,8 @@ impl Vault {
         }
         holder.doc_mut().set("links", Value::Sequence(seq));
         let text = holder.doc().to_text()?;
-        let op = self.commit(
+        let op = self.commit_locked(
+            &lock,
             "relink",
             holder.profiles(),
             vec![holder.id()],

@@ -457,3 +457,106 @@ fn gallery_add_list_and_multi_get() {
     assert!(text.contains("Big calm profile cards."), "{text}");
     assert_eq!(text.matches("Image: ").count(), 2);
 }
+
+#[test]
+fn independent_cli_processes_append_and_create_without_data_loss() {
+    let tmp = tempfile::tempdir().unwrap();
+    let vault = tmp.path();
+
+    // Seed vault and create a shared note to append to.
+    let created = inl(
+        vault,
+        &[
+            "--json",
+            "note",
+            "add",
+            "Opening line.",
+            "--title",
+            "Concurrent CLI Note",
+        ],
+    );
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let note_id = serde_json::from_slice::<serde_json::Value>(&created.stdout).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Spawn 6 independent `inl.exe` processes appending to the same note simultaneously.
+    let mut children = Vec::new();
+    for i in 0..6 {
+        let child = Command::new(env!("CARGO_BIN_EXE_inl"))
+            .arg("--vault")
+            .arg(vault)
+            .args([
+                "--agent",
+                &format!("proc-{i}"),
+                "note",
+                "append",
+                &note_id,
+                &format!("cli-proc-{i}-entry"),
+            ])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn inl append");
+        children.push((i, child));
+    }
+    for (i, child) in children {
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "append proc {i} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let shown = inl(vault, &["note", "show", &note_id]);
+    assert!(shown.status.success());
+    let body = String::from_utf8_lossy(&shown.stdout);
+    for i in 0..6 {
+        let needle = format!("cli-proc-{i}-entry");
+        assert!(body.contains(&needle), "lost {needle} in:\n{body}");
+    }
+
+    // Spawn 4 independent `inl.exe` processes creating notes with identical titles simultaneously.
+    let mut creators = Vec::new();
+    for i in 0..4 {
+        let child = Command::new(env!("CARGO_BIN_EXE_inl"))
+            .arg("--vault")
+            .arg(vault)
+            .args([
+                "--json",
+                "note",
+                "add",
+                &format!("unique-body-{i}"),
+                "--title",
+                "Same CLI Title",
+            ])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn inl note add");
+        creators.push((i, child));
+    }
+    let mut paths = std::collections::HashSet::new();
+    for (i, child) in creators {
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "create proc {i} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let p = v["path"].as_str().unwrap().to_string();
+        assert!(paths.insert(p.clone()), "duplicate note path {p}");
+        assert!(
+            std::fs::read_to_string(&p)
+                .unwrap()
+                .contains(&format!("unique-body-{i}"))
+        );
+    }
+}

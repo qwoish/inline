@@ -313,6 +313,7 @@ impl Vault {
                 folder.display()
             )));
         }
+        let lock = self.write_lock()?;
         if let Some(m) = self.match_project(&folder) {
             return Err(Error::Invalid(format!(
                 "{} already belongs to the {} project ({}).",
@@ -384,7 +385,8 @@ impl Vault {
         doc.set("data", "not set");
         doc.set("created", now_rfc3339());
         doc.set("by", self.agent().to_string());
-        let op = self.commit(
+        let op = self.commit_locked(
+            &lock,
             "draft_project",
             Vec::new(),
             vec![name.clone()],

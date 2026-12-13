@@ -172,6 +172,11 @@ fn profile_changes(
 /// Writes the seeded profiles as one operation.
 pub(crate) fn build(vault: &Vault) -> Result<()> {
     let vault = vault.clone().with_agent("seed");
+    let lock = vault.write_lock()?;
+    // Another process may have finished seeding while we waited for the lock.
+    if vault.root().join("profiles").is_dir() {
+        return Ok(());
+    }
     let now = now_rfc3339();
     let mut changes = Vec::new();
     let mut items = Vec::new();
@@ -180,7 +185,8 @@ pub(crate) fn build(vault: &Vault) -> Result<()> {
     for p in &profiles {
         changes.extend(profile_changes(p, &mut names, &now, &mut items)?);
     }
-    vault.commit(
+    vault.commit_locked(
+        &lock,
         "seed",
         profiles.iter().map(|p| p.name.clone()).collect(),
         items,
@@ -216,6 +222,7 @@ impl Vault {
 
     /// Adds a seeded profile that this vault doesn't have, as one operation.
     pub fn add_seed_profile(&self, name: &str) -> Result<crate::Saved> {
+        let lock = self.write_lock()?;
         let (p, changes) = self.seed_changes(name)?;
         let rel = format!("{}/{PROFILE_FILE}", Vault::profile_rel(&p.name));
         let mut items = vec![p.name.clone()];
@@ -225,7 +232,14 @@ impl Vault {
                 .filter(|c| c.rel != rel)
                 .map(|c| c.rel.clone()),
         );
-        let op = self.commit("seed_profile", vec![p.name.clone()], items, changes, None)?;
+        let op = self.commit_locked(
+            &lock,
+            "seed_profile",
+            vec![p.name.clone()],
+            items,
+            changes,
+            None,
+        )?;
         Ok(crate::Saved {
             kind: "profile".into(),
             id: p.name.clone(),

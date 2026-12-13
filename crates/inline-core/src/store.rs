@@ -5,6 +5,7 @@
 
 use std::fs;
 use std::io::Write;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +14,22 @@ use crate::{Error, Result, Vault};
 
 const LOG: &str = ".inline/log.jsonl";
 const HISTORY: &str = ".inline/history";
+const LOCK: &str = ".inline/write.lock";
+
+/// Default maximum wait for acquiring a vault's cross-process write lock.
+pub(crate) const DEFAULT_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Exclusive per-vault write lock backed by an OS file lock (`std::fs::File::try_lock`).
+/// Released automatically on drop or if the holding process exits unexpectedly.
+pub(crate) struct WriteLock {
+    file: fs::File,
+}
+
+impl Drop for WriteLock {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
 
 /// One file to write (`Some`) or remove (`None`), by vault-relative path.
 pub(crate) struct Change {
@@ -57,9 +74,51 @@ pub struct LogEntry {
 }
 
 impl Vault {
-    /// Applies a set of changes as one operation and returns its op id.
-    pub(crate) fn commit(
+    /// Acquires the exclusive per-vault write lock with a bounded wait.
+    /// Protects the full read-modify-write sequence across processes and threads.
+    pub(crate) fn write_lock(&self) -> Result<WriteLock> {
+        let path = self.path(LOCK);
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(|e| Error::io(dir.display(), e))?;
+        }
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|e| Error::io(path.display(), e))?;
+
+        let timeout = self.lock_timeout();
+        let deadline = Instant::now() + timeout;
+        let mut backoff = Duration::from_millis(2);
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(WriteLock { file }),
+                Err(fs::TryLockError::WouldBlock) => {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return Err(Error::Busy(format!(
+                            "Another Inline process is writing to this vault ({}). Wait a moment and try again.",
+                            self.root().display()
+                        )));
+                    }
+                    let sleep_for = backoff.min(deadline - now);
+                    std::thread::sleep(sleep_for);
+                    backoff = (backoff * 2).min(Duration::from_millis(25));
+                }
+                Err(fs::TryLockError::Error(e)) => {
+                    return Err(Error::io(path.display(), e));
+                }
+            }
+        }
+    }
+
+    /// Applies a set of changes as one operation under an already-held vault write lock
+    /// and returns its op id.
+    pub(crate) fn commit_locked(
         &self,
+        _lock: &WriteLock,
         action: &str,
         profiles: Vec<String>,
         items: Vec<String>,
@@ -195,6 +254,7 @@ impl Vault {
     /// `target` is an item id (or a 6+ character prefix) or an op id; with none,
     /// the most recent write that hasn't been undone is undone.
     pub fn undo(&self, target: Option<&str>) -> Result<crate::UndoResult> {
+        let lock = self.write_lock()?;
         let entries = self.log_entries()?;
         // An op is undone when an undo that is itself still in effect targets it.
         // Walking newest first, an undo that was undone (a redo) cancels nothing.
@@ -246,7 +306,8 @@ impl Vault {
                 });
             }
         }
-        let new_op = self.commit(
+        let new_op = self.commit_locked(
+            &lock,
             "undo",
             entry.profiles.clone(),
             entry.items.clone(),

@@ -20,6 +20,8 @@ pub struct Vault {
     cwd: PathBuf,
     /// Set by tests so the account check never reads this machine's settings.
     git_env: Option<std::sync::Arc<crate::gitconfig::GitEnv>>,
+    /// How long a write waits for the per-vault write lock before returning `Error::Busy`.
+    lock_timeout: std::time::Duration,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -271,11 +273,22 @@ impl Vault {
             agent: "cli".to_string(),
             cwd: std::env::current_dir().unwrap_or_default(),
             git_env: None,
+            lock_timeout: crate::store::DEFAULT_LOCK_TIMEOUT,
         };
         if !vault.root.join("profiles").is_dir() {
             crate::seed::build(&vault)?;
         }
         Ok(vault)
+    }
+
+    /// Sets how long write operations wait for the vault lock before returning `Error::Busy`.
+    pub fn with_lock_timeout(mut self, timeout: std::time::Duration) -> Vault {
+        self.lock_timeout = timeout;
+        self
+    }
+
+    pub(crate) fn lock_timeout(&self) -> std::time::Duration {
+        self.lock_timeout
     }
 
     pub fn with_agent(mut self, agent: impl Into<String>) -> Vault {

@@ -307,6 +307,7 @@ impl Vault {
             changes.push(Change::write(format!("{REVIEWS_DIR}/{id}/{name}"), bytes));
             names.push(name);
         }
+        let lock = self.write_lock()?;
         let project = self.match_project(self.cwd()).map(|m| m.project.name);
         let mut doc = Doc::default();
         doc.set("id", id.clone());
@@ -340,7 +341,14 @@ impl Vault {
         let rel = format!("{REVIEWS_DIR}/{id}.md");
         // The request file goes last, so its attachments are in place first.
         changes.push(Change::write(rel.clone(), doc.to_text()?));
-        let op = self.commit("submit_review", Vec::new(), vec![id.clone()], changes, None)?;
+        let op = self.commit_locked(
+            &lock,
+            "submit_review",
+            Vec::new(),
+            vec![id.clone()],
+            changes,
+            None,
+        )?;
         let flagged = match flags.len() {
             0 => String::new(),
             1 => " Inline flagged one line for the user.".into(),
@@ -416,6 +424,7 @@ impl Vault {
                 "Answer with approve, send back or dismiss.".into(),
             ));
         }
+        let lock = self.write_lock()?;
         let mut r = self.review(id)?;
         if r.status() != ReviewStatus::Pending {
             return Err(Error::Invalid(format!(
@@ -430,7 +439,8 @@ impl Vault {
             Some(n) => r.doc.set("notes", n.to_string()),
             None => r.doc.remove("notes"),
         }
-        self.commit(
+        self.commit_locked(
+            &lock,
             "answer_review",
             Vec::new(),
             vec![r.id.clone()],

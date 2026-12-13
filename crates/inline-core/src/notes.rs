@@ -580,6 +580,7 @@ impl Vault {
 
     /// Creates a note, or a letter to agents.
     pub fn add_note(&self, input: NewNote) -> Result<Saved> {
+        let lock = self.write_lock()?;
         let body = input.body.trim().to_string();
         let titled = input.title.as_deref().is_some_and(|t| !t.trim().is_empty());
         if body.is_empty() && input.image.is_none() && !titled {
@@ -623,8 +624,10 @@ impl Vault {
             } else {
                 format!("{base}-{n}")
             };
-            if !self.path(&format!("{NOTES_DIR}/{b}")).exists() {
-                break names.free(NOTES_DIR, &b, &["md"]);
+            let rel_dir = format!("{NOTES_DIR}/{b}");
+            let rel_md = format!("{NOTES_DIR}/{b}.md");
+            if !self.path(&rel_dir).exists() && !self.path(&rel_md).exists() {
+                break rel_dir;
             }
             n += 1;
         };
@@ -673,7 +676,14 @@ impl Vault {
         } else {
             "add_note"
         };
-        let op = self.commit(action, profiles.clone(), vec![id.clone()], changes, None)?;
+        let op = self.commit_locked(
+            &lock,
+            action,
+            profiles.clone(),
+            vec![id.clone()],
+            changes,
+            None,
+        )?;
         let place = about.as_ref().map(|a| self.about_label(a));
         let message = match (input.letter, &place, input.share) {
             (true, Some(p), _) if proposed => {
@@ -702,6 +712,7 @@ impl Vault {
     /// Quick-add: puts a dated `## <date time>` entry, with an optional image, at the
     /// end of a note. The rest of the file, frontmatter included, keeps its bytes.
     pub fn append_note(&self, spec: &str, text: &str, image: Option<ImageInput>) -> Result<Saved> {
+        let lock = self.write_lock()?;
         let note = self.find_note(spec)?;
         let text = text.trim();
         if text.is_empty() && image.is_none() {
@@ -735,7 +746,8 @@ impl Vault {
             entry.push_str(&format!("![]({}/{file})\n", note.name));
         }
         changes.push(Change::write(note.rel.clone(), format!("{raw}{entry}")));
-        let op = self.commit(
+        let op = self.commit_locked(
+            &lock,
             "append_note",
             Vec::new(),
             vec![note.id.clone()],
@@ -784,6 +796,7 @@ impl Vault {
     /// Changes one part of a note: 0 is the text at the top, then the entries in order.
     /// Its images stay. An entry left with no words and no image is taken out.
     pub fn edit_note_part(&self, spec: &str, index: usize, text: &str) -> Result<Saved> {
+        let lock = self.write_lock()?;
         let mut n = self.find_note(spec)?;
         let parts = self.note_parts(&n);
         let Some(p) = parts.get(index) else {
@@ -822,7 +835,8 @@ impl Vault {
             return Ok(self.note_saved(&n, None, "Nothing to change.".into()));
         }
         n.doc.body = new_body;
-        let op = self.commit(
+        let op = self.commit_locked(
+            &lock,
             "edit_note",
             Vec::new(),
             vec![n.id.clone()],
@@ -834,6 +848,7 @@ impl Vault {
 
     /// Gives a note a new title. Its file keeps its name, so its images stay where they are.
     pub fn set_note_title(&self, spec: &str, title: &str) -> Result<Saved> {
+        let lock = self.write_lock()?;
         let mut n = self.find_note(spec)?;
         let title = one_line(title);
         if title.is_empty() {
@@ -843,7 +858,8 @@ impl Vault {
             return Ok(self.note_saved(&n, None, "Nothing to change.".into()));
         }
         n.doc.set("title", title.clone());
-        let op = self.commit(
+        let op = self.commit_locked(
+            &lock,
             "edit_note",
             Vec::new(),
             vec![n.id.clone()],
@@ -855,6 +871,7 @@ impl Vault {
 
     /// Sets the day a note comes back to the user (`YYYY-MM-DD`), or clears it with None.
     pub fn set_note_remind(&self, spec: &str, remind: Option<&str>) -> Result<Saved> {
+        let lock = self.write_lock()?;
         let mut n = self.find_note(spec)?;
         let remind = remind
             .map(str::trim)
@@ -868,7 +885,8 @@ impl Vault {
             Some(r) => n.doc.set("remind", r.clone()),
             None => n.doc.remove("remind"),
         }
-        let op = self.commit(
+        let op = self.commit_locked(
+            &lock,
             "remind_note",
             Vec::new(),
             vec![n.id.clone()],
@@ -885,6 +903,7 @@ impl Vault {
     /// Puts a note away, or brings it back with `archived` false. An archived note leaves
     /// every list, and agents no longer see it, letters included.
     pub fn archive_note(&self, spec: &str, archived: bool) -> Result<Saved> {
+        let lock = self.write_lock()?;
         let mut n = self.find_note(spec)?;
         if n.is_archived() == archived {
             return Ok(self.note_saved(&n, None, "Nothing to change.".into()));
@@ -894,7 +913,8 @@ impl Vault {
         } else {
             n.doc.remove("archived");
         }
-        let op = self.commit(
+        let op = self.commit_locked(
+            &lock,
             "archive_note",
             Vec::new(),
             vec![n.id.clone()],
@@ -1156,6 +1176,7 @@ impl Vault {
 
     /// An agent says it has read a letter. It stops showing until the user re-sends it.
     pub fn ack(&self, id: &str) -> Result<Saved> {
+        let lock = self.write_lock()?;
         let mut n = self.find_note(id)?;
         if !n.agents_see() {
             // Agents call this: a note they can't see isn't there for them.
@@ -1176,7 +1197,8 @@ impl Vault {
         }
         n.doc.set("acked_by", self.agent().to_string());
         n.doc.set("acked_at", now_rfc3339());
-        let op = self.commit(
+        let op = self.commit_locked(
+            &lock,
             "ack",
             Vec::new(),
             vec![n.id.clone()],
@@ -1193,6 +1215,7 @@ impl Vault {
     /// Shows an acknowledged letter again, or sends on a letter an agent proposed. It
     /// shows at every start until an agent acknowledges it.
     pub fn resend(&self, id: &str) -> Result<Saved> {
+        let lock = self.write_lock()?;
         let mut n = self.find_note(id)?;
         if !n.is_letter() {
             return Err(Error::Invalid(format!("{} isn't a letter.", n.id)));
@@ -1208,7 +1231,8 @@ impl Vault {
         n.doc.remove("status");
         n.doc.remove("acked_by");
         n.doc.remove("acked_at");
-        let op = self.commit(
+        let op = self.commit_locked(
+            &lock,
             "resend",
             Vec::new(),
             vec![n.id.clone()],
@@ -1229,6 +1253,7 @@ impl Vault {
 
     /// Shares a note with agents, or makes it private again.
     pub fn set_note_share(&self, id: &str, share: bool) -> Result<Saved> {
+        let lock = self.write_lock()?;
         let mut n = self.find_note(id)?;
         if n.is_shared() == share {
             return Ok(self.note_saved(&n, None, "Nothing to change.".into()));
@@ -1238,7 +1263,8 @@ impl Vault {
         } else {
             n.doc.remove("share");
         }
-        let op = self.commit(
+        let op = self.commit_locked(
+            &lock,
             "share_note",
             Vec::new(),
             vec![n.id.clone()],
