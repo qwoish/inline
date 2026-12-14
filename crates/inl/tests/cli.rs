@@ -560,3 +560,87 @@ fn independent_cli_processes_append_and_create_without_data_loss() {
         );
     }
 }
+
+#[test]
+fn two_start_processes_agree_and_restart_recovers_an_interrupted_seed() {
+    let scratch = tempfile::tempdir().unwrap();
+    let cwd = scratch.path();
+    let spawn_start = |path: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_inl"))
+            .env("INLINE_VAULT", path)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", cwd.join("gitconfig"))
+            .env("GH_CONFIG_DIR", cwd.join("gh"))
+            .current_dir(cwd)
+            .arg("start")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let start = |out: Output| {
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    };
+    let base = cwd.join("new");
+    std::fs::create_dir(&base).unwrap();
+    let first = spawn_start(&base);
+    let second = spawn_start(&base);
+    let expected = start(first.wait_with_output().unwrap());
+    assert_eq!(start(second.wait_with_output().unwrap()), expected);
+    assert!(String::from_utf8_lossy(&expected).contains("## How to work"));
+    let log_path = ".inline/log.jsonl";
+    let original_log = std::fs::read_to_string(base.join(log_path)).unwrap();
+    let seed: serde_json::Value = original_log
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|entry| entry["action"] == "seed")
+        .unwrap();
+    assert_eq!(
+        original_log
+            .lines()
+            .filter(|line| line.contains("\"action\":\"seed\""))
+            .count(),
+        1
+    );
+
+    let files = seed["files"].as_array().unwrap();
+    for (label, count) in [
+        ("directory", 0),
+        ("some-files", 3),
+        ("all-files", files.len()),
+        ("logged", files.len()),
+    ] {
+        let restarted = cwd.join(label);
+        let op = seed["op"].as_str().unwrap();
+        let marker = restarted.join(format!(".inline/history/{op}/.pending.json"));
+        let pending =
+            serde_json::json!({"op": op, "action": "seed", "time": seed["time"], "files": files});
+        put(&marker, &pending.to_string());
+        put(&restarted.join(".inline/seed-state"), "building\n");
+        put(&restarted.join(".inline/write.pending"), "");
+        std::fs::create_dir_all(restarted.join("profiles/main")).unwrap();
+        for file in &files[..count] {
+            let relative = file["path"].as_str().unwrap();
+            let dest = restarted.join(relative);
+            std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+            std::fs::copy(base.join(relative), dest).unwrap();
+        }
+        if label == "logged" {
+            put(&restarted.join(log_path), &original_log);
+        }
+        for _ in 0..2 {
+            assert_eq!(
+                start(spawn_start(&restarted).wait_with_output().unwrap()),
+                expected,
+                "{label}"
+            );
+            assert!(!marker.exists());
+            assert!(!restarted.join(".inline/write.pending").exists());
+        }
+    }
+}

@@ -6,7 +6,7 @@ use regex::Regex;
 
 use crate::frontmatter::Doc;
 use crate::ops::{Names, item_doc};
-use crate::store::Change;
+use crate::store::{Change, WriteLock};
 use crate::util::{new_id, now_rfc3339, one_line, slug};
 use crate::vault::{Level, PROFILE_FILE};
 use crate::{Result, Vault};
@@ -170,23 +170,28 @@ fn profile_changes(
 }
 
 /// Writes the seeded profiles as one operation.
-pub(crate) fn build(vault: &Vault) -> Result<()> {
+pub(crate) fn build(vault: &Vault, lock: &WriteLock) -> Result<()> {
     let vault = vault.clone().with_agent("seed");
-    let lock = vault.write_lock()?;
-    // Another process may have finished seeding while we waited for the lock.
-    if vault.root().join("profiles").is_dir() {
-        return Ok(());
-    }
     let now = now_rfc3339();
     let mut changes = Vec::new();
     let mut items = Vec::new();
     let mut names = Names::new(&vault);
     let profiles = parse(SEED);
     for p in &profiles {
+        let profile = vault.profile_file_path(&p.name)?;
+        if profile
+            .try_exists()
+            .map_err(|e| crate::Error::io(profile.display(), e))?
+        {
+            return Err(crate::Error::Conflict(format!(
+                "Can't complete initialisation while {} already exists. Preserve that file and review the vault before retrying.",
+                profile.display()
+            )));
+        }
         changes.extend(profile_changes(p, &mut names, &now, &mut items)?);
     }
     vault.commit_locked(
-        &lock,
+        lock,
         "seed",
         profiles.iter().map(|p| p.name.clone()).collect(),
         items,

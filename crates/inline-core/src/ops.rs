@@ -812,15 +812,9 @@ impl Vault {
                 && !file.contains("..")
                 && let Some((dir, _)) = i.rel.rsplit_once('/')
             {
-                changes.push(Change {
-                    rel: format!("{dir}/{file}"),
-                    bytes: None,
-                });
+                changes.push(Change::delete(format!("{dir}/{file}")));
             }
-            changes.push(Change {
-                rel: i.rel.clone(),
-                bytes: None,
-            });
+            changes.push(Change::delete(i.rel.clone()));
         }
         let op = self.commit_locked(
             &lock,
@@ -846,15 +840,9 @@ impl Vault {
                 && !file.contains("..")
                 && let Some((dir, _)) = i.rel.rsplit_once('/')
             {
-                changes.push(Change {
-                    rel: format!("{dir}/{file}"),
-                    bytes: None,
-                });
+                changes.push(Change::delete(format!("{dir}/{file}")));
             }
-            changes.push(Change {
-                rel: i.rel.clone(),
-                bytes: None,
-            });
+            changes.push(Change::delete(i.rel.clone()));
         }
         let title = self
             .load(&item.profile)
@@ -977,20 +965,14 @@ impl Vault {
                 moved_doc.set("image", new_img_name);
                 if let Ok(bytes) = fs::read(self.path(&old_img_rel)) {
                     changes.push(Change::write(format!("{stem}.{ext}"), bytes));
-                    changes.push(Change {
-                        rel: old_img_rel,
-                        bytes: None,
-                    });
+                    changes.push(Change::delete(old_img_rel));
                 }
                 let dest_rel = format!("{stem}.md");
                 if i.id == item.id {
                     new_item_rel = dest_rel.clone();
                 }
                 changes.push(Change::write(dest_rel, moved_doc.to_text()?));
-                changes.push(Change {
-                    rel: i.rel.clone(),
-                    bytes: None,
-                });
+                changes.push(Change::delete(i.rel.clone()));
             } else {
                 let stem = names.free(&format!("{target_dir}/{}", i.kind.dir()), &base, &["md"]);
                 let dest_rel = format!("{stem}.md");
@@ -998,10 +980,7 @@ impl Vault {
                     new_item_rel = dest_rel.clone();
                 }
                 changes.push(Change::write(dest_rel, i.doc.to_text()?));
-                changes.push(Change {
-                    rel: i.rel.clone(),
-                    bytes: None,
-                });
+                changes.push(Change::delete(i.rel.clone()));
             }
         }
 

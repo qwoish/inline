@@ -275,9 +275,7 @@ impl Vault {
             git_env: None,
             lock_timeout: crate::store::DEFAULT_LOCK_TIMEOUT,
         };
-        if !vault.root.join("profiles").is_dir() {
-            crate::seed::build(&vault)?;
-        }
+        vault.prepare_open()?;
         Ok(vault)
     }
 

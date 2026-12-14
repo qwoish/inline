@@ -619,3 +619,179 @@ fn sha256_of(bytes: &[u8]) -> String {
     }
     s
 }
+
+#[test]
+fn startup_repairs_unlogged_seed_at_each_interruption_point() {
+    let (fixture, v) = vault();
+    let seed = v
+        .log_entries()
+        .unwrap()
+        .into_iter()
+        .find(|e| e.action == "seed")
+        .unwrap();
+    let op = seed.op.as_deref().unwrap();
+    for count in [0, 3, seed.files.len()] {
+        let interrupted = tempfile::tempdir().unwrap();
+        let root = interrupted.path();
+        let marker = root.join(".inline/history").join(op).join(".pending.json");
+        let pending =
+            serde_json::json!({"op": op, "action": "seed", "time": seed.time, "files": seed.files});
+        fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        fs::write(&marker, serde_json::to_vec(&pending).unwrap()).unwrap();
+        fs::create_dir_all(root.join("profiles/main")).unwrap();
+        for change in &seed.files[..count] {
+            let dest = root.join(&change.path);
+            fs::create_dir_all(dest.parent().unwrap()).unwrap();
+            fs::copy(fixture.path().join(&change.path), dest).unwrap();
+        }
+
+        for _ in 0..2 {
+            let opened = Vault::open(root).unwrap();
+            assert_eq!(opened.profile_names().unwrap(), v.profile_names().unwrap());
+            assert_eq!(
+                opened.load("main").unwrap().rules.len(),
+                v.load("main").unwrap().rules.len()
+            );
+            let entries = opened.log_entries().unwrap();
+            assert_eq!(entries.iter().filter(|e| e.action == "seed").count(), 1);
+            assert_ne!(entries[0].op.as_deref(), Some(op));
+            assert!(!marker.exists());
+        }
+    }
+}
+
+#[test]
+fn startup_preserves_a_preexisting_custom_vault_without_seed_log() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("profiles/custom/profile.md");
+    let custom = "---\ntitle: Custom profile\ncustom_field: keep\n---\nA custom body.\n";
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, custom).unwrap();
+    for _ in 0..2 {
+        let opened = Vault::open(tmp.path()).unwrap();
+        assert_eq!(opened.profile_names().unwrap(), ["custom"]);
+        assert_eq!(fs::read_to_string(&path).unwrap(), custom);
+        assert!(opened.log_entries().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn legacy_undo_preserves_external_changes_and_restores_proven_deletions() {
+    for (action, changes, should_undo) in [
+        ("add_note", vec![("notes/file.md", false, true)], false),
+        (
+            "edit_item",
+            vec![("profiles/ui/rules/file.md", true, true)],
+            false,
+        ),
+        (
+            "edit_item",
+            vec![("profiles/ui/rules/file.md", true, false)],
+            false,
+        ),
+        (
+            "discard",
+            vec![("profiles/ui/rules/file.md", true, true)],
+            false,
+        ),
+        (
+            "discard",
+            vec![("profiles/ui/rules/file.md", true, false)],
+            true,
+        ),
+        (
+            "remove",
+            vec![("profiles/ui/profile.md", true, false)],
+            false,
+        ),
+        (
+            "move",
+            vec![
+                ("profiles/ui/rules/file.md", true, false),
+                ("profiles/main/rules/file.md", false, true),
+            ],
+            false,
+        ),
+        (
+            "move",
+            vec![
+                ("profiles/ui/rules/file.md", true, false),
+                ("profiles/main/rules/file.md", false, false),
+            ],
+            true,
+        ),
+        (
+            "discard",
+            vec![
+                ("profiles/ui/rules/file.md", true, true),
+                ("profiles/ui/references/file.png", true, false),
+            ],
+            false,
+        ),
+        (
+            "discard",
+            vec![
+                ("profiles/ui/rules/file.md", true, false),
+                ("profiles/ui/references/file.png", true, false),
+            ],
+            true,
+        ),
+    ] {
+        let (tmp, v) = vault();
+        let op = "01LEGACY000000000000000000";
+        let history = tmp.path().join(".inline/history").join(op);
+        let mut files = Vec::new();
+        for &(rel, existed, now_present) in &changes {
+            files.push(serde_json::json!({"path": rel, "existed": existed}));
+            let path = tmp.path().join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            if now_present {
+                fs::write(&path, "newer external work").unwrap();
+            } else if path.exists() {
+                fs::remove_file(&path).unwrap();
+            }
+            if existed {
+                let backup = history.join(rel);
+                fs::create_dir_all(backup.parent().unwrap()).unwrap();
+                fs::write(backup, "history before legacy operation").unwrap();
+            }
+        }
+        let legacy = serde_json::json!({"op": op, "action": action, "time": "2026-12-12T00:00:00Z", "agent": "cli", "files": files});
+        let log = tmp.path().join(".inline/log.jsonl");
+        let mut log_bytes = fs::read(&log).unwrap();
+        log_bytes.extend_from_slice(format!("{legacy}\n").as_bytes());
+        fs::write(&log, &log_bytes).unwrap();
+
+        let result = v.undo(Some(op));
+        if should_undo {
+            assert!(result.is_ok(), "{action} {changes:?}: {result:?}");
+        } else {
+            let err = result.unwrap_err();
+            assert!(matches!(err, Error::Conflict(_)), "{err:?}");
+            assert!(
+                err.to_string()
+                    .contains("history/{op}".replace("{op}", op).as_str())
+            );
+            assert_eq!(fs::read(&log).unwrap(), log_bytes);
+        }
+        for &(rel, existed, now_present) in &changes {
+            let path = tmp.path().join(rel);
+            if now_present {
+                assert_eq!(fs::read_to_string(path).unwrap(), "newer external work");
+            } else if should_undo && existed {
+                assert_eq!(
+                    fs::read_to_string(path).unwrap(),
+                    "history before legacy operation"
+                );
+            } else {
+                assert!(!path.exists());
+            }
+            if existed {
+                assert_eq!(
+                    fs::read_to_string(history.join(rel)).unwrap(),
+                    "history before legacy operation"
+                );
+            }
+        }
+    }
+}
