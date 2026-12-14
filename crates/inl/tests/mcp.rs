@@ -20,11 +20,16 @@ struct Client {
 
 impl Client {
     fn start(vault: &std::path::Path) -> Client {
+        Self::start_in(vault, vault)
+    }
+
+    fn start_in(vault: &std::path::Path, cwd: &std::path::Path) -> Client {
         let mut child = Command::new(env!("CARGO_BIN_EXE_inl"))
             .arg("--vault")
             .arg(vault)
             .arg("mcp")
-            .current_dir(vault)
+            .env("INLINE_VAULT", vault)
+            .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -74,6 +79,136 @@ impl Client {
     fn call(&mut self, tool: &str, args: Value) -> Value {
         self.request("tools/call", json!({"name": tool, "arguments": args}))
     }
+}
+
+#[test]
+fn mcp_resolves_each_request_in_its_explicit_project_folder() {
+    use inline_core::{NewNote, Vault};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("vault");
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let vault = Vault::open(&root).unwrap();
+    let mut contexts = Vec::new();
+    for (profile, marker) in [("alpha", "Armadillo"), ("beta", "Binturong")] {
+        let folder = tmp.path().join(profile);
+        std::fs::create_dir(&folder).unwrap();
+        vault
+            .new_profile(
+                profile,
+                "Project guidance.",
+                None,
+                std::slice::from_ref(&folder),
+            )
+            .unwrap();
+        let letter = vault
+            .add_note(NewNote {
+                title: Some(format!("{marker} letter")),
+                body: format!("{marker} instructions."),
+                about: Some(format!("profile:{profile}")),
+                letter: true,
+                ..Default::default()
+            })
+            .unwrap();
+        contexts.push((profile, marker, folder, letter.id));
+    }
+    let public = vault
+        .add_note(NewNote {
+            title: Some("Meerkat note".into()),
+            body: "Meerkat instructions.".into(),
+            share: true,
+            ..Default::default()
+        })
+        .unwrap();
+    let mut c = Client::start_in(&root, &outside);
+    c.request(
+        "initialize",
+        json!({
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "folder-client", "version": "1.0"}
+        }),
+    );
+    c.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    let tools = c.request("tools/list", json!({}));
+
+    for index in [0, 1, 0, 1] {
+        let (profile, marker, folder, id) = &contexts[index];
+        let unrelated = &contexts[1 - index].2;
+        let loaded = text(&c.call("load_profile", json!({"name": profile, "folder": folder})));
+        assert!(loaded.contains(marker), "{loaded}");
+        assert_eq!(
+            c.call(
+                "load_profile",
+                json!({"name": profile, "folder": unrelated})
+            )["isError"],
+            true
+        );
+        let got = c.call("get", json!({"ids": [id, public.id], "folder": folder}));
+        assert!(text(&got).contains(marker), "{got}");
+        assert!(text(&got).contains("Meerkat"));
+        let search = c.call("search", json!({"query": marker, "folder": folder}));
+        assert!(text(&search).contains(id), "{search}");
+        assert_eq!(
+            c.call("get", json!({"id": id, "folder": unrelated}))["isError"],
+            true
+        );
+        assert_eq!(
+            text(&c.call("search", json!({"query": marker, "folder": unrelated}))),
+            "No matches."
+        );
+        assert_eq!(c.call("get", json!({"id": id}))["isError"], true);
+        assert_eq!(c.call("ack", json!({"id": id}))["isError"], true);
+        assert_eq!(
+            c.call("ack", json!({"id": id, "folder": unrelated}))["isError"],
+            true
+        );
+    }
+
+    for (profile, marker, folder, id) in &contexts {
+        let saved = c.call(
+            "save",
+            json!({"kind": "note", "title": "Project reminder", "about": format!("profile:{profile}"), "folder": folder}),
+        );
+        assert_ne!(saved["isError"], true, "{saved}");
+        let acked = c.call("ack", json!({"id": id, "folder": folder}));
+        assert!(text(&acked).starts_with("Acknowledged."), "{acked}");
+        assert!(
+            !text(&c.call("load_profile", json!({"name": profile, "folder": folder})))
+                .contains(marker)
+        );
+    }
+    assert!(text(&c.call("get", json!({"id": public.id}))).contains("Meerkat"));
+
+    for name in [
+        "start",
+        "load_profile",
+        "get",
+        "search",
+        "ack",
+        "save",
+        "add_rule",
+    ] {
+        let listed = tools["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .unwrap();
+        assert_eq!(
+            listed["inputSchema"]["properties"]["folder"]["type"],
+            "string"
+        );
+        assert!(
+            !listed["inputSchema"]["required"]
+                .as_array()
+                .is_some_and(|required| required.contains(&json!("folder")))
+        );
+    }
+
+    drop(c.stdin);
+    assert!(c.child.wait().unwrap().success());
 }
 
 fn text(result: &Value) -> String {

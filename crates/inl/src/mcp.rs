@@ -23,7 +23,11 @@ pub struct Server {
     root: PathBuf,
 }
 
-fn schema(v: Value) -> Arc<JsonObject> {
+fn schema(mut v: Value) -> Arc<JsonObject> {
+    v["properties"]["folder"] = json!({
+        "type": "string",
+        "description": "The project folder for this request. Defaults to the server's working directory."
+    });
     match v {
         Value::Object(m) => Arc::new(m),
         _ => Arc::new(JsonObject::new()),
@@ -37,9 +41,7 @@ fn tools() -> Vec<Tool> {
             "Main guidance, then this folder's project and its account check. Call it first, every task, and follow it.",
             schema(json!({
                 "type": "object",
-                "properties": {
-                    "folder": {"type": "string", "description": "The project folder you work in, if not the current one."}
-                }
+                "properties": {}
             })),
         ),
         Tool::new(
@@ -48,8 +50,7 @@ fn tools() -> Vec<Tool> {
             schema(json!({
                 "type": "object",
                 "properties": {
-                    "name": {"type": "string"},
-                    "folder": {"type": "string", "description": "The project folder you work in, if not the current one."}
+                    "name": {"type": "string"}
                 },
                 "required": ["name"]
             })),
@@ -132,8 +133,7 @@ fn tools() -> Vec<Tool> {
                     "kind": {"type": "string", "enum": ["plan", "evidence", "plugin"]},
                     "title": {"type": "string"},
                     "body": {"type": "string", "description": "The plan or report, in Markdown."},
-                    "attach": {"type": "array", "items": {"type": "string"}, "description": "File paths to attach, such as screenshots."},
-                    "folder": {"type": "string", "description": "The project folder you work in, if not the current one."}
+                    "attach": {"type": "array", "items": {"type": "string"}, "description": "File paths to attach, such as screenshots."}
                 },
                 "required": ["kind", "title"]
             })),
@@ -185,18 +185,19 @@ impl Server {
         name: &str,
         args: &JsonObject,
     ) -> inline_core::Result<Vec<ContentBlock>> {
+        let vault = || self.vault(agent, arg(args, "folder"));
         let text = |s: String| Ok(vec![ContentBlock::text(s)]);
         match name {
             "start" => {
-                let v = self.vault(agent, arg(args, "folder"))?;
+                let v = vault()?;
                 text(v.start()?.text)
             }
             "load_profile" => {
-                let v = self.vault(agent, arg(args, "folder"))?;
+                let v = vault()?;
                 text(v.load_profile(&need(args, "name")?)?)
             }
             "search" => {
-                let v = self.vault(agent, None)?;
+                let v = vault()?;
                 let hits = v.search(&need(args, "query")?, arg(args, "profile").as_deref())?;
                 if hits.is_empty() {
                     return text("No matches.".into());
@@ -213,7 +214,7 @@ impl Server {
                 text(lines.join("\n"))
             }
             "get" => {
-                let v = self.vault(agent, None)?;
+                let v = vault()?;
                 let mut ids: Vec<String> = Vec::new();
                 if let Some(Value::Array(arr)) = args.get("ids") {
                     for x in arr {
@@ -250,7 +251,7 @@ impl Server {
                 Ok(out)
             }
             "add_rule" => {
-                let v = self.vault(agent, None)?;
+                let v = vault()?;
                 let screenshot = arg(args, "screenshot")
                     .map(|s| ImageInput::from_arg(&s))
                     .transpose()?;
@@ -265,7 +266,7 @@ impl Server {
                 text(format!("{} Id {}.", saved.message, saved.id))
             }
             "save" => {
-                let v = self.vault(agent, None)?;
+                let v = vault()?;
                 let kind = need(args, "kind")?;
                 if kind == "note" || kind == "letter" {
                     let image = arg(args, "file")
@@ -319,11 +320,11 @@ impl Server {
                 text(format!("{} Id {}.", saved.message, saved.id))
             }
             "ack" => {
-                let v = self.vault(agent, None)?;
+                let v = vault()?;
                 text(v.ack(&need(args, "id")?)?.message)
             }
             "submit_for_review" => {
-                let v = self.vault(agent, arg(args, "folder"))?;
+                let v = vault()?;
                 let attach: Vec<PathBuf> = match args.get("attach") {
                     Some(Value::Array(a)) => a
                         .iter()
@@ -351,7 +352,7 @@ impl Server {
                 text(out)
             }
             "get_review" => {
-                let v = self.vault(agent, None)?;
+                let v = vault()?;
                 let wait = args
                     .get("wait")
                     .and_then(|w| w.as_u64().or_else(|| w.as_str()?.trim().parse().ok()))
