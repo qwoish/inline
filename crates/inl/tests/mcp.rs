@@ -256,7 +256,8 @@ fn start_load_profile_add_rule_over_stdio() {
             "save",
             "ack",
             "submit_for_review",
-            "get_review"
+            "get_review",
+            "remind"
         ]
     );
 
@@ -614,4 +615,44 @@ fn mcp_enforces_proposed_letter_privacy_about_redaction_and_search_log_redaction
         "MCP search leaked secret into log"
     );
     assert!(log.contains("[redacted: an Anthropic API key]"));
+}
+#[test]
+fn saved_websites_and_reminders_use_the_stdio_vault() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut c = Client::start(tmp.path());
+    c.request(
+        "initialize",
+        json!({"protocolVersion":"2025-06-18","capabilities":{},
+        "clientInfo":{"name":"saved-client","version":"1.0"}}),
+    );
+    c.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let saved = c.call(
+        "save",
+        json!({"kind":"website","url":"https://example.com/manual","title":"Manual site"}),
+    );
+    let line = text(&saved);
+    let id = line
+        .trim_end_matches('.')
+        .split_whitespace()
+        .last()
+        .unwrap();
+    let fetched = c.call("get", json!({"id":id}));
+    assert!(
+        text(&fetched).contains("https://example.com/manual"),
+        "{saved} {fetched}"
+    );
+    let reminder = c.call(
+        "remind",
+        json!({"date":"2030-07-14","text":"Review the manual"}),
+    );
+    assert_ne!(reminder["isError"], true);
+    drop(c.stdin);
+    assert!(c.child.wait().unwrap().success());
+    assert!(
+        inline_core::Vault::open(tmp.path())
+            .unwrap()
+            .notes_due_on("2030-07-14")
+            .iter()
+            .any(|n| n.title == "Review the manual")
+    );
 }

@@ -159,6 +159,41 @@ pub struct Repo {
 }
 
 impl Repo {
+    /// The current object ID, including detached HEADs and packed branch refs.
+    pub fn head_commit(&self) -> Option<String> {
+        fn hash(value: &str) -> Option<String> {
+            let value = value.trim();
+            (matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+                .then(|| value.to_owned())
+        }
+        let head = fs::read_to_string(self.git_dir.join("HEAD")).ok()?;
+        let Some(reference) = head.trim().strip_prefix("ref: ") else {
+            return hash(&head);
+        };
+        if !reference.starts_with("refs/")
+            || reference.contains(['\\', ':'])
+            || reference
+                .split('/')
+                .any(|part| matches!(part, "" | "." | ".."))
+        {
+            return None;
+        }
+        for root in [&self.git_dir, &self.common_dir] {
+            if let Ok(value) = fs::read_to_string(root.join(reference))
+                && let Some(id) = hash(&value)
+            {
+                return Some(id);
+            }
+        }
+        fs::read_to_string(self.common_dir.join("packed-refs"))
+            .ok()?
+            .lines()
+            .find_map(|line| {
+                let (object, name) = line.split_once(' ')?;
+                (name == reference).then(|| hash(object)).flatten()
+            })
+    }
+
     /// Walks up from `start` to the first folder with a `.git` folder or file.
     pub fn find(start: &Path) -> Option<Repo> {
         let mut dir = crate::util::absolute(start);

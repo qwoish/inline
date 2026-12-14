@@ -169,6 +169,71 @@ impl Note {
     }
 }
 
+/// A website or picture kept in Saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SavedKind {
+    Website,
+    Picture,
+}
+
+impl SavedKind {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Website => "website",
+            Self::Picture => "picture",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct NewSaved {
+    pub title: Option<String>,
+    pub url: Option<String>,
+    pub body: String,
+    pub about: Option<String>,
+    pub share: Option<bool>,
+    pub image: Option<ImageInput>,
+}
+
+impl Note {
+    pub fn saved_kind(&self) -> Option<SavedKind> {
+        match self.doc.get_str("saved").as_deref() {
+            Some("website") => Some(SavedKind::Website),
+            Some("picture") => Some(SavedKind::Picture),
+            _ => None,
+        }
+    }
+
+    pub fn saved_url(&self) -> Option<String> {
+        if self.saved_kind() != Some(SavedKind::Website) {
+            return None;
+        }
+        let raw = self.doc.get_str("url")?;
+        valid_saved_url(&raw).ok()
+    }
+}
+
+fn valid_saved_url(value: &str) -> Result<String> {
+    let raw = value.trim();
+    let target = Target::parse(&format!("url:{raw}"))?;
+    let Target::Url(url) = target else {
+        return Err(Error::Invalid(
+            "Give an HTTP or HTTPS website address.".into(),
+        ));
+    };
+    let (_, rest) = url
+        .split_once("://")
+        .ok_or_else(|| Error::Invalid("Give a website address.".into()))?;
+    if rest.split(['/', '?', '#']).next().is_none_or(str::is_empty)
+        || url.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(Error::Invalid(
+            "Give a website address with a host and no spaces.".into(),
+        ));
+    }
+    Ok(url)
+}
+
 /// Input for [`Vault::add_note`].
 #[derive(Debug, Clone, Default)]
 pub struct NewNote {
@@ -769,6 +834,150 @@ impl Vault {
 
     /// Creates a note, or a letter to agents.
     pub fn add_note(&self, input: NewNote) -> Result<Saved> {
+        self.write_note(input, None)
+    }
+
+    pub fn save_item(&self, input: NewSaved) -> Result<Saved> {
+        let url = input.url.as_deref().map(valid_saved_url).transpose()?;
+        let kind = if url.is_some() {
+            SavedKind::Website
+        } else if input.image.is_some() {
+            SavedKind::Picture
+        } else {
+            return Err(Error::Invalid(
+                "Give a website address or a picture.".into(),
+            ));
+        };
+        let share = input.share.unwrap_or(!by_user(self.agent()));
+        let title = input
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                url.as_ref().map(|u| {
+                    truncate(
+                        u.split_once("://").map_or(u.as_str(), |(_, part)| part),
+                        120,
+                    )
+                })
+            });
+        self.write_note(
+            NewNote {
+                title,
+                body: input.body,
+                image: input.image,
+                share,
+                about: input.about,
+                ..Default::default()
+            },
+            Some((kind, url)),
+        )
+    }
+
+    /// Includes only live saved items. Agent access continues to use the note visibility check.
+    pub fn saved_items(&self) -> Vec<Note> {
+        self.notes_by_meta(|m| (m.flags & META_FLAG_SAVED) != 0)
+            .0
+            .into_iter()
+            .filter(|note| note.saved_kind().is_some() && !note.is_archived())
+            .collect()
+    }
+
+    /// Recent live notes and saved items, ordered by the filesystem's last write time.
+    pub fn recent_notes(&self, limit: usize) -> Vec<Note> {
+        let Ok(entries) = fs::read_dir(self.path(NOTES_DIR)) else {
+            return Vec::new();
+        };
+        let mut paths: Vec<_> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                let stem = name.strip_suffix(".md")?.to_string();
+                if stem.starts_with('.') || !entry.file_type().ok()?.is_file() {
+                    return None;
+                }
+                Some((
+                    entry.metadata().ok()?.modified().ok()?,
+                    name,
+                    stem,
+                    entry.path(),
+                ))
+            })
+            .collect();
+        paths.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        paths
+            .into_iter()
+            .filter_map(|(_, name, stem, path)| {
+                read_note(&path, stem, format!("{NOTES_DIR}/{name}")).ok()
+            })
+            .filter(|n| !n.is_archived() && !n.is_letter())
+            .take(limit)
+            .collect()
+    }
+
+    pub fn edit_saved(
+        &self,
+        original: &Note,
+        title: &str,
+        body: &str,
+        about: Option<&str>,
+    ) -> Result<Saved> {
+        let lock = self.write_lock()?;
+        let mut note = self.find_note(&format!("id:{}", original.id))?;
+        if note.saved_kind().is_none() || note.is_archived() || note.doc != original.doc {
+            return Err(Error::Conflict(
+                "This saved item changed. Reopen it before saving your draft.".into(),
+            ));
+        }
+        let raw = self.current_doc_bytes(&note.rel, &note.doc)?;
+        let title = one_line(title);
+        if title.is_empty() {
+            return Err(Error::Invalid("A saved item needs a title.".into()));
+        }
+        let about = about
+            .filter(|x| !x.trim().is_empty())
+            .map(|target| self.check_about(target, by_user(self.agent())))
+            .transpose()?;
+        if let Some(target) = about {
+            note.doc.set("about", target.to_string());
+        } else {
+            note.doc.remove("about");
+        }
+        note.doc.set("title", title);
+        let images: Vec<_> = note
+            .doc
+            .body
+            .lines()
+            .filter(|line| image_rel(line).is_some())
+            .map(str::to_owned)
+            .collect();
+        note.doc.body = [body.trim().to_string(), images.join("\n")]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
+            + "\n";
+        let op = self.commit_locked(
+            &lock,
+            "edit_saved",
+            vec![],
+            vec![note.id.clone()],
+            vec![
+                Change::write(note.rel.clone(), note.doc.to_text()?)
+                    .if_unchanged(Some(sha256_hex(raw.as_bytes()))),
+            ],
+            None,
+        )?;
+        Ok(self.note_saved(&note, Some(op), "Saved changes.".into()))
+    }
+
+    fn write_note(
+        &self,
+        input: NewNote,
+        saved: Option<(SavedKind, Option<String>)>,
+    ) -> Result<Saved> {
         let lock = self.write_lock()?;
         let body = input.body.trim().to_string();
         let titled = input.title.as_deref().is_some_and(|t| !t.trim().is_empty());
@@ -835,6 +1044,10 @@ impl Vault {
 
         let mut doc = item_doc(&id);
         doc.set("title", title.clone());
+        if let Some((kind, url)) = &saved {
+            doc.set("saved", kind.key());
+            doc.set_opt("url", url.as_deref());
+        }
         if let Some(a) = &about {
             doc.set("about", a.to_string());
         }
@@ -861,7 +1074,9 @@ impl Vault {
             Some(Target::Profile(p)) => vec![p.clone()],
             _ => Vec::new(),
         };
-        let action = if input.letter {
+        let action = if saved.is_some() {
+            "save_item"
+        } else if input.letter {
             "add_letter"
         } else {
             "add_note"
@@ -894,14 +1109,23 @@ impl Vault {
             _ => "Loose note saved. It's private.".to_string(),
         };
         Ok(Saved {
-            kind: if input.letter { "letter" } else { "note" }.into(),
+            kind: saved
+                .as_ref()
+                .map_or(if input.letter { "letter" } else { "note" }, |(kind, _)| {
+                    kind.key()
+                })
+                .into(),
             id,
             profile: profiles.into_iter().next().unwrap_or_default(),
             path: self.path(&rel).to_string_lossy().into_owned(),
             status: proposed.then(|| "proposed".to_string()),
             screenshot: None,
             op: Some(op),
-            message,
+            message: if saved.is_some() {
+                "Saved.".into()
+            } else {
+                message
+            },
         })
     }
 
@@ -1276,7 +1500,7 @@ impl Vault {
                 let notes = self.notes_by_meta(|m| (m.flags & META_FLAG_SHARE) != 0).0;
                 let filtered: Vec<Note> = notes
                     .into_iter()
-                    .filter(|n| !n.is_archived() && n.is_shared())
+                    .filter(|n| !n.is_archived() && n.saved_kind().is_none() && n.is_shared())
                     .collect();
                 self.summaries(&filtered)
             }
@@ -1287,8 +1511,12 @@ impl Vault {
                 let filtered: Vec<Note> = notes.into_iter().filter(|n| n.is_archived()).collect();
                 self.summaries(&filtered)
             }
-            NoteFilter::All => self.summaries_where(|n| !n.is_archived()),
-            NoteFilter::Loose => self.summaries_where(|n| !n.is_archived() && n.about().is_none()),
+            NoteFilter::All => {
+                self.summaries_where(|n| !n.is_archived() && n.saved_kind().is_none())
+            }
+            NoteFilter::Loose => self.summaries_where(|n| {
+                !n.is_archived() && n.saved_kind().is_none() && n.about().is_none()
+            }),
         }
     }
 
@@ -1301,7 +1529,9 @@ impl Vault {
         })
         .0
         .into_iter()
-        .filter(|n| !n.is_archived() && n.about().as_ref() == Some(target))
+        .filter(|n| {
+            !n.is_archived() && n.saved_kind().is_none() && n.about().as_ref() == Some(target)
+        })
         .collect()
     }
 
@@ -1498,6 +1728,9 @@ impl Vault {
         };
         t.push_str(&line);
         t.push('\n');
+        if let Some(url) = n.saved_url() {
+            t.push_str(&format!("\nWebsite: {url}\n"));
+        }
         let body = self.agent_body(n);
         if !body.is_empty() {
             t.push('\n');
@@ -1696,7 +1929,7 @@ fn parse_note(bytes: &[u8], name: String, rel: String) -> std::result::Result<No
 }
 
 const NOTES_META_CACHE: &str = ".inline/notes-meta.tsv";
-const NOTES_META_HEADER: &str = "v3";
+const NOTES_META_HEADER: &str = "v4";
 const NOTES_META_MIN_FILES: usize = 64;
 
 pub(crate) const META_FLAG_FOR: u8 = 1 << 0;
@@ -1705,6 +1938,7 @@ pub(crate) const META_FLAG_REMIND: u8 = 1 << 2;
 pub(crate) const META_FLAG_ARCHIVED: u8 = 1 << 3;
 pub(crate) const META_FLAG_LINKS: u8 = 1 << 4;
 pub(crate) const META_FLAG_ABOUT: u8 = 1 << 5;
+const META_FLAG_SAVED: u8 = 1 << 6;
 
 #[derive(Clone, Copy)]
 pub(crate) struct NoteMetaView<'a> {
@@ -1734,6 +1968,7 @@ impl NoteMetaEntry {
             (note.is_archived(), META_FLAG_ARCHIVED),
             (note.doc.meta.contains_key("links"), META_FLAG_LINKS),
             (!about.is_empty(), META_FLAG_ABOUT),
+            (note.saved_kind().is_some(), META_FLAG_SAVED),
         ]
         .into_iter()
         .filter_map(|(has, flag)| has.then_some(flag))

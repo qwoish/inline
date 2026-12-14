@@ -70,25 +70,42 @@ enum Cmd {
         #[command(subcommand)]
         cmd: RuleCmd,
     },
-    /// Save a memory or a reference.
+    /// Save a memory, reference, website or picture.
     Save {
-        kind: SaveKind,
+        kind: Option<SaveKind>,
         #[arg(long)]
-        profile: String,
+        profile: Option<String>,
         #[arg(long)]
-        title: String,
+        title: Option<String>,
         /// The body text, or - to read it from stdin.
         #[arg(long)]
         body: Option<String>,
-        /// Reference: the one line agents see. Default: the body's first line.
+        /// Reference: the one line agents see. Default is the body's first line.
         #[arg(long)]
         summary: Option<String>,
-        /// Reference: an image file.
+        /// Reference image or optional website screenshot.
         #[arg(long)]
         file: Option<PathBuf>,
-        /// Reference: the URL it came from. Marks it as external content.
+        /// Reference: the URL it came from.
         #[arg(long)]
         source: Option<String>,
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long)]
+        image: Option<PathBuf>,
+        #[arg(long)]
+        about: Option<String>,
+        #[arg(long, conflicts_with = "shared")]
+        private: bool,
+        #[arg(long)]
+        shared: bool,
+    },
+    /// Save a shared note that appears in the Inbox on this date.
+    Remind {
+        date: String,
+        text: String,
+        #[arg(long)]
+        about: Option<String>,
     },
     /// Profiles.
     Profile {
@@ -621,6 +638,11 @@ fn run(cli: Cli) -> Result<i32, Error> {
             summary,
             file,
             source,
+            url,
+            image,
+            about,
+            private,
+            shared,
         } => {
             let body = match body.as_deref() {
                 Some("-") => {
@@ -633,17 +655,52 @@ fn run(cli: Cli) -> Result<i32, Error> {
                 _ => body,
             };
             let v = open()?;
+            let need = |value: Option<String>, field: &str| {
+                value.ok_or_else(|| Error::Invalid(format!("Give {field}.")))
+            };
             let saved = match kind {
-                SaveKind::Memory => v.save_memory(&profile, &title, body.as_deref())?,
-                SaveKind::Reference => v.save_reference(
-                    &profile,
-                    &title,
+                Some(SaveKind::Memory) => v.save_memory(
+                    &need(profile, "--profile")?,
+                    &need(title, "--title")?,
+                    body.as_deref(),
+                )?,
+                Some(SaveKind::Reference) => v.save_reference(
+                    &need(profile, "--profile")?,
+                    &need(title, "--title")?,
                     summary.as_deref(),
                     body.as_deref(),
                     file.map(ImageInput::Path),
                     source.as_deref(),
                 )?,
+                None => v.save_item(inline_core::NewSaved {
+                    title,
+                    url,
+                    body: body.unwrap_or_default(),
+                    about: about.or_else(|| profile.map(|name| format!("profile:{name}"))),
+                    share: if private {
+                        Some(false)
+                    } else if shared {
+                        Some(true)
+                    } else {
+                        None
+                    },
+                    image: image.or(file).map(ImageInput::Path),
+                })?,
             };
+            if json {
+                print_json(&saved)?;
+            } else {
+                println!("{} Id {}.", saved.message, saved.id);
+            }
+        }
+        Cmd::Remind { date, text, about } => {
+            let saved = open()?.add_note(NewNote {
+                body: text,
+                about,
+                share: true,
+                remind: Some(date),
+                ..Default::default()
+            })?;
             if json {
                 print_json(&saved)?;
             } else {

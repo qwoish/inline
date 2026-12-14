@@ -644,3 +644,45 @@ fn two_start_processes_agree_and_restart_recovers_an_interrupted_seed() {
         }
     }
 }
+#[test]
+fn saved_websites_and_reminders_work_through_cli() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let saved = inl(
+        root,
+        &[
+            "--agent",
+            "test-agent",
+            "--json",
+            "save",
+            "--url",
+            "https://example.com/reference",
+            "--title",
+            "CLI website",
+        ],
+    );
+    assert!(
+        saved.status.success(),
+        "{}",
+        String::from_utf8_lossy(&saved.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&saved.stdout).unwrap();
+    let id = value["id"].as_str().unwrap();
+    assert_eq!(value["kind"], "website");
+    let read = inl(root, &["get", id]);
+    assert!(read.status.success());
+    assert!(String::from_utf8_lossy(&read.stdout).contains("https://example.com/reference"));
+    let remind = inl(root, &["remind", "2030-07-14", "Reopen the reference"]);
+    assert!(
+        remind.status.success(),
+        "{}",
+        String::from_utf8_lossy(&remind.stderr)
+    );
+    assert!(
+        inline_core::Vault::open(root)
+            .unwrap()
+            .notes_due_on("2030-07-14")
+            .iter()
+            .any(|n| n.title == "Reopen the reference")
+    );
+}

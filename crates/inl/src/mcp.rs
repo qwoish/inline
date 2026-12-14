@@ -96,11 +96,11 @@ fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             "save",
-            "Save durable knowledge: a memory (one fact), a reference (with a one-line summary), a new profile (needs when), a note, or a letter to the next agents in a project or profile (needs about). Never secrets or personal data.",
+            "Save durable knowledge: a memory (one fact), a reference (with a one-line summary), a new profile (needs when), a note, a website, a picture, or a letter to the next agents in a project or profile (needs about). Never secrets or personal data.",
             schema(json!({
                 "type": "object",
                 "properties": {
-                    "kind": {"type": "string", "enum": ["memory", "reference", "profile", "note", "letter"]},
+                    "kind": {"type": "string", "enum": ["memory", "reference", "profile", "note", "letter", "website", "picture"]},
                     "profile": {"type": "string", "description": "Memory, reference: where to save. Profile: the new profile's name (ui/roblox for a child)."},
                     "title": {"type": "string", "description": "The fact, the reference title, or the profile, note or letter title."},
                     "body": {"type": "string"},
@@ -109,6 +109,7 @@ fn tools() -> Vec<Tool> {
                     "about": {"type": "string", "description": "Note, letter: project:<name>, profile:<name> or id:<id>. A letter needs a project or profile."},
                     "share": {"type": "boolean", "description": "Note: let agents find it. Notes are private to the user otherwise."},
                     "remind": {"type": "string", "description": "Note: a date (YYYY-MM-DD) when it comes back to the user."},
+                    "url": {"type":"string","description":"Website address."},
                     "file": {"type": "string", "description": "Reference, note, letter: an image file path, or base64 image data."},
                     "source": {"type": "string", "description": "Reference: the URL it came from, if from the web."}
                 },
@@ -149,6 +150,15 @@ fn tools() -> Vec<Tool> {
                 },
                 "required": ["id"]
             })),
+        ),
+        Tool::new(
+            "remind",
+            "Save a shared note that appears in the user's Inbox on the given date.",
+            schema(json!({"type":"object","properties":{
+                "date":{"type":"string","description":"YYYY-MM-DD"},
+                "text":{"type":"string"},
+                "about":{"type":"string"}
+            },"required":["date","text"]})),
         ),
     ]
 }
@@ -268,6 +278,26 @@ impl Server {
             "save" => {
                 let v = vault()?;
                 let kind = need(args, "kind")?;
+                if kind == "website" || kind == "picture" {
+                    let image = arg(args, "file")
+                        .map(|f| ImageInput::from_arg(&f))
+                        .transpose()?;
+                    let url = if kind == "website" {
+                        Some(need(args, "url")?)
+                    } else {
+                        None
+                    };
+                    let saved = v.save_item(inline_core::NewSaved {
+                        title: arg(args, "title"),
+                        body: arg(args, "body").unwrap_or_default(),
+                        url,
+                        image,
+                        about: arg(args, "about")
+                            .or_else(|| arg(args, "profile").map(|name| format!("profile:{name}"))),
+                        share: args.get("share").and_then(Value::as_bool),
+                    })?;
+                    return text(format!("{} Id {}.", saved.message, saved.id));
+                }
                 if kind == "note" || kind == "letter" {
                     let image = arg(args, "file")
                         .map(|f| ImageInput::from_arg(&f))
@@ -317,6 +347,16 @@ impl Server {
                         )));
                     }
                 };
+                text(format!("{} Id {}.", saved.message, saved.id))
+            }
+            "remind" => {
+                let saved = vault()?.add_note(NewNote {
+                    body: need(args, "text")?,
+                    share: true,
+                    remind: Some(need(args, "date")?),
+                    about: arg(args, "about"),
+                    ..Default::default()
+                })?;
                 text(format!("{} Id {}.", saved.message, saved.id))
             }
             "ack" => {

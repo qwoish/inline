@@ -356,12 +356,22 @@ impl Vault {
             let c = Candidate {
                 hit: Hit {
                     profile,
-                    section: if n.is_letter() { "Letter" } else { "Note" }.into(),
+                    section: if let Some(kind) = n.saved_kind() {
+                        match kind {
+                            crate::SavedKind::Website => "Website",
+                            crate::SavedKind::Picture => "Saved picture",
+                        }
+                    } else if n.is_letter() {
+                        "Letter"
+                    } else {
+                        "Note"
+                    }
+                    .into(),
                     id: Some(n.id.clone()),
                     text: truncate(&title, 160),
                 },
                 title,
-                body: n.body().to_string(),
+                body: format!("{}\n{}", n.saved_url().unwrap_or_default(), n.body()),
             };
             let t = c.title.to_lowercase();
             let b = c.body.to_lowercase();

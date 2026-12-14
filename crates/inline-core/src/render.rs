@@ -98,6 +98,26 @@ impl Vault {
             &capped(&mem, memory_line, &profile.name),
         );
 
+        if profile.name == "main" && body(&["What to save"]).is_none() {
+            push_lines(&mut out, "What to save", &[
+                "- Save a useful discovery, a recurring fix, a stated preference, or a decision and its reason.".into(),
+                "- Save useful references and project knowledge. Skip secrets, chatter and facts the repo already records.".into(),
+                "- Memories, references, shared notes and saved items go in directly. Rules, letters and plugins need review.".into(),
+            ]);
+        }
+        let workflows = self.profile_texts(&profile.name, crate::ProfileTextKind::Workflow)?;
+        if !workflows.is_empty() {
+            out.push_str("\n## Workflows\n");
+            for workflow in workflows {
+                out.push_str(&format!("\n### {}\n", one_line(&workflow.title)));
+                if let Some(when) = workflow.when {
+                    out.push_str(&format!("{}\n", one_line(&when)));
+                }
+                out.push_str(workflow.body.trim());
+                out.push('\n');
+            }
+        }
+
         let children: Vec<String> = if profile.name == "main" {
             self.profile_names()?
                 .into_iter()

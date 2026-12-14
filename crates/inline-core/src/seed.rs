@@ -166,6 +166,20 @@ fn profile_changes(
         changes.push(Change::write(format!("{rel}.md"), doc.to_text()?));
         items.push(id);
     }
+    if p.name == "ui" {
+        let mut workflow = Doc::default();
+        let id = new_id();
+        workflow.set("id", id.clone());
+        workflow.set("title", "References, sketch, approval");
+        workflow.set("when", "When designing a user interface.");
+        workflow.set("user_said", "When doing UI: first references, then a sketch, and never go fully into the full design without approval.");
+        workflow.body = crate::profile_text::UI_WORKFLOW.into();
+        items.push(id);
+        changes.push(Change::write(
+            format!("{dir}/workflows/references-sketch-approval.md"),
+            workflow.to_text()?,
+        ));
+    }
     Ok(changes)
 }
 
