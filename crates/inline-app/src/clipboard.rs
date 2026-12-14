@@ -6,7 +6,6 @@
 
 use std::io::Cursor;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -24,24 +23,17 @@ pub const CLIPBOARD_FRESH_SECS: u64 = 30;
 #[derive(Debug, Clone)]
 pub struct CapturedImage {
     image: Arc<Image>,
-    pub captured_at: Instant,
     sequence: Option<u32>,
 }
 
 impl CapturedImage {
-    pub fn from_png_bytes(bytes: Vec<u8>, captured_at: Instant, sequence: Option<u32>) -> Self {
-        Self::from_encoded(GpuiImageFormat::Png, bytes, captured_at, sequence)
+    pub fn from_png_bytes(bytes: Vec<u8>, sequence: Option<u32>) -> Self {
+        Self::from_encoded(GpuiImageFormat::Png, bytes, sequence)
     }
 
-    pub fn from_encoded(
-        format: GpuiImageFormat,
-        bytes: Vec<u8>,
-        captured_at: Instant,
-        sequence: Option<u32>,
-    ) -> Self {
+    pub fn from_encoded(format: GpuiImageFormat, bytes: Vec<u8>, sequence: Option<u32>) -> Self {
         Self {
             image: Arc::new(Image::from_bytes(format, bytes)),
-            captured_at,
             sequence,
         }
     }
@@ -93,80 +85,105 @@ impl ClipboardSource for WinClipboardSource {
     }
 }
 
-#[derive(Default)]
+#[derive(PartialEq, Eq)]
+enum ImageWork {
+    Idle,
+    Waiting,
+    Encoding,
+}
+
 struct TrackerState {
-    last_seq: u32,
+    sequence: u32,
+    observed_at: Instant,
+    work: ImageWork,
     latest: Option<CapturedImage>,
+    stopped: bool,
+}
+
+impl TrackerState {
+    fn new(sequence: u32) -> Self {
+        Self {
+            sequence,
+            observed_at: Instant::now(),
+            work: ImageWork::Idle,
+            latest: None,
+            stopped: false,
+        }
+    }
+
+    fn observe(&mut self, source: &dyn ClipboardSource, now: Instant) -> Option<u32> {
+        if self.stopped {
+            return None;
+        }
+        let sequence = source.sequence();
+        if sequence != 0 && sequence != self.sequence {
+            self.sequence = sequence;
+            self.observed_at = now;
+            self.work = ImageWork::Waiting;
+            self.latest = None;
+        }
+        if now.saturating_duration_since(self.observed_at)
+            > Duration::from_secs(CLIPBOARD_FRESH_SECS)
+        {
+            self.work = ImageWork::Idle;
+            self.latest = None;
+            return None;
+        }
+        if sequence == 0 || !source.has_image() || source.sequence() != sequence {
+            if self.latest.take().is_some() {
+                self.work = ImageWork::Waiting;
+            }
+            return None;
+        }
+        Some(sequence)
+    }
 }
 
 #[derive(Clone)]
 pub struct ClipboardTracker {
     state: Arc<Mutex<TrackerState>>,
     source: Option<Arc<dyn ClipboardSource>>,
-    stop: Arc<AtomicBool>,
 }
 
 impl Default for ClipboardTracker {
     fn default() -> Self {
         Self {
-            state: Arc::new(Mutex::new(TrackerState::default())),
+            state: Arc::new(Mutex::new(TrackerState::new(0))),
             source: None,
-            stop: Arc::new(AtomicBool::new(false)),
         }
     }
 }
 
 impl ClipboardTracker {
-    /// Starts a lightweight background observer checking the Windows clipboard sequence number
-    /// every 400 ms (zero clipboard reads unless the sequence number changed, zero disk writes).
+    /// Starts a background observer checking the clipboard every 400 ms.
     pub fn start() -> Self {
-        let source: Arc<dyn ClipboardSource> = Arc::new(WinClipboardSource);
-        let initial_seq = source.sequence();
-        let state = Arc::new(Mutex::new(TrackerState {
-            last_seq: initial_seq,
-            latest: None,
-        }));
-        let stop = Arc::new(AtomicBool::new(false));
-
-        let bg_state = Arc::clone(&state);
-        let bg_source = Arc::clone(&source);
-        let bg_stop = Arc::clone(&stop);
+        let tracker = Self::with_source(Arc::new(WinClipboardSource));
+        let worker = tracker.clone();
         thread::spawn(move || {
-            while !bg_stop.load(Ordering::Relaxed) {
+            loop {
                 thread::sleep(Duration::from_millis(400));
-                if bg_stop.load(Ordering::Relaxed) {
+                if worker.state.lock().map_or(true, |state| state.stopped) {
                     break;
                 }
-                poll_once(&bg_state, bg_source.as_ref(), Instant::now());
+                if let Some(source) = worker.source.as_deref() {
+                    poll_once(&worker.state, source, Instant::now(), Instant::now);
+                }
             }
         });
+        tracker
+    }
 
+    fn with_source(source: Arc<dyn ClipboardSource>) -> Self {
         Self {
-            state,
+            state: Arc::new(Mutex::new(TrackerState::new(source.sequence()))),
             source: Some(source),
-            stop,
         }
     }
 
-    /// Creates a manual tracker backed by a custom `ClipboardSource` (for deterministic tests).
     #[cfg(test)]
-    pub fn with_source(source: Arc<dyn ClipboardSource>) -> Self {
-        let initial_seq = source.sequence();
-        Self {
-            state: Arc::new(Mutex::new(TrackerState {
-                last_seq: initial_seq,
-                latest: None,
-            })),
-            source: Some(source),
-            stop: Arc::new(AtomicBool::new(false)),
-        }
-    }
-
-    /// Advances observation once at `now` (used by tests with simulated clocks).
-    #[cfg(test)]
-    pub fn poll_at(&self, now: Instant) {
-        if let Some(ref src) = self.source {
-            poll_once(&self.state, src.as_ref(), now);
+    fn poll_at(&self, now: Instant) {
+        if let Some(source) = self.source.as_deref() {
+            poll_once(&self.state, source, now, || now);
         }
     }
 
@@ -175,43 +192,21 @@ impl ClipboardTracker {
         self.recent_image_at(Instant::now())
     }
 
-    pub fn recent_image_at(&self, now: Instant) -> Option<CapturedImage> {
-        let mut guard = self.state.lock().ok()?;
-        if let Some(ref src) = self.source {
-            let seq = src.sequence();
-            if seq != guard.last_seq {
-                // Clipboard changed since the last background tick.
-                guard.last_seq = seq;
-                if !src.has_image() {
-                    guard.latest = None;
-                    return None;
-                }
-                if guard.latest.as_ref().and_then(|i| i.sequence) != Some(seq) {
-                    guard.latest = None;
-                }
-            } else if !src.has_image() {
-                guard.latest = None;
-                return None;
-            }
-        }
-        let fresh = guard.latest.as_ref().is_some_and(|img| {
-            now.saturating_duration_since(img.captured_at)
-                <= Duration::from_secs(CLIPBOARD_FRESH_SECS)
-        });
-        if fresh {
-            guard.latest.clone()
-        } else {
-            // Evict expired image bytes from memory.
-            guard.latest = None;
-            None
-        }
+    fn recent_image_at(&self, now: Instant) -> Option<CapturedImage> {
+        let mut state = self.state.lock().ok()?;
+        let sequence = state.observe(self.source.as_deref()?, now)?;
+        state
+            .latest
+            .as_ref()
+            .filter(|image| image.sequence == Some(sequence))
+            .cloned()
     }
 
     /// Clears cached clipboard image bytes and stops the background observer thread.
     pub fn shutdown(&self) {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Ok(mut guard) = self.state.lock() {
-            guard.latest = None;
+        if let Ok(mut state) = self.state.lock() {
+            state.stopped = true;
+            state.latest = None;
         }
     }
 
@@ -220,57 +215,49 @@ impl ClipboardTracker {
     pub fn from_file(path: &Path) -> Option<CapturedImage> {
         let bytes = std::fs::read(path).ok()?;
         let format = detect_gpui_format(&bytes, path)?;
-        Some(CapturedImage::from_encoded(
-            format,
-            bytes,
-            Instant::now(),
-            None,
-        ))
+        Some(CapturedImage::from_encoded(format, bytes, None))
     }
 }
 
-fn poll_once(state: &Mutex<TrackerState>, source: &dyn ClipboardSource, now: Instant) {
-    let seq = source.sequence();
-    {
-        let Ok(mut guard) = state.lock() else {
-            return;
-        };
-        if seq == guard.last_seq {
-            if let Some(ref img) = guard.latest
-                && now.saturating_duration_since(img.captured_at)
-                    > Duration::from_secs(CLIPBOARD_FRESH_SECS)
-            {
-                guard.latest = None;
-            }
-            return;
-        }
-        guard.last_seq = seq;
-        if !source.has_image() {
-            guard.latest = None;
-            return;
-        }
-    }
-
-    // Read & encode outside the mutex so UI callers never wait on large image encoding.
-    let encoded = read_from_source(source, now, Some(seq));
-    if let Ok(mut guard) = state.lock() {
-        // Only commit if the clipboard did not change again while we were encoding.
-        if source.sequence() == seq && source.has_image() {
-            guard.latest = encoded;
-        } else {
-            guard.latest = None;
-        }
-    }
-}
-
-fn read_from_source(
+fn poll_once(
+    state: &Mutex<TrackerState>,
     source: &dyn ClipboardSource,
     now: Instant,
-    seq: Option<u32>,
-) -> Option<CapturedImage> {
+    completed_at: impl FnOnce() -> Instant,
+) {
+    let sequence = {
+        let Ok(mut state) = state.lock() else {
+            return;
+        };
+        let Some(sequence) = state.observe(source, now) else {
+            return;
+        };
+        if state.work != ImageWork::Waiting {
+            return;
+        }
+        state.work = ImageWork::Encoding;
+        sequence
+    };
+
+    let encoded = read_from_source(source, sequence);
+    if let Ok(mut state) = state.lock() {
+        let current = state.observe(source, completed_at());
+        if state.stopped || state.sequence != sequence || state.work != ImageWork::Encoding {
+            return;
+        }
+        state.latest = encoded.filter(|_| current == Some(sequence));
+        state.work = if state.latest.is_some() {
+            ImageWork::Idle
+        } else {
+            ImageWork::Waiting
+        };
+    }
+}
+
+fn read_from_source(source: &dyn ClipboardSource, seq: u32) -> Option<CapturedImage> {
     let (w, h, rgba) = source.read_rgba()?;
     let png_bytes = encode_rgba_to_png(w, h, rgba)?;
-    Some(CapturedImage::from_png_bytes(png_bytes, now, seq))
+    Some(CapturedImage::from_png_bytes(png_bytes, Some(seq)))
 }
 
 fn encode_rgba_to_png(width: u32, height: u32, rgba: Vec<u8>) -> Option<Vec<u8>> {
@@ -310,13 +297,21 @@ fn detect_gpui_format(bytes: &[u8], path: &Path) -> Option<GpuiImageFormat> {
 
 /// Reads the image a snip just put on the clipboard, strictly in memory (no temp files).
 pub fn read_snip(seq: u32) -> Option<CapturedImage> {
-    read_from_source(&WinClipboardSource, Instant::now(), Some(seq))
+    read_current_image(&WinClipboardSource, seq)
 }
 
 /// Reads an explicitly pasted clipboard image strictly in memory (no temp files).
 pub fn read_pasted_image() -> Option<CapturedImage> {
     let seq = WinClipboardSource.sequence();
-    read_from_source(&WinClipboardSource, Instant::now(), Some(seq))
+    read_current_image(&WinClipboardSource, seq)
+}
+
+fn read_current_image(source: &dyn ClipboardSource, sequence: u32) -> Option<CapturedImage> {
+    if sequence == 0 || source.sequence() != sequence {
+        return None;
+    }
+    let image = read_from_source(source, sequence)?;
+    (source.has_image() && source.sequence() == sequence).then_some(image)
 }
 
 /// Removes leftover Inline preview PNGs from older versions or abnormal exits inside `dir`.
@@ -333,9 +328,13 @@ pub fn cleanup_legacy_temp_previews(dir: &Path) -> usize {
         }
         let name = entry.file_name();
         let name = name.to_string_lossy();
+        let sequence = name.strip_suffix(".png").and_then(|stem| {
+            stem.strip_prefix("inline-snip-")
+                .or_else(|| stem.strip_prefix("inline-paste-"))
+        });
         let is_ours = name == "inline-capture-preview.png"
-            || (name.starts_with("inline-snip-") && name.ends_with(".png"))
-            || (name.starts_with("inline-paste-") && name.ends_with(".png"));
+            || sequence
+                .is_some_and(|raw| raw.parse::<u32>().is_ok_and(|seq| seq.to_string() == raw));
         if is_ours && std::fs::remove_file(&path).is_ok() {
             removed += 1;
         }
@@ -347,11 +346,16 @@ pub fn cleanup_legacy_temp_previews(dir: &Path) -> usize {
 mod tests {
     use super::*;
     use inline_core::{ImageInput, NewNote, Vault};
+    use std::sync::mpsc::{self, Receiver, Sender};
+
+    type PausedRead = (Sender<()>, Receiver<()>);
 
     #[derive(Default)]
     struct FakeClipboardInner {
         seq: u32,
         image: Option<(u32, u32, Vec<u8>)>,
+        unavailable: bool,
+        next_read: Option<PausedRead>,
     }
 
     #[derive(Clone, Default)]
@@ -375,6 +379,13 @@ mod tests {
         fn clear(&self) -> u32 {
             self.set_text()
         }
+
+        fn pause_next_read(&self) -> (Receiver<()>, Sender<()>) {
+            let (entered, wait) = mpsc::channel();
+            let (resume, blocked) = mpsc::channel();
+            self.0.lock().unwrap().next_read = Some((entered, blocked));
+            (wait, resume)
+        }
     }
 
     impl ClipboardSource for FakeClipboard {
@@ -387,7 +398,123 @@ mod tests {
         }
 
         fn read_rgba(&self) -> Option<(u32, u32, Vec<u8>)> {
-            self.0.lock().unwrap().image.clone()
+            let (image, pause) = {
+                let mut g = self.0.lock().unwrap();
+                if g.unavailable {
+                    return None;
+                }
+                (g.image.clone(), g.next_read.take())
+            };
+            if let Some((entered, resume)) = pause {
+                entered.send(()).unwrap();
+                resume.recv_timeout(Duration::from_secs(5)).unwrap();
+            }
+            image
+        }
+    }
+
+    fn pause_encoding(
+        source: &FakeClipboard,
+        tracker: &ClipboardTracker,
+        now: Instant,
+    ) -> (thread::JoinHandle<()>, Sender<()>) {
+        let (entered, resume) = source.pause_next_read();
+        let tracker = tracker.clone();
+        let worker = thread::spawn(move || tracker.poll_at(now));
+        entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        (worker, resume)
+    }
+
+    #[test]
+    fn clipboard_replacement_invalidates_during_encoding() {
+        let cb = FakeClipboard::default();
+        let tracker = ClipboardTracker::with_source(Arc::new(cb.clone()));
+        let now = Instant::now();
+        cb.set_image([255, 0, 0, 255]);
+        tracker.poll_at(now);
+        let a = tracker.recent_image_at(now).unwrap();
+        let b_seq = cb.set_image([0, 255, 0, 255]);
+        let (worker, resume) = pause_encoding(&cb, &tracker, now);
+        let during = tracker.recent_image_at(now);
+        resume.send(()).unwrap();
+        worker.join().unwrap();
+        assert!(during.is_none(), "image A must be invalidated immediately");
+        let b = tracker.recent_image_at(now).unwrap();
+        assert_eq!(b.sequence(), Some(b_seq));
+        assert_ne!(a.bytes(), b.bytes());
+    }
+
+    #[test]
+    fn clipboard_query_before_poll_and_failed_reads_do_not_consume_work() {
+        let cb = FakeClipboard::default();
+        let tracker = ClipboardTracker::with_source(Arc::new(cb.clone()));
+        let now = Instant::now();
+        cb.set_image([255, 0, 0, 255]);
+        tracker.poll_at(now);
+        let next = cb.set_image([0, 255, 0, 255]);
+        assert!(tracker.recent_image_at(now).is_none());
+        cb.0.lock().unwrap().unavailable = true;
+        tracker.poll_at(now);
+        assert!(tracker.recent_image_at(now).is_none());
+        cb.0.lock().unwrap().unavailable = false;
+        tracker.poll_at(now);
+        assert_eq!(tracker.recent_image_at(now).unwrap().sequence(), Some(next));
+    }
+
+    #[test]
+    fn clipboard_late_encoding_cannot_overwrite_or_clear_a_newer_image() {
+        let cb = FakeClipboard::default();
+        let tracker = ClipboardTracker::with_source(Arc::new(cb.clone()));
+        let now = Instant::now();
+        cb.set_image([255, 0, 0, 255]);
+        tracker.poll_at(now);
+        cb.set_image([0, 255, 0, 255]);
+        let (older, resume_older) = pause_encoding(&cb, &tracker, now);
+        let latest = cb.set_image([0, 0, 255, 255]);
+        let (newer, resume_newer) = pause_encoding(&cb, &tracker, now);
+        resume_newer.send(()).unwrap();
+        newer.join().unwrap();
+        resume_older.send(()).unwrap();
+        older.join().unwrap();
+        assert_eq!(
+            tracker.recent_image_at(now).unwrap().sequence(),
+            Some(latest)
+        );
+    }
+
+    #[test]
+    fn clipboard_encoding_cannot_publish_after_clear_text_expiry_or_shutdown() {
+        for invalidate in ["clear", "text", "expiry", "shutdown"] {
+            let cb = FakeClipboard::default();
+            let tracker = ClipboardTracker::with_source(Arc::new(cb.clone()));
+            let now = Instant::now();
+            cb.set_image([255, 0, 0, 255]);
+            let (worker, resume) = pause_encoding(&cb, &tracker, now);
+            let query_at = match invalidate {
+                "clear" => {
+                    cb.clear();
+                    now
+                }
+                "text" => {
+                    cb.set_text();
+                    now
+                }
+                "expiry" => now + Duration::from_secs(CLIPBOARD_FRESH_SECS + 1),
+                "shutdown" => {
+                    tracker.shutdown();
+                    now
+                }
+                _ => unreachable!(),
+            };
+            let during = tracker.recent_image_at(query_at);
+            resume.send(()).unwrap();
+            worker.join().unwrap();
+            assert!(during.is_none(), "{invalidate}");
+            assert!(
+                tracker.state.lock().unwrap().latest.is_none(),
+                "{invalidate}"
+            );
+            assert!(tracker.recent_image_at(query_at).is_none(), "{invalidate}");
         }
     }
 
@@ -488,11 +615,22 @@ mod tests {
         std::fs::write(fake_temp.join("inline-snip-42.png"), b"old2").unwrap();
         std::fs::write(fake_temp.join("inline-paste-99.png"), b"old3").unwrap();
         std::fs::write(fake_temp.join("user-photo.png"), b"keep-me").unwrap();
+        let unrelated = [
+            "inline-snip-.png",
+            "inline-snip-project.png",
+            "inline-paste-12-copy.png",
+            "inline-paste-4294967296.png",
+            "inline-snip-00042.png",
+            "inline-snip-42.jpg",
+        ];
+        for name in unrelated {
+            std::fs::write(fake_temp.join(name), b"keep-me").unwrap();
+        }
 
         // Simulate explicit paste + save into an isolated vault.
         let cb = FakeClipboard::default();
         let seq = cb.set_image([40, 80, 120, 255]);
-        let pasted = read_from_source(&cb, Instant::now(), Some(seq)).unwrap();
+        let pasted = read_from_source(&cb, seq).unwrap();
 
         let vault = Vault::open(tmp.path().join("vault")).unwrap();
         let saved = vault
@@ -510,6 +648,9 @@ mod tests {
         // Cleanup removes only legacy Inline preview files, keeping unrelated files and vault images intact.
         let removed = cleanup_legacy_temp_previews(&fake_temp);
         assert_eq!(removed, 3);
+        for name in unrelated {
+            assert_eq!(std::fs::read(fake_temp.join(name)).unwrap(), b"keep-me");
+        }
         assert!(!fake_temp.join("inline-capture-preview.png").exists());
         assert!(!fake_temp.join("inline-snip-42.png").exists());
         assert!(!fake_temp.join("inline-paste-99.png").exists());

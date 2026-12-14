@@ -449,7 +449,12 @@ impl CaptureWindow {
                         .iter()
                         .find(|n| &n.id == id)
                         .map(|n| n.title.clone())
-                        .or_else(|| self.vault.find_note(id).ok().map(|n| n.title()))
+                        .or_else(|| {
+                            self.vault
+                                .find_note(&format!("id:{id}"))
+                                .ok()
+                                .map(|n| n.title())
+                        })
                         .unwrap_or_else(|| "a note".into())
                 });
                 ("to".into(), title.unwrap_or_else(|| "No notes yet".into()))
@@ -758,8 +763,10 @@ impl CaptureWindow {
             return true;
         }
         // You came back to Inline. A snip that landed just now still counts.
-        if platform::clipboard_sequence() != wait.seq && platform::clipboard_has_image() {
-            self.finish_snip(window, cx);
+        let current = platform::clipboard_sequence();
+        if current != 0 && current != wait.seq && platform::clipboard_has_image() {
+            let start = wait.seq;
+            self.finish_snip(start, current, window, cx);
         } else {
             let from_panel = wait.from_panel;
             self.stop_snip();
@@ -779,14 +786,18 @@ impl CaptureWindow {
 
     /// The snip reached the clipboard: attach it and show Quick capture with focus in the
     /// title. The clipboard can still be busy for a moment, so reading retries briefly.
-    pub fn finish_snip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.snip.take().is_none() {
+    pub fn finish_snip(
+        &mut self,
+        start: u32,
+        seq: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.snip.as_ref().is_none_or(|wait| wait.seq != start) {
             return;
         }
-        if let Some(ref hk) = self.hotkeys {
-            hk.snip_stop();
-        }
-        let seq = platform::clipboard_sequence();
+        self.stop_snip();
+        let generation = self.snip_gen;
         cx.spawn_in(window, async move |this, cx| {
             let mut image = None;
             for _ in 0..10 {
@@ -802,7 +813,10 @@ impl CaptureWindow {
                     .await;
             }
             let _ = this.update_in(cx, |this, window, cx| {
-                match image {
+                if this.snip_gen != generation {
+                    return;
+                }
+                match image.filter(|_| platform::clipboard_sequence() == seq) {
                     Some(img) => {
                         this.screenshot = Some(img);
                         this.sync_memory_image_notice();
@@ -956,7 +970,8 @@ impl CaptureWindow {
                     Some(w) => w,
                     None => title,
                 };
-                self.vault.append_note(&id, &text, img_input)
+                self.vault
+                    .append_note(&format!("id:{id}"), &text, img_input)
             }
         };
 

@@ -448,9 +448,11 @@ fn main() {
             if let Ok(cap_h) = cap {
                 cx.spawn(async move |cx| {
                     while let Ok(ev) = event_rx.recv().await {
-                        if let AppEvent::SnipReady = ev {
+                        if let AppEvent::SnipReady { start, sequence } = ev {
                             let _ = cx.update(|cx| {
-                                with_capture(cap_h, cx, |c, window, cx| c.finish_snip(window, cx))
+                                with_capture(cap_h, cx, |c, window, cx| {
+                                    c.finish_snip(start, sequence, window, cx)
+                                })
                             });
                         }
                     }
@@ -629,10 +631,12 @@ fn main() {
                             });
                         }
                     }
-                    AppEvent::SnipReady => {
+                    AppEvent::SnipReady { start, sequence } => {
                         if let Some(cap_h) = capture_window {
                             let _ = cx.update(|cx| {
-                                with_capture(cap_h, cx, |c, window, cx| c.finish_snip(window, cx))
+                                with_capture(cap_h, cx, |c, window, cx| {
+                                    c.finish_snip(start, sequence, window, cx)
+                                })
                             });
                         }
                     }

@@ -56,7 +56,10 @@ pub enum AppEvent {
         mods: Mods,
     },
     /// A new image reached the clipboard while a snip was running.
-    SnipReady,
+    SnipReady {
+        start: u32,
+        sequence: u32,
+    },
     TrayOpen,
     TrayCapture,
     TraySettings,
@@ -472,19 +475,23 @@ unsafe extern "system" fn listener_proc(
         let ready = SNIP.with(|s| {
             let mut s = s.borrow_mut();
             match s.as_mut() {
-                Some((tx, st)) if st.is_some_and(|start| start != seq) && image => {
+                Some((tx, st)) if image && seq != 0 => {
+                    let start = st.filter(|start| *start != seq)?;
                     *st = None;
-                    Some(tx.clone())
+                    Some((tx.clone(), start))
                 }
                 _ => None,
             }
         });
-        if let Some(tx) = ready {
+        if let Some((tx, start)) = ready {
             // SAFETY: Removing our own listener window after the snip arrived.
             unsafe {
                 let _ = RemoveClipboardFormatListener(hwnd);
             }
-            let _ = tx.try_send(AppEvent::SnipReady);
+            let _ = tx.try_send(AppEvent::SnipReady {
+                start,
+                sequence: seq,
+            });
         }
         return LRESULT(0);
     }
