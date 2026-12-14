@@ -210,14 +210,14 @@ fn metadata_queries_match_full_yaml_in_small_and_large_vaults() {
 
         if fillers > 0 {
             // Damage a cache row without changing its shape. Flags are used to
-            // exclude notes before their bodies are read.
+            // exclude notes before their Markdown is parsed.
             let raw = fs::read_to_string(&cache).unwrap();
             let damaged = raw
                 .lines()
                 .map(|line| {
                     if line.starts_with("flow\t") {
                         let mut columns: Vec<_> = line.split('\t').collect();
-                        columns[4] = "0";
+                        columns[2] = "0";
                         columns.join("\t")
                     } else {
                         line.to_string()
@@ -278,4 +278,41 @@ fn handwritten_references_support_fallback_ids_and_parsed_backlinks() {
     let flow = Doc::parse(&fs::read_to_string(root.join(flow_relative)).unwrap()).unwrap();
     assert_eq!(flow.get_list("unknown"), ["a", "b"]);
     assert_eq!(flow.body, "Handwritten body.\r\n");
+}
+
+#[test]
+fn warmed_metadata_reads_same_size_edits_with_restored_mtime() {
+    let tmp = tempfile::tempdir().unwrap();
+    let vault = Vault::open(tmp.path()).unwrap();
+    let dir = tmp.path().join("notes");
+    fs::create_dir_all(&dir).unwrap();
+    for n in 0..64 {
+        fs::write(dir.join(format!("filler-{n}.md")), "Private filler.").unwrap();
+    }
+    let letter = dir.join("restored-mtime.md");
+    let hidden = "---\nid: TIMESTAMP-PROBE\ntitle: Timestamp probe\nfor: ignore\nabout: 'profile:main'\n---\nContents\n";
+    let visible = hidden.replace("ignore", "agents");
+    assert_eq!(hidden.len(), visible.len());
+    fs::write(&letter, hidden).unwrap();
+    assert!(vault.start().unwrap().letters.is_empty());
+    assert!(tmp.path().join(".inline/notes-meta.tsv").is_file());
+    let original_time = fs::metadata(&letter).unwrap().modified().unwrap();
+    for (body, expected) in [(visible.as_str(), true), (hidden, false)] {
+        fs::write(&letter, body).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&letter)
+            .unwrap()
+            .set_modified(original_time)
+            .unwrap();
+        assert_eq!(
+            fs::metadata(&letter).unwrap().modified().unwrap(),
+            original_time
+        );
+        let reopened = Vault::open(tmp.path()).unwrap();
+        assert_eq!(
+            reopened.start().unwrap().letters == ["TIMESTAMP-PROBE"],
+            expected
+        );
+    }
 }

@@ -555,145 +555,88 @@ impl Vault {
         (out, problems)
     }
 
-    /// Reads only notes matching `keep_meta`, validated live against `read_dir` file
-    /// `(size, mtime)` using a disposable `.inline/notes-meta.tsv` cache for large vaults.
-    /// Any new, edited, or externally modified note file is re-read immediately.
+    /// Filters parsed metadata. Cache entries only apply to matching file contents.
     pub(crate) fn notes_by_meta(
         &self,
-        keep_meta: impl Fn(&NoteMetaView<'_>) -> bool,
+        keep_meta: impl Fn(&NoteMetaView<'_>) -> bool + Sync,
     ) -> (Vec<Note>, Vec<String>) {
         self.notes_by_meta_or_name(keep_meta, None)
     }
 
     fn notes_by_meta_or_name(
         &self,
-        keep_meta: impl Fn(&NoteMetaView<'_>) -> bool,
+        keep_meta: impl Fn(&NoteMetaView<'_>) -> bool + Sync,
         name: Option<&str>,
     ) -> (Vec<Note>, Vec<String>) {
-        let keep_name = |stem: &str| name.is_some_and(|name| stem.eq_ignore_ascii_case(name));
         let notes_dir = self.path(NOTES_DIR);
         let Ok(entries) = fs::read_dir(&notes_dir) else {
             return (Vec::new(), Vec::new());
         };
-        struct DirNote {
-            stem: String,
-            size: u64,
-            mtime_s: u64,
-            mtime_ns: u32,
-            created: String,
-        }
-        let mut dir_notes: Vec<DirNote> = Vec::new();
-        for entry in entries.flatten() {
-            let fname = entry.file_name();
-            let Some(fname_str) = fname.to_str() else {
-                continue;
-            };
-            let Some(stem) = fname_str.strip_suffix(".md") else {
-                continue;
-            };
-            if stem.starts_with('.') {
-                continue;
-            }
-            let Ok(meta) = entry.metadata() else { continue };
-            if !meta.is_file() || !entry.file_type().is_ok_and(|kind| kind.is_file()) {
-                continue;
-            }
-            let (mtime_s, mtime_ns) = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| (d.as_secs(), d.subsec_nanos()))
-                .unwrap_or((0, 0));
-            dir_notes.push(DirNote {
-                stem: stem.to_string(),
-                size: meta.len(),
-                mtime_s,
-                mtime_ns,
-                created: cache_file_identity(&meta),
-            });
-        }
-        if dir_notes.is_empty() {
-            return (Vec::new(), Vec::new());
-        }
-
+        let paths: Vec<_> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let file = entry.file_name().into_string().ok()?;
+                let stem = file.strip_suffix(".md")?;
+                (!stem.starts_with('.') && entry.file_type().is_ok_and(|kind| kind.is_file()))
+                    .then(|| (stem.to_owned(), entry.path()))
+            })
+            .collect();
+        let use_cache = paths.len() >= NOTES_META_MIN_FILES;
+        let count = paths.len();
         let cache_path = self.path(NOTES_META_CACHE);
-        let use_cache = dir_notes.len() >= NOTES_META_MIN_FILES;
-        let cache_raw = if use_cache {
-            fs::read_to_string(&cache_path).ok()
-        } else {
-            None
-        };
-        let cached = cache_raw
+        let raw = use_cache
+            .then(|| fs::read_to_string(&cache_path).ok())
+            .flatten();
+        let cached = raw
             .as_deref()
-            .map(parse_notes_meta_cache_borrowed)
+            .map(parse_notes_meta_cache)
             .unwrap_or_default();
 
-        let mut stale: Vec<usize> = Vec::new();
-        let mut cache_dirty = use_cache && cached.len() != dir_notes.len();
-        let mut to_parse_hits: Vec<usize> = Vec::new();
-
-        for (idx, dn) in dir_notes.iter().enumerate() {
-            if let Some(hit) = cached.get(dn.stem.as_str())
-                && hit.size == dn.size
-                && hit.mtime_s == dn.mtime_s
-                && hit.mtime_ns == dn.mtime_ns
-                && hit.created == dn.created
-                && hit.mtime_s != 0
-            {
-                if keep_meta(hit) || keep_name(&dn.stem) {
-                    to_parse_hits.push(idx);
-                }
+        let results = crate::util::par_map(paths, |(stem, path)| {
+            let rel = format!("{NOTES_DIR}/{stem}.md");
+            let bytes = fs::read(&path).map_err(|error| format!("{rel}: {error}"))?;
+            let digest = if use_cache {
+                sha256_hex(&bytes)
             } else {
-                stale.push(idx);
-                cache_dirty = true;
+                String::new()
+            };
+            let hit = cached
+                .get(stem.as_str())
+                .filter(|entry| entry.digest == digest);
+            let matches_name = name.is_some_and(|name| name.eq_ignore_ascii_case(&stem));
+            if let Some(hit) = hit
+                && !matches_name
+                && !keep_meta(hit)
+            {
+                return Ok((stem, None, None));
             }
-        }
+            let note = parse_note(&bytes, stem.clone(), rel)?;
+            let meta = NoteMetaEntry::from_note(&note, digest);
+            let include = matches_name || keep_meta(&meta.as_view());
+            Ok((stem, hit.is_none().then_some(meta), include.then_some(note)))
+        });
 
-        let read_at = |idx: usize| {
-            let stem = &dir_notes[idx].stem;
-            let filename = format!("{stem}.md");
-            read_note(
-                &notes_dir.join(&filename),
-                stem.clone(),
-                format!("{NOTES_DIR}/{filename}"),
-            )
-        };
         let mut out = Vec::new();
         let mut problems = Vec::new();
-        for result in crate::util::par_map(to_parse_hits, read_at) {
+        let mut rows = Vec::new();
+        let mut dirty = cached.len() != count;
+        for result in results {
             match result {
-                Ok(note) => out.push(note),
-                Err(error) => problems.push(error),
-            }
-        }
-
-        let scanned = crate::util::par_map(stale, |idx| (idx, read_at(idx)));
-        let mut fresh = HashMap::new();
-        for (idx, result) in scanned {
-            match result {
-                Ok(note) => {
-                    let dir = &dir_notes[idx];
-                    let meta = NoteMetaEntry::from_note(
-                        &note,
-                        dir.size,
-                        dir.mtime_s,
-                        dir.mtime_ns,
-                        &dir.created,
-                    );
-                    if keep_meta(&meta.as_view()) || keep_name(&note.name) {
-                        out.push(note);
-                    }
+                Ok((stem, fresh, note)) => {
+                    out.extend(note);
+                    dirty |= fresh.is_some();
                     if use_cache {
-                        fresh.insert(idx, meta);
+                        rows.push((stem, fresh));
                     }
                 }
-                Err(error) => problems.push(error),
+                Err(error) => {
+                    problems.push(error);
+                    dirty = true;
+                }
             }
         }
-        if use_cache && cache_dirty {
-            let _ = save_notes_meta_cache_mixed(&cache_path, &dir_notes, &cached, &fresh, |dn| {
-                dn.stem.as_str()
-            });
+        if use_cache && dirty {
+            let _ = save_notes_meta_cache(&cache_path, &rows, &cached);
         }
         out.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.rel.cmp(&b.rel)));
         (out, problems)
@@ -1737,9 +1680,13 @@ fn read_note(
     name: String,
     rel: String,
 ) -> std::result::Result<Note, String> {
-    let doc = fs::read_to_string(path)
-        .map_err(|e| format!("{rel}: {e}"))
-        .and_then(|text| Doc::parse(&text).map_err(|e| format!("{rel}: {e}")))?;
+    let bytes = fs::read(path).map_err(|error| format!("{rel}: {error}"))?;
+    parse_note(&bytes, name, rel)
+}
+
+fn parse_note(bytes: &[u8], name: String, rel: String) -> std::result::Result<Note, String> {
+    let text = std::str::from_utf8(bytes).map_err(|error| format!("{rel}: {error}"))?;
+    let doc = Doc::parse(text).map_err(|error| format!("{rel}: {error}"))?;
     Ok(Note {
         id: doc.get_str("id").unwrap_or_else(|| rel.clone()),
         name,
@@ -1748,25 +1695,8 @@ fn read_note(
     })
 }
 
-fn cache_file_identity(meta: &fs::Metadata) -> String {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        format!("{}:{}:{}", meta.ino(), meta.ctime(), meta.ctime_nsec())
-    }
-    #[cfg(not(unix))]
-    {
-        meta.created()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|t| t.as_nanos().to_string())
-            .unwrap_or_default()
-    }
-}
-
-/// Disposable cache derived from parsed notes and validated against directory metadata.
 const NOTES_META_CACHE: &str = ".inline/notes-meta.tsv";
-const NOTES_META_HEADER: &str = "v2";
+const NOTES_META_HEADER: &str = "v3";
 const NOTES_META_MIN_FILES: usize = 64;
 
 pub(crate) const META_FLAG_FOR: u8 = 1 << 0;
@@ -1778,27 +1708,21 @@ pub(crate) const META_FLAG_ABOUT: u8 = 1 << 5;
 
 #[derive(Clone, Copy)]
 pub(crate) struct NoteMetaView<'a> {
-    size: u64,
-    mtime_s: u64,
-    mtime_ns: u32,
-    created: &'a str,
+    digest: &'a str,
     pub(crate) flags: u8,
     pub(crate) id: &'a str,
     about: &'a str,
 }
 
 struct NoteMetaEntry {
-    size: u64,
-    mtime_s: u64,
-    mtime_ns: u32,
-    created: String,
+    digest: String,
     flags: u8,
     id: String,
     about: String,
 }
 
 impl NoteMetaEntry {
-    fn from_note(note: &Note, size: u64, mtime_s: u64, mtime_ns: u32, created: &str) -> Self {
+    fn from_note(note: &Note, digest: String) -> Self {
         let about = note
             .about()
             .map(|target| target.to_string())
@@ -1815,10 +1739,7 @@ impl NoteMetaEntry {
         .filter_map(|(has, flag)| has.then_some(flag))
         .fold(0, |flags, flag| flags | flag);
         Self {
-            size,
-            mtime_s,
-            mtime_ns,
-            created: created.into(),
+            digest,
             flags,
             id: note.id.clone(),
             about,
@@ -1827,10 +1748,7 @@ impl NoteMetaEntry {
 
     fn as_view(&self) -> NoteMetaView<'_> {
         NoteMetaView {
-            size: self.size,
-            mtime_s: self.mtime_s,
-            mtime_ns: self.mtime_ns,
-            created: &self.created,
+            digest: &self.digest,
             flags: self.flags,
             id: &self.id,
             about: &self.about,
@@ -1838,7 +1756,7 @@ impl NoteMetaEntry {
     }
 }
 
-fn parse_notes_meta_cache_borrowed(raw: &str) -> HashMap<&str, NoteMetaView<'_>> {
+fn parse_notes_meta_cache(raw: &str) -> HashMap<&str, NoteMetaView<'_>> {
     let Some((header, body)) = raw.split_once('\n') else {
         return HashMap::new();
     };
@@ -1854,46 +1772,24 @@ fn parse_notes_meta_cache_borrowed(raw: &str) -> HashMap<&str, NoteMetaView<'_>>
     let mut out = HashMap::with_capacity(raw.len() / 100);
     for line in body.lines() {
         let mut cols = line.split('\t');
-        let (
-            Some(stem),
-            Some(size),
-            Some(ms),
-            Some(mns),
-            Some(flags),
-            Some(id),
-            Some(about),
-            Some(created),
-            None,
-        ) = (
+        let (Some(stem), Some(digest), Some(flags), Some(id), Some(about), None) = (
             cols.next(),
             cols.next(),
             cols.next(),
             cols.next(),
             cols.next(),
             cols.next(),
-            cols.next(),
-            cols.next(),
-            cols.next(),
-        )
-        else {
+        ) else {
             return HashMap::new();
         };
-        let (Ok(size), Ok(mtime_s), Ok(mtime_ns), Ok(flags)) = (
-            size.parse::<u64>(),
-            ms.parse::<u64>(),
-            mns.parse::<u32>(),
-            flags.parse::<u8>(),
-        ) else {
+        let Ok(flags) = flags.parse() else {
             return HashMap::new();
         };
         if out
             .insert(
                 stem,
                 NoteMetaView {
-                    size,
-                    mtime_s,
-                    mtime_ns,
-                    created,
+                    digest,
                     flags,
                     id,
                     about,
@@ -1907,37 +1803,34 @@ fn parse_notes_meta_cache_borrowed(raw: &str) -> HashMap<&str, NoteMetaView<'_>>
     out
 }
 
-fn save_notes_meta_cache_mixed<T>(
+fn save_notes_meta_cache(
     path: &std::path::Path,
-    dir_notes: &[T],
+    rows: &[(String, Option<NoteMetaEntry>)],
     cached: &HashMap<&str, NoteMetaView<'_>>,
-    scanned: &HashMap<usize, NoteMetaEntry>,
-    stem_of: impl Fn(&T) -> &str,
 ) -> Result<()> {
-    let mut buf = String::with_capacity(dir_notes.len() * 100);
-    for (idx, dn) in dir_notes.iter().enumerate() {
-        let stem = stem_of(dn);
-        let view = if let Some(m) = scanned.get(&idx) {
-            m.as_view()
-        } else if let Some(v) = cached.get(stem) {
-            *v
-        } else {
+    use std::fmt::Write;
+    let mut buf = String::with_capacity(rows.len() * 100);
+    for (stem, fresh) in rows {
+        let Some(view) = fresh
+            .as_ref()
+            .map(NoteMetaEntry::as_view)
+            .or_else(|| cached.get(stem.as_str()).copied())
+        else {
             continue;
         };
-        if [stem, view.id, view.about]
+        if [stem.as_str(), view.id, view.about]
             .iter()
             .any(|field| field.contains(['\n', '\r', '\t']))
         {
             continue;
         }
-        use std::fmt::Write;
         let _ = writeln!(
             buf,
-            "{stem}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-            view.size, view.mtime_s, view.mtime_ns, view.flags, view.id, view.about, view.created
+            "{stem}\t{}\t{}\t{}\t{}",
+            view.digest, view.flags, view.id, view.about
         );
     }
-    let checksum = crate::store::sha256_hex(buf.as_bytes());
+    let checksum = sha256_hex(buf.as_bytes());
     crate::util::atomic_write(
         path,
         format!("{NOTES_META_HEADER}\t{checksum}\n{buf}").as_bytes(),
