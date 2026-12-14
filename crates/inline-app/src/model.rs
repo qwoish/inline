@@ -247,6 +247,7 @@ pub enum RowSource {
         section: String,
         index: usize,
         expected_text: String,
+        expected_section: std::sync::Arc<str>,
         file_path: PathBuf,
     },
     /// A link to a child or top-level profile.
@@ -498,7 +499,7 @@ struct BulletCtx<'a> {
 /// A bullet row from `profile.md`.
 fn bullet_row(
     ctx: &BulletCtx,
-    section: &str,
+    section: (&str, &std::sync::Arc<str>),
     key: &str,
     index: usize,
     lead: RuleLead,
@@ -514,9 +515,10 @@ fn bullet_row(
         id: format!("{}-{key}-{index}", profile.name),
         source: RowSource::ProfileBullet {
             profile: profile.name.clone(),
-            section: section.to_string(),
+            section: section.0.to_string(),
             index,
             expected_text: edit_text.clone(),
+            expected_section: section.1.clone(),
             file_path: profile_path.to_path_buf(),
         },
         lead,
@@ -546,11 +548,10 @@ fn build_sections(
     let mut sections: Vec<SectionData> = Vec::new();
     let body_sections = profile.sections();
 
-    let find_body = |names: &[&str]| -> Option<&str> {
+    let find_body = |names: &[&str]| {
         body_sections
             .iter()
             .find(|(h, _)| names.iter().any(|n| h.eq_ignore_ascii_case(n)))
-            .map(|(_, c)| c.as_str())
     };
     let profile_who = profile_who(profile, now_secs);
     let ctx = BulletCtx {
@@ -559,19 +560,30 @@ fn build_sections(
         who: &profile_who,
     };
     let plain_bullets = |section: &str, key: &str, content: &str| -> Vec<RowData> {
+        let expected = std::sync::Arc::from(content);
         parse_bullets(content)
             .into_iter()
             .enumerate()
-            .map(|(i, text)| bullet_row(&ctx, section, key, i, RuleLead::None, text.clone(), text))
+            .map(|(i, text)| {
+                bullet_row(
+                    &ctx,
+                    (section, &expected),
+                    key,
+                    i,
+                    RuleLead::None,
+                    text.clone(),
+                    text,
+                )
+            })
             .collect()
     };
 
     // 1. How to work
-    if let Some(content) = find_body(&["How to work"]) {
+    if let Some((heading, content)) = find_body(&["How to work"]) {
         push_if_non_empty(
             &mut sections,
             "How to work",
-            plain_bullets("How to work", "how", content),
+            plain_bullets(heading, "how", content),
         );
     }
 
@@ -587,7 +599,8 @@ fn build_sections(
     }
 
     // 6. Skills
-    if let Some(content) = find_body(&["Skills"]) {
+    if let Some((heading, content)) = find_body(&["Skills"]) {
+        let expected = std::sync::Arc::from(content.as_str());
         let rows = parse_bullets(content)
             .into_iter()
             .enumerate()
@@ -598,18 +611,20 @@ fn build_sections(
                 } else {
                     RuleLead::Strong(skill)
                 };
-                bullet_row(&ctx, "Skills", "skill", i, lead, rest, line)
+                bullet_row(&ctx, (heading, &expected), "skill", i, lead, rest, line)
             })
             .collect::<Vec<_>>();
         push_if_non_empty(&mut sections, "Skills", rows);
     }
 
     // 7. Ask me first
-    if let Some(content) = find_body(&["Ask first", "Ask the user first", "Ask me first"]) {
+    if let Some((heading, content)) =
+        find_body(&["Ask first", "Ask the user first", "Ask me first"])
+    {
         push_if_non_empty(
             &mut sections,
             "Ask me first",
-            plain_bullets("Ask me first", "ask", content),
+            plain_bullets(heading, "ask", content),
         );
     }
 

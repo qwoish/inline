@@ -7,7 +7,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, InteractiveElement,
@@ -93,6 +93,8 @@ pub struct LaunchOptions {
     pub start_note_edit_text: Option<String>,
     /// With `--note-edit`, tries to save the open editor after this many milliseconds (`--note-edit-save-after`).
     pub start_note_edit_save_after_ms: Option<u64>,
+    /// In an offscreen run, select a fresh entry after a rejected save and retry.
+    pub start_note_edit_reselect: Option<usize>,
     /// With `--note`, opens its `…` menu (`--note-menu`).
     pub start_note_menu: bool,
     /// With `--note`, opens `Link…` with this typed (`--note-link`).
@@ -149,6 +151,7 @@ impl Default for LaunchOptions {
             start_note_edit: None,
             start_note_edit_text: None,
             start_note_edit_save_after_ms: None,
+            start_note_edit_reselect: None,
             start_note_menu: false,
             start_note_link: None,
             start_gallery: false,
@@ -196,14 +199,28 @@ enum EditTarget {
     },
     /// The open note's title.
     NoteTitle {
+        id: String,
         expected: String,
     },
     /// One part of the open note: the text at the top, or a dated entry.
     NotePart {
+        id: String,
         index: usize,
-        expected_at: Option<String>,
-        expected_text: String,
+        expected: inline_core::NotePartEdit,
     },
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct RemoveConfirmation {
+    row_id: String,
+    source: RowSource,
+    started: Instant,
+}
+
+impl RemoveConfirmation {
+    fn matches(&self, row_id: &str, source: &RowSource) -> bool {
+        self.row_id == row_id && &self.source == source
+    }
 }
 
 pub type AppearanceSyncCallback = Rc<dyn Fn(ThemeMode, f32, &mut App) + 'static>;
@@ -237,11 +254,12 @@ pub struct MainWindow {
     history: Vec<String>,
     open_item_id: Option<String>,
     closing_item_id: Option<String>,
-    confirm_remove_id: Option<String>,
+    confirm_remove: Option<RemoveConfirmation>,
     move_picker_id: Option<String>,
     edit_target: Option<EditTarget>,
     edit_input: Option<Entity<InputState>>,
     edit_error: Option<String>,
+    edit_conflict: bool,
     _edit_sub: Option<Subscription>,
     review_mode: bool,
     menu_open: bool,
@@ -253,7 +271,9 @@ pub struct MainWindow {
     _search_sub: Subscription,
     /// Cached project list and lightweight vault directory stamp for fast window activation.
     projects_cache: Vec<inline_core::Project>,
-    vault_stamp: VaultStamp,
+    vault_stamp: Option<VaultStamp>,
+    reminder_date: String,
+    reload_pending: bool,
     theme_mode: ThemeMode,
     reduce_motion: bool,
     focused_row: Option<usize>,
@@ -327,12 +347,13 @@ impl MainWindow {
 
         let thumbs = ThumbCache::default();
         let load_t0 = std::time::Instant::now();
+        let vault_stamp = VaultStamp::capture(&vault);
+        let reminder_date = crate::notes_model::local_date_in(0);
         let (home, loaded_profiles, projects_cache) =
             HomeModel::load_with_data(&vault, &thumbs, opts.sample_plugins, &[]);
         let page =
             PageModel::from_loaded_profiles(&vault, &opts.profile, &thumbs, &loaded_profiles);
         let search_snapshot = Some(Vault::search_snapshot_from_profiles(&loaded_profiles));
-        let vault_stamp = VaultStamp::capture(&vault);
         let load_elapsed = load_t0.elapsed();
         let open_item_id = opts.open_index.and_then(|idx| {
             page.flat_rows()
@@ -444,11 +465,12 @@ impl MainWindow {
             history: Vec::new(),
             open_item_id,
             closing_item_id: None,
-            confirm_remove_id: None,
+            confirm_remove: None,
             move_picker_id: None,
             edit_target: None,
             edit_input: None,
             edit_error: None,
+            edit_conflict: false,
             _edit_sub: None,
             review_mode: false,
             menu_open: opts.start_menu_open,
@@ -460,6 +482,8 @@ impl MainWindow {
             _search_sub: search_sub,
             projects_cache,
             vault_stamp,
+            reminder_date,
+            reload_pending: false,
             theme_mode,
             reduce_motion,
             focused_row: None,
@@ -617,6 +641,23 @@ impl MainWindow {
             }
         }
 
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(30))
+                    .await;
+                if this
+                    .update(cx, |view, cx| {
+                        view.refresh_reminders_on(crate::notes_model::local_date_in(0), cx);
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+
         if opts.bench_4c {
             this.run_bench_4c(load_elapsed, window, cx);
             cx.defer(|cx| cx.quit());
@@ -633,14 +674,19 @@ impl MainWindow {
     }
 
     /// Called when the main window becomes active.
-    /// Re-checks project git/gh accounts immediately without rescanning thousands of vault
-    /// files when the vault itself has not changed on disk.
+    /// Rechecks project accounts and refreshes any vault data changed since the last model load.
     fn on_window_activated(&mut self, cx: &mut Context<Self>) {
+        self.activate_on(crate::notes_model::local_date_in(0), cx);
+    }
+
+    fn activate_on(&mut self, date: String, cx: &mut Context<Self>) {
         let now_stamp = VaultStamp::capture(&self.vault);
-        if now_stamp != self.vault_stamp {
-            self.reload_from_vault(cx);
+        if now_stamp.is_none() || now_stamp != self.vault_stamp {
+            self.reload_with_stamp(now_stamp, cx);
+            self.refresh_reminders_on(date, cx);
             return;
         }
+        self.refresh_reminders_on(date, cx);
         crate::needs::refresh_account_needs(
             &self.vault,
             &self.projects_cache,
@@ -653,6 +699,14 @@ impl MainWindow {
             _ => {}
         }
         cx.notify();
+    }
+
+    fn refresh_reminders_on(&mut self, date: String, cx: &mut Context<Self>) {
+        if date != self.reminder_date {
+            crate::needs::refresh_reminder_needs(&self.vault, &date, &mut self.home.needs);
+            self.reminder_date = date;
+            cx.notify();
+        }
     }
 
     /// The benchmarks (`--bench-4c`): measures real desktop paths in release mode.
@@ -790,21 +844,159 @@ impl MainWindow {
         }
         print_row("watcher_reload", cold_watcher, &warm_watcher);
 
-        // 7. Window activation reload
-        let t = std::time::Instant::now();
-        self.on_window_activated(cx);
-        let cold_act = t.elapsed().as_secs_f64() * 1000.0;
-        let mut warm_act = Vec::new();
-        for _ in 0..10 {
-            let t = std::time::Instant::now();
-            self.on_window_activated(cx);
-            warm_act.push(t.elapsed().as_secs_f64() * 1000.0);
+        // The watcher cannot deliver its queued changes while this constructor runs.
+        // Measure the activation fallback before it has refreshed the model.
+        let read_vault = self.vault.clone().with_agent("bench");
+        let scenarios = [
+            "unchanged",
+            "after_start",
+            "after_load",
+            "after_search",
+            "agent_save",
+            "external_edit",
+            "external_profile_edit",
+            "open_project",
+            "date_change",
+        ];
+        let scratch = self.vault.root().join(".inline/bench-4c-fixture").is_file();
+        let project_name = self
+            .projects_cache
+            .first()
+            .map(|project| project.name.clone());
+        let external = self.vault.root().join("notes/bench-external.md");
+        let external_profile = self
+            .vault
+            .root()
+            .join("profiles/ui/rules/bench-external.md");
+        for scenario in scenarios {
+            if matches!(
+                scenario,
+                "agent_save" | "external_edit" | "external_profile_edit"
+            ) && !scratch
+            {
+                continue;
+            }
+            let mut times = Vec::new();
+            for i in 0..11 {
+                let date = crate::notes_model::local_date_in(0);
+                self.active_page = ActivePage::Home;
+                match scenario {
+                    "after_start" => {
+                        if read_vault.start().is_err() {
+                            break;
+                        }
+                    }
+                    "after_load" => {
+                        if read_vault.load_profile("ui").is_err() {
+                            break;
+                        }
+                    }
+                    "after_search" => {
+                        if read_vault.search("typography", None).is_err() {
+                            break;
+                        }
+                    }
+                    "agent_save" => {
+                        if read_vault
+                            .add_note(inline_core::NewNote {
+                                title: Some(format!("Benchmark agent note {i}")),
+                                body: "Synthetic activation fixture.".into(),
+                                ..Default::default()
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    "external_edit" => {
+                        if std::fs::write(
+                            &external,
+                            format!("External fixture revision {}", "x".repeat(i + 1)),
+                        )
+                        .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    "external_profile_edit" => {
+                        if std::fs::write(&external_profile, format!("---\nid: BENCH-PROFILE-EDIT\nlevel: prefer\n---\nExternal fixture revision {}", "x".repeat(i + 1))).is_err() {
+                            break;
+                        }
+                    }
+                    "open_project" => {
+                        let Some(name) = &project_name else {
+                            break;
+                        };
+                        self.active_page = ActivePage::Project(name.clone());
+                    }
+                    "date_change" => self.reminder_date = crate::notes_model::local_date_in(-1),
+                    _ => {}
+                }
+                let now = Instant::now();
+                self.activate_on(date, cx);
+                times.push(now.elapsed().as_secs_f64() * 1000.0);
+            }
+            if let Some((first, warm)) = times.split_first()
+                && !warm.is_empty()
+            {
+                print_row(&format!("activation_{scenario}"), *first, warm);
+            }
         }
-        print_row("window_activation", cold_act, &warm_act);
     }
 
     /// Reloads Home and the current profile from disk (called by live vault watcher or after Capture saves).
     pub fn reload_from_vault(&mut self, cx: &mut Context<Self>) {
+        self.reload_with_stamp(VaultStamp::capture(&self.vault), cx);
+    }
+
+    fn reload_with_stamp(&mut self, vault_stamp: Option<VaultStamp>, cx: &mut Context<Self>) {
+        match self
+            .vault
+            .clone()
+            .with_lock_timeout(Duration::ZERO)
+            .check_pending_writes()
+        {
+            Ok(()) => {}
+            Err(inline_core::Error::Busy(_)) => {
+                if !self.reload_pending {
+                    self.reload_pending = true;
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(150))
+                            .await;
+                        let _ = this.update(cx, |view, cx| {
+                            view.reload_pending = false;
+                            view.reload_from_vault(cx);
+                        });
+                    })
+                    .detach();
+                }
+                return;
+            }
+            Err(error) => {
+                self.push_toast(error.to_string(), None, None, cx);
+                return;
+            }
+        }
+        let reminder_date = crate::notes_model::local_date_in(0);
+        if let (Some(previous), Some(current)) = (&self.vault_stamp, &vault_stamp)
+            && previous.only_notes_changed(current)
+        {
+            crate::needs::refresh_note_needs(&self.vault, &reminder_date, &mut self.home.needs);
+            crate::needs::refresh_account_needs(
+                &self.vault,
+                &self.projects_cache,
+                &mut self.home.needs,
+            );
+            self.reminder_date = reminder_date;
+            self.vault_stamp = vault_stamp;
+            if let ActivePage::Project(name) | ActivePage::ProjectAgent(name) = &self.active_page {
+                self.project = ProjectModel::load(&self.vault, name).ok();
+            }
+            self.reload_notes(cx);
+            cx.notify();
+            return;
+        }
         let name = self.page.profile_name.clone();
         let (home, loaded_profiles, projects) = HomeModel::load_with_data(
             &self.vault,
@@ -817,7 +1009,18 @@ impl MainWindow {
             PageModel::from_loaded_profiles(&self.vault, &name, &self.thumbs, &loaded_profiles);
         self.search_snapshot = Some(Vault::search_snapshot_from_profiles(&loaded_profiles));
         self.projects_cache = projects;
-        self.vault_stamp = VaultStamp::capture(&self.vault);
+        self.vault_stamp = vault_stamp;
+        self.reminder_date = reminder_date;
+        if let Some(confirm) = &self.confirm_remove
+            && !self
+                .page
+                .sections
+                .iter()
+                .flat_map(|section| &section.rows)
+                .any(|row| confirm.matches(&row.id, &row.source))
+        {
+            self.confirm_remove = None;
+        }
         if self.page.review_count() == 0 {
             self.review_mode = false;
         }
@@ -1248,7 +1451,7 @@ impl MainWindow {
     }
 
     fn toggle_item(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.confirm_remove_id = None;
+        self.confirm_remove = None;
         self.move_picker_id = None;
         if self.open_item_id.as_deref() == Some(id) {
             self.close_open_item_animated(cx);
@@ -1441,6 +1644,13 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let initial = if self.edit_conflict {
+            self.edit_input
+                .as_ref()
+                .map_or(initial, |input| input.read(cx).value().to_string())
+        } else {
+            initial
+        };
         let input = cx.new(|cx| {
             let mut s = InputState::new(window, cx);
             if multi_line {
@@ -1458,7 +1668,7 @@ impl MainWindow {
             {
                 this.save_edit(window, cx)
             }
-            InputEvent::Change if this.edit_error.is_some() => {
+            InputEvent::Change if this.edit_error.is_some() && !this.edit_conflict => {
                 this.edit_error = None;
                 cx.notify();
             }
@@ -1467,16 +1677,70 @@ impl MainWindow {
         self.edit_target = Some(target);
         self.edit_input = Some(input);
         self.edit_error = None;
+        self.edit_conflict = false;
         self._edit_sub = Some(sub);
-        self.confirm_remove_id = None;
+        self.confirm_remove = None;
         self.move_picker_id = None;
         cx.notify();
+    }
+
+    fn inline_editor(
+        &self,
+        id: impl Into<gpui::SharedString>,
+        input: &Entity<InputState>,
+        cx: &mut Context<Self>,
+    ) -> InlineEditor {
+        let mut editor = InlineEditor::new(id, self.theme_mode.palette(), input.clone())
+            .error(self.edit_error.clone())
+            .on_save(cx.listener(|this, _, window, cx| this.save_edit(window, cx)))
+            .on_cancel(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx)));
+        if self.edit_conflict {
+            let current = match &self.edit_target {
+                Some(EditTarget::When { .. }) => Some(self.page.when.clone()),
+                Some(EditTarget::NoteTitle { id, .. }) => self
+                    .notes
+                    .page
+                    .as_ref()
+                    .filter(|note| &note.id == id)
+                    .map(|note| note.title.clone()),
+                _ => None,
+            };
+            if let Some(current) = current {
+                let reviewed = current.clone();
+                editor = editor
+                    .conflict(current)
+                    .on_review(cx.listener(move |this, _, _, cx| {
+                        match this.edit_target.as_mut() {
+                            Some(EditTarget::When { expected }) => {
+                                expected.clone_from(&reviewed);
+                            }
+                            Some(EditTarget::NoteTitle { id, expected }) => {
+                                if let Some(note) = &this.notes.page
+                                    && &note.id == id
+                                {
+                                    expected.clone_from(&reviewed);
+                                } else {
+                                    return;
+                                }
+                            }
+                            _ => return,
+                        }
+                        this.edit_conflict = false;
+                        this.edit_error = None;
+                        cx.notify();
+                    }));
+            } else {
+                editor = editor.detached();
+            }
+        }
+        editor
     }
 
     fn cancel_edit_silent(&mut self) {
         self.edit_target = None;
         self.edit_input = None;
         self.edit_error = None;
+        self.edit_conflict = false;
         self._edit_sub = None;
     }
 
@@ -1487,6 +1751,9 @@ impl MainWindow {
     }
 
     fn save_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.edit_conflict {
+            return;
+        }
         let (Some(target), Some(input)) = (self.edit_target.clone(), self.edit_input.clone())
         else {
             return;
@@ -1506,38 +1773,29 @@ impl MainWindow {
                     section,
                     index,
                     expected_text,
+                    expected_section,
                     ..
-                } => self.vault.edit_profile_bullet_checked(
+                } => self.vault.edit_profile_bullet_in_section_checked(
                     &profile,
                     &section,
                     index,
                     &expected_text,
+                    &expected_section,
                     Some(&value),
                 ),
                 RowSource::ProfileLink { .. } => return,
             },
-            EditTarget::NoteTitle { expected } => {
-                let Some(id) = self.notes.page.as_ref().map(|p| p.id.clone()) else {
-                    return;
-                };
-                self.vault.set_note_title_checked(&id, &expected, &value)
+            EditTarget::NoteTitle { id, expected } => {
+                self.vault
+                    .set_note_title_checked(&format!("id:{id}"), &expected, &value)
             }
             EditTarget::NotePart {
+                id,
                 index,
-                expected_at,
-                expected_text,
-            } => {
-                let Some(id) = self.notes.page.as_ref().map(|p| p.id.clone()) else {
-                    return;
-                };
-                self.vault.edit_note_part_checked(
-                    &id,
-                    index,
-                    expected_at.as_deref(),
-                    &expected_text,
-                    &value,
-                )
-            }
+                expected,
+            } => self
+                .vault
+                .edit_note_part_checked(&format!("id:{id}"), index, &expected, &value),
         };
         match result {
             Ok(saved) => {
@@ -1551,9 +1809,9 @@ impl MainWindow {
                     cx,
                 );
             }
-            Err(inline_core::Error::Conflict(msg)) => {
-                // Keep the editor and user's draft intact while showing the latest vault state.
+            Err(inline_core::Error::Conflict(msg) | inline_core::Error::NotFound(msg)) => {
                 self.edit_error = Some(msg);
+                self.edit_conflict = true;
                 self.reload_from_vault(cx);
                 cx.notify();
             }
@@ -1646,44 +1904,34 @@ impl MainWindow {
     }
 
     fn handle_remove_click(&mut self, row_id: &str, source: &RowSource, cx: &mut Context<Self>) {
-        if self.confirm_remove_id.as_deref() != Some(row_id) {
-            let id_owned = row_id.to_string();
-            self.confirm_remove_id = Some(id_owned.clone());
+        let original = self
+            .confirm_remove
+            .take()
+            .filter(|confirm| confirm.matches(row_id, source));
+        let Some(original) = original else {
+            let confirm = RemoveConfirmation {
+                row_id: row_id.to_string(),
+                source: source.clone(),
+                started: Instant::now(),
+            };
+            self.confirm_remove = Some(confirm.clone());
             cx.notify();
-            // Inline confirm expires after 3 s.
             cx.spawn(async move |this, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(theme::REMOVE_CONFIRM_MS))
                     .await;
                 let _ = this.update(cx, |view, cx| {
-                    if view.confirm_remove_id.as_deref() == Some(id_owned.as_str()) {
-                        view.confirm_remove_id = None;
+                    if view.confirm_remove.as_ref() == Some(&confirm) {
+                        view.confirm_remove = None;
                         cx.notify();
                     }
                 });
             })
             .detach();
             return;
-        }
-
-        self.confirm_remove_id = None;
-        let result = match source {
-            RowSource::Item { id, .. } => self.vault.remove_item(id),
-            RowSource::ProfileBullet {
-                profile,
-                section,
-                index,
-                expected_text,
-                ..
-            } => self.vault.edit_profile_bullet_checked(
-                profile,
-                section,
-                *index,
-                expected_text,
-                None,
-            ),
-            RowSource::ProfileLink { .. } => return,
         };
+
+        let result = remove_confirmed(&self.vault, &original.source);
         match result {
             Ok(saved) => {
                 self.open_item_id = None;
@@ -2400,13 +2648,12 @@ impl MainWindow {
 
         // A row being edited turns into its editor, same size.
         if let Some(EditTarget::Row { row_id, .. }) = &self.edit_target
+            && !self.edit_conflict
             && row_id == &row.id
             && let Some(input) = &self.edit_input
         {
-            return InlineEditor::new(row.id.clone(), pal, input.clone())
-                .error(self.edit_error.clone())
-                .on_save(cx.listener(|this, _, window, cx| this.save_edit(window, cx)))
-                .on_cancel(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx)))
+            return self
+                .inline_editor(row.id.clone(), input, cx)
                 .into_any_element();
         }
 
@@ -2448,7 +2695,11 @@ impl MainWindow {
                 .screenshot(row.screenshot.clone())
                 .actions(row.review_actions(self.review_mode))
                 .can_move(row.can_move())
-                .confirming_remove(self.confirm_remove_id.as_deref() == Some(row.id.as_str()))
+                .confirming_remove(
+                    self.confirm_remove
+                        .as_ref()
+                        .is_some_and(|confirm| confirm.matches(&row.id, &row.source)),
+                )
                 .move_targets(move_targets)
                 .notes(
                     self.item_notes(&row.id)
@@ -2536,10 +2787,7 @@ impl MainWindow {
         let editing_when = matches!(self.edit_target, Some(EditTarget::When { .. }));
         let when_editor = if editing_when && let Some(input) = &self.edit_input {
             Some(
-                InlineEditor::new("when-editor", pal, input.clone())
-                    .error(self.edit_error.clone())
-                    .on_save(cx.listener(|this, _, window, cx| this.save_edit(window, cx)))
-                    .on_cancel(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx)))
+                self.inline_editor("when-editor", input, cx)
                     .into_any_element(),
             )
         } else {
@@ -2700,10 +2948,8 @@ impl MainWindow {
 
         if self.page.sections.is_empty() {
             if let (Some(row_id), Some(input)) = (editing_row_id, &self.edit_input) {
-                let editor = InlineEditor::new(format!("orphan-{row_id}"), pal, input.clone())
-                    .error(self.edit_error.clone())
-                    .on_save(cx.listener(|this, _, window, cx| this.save_edit(window, cx)))
-                    .on_cancel(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx)))
+                let editor = self
+                    .inline_editor(format!("orphan-{row_id}"), input, cx)
                     .into_any_element();
                 out.push(
                     ProfileSection::new(pal, "Unsaved edit".to_string(), vec![editor])
@@ -2725,7 +2971,7 @@ impl MainWindow {
             let mut rows = Vec::with_capacity(sec.rows.len());
             for row in &sec.rows {
                 if !self.review_mode || row.needs_review() {
-                    if editing_row_id == Some(row.id.as_str()) {
+                    if !self.edit_conflict && editing_row_id == Some(row.id.as_str()) {
                         rendered_edit_row = true;
                     }
                     rows.push(self.render_row(row, flat_idx, cx));
@@ -2739,10 +2985,8 @@ impl MainWindow {
         if !rendered_edit_row
             && let (Some(row_id), Some(input)) = (editing_row_id, &self.edit_input)
         {
-            let editor = InlineEditor::new(format!("orphan-{row_id}"), pal, input.clone())
-                .error(self.edit_error.clone())
-                .on_save(cx.listener(|this, _, window, cx| this.save_edit(window, cx)))
-                .on_cancel(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx)))
+            let editor = self
+                .inline_editor(format!("orphan-{row_id}"), input, cx)
                 .into_any_element();
             out.push(
                 ProfileSection::new(pal, "Unsaved edit".to_string(), vec![editor])
@@ -3349,34 +3593,88 @@ fn inl_exe_for_snippets() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("inl"))
 }
 
-/// Lightweight mtime+size snapshot of top-level vault folders and the write log,
-/// used to tell whether anything changed on disk before doing a full reload on window activation.
+/// File stamps let activation detect external changes even before the watcher fires.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct VaultStamp {
-    entries: [Option<(u64, u32, u64)>; 5],
+    notes: Vec<ContentStamp>,
+    other: Vec<ContentStamp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ContentStamp {
+    path: PathBuf,
+    size: u64,
+    modified: std::time::SystemTime,
+    created: Option<std::time::SystemTime>,
 }
 
 impl VaultStamp {
-    fn capture(vault: &Vault) -> Self {
-        let root = vault.root();
-        let paths = [
-            root.join(".inline").join("log.jsonl"),
-            root.join("profiles"),
-            root.join("notes"),
-            root.join("projects"),
-            root.join("reviews"),
-        ];
-        let entries = paths.map(|p| {
-            let meta = std::fs::metadata(p).ok()?;
-            let (s, ns) = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| (d.as_secs(), d.subsec_nanos()))
-                .unwrap_or((0, 0));
-            Some((s, ns, meta.len()))
-        });
-        Self { entries }
+    fn capture(vault: &Vault) -> Option<Self> {
+        let mut notes = Vec::new();
+        let mut other = Vec::new();
+        Self::collect(&vault.root().join("notes"), &mut notes).ok()?;
+        for folder in ["profiles", "projects", "reviews"] {
+            Self::collect(&vault.root().join(folder), &mut other).ok()?;
+        }
+        for entries in [&mut notes, &mut other] {
+            entries.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        }
+        Some(Self { notes, other })
+    }
+
+    fn only_notes_changed(&self, current: &Self) -> bool {
+        self.other == current.other && self.notes != current.notes
+    }
+
+    fn collect(dir: &std::path::Path, entries: &mut Vec<ContentStamp>) -> std::io::Result<()> {
+        let children = match std::fs::read_dir(dir) {
+            Ok(children) => children,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        for child in children {
+            let child = child?;
+            if child.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let kind = child.file_type()?;
+            if kind.is_dir() {
+                Self::collect(&child.path(), entries)?;
+                continue;
+            }
+            let meta = child.metadata()?;
+            entries.push(ContentStamp {
+                path: child.path(),
+                size: meta.len(),
+                modified: meta.modified()?,
+                created: meta.created().ok(),
+            });
+        }
+        Ok(())
+    }
+}
+
+fn remove_confirmed(vault: &Vault, source: &RowSource) -> inline_core::Result<Saved> {
+    match source {
+        RowSource::Item { id, .. } => vault.remove_item(id),
+        RowSource::ProfileBullet {
+            profile,
+            section,
+            index,
+            expected_text,
+            expected_section,
+            ..
+        } => vault.edit_profile_bullet_in_section_checked(
+            profile,
+            section,
+            *index,
+            expected_text,
+            expected_section,
+            None,
+        ),
+        RowSource::ProfileLink { .. } => Err(inline_core::Error::Invalid(
+            "This row cannot be removed.".into(),
+        )),
     }
 }
 
@@ -3409,6 +3707,79 @@ fn should_open_note_after_capture(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reload_does_not_transfer_profile_remove_confirmation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = Vault::open(tmp.path()).unwrap();
+        let profile = vault.profile_file_path("main").unwrap();
+        let initial = "## How to work\n- First bullet\n- Confirmed bullet\n- Third bullet\n\n## Skills\n- Other skill\n";
+        for updated in [
+            initial.replace("- First bullet", "- Insertion\n- First bullet"),
+            initial.replace("- First bullet\n", ""),
+            initial.replace("Confirmed bullet", "Replacement bullet"),
+            initial.replace("Other skill", "Updated unrelated skill"),
+        ] {
+            let rows = || {
+                PageModel::load(&vault, "main")
+                    .sections
+                    .into_iter()
+                    .find(|section| section.label == "How to work")
+                    .unwrap()
+                    .rows
+            };
+            std::fs::write(&profile, initial).unwrap();
+            let first_click = rows().remove(1);
+            let confirm = RemoveConfirmation {
+                row_id: first_click.id,
+                source: first_click.source,
+                started: Instant::now(),
+            };
+            std::fs::write(&profile, &updated).unwrap();
+            let new_row = rows().remove(1);
+            if updated.contains("Updated unrelated skill") {
+                assert!(confirm.matches(&new_row.id, &new_row.source));
+                remove_confirmed(&vault, &confirm.source).unwrap();
+                let result = std::fs::read_to_string(&profile).unwrap();
+                assert!(!result.contains("Confirmed bullet"));
+                assert!(result.contains("Updated unrelated skill"));
+            } else {
+                assert!(!confirm.matches(&new_row.id, &new_row.source));
+                assert!(matches!(
+                    remove_confirmed(&vault, &confirm.source),
+                    Err(inline_core::Error::Conflict(_))
+                ));
+                assert_eq!(std::fs::read_to_string(&profile).unwrap(), updated);
+            }
+        }
+    }
+
+    #[test]
+    fn activation_stamp_ignores_reads_and_detects_nested_external_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = Vault::open(tmp.path())
+            .unwrap()
+            .with_git_env(Default::default());
+        let before = VaultStamp::capture(&vault).unwrap();
+        vault.start().unwrap();
+        vault.load_profile("ui").unwrap();
+        vault.search("typography", None).unwrap();
+        assert_eq!(VaultStamp::capture(&vault), Some(before.clone()));
+        vault
+            .add_note(inline_core::NewNote {
+                body: "New note".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let after_note = VaultStamp::capture(&vault).unwrap();
+        assert!(before.only_notes_changed(&after_note));
+        let profile = vault.profile_file_path("ui").unwrap();
+        let contents = std::fs::read_to_string(&profile).unwrap();
+        std::fs::write(&profile, format!("{contents}\nNew guide\n")).unwrap();
+        let after_profile = VaultStamp::capture(&vault).unwrap();
+        assert_ne!(after_profile, after_note);
+        assert!(!after_note.only_notes_changed(&after_profile));
+    }
 
     #[test]
     fn capture_save_preserves_open_note_draft_and_same_note_state() {

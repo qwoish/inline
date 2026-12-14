@@ -81,37 +81,8 @@ pub fn build_needs(
         }
     }
 
-    let notes = vault.note_list(inline_core::NoteFilter::Letters);
-    for n in notes.iter().filter(|n| n.proposed) {
-        let by = vault
-            .note_show(&n.id)
-            .ok()
-            .and_then(|v| v.by)
-            .filter(|b| !b.is_empty())
-            .unwrap_or_else(|| "An agent".into());
-        let to = match &n.about {
-            Some(inline_core::Target::Project(p)) => vault
-                .project(p)
-                .map(|p| format!(" to agents in {}", p.title()))
-                .unwrap_or_default(),
-            Some(inline_core::Target::Profile(p)) => {
-                format!(" to agents in {}", vault.profile_title(p))
-            }
-            _ => String::new(),
-        };
-        let sentence = format!("{by} wrote a letter{to}: \u{201c}{}\u{201d}.", n.title);
-        out.push(NeedItem {
-            key: format!("letter:{}", n.id),
-            target: NeedTarget::Note(n.id.clone()),
-            heading: "Letter".into(),
-            strip_sentence: sentence.clone(),
-            sentence,
-            detail: Some("Agents won't see it until you send it.".into()),
-            action: "Read it".into(),
-            commands: Vec::new(),
-            open_label: None,
-        });
-    }
+    let (letters, due) = vault.note_attention(today);
+    out.extend(letter_needs(vault, letters));
 
     for p in profiles {
         let items = review_items(p);
@@ -133,28 +104,84 @@ pub fn build_needs(
         });
     }
 
-    for n in vault.notes_due_on(today) {
-        let when = match n.remind.as_deref() {
-            Some(d) if d < today => format!(" on {}", crate::notes_model::remind_label(d)),
-            _ => " today".to_string(),
+    out.extend(due.into_iter().map(|note| reminder_need(note, today)));
+    out
+}
+
+/// Refreshes note-derived items without loading profile items or review requests again.
+pub fn refresh_note_needs(vault: &Vault, today: &str, needs: &mut Vec<NeedItem>) {
+    let (letters, due) = vault.note_attention(today);
+    needs.retain(|n| !matches!(n.target, NeedTarget::Note(_)));
+    let insert_at = needs
+        .iter()
+        .position(|n| matches!(n.target, NeedTarget::Rules(_)))
+        .unwrap_or(needs.len());
+    needs.splice(insert_at..insert_at, letter_needs(vault, letters));
+    needs.extend(due.into_iter().map(|note| reminder_need(note, today)));
+}
+
+fn letter_needs(vault: &Vault, notes: Vec<inline_core::Note>) -> impl Iterator<Item = NeedItem> {
+    notes.into_iter().map(|note| {
+        let by = note
+            .by()
+            .filter(|by| !by.is_empty())
+            .unwrap_or_else(|| "An agent".into());
+        let to = match note.about() {
+            Some(inline_core::Target::Project(p)) => vault
+                .project(&p)
+                .map(|p| format!(" to agents in {}", p.title()))
+                .unwrap_or_default(),
+            Some(inline_core::Target::Profile(p)) => {
+                format!(" to agents in {}", vault.profile_title(&p))
+            }
+            _ => String::new(),
         };
-        let sentence = format!(
-            "You asked to come back to \u{201c}{}\u{201d}{when}.",
-            n.title
-        );
-        out.push(NeedItem {
-            key: format!("remind:{}", n.id),
-            target: NeedTarget::Note(n.id.clone()),
-            heading: "Reminder".into(),
+        let sentence = format!("{by} wrote a letter{to}: \u{201c}{}\u{201d}.", note.title());
+        NeedItem {
+            key: format!("letter:{}", note.id),
+            target: NeedTarget::Note(note.id),
+            heading: "Letter".into(),
             strip_sentence: sentence.clone(),
             sentence,
-            detail: None,
-            action: "Open".into(),
+            detail: Some("Agents won't see it until you send it.".into()),
+            action: "Read it".into(),
             commands: Vec::new(),
-            open_label: Some("Done".into()),
-        });
+            open_label: None,
+        }
+    })
+}
+
+/// Updates due reminders for a new local date while preserving other inbox entries.
+pub fn refresh_reminder_needs(vault: &Vault, today: &str, out: &mut Vec<NeedItem>) {
+    out.retain(|n| !n.key.starts_with("remind:"));
+    out.extend(
+        vault
+            .notes_due_on(today)
+            .into_iter()
+            .map(|note| reminder_need(note, today)),
+    );
+}
+
+fn reminder_need(note: inline_core::NoteSummary, today: &str) -> NeedItem {
+    let when = match note.remind.as_deref() {
+        Some(d) if d < today => format!(" on {}", crate::notes_model::remind_label(d)),
+        _ => " today".to_string(),
+    };
+    let sentence = format!(
+        "You asked to come back to \u{201c}{}\u{201d}{when}.",
+        note.title
+    );
+    NeedItem {
+        key: format!("remind:{}", note.id),
+        target: NeedTarget::Note(note.id),
+        heading: "Reminder".into(),
+        strip_sentence: sentence.clone(),
+        sentence,
+        detail: None,
+        action: "Open".into(),
+        commands: Vec::new(),
+        open_label: Some("Done".into()),
     }
-    out
 }
 
 /// Refreshes ONLY the `account:*` entries in `needs` (used on window activation when
@@ -551,6 +578,29 @@ mod tests {
 
     /// A vault with one project over a scratch repo that pushes as the wrong account, in
     /// its own git and gh setup (never this machine's).
+    #[test]
+    fn date_change_refreshes_due_reminders_without_vault_changes() {
+        let scratch = tempfile::tempdir().unwrap();
+        let vault = Vault::open(scratch.path()).unwrap();
+        let note = vault
+            .add_note(inline_core::NewNote {
+                title: Some("For the next day".into()),
+                remind: Some("2030-01-02".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        let mut needs = Vec::new();
+        refresh_reminder_needs(&vault, "2030-01-01", &mut needs);
+        assert!(needs.is_empty());
+        refresh_reminder_needs(&vault, "2030-01-02", &mut needs);
+        assert_eq!(needs.len(), 1);
+        assert_eq!(needs[0].target, NeedTarget::Note(note.id));
+        assert!(needs[0].sentence.ends_with("today."));
+        refresh_reminder_needs(&vault, "2030-01-04", &mut needs);
+        assert_eq!(needs.len(), 1);
+        assert!(!needs[0].sentence.ends_with("today."));
+    }
+
     #[test]
     fn project_page_matches_start_and_home_needs_the_fix() {
         let tmp = tempfile::tempdir().unwrap();

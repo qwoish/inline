@@ -14,10 +14,9 @@ use inline_core::{ImageInput, Target};
 use super::{ActivePage, EditTarget, MainWindow};
 use crate::clipboard::{self, CapturedImage};
 use crate::components::{
-    ActionMenu, AddBox, AgentSheet, Anchor, Button, ButtonKind, DatedParts, FloatAlign,
-    InlineEditor, KeyHandler, PageHeader, PartLook, PasteHandler, SearchPanel, SearchRow,
-    Segmented, StrHandler, TitleList, TitleListRow, anchored, back_link, dismiss_layer,
-    empty_state, float_at,
+    ActionMenu, AddBox, AgentSheet, Anchor, Button, ButtonKind, DatedParts, FloatAlign, KeyHandler,
+    PageHeader, PartLook, PasteHandler, SearchPanel, SearchRow, Segmented, StrHandler, TitleList,
+    TitleListRow, anchored, back_link, dismiss_layer, empty_state, float_at,
 };
 use crate::notes_model::{
     AboutLists, LinkOpen, LinkRow, NotePage, NotesModel, TitleRow, local_date_in, notes_about_item,
@@ -273,11 +272,17 @@ impl MainWindow {
     }
 
     pub(super) fn begin_edit_note_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(title) = self.notes.page.as_ref().map(|p| p.title.clone()) else {
+        let Some((id, title)) = self
+            .notes
+            .page
+            .as_ref()
+            .map(|p| (p.id.clone(), p.title.clone()))
+        else {
             return;
         };
         self.start_editor(
             EditTarget::NoteTitle {
+                id,
                 expected: title.clone(),
             },
             title,
@@ -293,22 +298,25 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(part) = self
-            .notes
-            .page
-            .as_ref()
-            .and_then(|p| p.parts.get(index))
-            .cloned()
-        else {
+        let Some(note) = self.notes.page.as_ref() else {
+            return;
+        };
+        let Some(expected) = inline_core::NotePartEdit::capture(
+            note.parts.iter().map(|part| part.edit_key.clone()),
+            index,
+        ) else {
+            return;
+        };
+        let Some(part) = note.parts.get(index) else {
             return;
         };
         self.start_editor(
             EditTarget::NotePart {
+                id: note.id.clone(),
                 index,
-                expected_at: part.at_utc,
-                expected_text: part.text.clone(),
+                expected,
             },
-            part.text,
+            part.text.clone(),
             true,
             window,
             cx,
@@ -329,7 +337,7 @@ impl MainWindow {
         if text.is_empty() && image.is_none() {
             return;
         }
-        match self.vault.append_note(&id, &text, image) {
+        match self.vault.append_note(&format!("id:{id}"), &text, image) {
             Ok(saved) => {
                 self.notes.add_image = None;
                 self.notes
@@ -343,14 +351,14 @@ impl MainWindow {
 
     fn set_note_shared(&mut self, shared: bool, cx: &mut Context<Self>) {
         if let Some(id) = self.note_id() {
-            let r = self.vault.set_note_share(&id, shared);
+            let r = self.vault.set_note_share(&format!("id:{id}"), shared);
             self.saved(r, cx);
         }
     }
 
     fn send_letter(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.note_id() {
-            let r = self.vault.resend(&id);
+            let r = self.vault.resend(&format!("id:{id}"));
             self.saved(r, cx);
         }
     }
@@ -392,11 +400,13 @@ impl MainWindow {
         };
         match action {
             MenuAction::Remind(days) => {
-                let r = self.vault.set_note_remind(&id, Some(&local_date_in(days)));
+                let r = self
+                    .vault
+                    .set_note_remind(&format!("id:{id}"), Some(&local_date_in(days)));
                 self.saved(r, cx);
             }
             MenuAction::ClearRemind => {
-                let r = self.vault.set_note_remind(&id, None);
+                let r = self.vault.set_note_remind(&format!("id:{id}"), None);
                 self.saved(r, cx);
             }
             MenuAction::OpenInEditor => {
@@ -407,7 +417,7 @@ impl MainWindow {
                 }
             }
             MenuAction::SendAgain => self.send_letter(cx),
-            MenuAction::Archive => match self.vault.archive_note(&id, true) {
+            MenuAction::Archive => match self.vault.archive_note(&format!("id:{id}"), true) {
                 Ok(saved) => {
                     self.note_back(cx);
                     self.saved(Ok(saved), cx);
@@ -419,7 +429,7 @@ impl MainWindow {
 
     /// A reminder's `Done` on Home: clears it.
     pub(super) fn clear_reminder(&mut self, id: &str, cx: &mut Context<Self>) {
-        let r = self.vault.set_note_remind(id, None);
+        let r = self.vault.set_note_remind(&format!("id:{id}"), None);
         self.saved(r, cx);
     }
 
@@ -596,7 +606,7 @@ impl MainWindow {
 
     /// A note opens its page; a rule, reference or memory opens on its profile's page.
     fn open_by_id(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.vault.find_note(id).is_ok() {
+        if self.vault.find_note(&format!("id:{id}")).is_ok() {
             self.open_note(id, window, cx);
             return;
         }
@@ -699,11 +709,28 @@ impl MainWindow {
                 input.update(cx, |s, cx| s.set_value(draft, window, cx));
             }
             if let Some(ms) = opts.start_note_edit_save_after_ms {
+                let reselect = opts.start_note_edit_reselect;
                 cx.spawn_in(window, async move |this, cx| {
                     cx.background_executor()
                         .timer(std::time::Duration::from_millis(ms))
                         .await;
                     let _ = this.update_in(cx, |view, window, cx| view.save_edit(window, cx));
+                    if let Some(index) = reselect {
+                        let pause = std::time::Duration::from_millis(ms);
+                        cx.background_executor().timer(pause).await;
+                        let selected = this.update_in(cx, |view, window, cx| {
+                            if !view.edit_conflict {
+                                return false;
+                            }
+                            view.begin_edit_note_part(index, window, cx);
+                            !view.edit_conflict
+                        });
+                        if selected.is_ok_and(|selected| selected) {
+                            cx.background_executor().timer(pause).await;
+                            let _ =
+                                this.update_in(cx, |view, window, cx| view.save_edit(window, cx));
+                        }
+                    }
                 })
                 .detach();
             }
@@ -815,7 +842,15 @@ impl MainWindow {
     pub(super) fn render_note_page(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let pal = self.theme_mode.palette();
         let Some(p) = self.notes.page.clone() else {
-            return vec![empty_state("This note isn't there any more.", pal)];
+            let mut out = vec![empty_state("This note isn't there any more.", pal)];
+            if let Some(input) = &self.edit_input {
+                out.push(
+                    self.inline_editor("missing-note-draft", input, cx)
+                        .multi_line(true)
+                        .into_any_element(),
+                );
+            }
+            return out;
         };
         let mut out = vec![back_link(
             self.back_label(),
@@ -829,12 +864,9 @@ impl MainWindow {
         let editing_title = matches!(self.edit_target, Some(EditTarget::NoteTitle { .. }));
         let title_editor = if editing_title && let Some(input) = &self.edit_input {
             Some(
-                InlineEditor::new("note-title-editor", pal, input.clone())
+                self.inline_editor("note-title-editor", input, cx)
                     .style(theme::DISPLAY)
-                    .hint("Enter to save · Esc")
-                    .error(self.edit_error.clone())
-                    .on_save(cx.listener(|this, _, window, cx| this.save_edit(window, cx)))
-                    .on_cancel(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx)))
+                    .hint("Enter to save")
                     .into_any_element(),
             )
         } else {
@@ -921,12 +953,9 @@ impl MainWindow {
         let editing_part = match self.edit_target {
             Some(EditTarget::NotePart { index: i, .. }) => self.edit_input.as_ref().map(|input| {
                 (
-                    i,
-                    InlineEditor::new("note-part-editor", pal, input.clone())
+                    if self.edit_conflict { usize::MAX } else { i },
+                    self.inline_editor("note-part-editor", input, cx)
                         .multi_line(true)
-                        .error(self.edit_error.clone())
-                        .on_save(cx.listener(|this, _, window, cx| this.save_edit(window, cx)))
-                        .on_cancel(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx)))
                         .into_any_element(),
                 )
             }),
@@ -992,11 +1021,35 @@ impl MainWindow {
                 images: x.images.clone(),
             })
             .collect();
+        let displayed_id = p.id.clone();
+        let displayed_parts: Vec<_> = p.parts.iter().map(|part| part.edit_key.clone()).collect();
         out.push(
             DatedParts::new(pal, parts)
                 .editing(editing_part)
                 .last(add_box)
-                .on_edit(Rc::new(cx.listener(|this, i: &usize, window, cx| {
+                .on_edit(Rc::new(cx.listener(move |this, i: &usize, window, cx| {
+                    let displayed =
+                        inline_core::NotePartEdit::capture(displayed_parts.iter().cloned(), *i);
+                    let current = this
+                        .notes
+                        .page
+                        .as_ref()
+                        .filter(|note| note.id == displayed_id)
+                        .and_then(|note| {
+                            inline_core::NotePartEdit::capture(
+                                note.parts.iter().map(|part| part.edit_key.clone()),
+                                *i,
+                            )
+                        });
+                    if current.is_none() || current != displayed {
+                        this.push_toast(
+                            "That entry changed. Select it again to edit the current text.".into(),
+                            None,
+                            None,
+                            cx,
+                        );
+                        return;
+                    }
                     this.keyboard_focus = false;
                     this.begin_edit_note_part(*i, window, cx);
                 })))

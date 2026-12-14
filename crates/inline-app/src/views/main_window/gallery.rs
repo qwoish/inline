@@ -108,7 +108,7 @@ impl MainWindow {
         self.load_about(cx);
         self.open_item_id = None;
         self.closing_item_id = None;
-        self.confirm_remove_id = None;
+        self.confirm_remove = None;
         self.move_picker_id = None;
         self.cancel_edit_silent();
         self.review_mode = false;

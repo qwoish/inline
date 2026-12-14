@@ -200,6 +200,9 @@ fn parse_args() -> CliArgs {
                     launch.start_note_edit_save_after_ms = Some(ms);
                 }
             }
+            "--note-edit-reselect" => {
+                launch.start_note_edit_reselect = args.next().and_then(|i| i.parse().ok());
+            }
             "--note-menu" => launch.start_note_menu = true,
             "--note-link" => {
                 if let Some(q) = args.next() {
@@ -325,6 +328,9 @@ fn parse_args() -> CliArgs {
         }
     }
 
+    if !offscreen {
+        launch.start_note_edit_reselect = None;
+    }
     CliArgs {
         vault,
         settings,

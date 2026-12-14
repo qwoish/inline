@@ -20,6 +20,9 @@ pub struct InlineEditor {
     hint: SharedString,
     error: Option<String>,
     on_save: Option<ClickHandler>,
+    on_review: Option<ClickHandler>,
+    disk_text: Option<String>,
+    conflicted: bool,
     on_cancel: Option<ClickHandler>,
 }
 
@@ -34,6 +37,9 @@ impl InlineEditor {
             hint: "Ctrl+Enter to save · Esc".into(),
             error: None,
             on_save: None,
+            on_review: None,
+            disk_text: None,
+            conflicted: false,
             on_cancel: None,
         }
     }
@@ -61,6 +67,24 @@ impl InlineEditor {
         self
     }
 
+    pub fn detached(mut self) -> Self {
+        self.conflicted = true;
+        self.hint = "Select the text you want to edit to use this draft.".into();
+        self
+    }
+
+    pub fn conflict(mut self, current: String) -> Self {
+        self.conflicted = true;
+        self.hint = "Review the current text before retrying.".into();
+        self.disk_text = Some(current);
+        self
+    }
+
+    pub fn on_review(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_review = Some(Box::new(f));
+        self
+    }
+
     pub fn on_save(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_save = Some(Box::new(f));
         self
@@ -76,6 +100,11 @@ impl RenderOnce for InlineEditor {
     fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let pal = self.palette;
         let id = self.id;
+        let hint = if self.conflicted && self.disk_text.is_some() {
+            "Review the current text before retrying.".into()
+        } else {
+            self.hint
+        };
         div()
             .w_full()
             .flex()
@@ -118,28 +147,70 @@ impl RenderOnce for InlineEditor {
                         .child(SharedString::from(msg)),
                 )
             })
+            .when_some(self.disk_text, |el, current| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(theme::s4())
+                        .child(
+                            div()
+                                .text_token(theme::SMALL)
+                                .text_color(pal.muted)
+                                .child("Current on disk"),
+                        )
+                        .child(div().text_token(theme::BODY).text_color(pal.text).child(
+                            SharedString::from(if current.is_empty() {
+                                "(empty)".into()
+                            } else {
+                                current
+                            }),
+                        )),
+                )
+            })
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
                     .gap(theme::s8())
-                    .child(
-                        Button::new(SharedString::from(format!("{id}-save")), "Save", pal)
+                    .when(!self.conflicted, |el| {
+                        el.child(
+                            Button::new(SharedString::from(format!("{id}-save")), "Save", pal)
+                                .kind(ButtonKind::Main)
+                                .on_click_opt(self.on_save),
+                        )
+                    })
+                    .when_some(self.on_review, |el, review| {
+                        el.child(
+                            Button::new(
+                                SharedString::from(format!("{id}-review")),
+                                "Use current as base",
+                                pal,
+                            )
                             .kind(ButtonKind::Main)
-                            .on_click_opt(self.on_save),
-                    )
+                            .on_click_opt(Some(review)),
+                        )
+                    })
                     .child(
-                        Button::new(SharedString::from(format!("{id}-cancel")), "Cancel", pal)
-                            .kind(ButtonKind::Quiet)
-                            .on_click_opt(self.on_cancel),
+                        Button::new(
+                            SharedString::from(format!("{id}-cancel")),
+                            if self.conflicted {
+                                "Discard draft"
+                            } else {
+                                "Cancel"
+                            },
+                            pal,
+                        )
+                        .kind(ButtonKind::Quiet)
+                        .on_click_opt(self.on_cancel),
                     )
                     .child(
                         div()
                             .ml(theme::s8())
                             .text_token(theme::SMALL)
                             .text_color(pal.muted)
-                            .child(self.hint),
+                            .child(hint),
                     ),
             )
     }

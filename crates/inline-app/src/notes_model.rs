@@ -337,8 +337,7 @@ fn file_name(path: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PartView {
     pub date: Option<String>,
-    /// Original UTC entry timestamp (`2026-12-12T14:03:00Z`), used for optimistic conflict checks.
-    pub at_utc: Option<String>,
+    pub edit_key: inline_core::NotePartKey,
     pub text: String,
     pub images: Vec<PathBuf>,
 }
@@ -367,7 +366,9 @@ pub struct NotePage {
 
 impl NotePage {
     pub fn load(vault: &Vault, id: &str) -> Result<Self, String> {
-        let note = vault.find_note(id).map_err(|e| e.to_string())?;
+        let note = vault
+            .find_note(&format!("id:{id}"))
+            .map_err(|e| e.to_string())?;
         let summary = vault
             .summaries(std::slice::from_ref(&note))
             .pop()
@@ -383,7 +384,7 @@ impl NotePage {
                     .and_then(parse_rfc3339_secs)
                     .and_then(platform::local_time)
                     .map(|t| day_and_time(t, now)),
-                at_utc: p.at,
+                edit_key: p.edit_key(),
                 text: p.text,
                 images: p.images,
             })
@@ -399,7 +400,7 @@ impl NotePage {
                 vault
                     .clone()
                     .with_agent("cli")
-                    .letter_agent_text(&note.id)
+                    .letter_agent_text(&format!("id:{}", note.id))
                     .ok()
             })
             .flatten();
