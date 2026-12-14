@@ -18,7 +18,7 @@ use serde::Serialize;
 use crate::frontmatter::Doc;
 use crate::links::{Holder, Link, Target, doc_links};
 use crate::ops::{ImageInput, Names, item_doc};
-use crate::store::Change;
+use crate::store::{Change, sha256_hex};
 use crate::util::{new_id, now_rfc3339, one_line, slug, truncate};
 use crate::{Error, Result, Saved, Vault};
 
@@ -365,6 +365,45 @@ pub struct NotePart {
     image_lines: Vec<String>,
 }
 
+/// Comparable Markdown content of a note part, including references to missing images.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotePartKey {
+    at: Option<String>,
+    text: String,
+    image_lines: Vec<String>,
+}
+
+impl NotePart {
+    pub fn edit_key(&self) -> NotePartKey {
+        NotePartKey {
+            at: self.at.clone(),
+            text: self.text.clone(),
+            image_lines: self.image_lines.clone(),
+        }
+    }
+}
+
+/// The original entries through the selected position, plus the count of identical entries.
+/// This rejects shifted duplicates while allowing unrelated content to be appended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotePartEdit {
+    through_target: Vec<NotePartKey>,
+    identical: usize,
+}
+
+impl NotePartEdit {
+    pub fn capture(parts: impl IntoIterator<Item = NotePartKey>, index: usize) -> Option<Self> {
+        let mut through_target: Vec<_> = parts.into_iter().collect();
+        let target = through_target.get(index)?;
+        let identical = through_target.iter().filter(|part| *part == target).count();
+        through_target.truncate(index + 1);
+        Some(Self {
+            through_target,
+            identical,
+        })
+    }
+}
+
 /// `## 2026-12-12 14:03 UTC` as `2026-12-12T14:03:00Z`.
 fn entry_at(line: &str) -> Option<String> {
     let h = line.trim_end().strip_prefix("## ")?;
@@ -480,14 +519,6 @@ fn entry_heading() -> String {
 impl Vault {
     /// Every note, oldest first, and the files that couldn't be read.
     pub fn notes(&self) -> (Vec<Note>, Vec<String>) {
-        self.notes_prefiltered(|_| true)
-    }
-
-    /// Reads notes whose raw frontmatter passes `keep_fm` (skips YAML parsing for all others).
-    pub(crate) fn notes_prefiltered(
-        &self,
-        keep_fm: impl Fn(&str) -> bool + Sync,
-    ) -> (Vec<Note>, Vec<String>) {
         let Ok(entries) = fs::read_dir(self.path(NOTES_DIR)) else {
             return (Vec::new(), Vec::new());
         };
@@ -510,28 +541,10 @@ impl Vault {
                 files.push((path, stem.to_string(), rel));
             }
         }
-        let results = crate::util::par_map(files, |(path, stem, rel)| {
-            let text = match fs::read_to_string(&path) {
-                Ok(t) => t,
-                Err(e) => return Some(Err(format!("{rel}: {e}"))),
-            };
-            let fm = crate::frontmatter::frontmatter_slice(&text).unwrap_or("");
-            if !keep_fm(fm) {
-                return None;
-            }
-            match Doc::parse(&text) {
-                Ok(doc) => Some(Ok(Note {
-                    id: doc.get_str("id").unwrap_or_else(|| rel.clone()),
-                    name: stem,
-                    rel,
-                    doc,
-                })),
-                Err(e) => Some(Err(format!("{rel}: {e}"))),
-            }
-        });
+        let results = crate::util::par_map(files, |(path, stem, rel)| read_note(&path, stem, rel));
         let mut out = Vec::new();
         let mut problems = Vec::new();
-        for r in results.into_iter().flatten() {
+        for r in results {
             match r {
                 Ok(n) => out.push(n),
                 Err(p) => problems.push(p),
@@ -549,6 +562,15 @@ impl Vault {
         &self,
         keep_meta: impl Fn(&NoteMetaView<'_>) -> bool,
     ) -> (Vec<Note>, Vec<String>) {
+        self.notes_by_meta_or_name(keep_meta, None)
+    }
+
+    fn notes_by_meta_or_name(
+        &self,
+        keep_meta: impl Fn(&NoteMetaView<'_>) -> bool,
+        name: Option<&str>,
+    ) -> (Vec<Note>, Vec<String>) {
+        let keep_name = |stem: &str| name.is_some_and(|name| stem.eq_ignore_ascii_case(name));
         let notes_dir = self.path(NOTES_DIR);
         let Ok(entries) = fs::read_dir(&notes_dir) else {
             return (Vec::new(), Vec::new());
@@ -558,6 +580,7 @@ impl Vault {
             size: u64,
             mtime_s: u64,
             mtime_ns: u32,
+            created: String,
         }
         let mut dir_notes: Vec<DirNote> = Vec::new();
         for entry in entries.flatten() {
@@ -572,7 +595,7 @@ impl Vault {
                 continue;
             }
             let Ok(meta) = entry.metadata() else { continue };
-            if !meta.is_file() {
+            if !meta.is_file() || !entry.file_type().is_ok_and(|kind| kind.is_file()) {
                 continue;
             }
             let (mtime_s, mtime_ns) = meta
@@ -586,6 +609,7 @@ impl Vault {
                 size: meta.len(),
                 mtime_s,
                 mtime_ns,
+                created: cache_file_identity(&meta),
             });
         }
         if dir_notes.is_empty() {
@@ -613,8 +637,10 @@ impl Vault {
                 && hit.size == dn.size
                 && hit.mtime_s == dn.mtime_s
                 && hit.mtime_ns == dn.mtime_ns
+                && hit.created == dn.created
+                && hit.mtime_s != 0
             {
-                if keep_meta(hit) {
+                if keep_meta(hit) || keep_name(&dn.stem) {
                     to_parse_hits.push(idx);
                 }
             } else {
@@ -623,143 +649,107 @@ impl Vault {
             }
         }
 
-        // Fast path: 0 stale files and cache exact -> zero extra allocations, parse only matches!
-        let mut to_parse: Vec<(PathBuf, String, String, Option<String>)> =
-            Vec::with_capacity(to_parse_hits.len() + stale.len());
-        for idx in to_parse_hits {
+        let read_at = |idx: usize| {
             let stem = &dir_notes[idx].stem;
-            let fname = format!("{stem}.md");
-            to_parse.push((
-                notes_dir.join(&fname),
+            let filename = format!("{stem}.md");
+            read_note(
+                &notes_dir.join(&filename),
                 stem.clone(),
-                format!("{NOTES_DIR}/{fname}"),
-                None,
-            ));
-        }
-
-        if !stale.is_empty() || cache_dirty {
-            let stale_inputs: Vec<(usize, PathBuf, u64, u64, u32)> = stale
-                .iter()
-                .map(|&i| {
-                    let dn = &dir_notes[i];
-                    let path = notes_dir.join(format!("{}.md", dn.stem));
-                    (i, path, dn.size, dn.mtime_s, dn.mtime_ns)
-                })
-                .collect();
-            let scanned =
-                crate::util::par_map(stale_inputs, |(idx, path, size, mtime_s, mtime_ns)| {
-                    let text = fs::read_to_string(&path).ok();
-                    let meta = text
-                        .as_deref()
-                        .map(|t| scan_note_meta(t, size, mtime_s, mtime_ns));
-                    (idx, path, text, meta)
-                });
-            let mut scanned_map: HashMap<usize, NoteMetaEntry> =
-                HashMap::with_capacity(scanned.len());
-            for (idx, path, text, meta) in scanned {
-                let keep = match &meta {
-                    Some(m) => keep_meta(&m.as_view()),
-                    None => true,
-                };
-                if keep {
-                    let stem = dir_notes[idx].stem.clone();
-                    let rel = format!("{NOTES_DIR}/{stem}.md");
-                    to_parse.push((path, stem, rel, text));
-                }
-                if let Some(m) = meta {
-                    scanned_map.insert(idx, m);
-                }
-            }
-            if use_cache && cache_dirty {
-                let _ = save_notes_meta_cache_mixed(
-                    &cache_path,
-                    &dir_notes,
-                    &cached,
-                    &scanned_map,
-                    |dn| dn.stem.as_str(),
-                );
-            }
-        }
-
-        let parsed = crate::util::par_map(to_parse, |(path, stem, rel, preloaded)| {
-            let text = match preloaded {
-                Some(t) => t,
-                None => match fs::read_to_string(&path) {
-                    Ok(t) => t,
-                    Err(e) => return Err(format!("{rel}: {e}")),
-                },
-            };
-            match Doc::parse(&text) {
-                Ok(doc) => Ok(Note {
-                    id: doc.get_str("id").unwrap_or_else(|| rel.clone()),
-                    name: stem,
-                    rel,
-                    doc,
-                }),
-                Err(e) => Err(format!("{rel}: {e}")),
-            }
-        });
+                format!("{NOTES_DIR}/{filename}"),
+            )
+        };
         let mut out = Vec::new();
         let mut problems = Vec::new();
-        for r in parsed {
-            match r {
-                Ok(n) => out.push(n),
-                Err(p) => problems.push(p),
+        for result in crate::util::par_map(to_parse_hits, read_at) {
+            match result {
+                Ok(note) => out.push(note),
+                Err(error) => problems.push(error),
             }
+        }
+
+        let scanned = crate::util::par_map(stale, |idx| (idx, read_at(idx)));
+        let mut fresh = HashMap::new();
+        for (idx, result) in scanned {
+            match result {
+                Ok(note) => {
+                    let dir = &dir_notes[idx];
+                    let meta = NoteMetaEntry::from_note(
+                        &note,
+                        dir.size,
+                        dir.mtime_s,
+                        dir.mtime_ns,
+                        &dir.created,
+                    );
+                    if keep_meta(&meta.as_view()) || keep_name(&note.name) {
+                        out.push(note);
+                    }
+                    if use_cache {
+                        fresh.insert(idx, meta);
+                    }
+                }
+                Err(error) => problems.push(error),
+            }
+        }
+        if use_cache && cache_dirty {
+            let _ = save_notes_meta_cache_mixed(&cache_path, &dir_notes, &cached, &fresh, |dn| {
+                dn.stem.as_str()
+            });
         }
         out.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.rel.cmp(&b.rel)));
         (out, problems)
     }
 
-    /// A note by id, a 6+ character id prefix, or its file name.
+    /// Resolves a note by exact id, file name, or unique id prefix.
+    /// An explicit id selector never falls back to a file name or a different id.
     pub fn find_note(&self, spec: &str) -> Result<Note> {
-        let s = spec.trim();
-        let s = s.strip_prefix("id:").unwrap_or(s);
-        let low = s.to_ascii_lowercase();
-        // Fast path: direct filename lookup (`notes/<name>.md`) when `spec` is a plain slug.
-        if !low.is_empty() && !low.contains(['/', '\\', '.']) {
-            let direct = self.path(&format!("{NOTES_DIR}/{low}.md"));
-            if direct.is_file()
-                && let Ok(text) = fs::read_to_string(&direct)
-                && let Ok(doc) = Doc::parse(&text)
-            {
-                let rel = format!("{NOTES_DIR}/{low}.md");
-                return Ok(Note {
-                    id: doc.get_str("id").unwrap_or_else(|| rel.clone()),
-                    name: low,
-                    rel,
-                    doc,
-                });
+        let spec = spec.trim();
+        let explicit = spec
+            .split_once(':')
+            .filter(|(kind, _)| kind.trim().eq_ignore_ascii_case("id"));
+        let needle = explicit.map_or(spec, |(_, id)| id.trim());
+        let missing = || Error::NotFound(format!("No note has the id or name {needle}."));
+        if needle.is_empty() {
+            return Err(missing());
+        }
+        let complete_id = explicit.is_some() || needle.parse::<ulid::Ulid>().is_ok();
+        let allow_prefix = !complete_id && needle.len() >= 6 && !needle.contains(['/', '\\']);
+        let is_prefix = |id: &str| {
+            allow_prefix
+                && id
+                    .get(..needle.len())
+                    .is_some_and(|start| start.eq_ignore_ascii_case(needle))
+        };
+        let (notes, _) = self.notes_by_meta_or_name(
+            |m| m.id.is_empty() || m.id.eq_ignore_ascii_case(needle) || is_prefix(m.id),
+            (!complete_id).then_some(needle),
+        );
+        let mut exact = notes.iter().filter(|n| n.id.eq_ignore_ascii_case(needle));
+        if let Some(note) = exact.next() {
+            if exact.next().is_some() {
+                return Err(Error::Conflict(format!(
+                    "More than one note has the id {needle}."
+                )));
             }
+            return Ok(note.clone());
         }
-        let want = s.to_ascii_uppercase();
-        let notes = if want.len() >= 6 {
-            self.notes_by_meta(|m| m.id.is_empty() || m.id.to_ascii_uppercase().starts_with(&want))
-                .0
-        } else {
-            self.notes().0
-        };
-        if let Some(n) = notes
-            .iter()
-            .find(|n| n.name.to_ascii_lowercase() == low || n.id.eq_ignore_ascii_case(s))
-        {
-            return Ok(n.clone());
+        if complete_id {
+            return Err(missing());
         }
-        let found: Vec<&Note> = if want.len() >= 6 {
-            notes
-                .iter()
-                .filter(|n| n.id.to_ascii_uppercase().starts_with(&want))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        match found.len() {
-            0 => Err(Error::NotFound(format!("No note has the id or name {s}."))),
-            1 => Ok(found[0].clone()),
-            n => Err(Error::Invalid(format!(
-                "{n} notes start with {s}. Give more of the id."
-            ))),
+        let mut prefixes = notes.iter().filter(|n| is_prefix(&n.id));
+        let prefix = prefixes.next();
+        if prefixes.next().is_some() {
+            return Err(Error::Invalid(format!(
+                "More than one note starts with {needle}. Give more of the id."
+            )));
         }
+        let mut names = notes.iter().filter(|n| n.name.eq_ignore_ascii_case(needle));
+        let name = names.next();
+        if names.next().is_some() {
+            return Err(Error::Conflict(format!(
+                "More than one note has the filename {needle}."
+            )));
+        }
+        name.or(prefix).cloned().ok_or_else(missing)
     }
 
     /// Checks what a note is about, and gives an id its full form.
@@ -984,7 +974,7 @@ impl Vault {
             ));
         }
         let path = self.path(&note.rel);
-        let raw = fs::read_to_string(&path).map_err(|e| Error::io(path.display(), e))?;
+        let raw = self.current_doc_bytes(&note.rel, &note.doc)?;
         let mut names = Names::new(self);
         let mut changes = Vec::new();
         let mut entry = String::new();
@@ -1008,7 +998,10 @@ impl Vault {
             }
             entry.push_str(&format!("![]({}/{file})\n", note.name));
         }
-        changes.push(Change::write(note.rel.clone(), format!("{raw}{entry}")));
+        let original = sha256_hex(raw.as_bytes());
+        changes.push(
+            Change::write(note.rel.clone(), format!("{raw}{entry}")).if_unchanged(Some(original)),
+        );
         let op = self.commit_locked(
             &lock,
             "append_note",
@@ -1063,47 +1056,43 @@ impl Vault {
     }
 
     /// Optimistic-concurrency version of [`Vault::edit_note_part`]: verifies that part `index`
-    /// still has the timestamp (`expected_at`) and text (`expected_text`) the editor saw before
-    /// writing, refusing with [`Error::Conflict`] if the file changed externally.
+    /// still matches the Markdown entries the editor saw before writing, refusing with
+    /// [`Error::Conflict`] if the entry changed or shifted externally.
     pub fn edit_note_part_checked(
         &self,
         spec: &str,
         index: usize,
-        expected_at: Option<&str>,
-        expected_text: &str,
+        expected: &NotePartEdit,
         text: &str,
     ) -> Result<Saved> {
-        self.edit_note_part_inner(spec, index, Some((expected_at, expected_text)), text)
+        self.edit_note_part_inner(spec, index, Some(expected), text)
     }
 
     fn edit_note_part_inner(
         &self,
         spec: &str,
         index: usize,
-        expected: Option<(Option<&str>, &str)>,
+        expected: Option<&NotePartEdit>,
         text: &str,
     ) -> Result<Saved> {
         let lock = self.write_lock()?;
         let mut n = self.find_note(spec)?;
+        let original = self.current_doc_bytes(&n.rel, &n.doc)?;
         let parts = self.note_parts(&n);
+        if let Some(expected) = expected
+            && NotePartEdit::capture(parts.iter().map(NotePart::edit_key), index).as_ref()
+                != Some(expected)
+        {
+            return Err(Error::Conflict(
+                "This entry changed or was removed on disk while you were editing it.".into(),
+            ));
+        }
         let Some(p) = parts.get(index) else {
-            if expected.is_some() {
-                return Err(Error::Conflict(
-                    "This entry changed or was removed on disk while you were editing it. Your draft is still here — review the updated note and try again.".into(),
-                ));
-            }
             return Err(Error::NotFound(format!(
                 "{} has no part {index}.",
                 n.title()
             )));
         };
-        if let Some((exp_at, exp_text)) = expected
-            && (p.at.as_deref() != exp_at || p.text != exp_text)
-        {
-            return Err(Error::Conflict(
-                "This entry changed on disk while you were editing it. Your draft is still here — review the updated note and try again.".into(),
-            ));
-        }
         let body = n.body().to_string();
         let t = text.trim();
         let last = p.whole.end >= body.len();
@@ -1139,7 +1128,10 @@ impl Vault {
             "edit_note",
             Vec::new(),
             vec![n.id.clone()],
-            vec![Change::write(n.rel.clone(), n.doc.to_text()?)],
+            vec![
+                Change::write(n.rel.clone(), n.doc.to_text()?)
+                    .if_unchanged(Some(sha256_hex(original.as_bytes()))),
+            ],
             None,
         )?;
         Ok(self.note_saved(&n, Some(op), "Saved.".into()))
@@ -1169,6 +1161,7 @@ impl Vault {
     ) -> Result<Saved> {
         let lock = self.write_lock()?;
         let mut n = self.find_note(spec)?;
+        let original = self.current_doc_bytes(&n.rel, &n.doc)?;
         if let Some(exp) = expected_title
             && n.title() != one_line(exp)
         {
@@ -1189,7 +1182,10 @@ impl Vault {
             "edit_note",
             Vec::new(),
             vec![n.id.clone()],
-            vec![Change::write(n.rel.clone(), n.doc.to_text()?)],
+            vec![
+                Change::write(n.rel.clone(), n.doc.to_text()?)
+                    .if_unchanged(Some(sha256_hex(original.as_bytes()))),
+            ],
             None,
         )?;
         Ok(self.note_saved(&n, Some(op), format!("Renamed it {title}.")))
@@ -1199,6 +1195,7 @@ impl Vault {
     pub fn set_note_remind(&self, spec: &str, remind: Option<&str>) -> Result<Saved> {
         let lock = self.write_lock()?;
         let mut n = self.find_note(spec)?;
+        let original = self.current_doc_bytes(&n.rel, &n.doc)?;
         let remind = remind
             .map(str::trim)
             .filter(|r| !r.is_empty())
@@ -1216,7 +1213,10 @@ impl Vault {
             "remind_note",
             Vec::new(),
             vec![n.id.clone()],
-            vec![Change::write(n.rel.clone(), n.doc.to_text()?)],
+            vec![
+                Change::write(n.rel.clone(), n.doc.to_text()?)
+                    .if_unchanged(Some(sha256_hex(original.as_bytes()))),
+            ],
             None,
         )?;
         let msg = match &remind {
@@ -1231,6 +1231,7 @@ impl Vault {
     pub fn archive_note(&self, spec: &str, archived: bool) -> Result<Saved> {
         let lock = self.write_lock()?;
         let mut n = self.find_note(spec)?;
+        let original = self.current_doc_bytes(&n.rel, &n.doc)?;
         if n.is_archived() == archived {
             return Ok(self.note_saved(&n, None, "Nothing to change.".into()));
         }
@@ -1244,7 +1245,10 @@ impl Vault {
             "archive_note",
             Vec::new(),
             vec![n.id.clone()],
-            vec![Change::write(n.rel.clone(), n.doc.to_text()?)],
+            vec![
+                Change::write(n.rel.clone(), n.doc.to_text()?)
+                    .if_unchanged(Some(sha256_hex(original.as_bytes()))),
+            ],
             None,
         )?;
         let title = n.title();
@@ -1348,14 +1352,9 @@ impl Vault {
     /// Notes about one project, profile or item, oldest first, for its page. Archived
     /// notes are left out.
     pub fn notes_about(&self, target: &Target) -> Vec<Note> {
-        let needle = match target {
-            Target::Id(id) => id.clone(),
-            other => other.to_string(),
-        };
+        let needle = target.to_string();
         self.notes_by_meta(|m| {
-            (m.flags & META_FLAG_ABOUT) != 0
-                && (m.about.is_empty()
-                    || crate::frontmatter::ascii_contains_ignore_case(m.about, &needle))
+            (m.flags & META_FLAG_ABOUT) != 0 && (m.about.is_empty() || m.about == needle)
         })
         .0
         .into_iter()
@@ -1389,6 +1388,27 @@ impl Vault {
             body: n.body().to_string(),
             links: self.link_list(&format!("id:{}", n.id))?,
         })
+    }
+
+    /// Note-backed inbox entries for the desktop, using one metadata scan.
+    pub fn note_attention(&self, today: &str) -> (Vec<Note>, Vec<NoteSummary>) {
+        let notes = self
+            .notes_by_meta(|m| (m.flags & (META_FLAG_FOR | META_FLAG_REMIND)) != 0)
+            .0;
+        let mut proposed = Vec::new();
+        let mut due = Vec::new();
+        for note in notes {
+            if note.is_archived() {
+                continue;
+            }
+            if note.remind().is_some_and(|date| date.as_str() <= today) {
+                due.push(note.clone());
+            }
+            if note.is_letter() && note.is_proposed() {
+                proposed.push(note);
+            }
+        }
+        (proposed, self.summaries(&due))
     }
 
     /// Letters no agent has acknowledged, about any of these targets, oldest first.
@@ -1548,6 +1568,7 @@ impl Vault {
     pub fn ack(&self, id: &str) -> Result<Saved> {
         let lock = self.write_lock()?;
         let mut n = self.find_note(id)?;
+        let original = self.current_doc_bytes(&n.rel, &n.doc)?;
         if !self.agent_can_see_note(&n) {
             // Agents call this: a note they can't see isn't there for them.
             return Err(Error::NotFound(format!(
@@ -1572,7 +1593,10 @@ impl Vault {
             "ack",
             Vec::new(),
             vec![n.id.clone()],
-            vec![Change::write(n.rel.clone(), n.doc.to_text()?)],
+            vec![
+                Change::write(n.rel.clone(), n.doc.to_text()?)
+                    .if_unchanged(Some(sha256_hex(original.as_bytes()))),
+            ],
             None,
         )?;
         Ok(self.note_saved(
@@ -1587,6 +1611,7 @@ impl Vault {
     pub fn resend(&self, id: &str) -> Result<Saved> {
         let lock = self.write_lock()?;
         let mut n = self.find_note(id)?;
+        let original = self.current_doc_bytes(&n.rel, &n.doc)?;
         if !n.is_letter() {
             return Err(Error::Invalid(format!("{} isn't a letter.", n.id)));
         }
@@ -1606,7 +1631,10 @@ impl Vault {
             "resend",
             Vec::new(),
             vec![n.id.clone()],
-            vec![Change::write(n.rel.clone(), n.doc.to_text()?)],
+            vec![
+                Change::write(n.rel.clone(), n.doc.to_text()?)
+                    .if_unchanged(Some(sha256_hex(original.as_bytes()))),
+            ],
             None,
         )?;
         Ok(self.note_saved(
@@ -1625,6 +1653,7 @@ impl Vault {
     pub fn set_note_share(&self, id: &str, share: bool) -> Result<Saved> {
         let lock = self.write_lock()?;
         let mut n = self.find_note(id)?;
+        let original = self.current_doc_bytes(&n.rel, &n.doc)?;
         if n.is_shared() == share {
             return Ok(self.note_saved(&n, None, "Nothing to change.".into()));
         }
@@ -1638,7 +1667,10 @@ impl Vault {
             "share_note",
             Vec::new(),
             vec![n.id.clone()],
-            vec![Change::write(n.rel.clone(), n.doc.to_text()?)],
+            vec![
+                Change::write(n.rel.clone(), n.doc.to_text()?)
+                    .if_unchanged(Some(sha256_hex(original.as_bytes()))),
+            ],
             None,
         )?;
         let msg = match (share, n.is_letter()) {
@@ -1689,25 +1721,52 @@ impl Vault {
         }
         match n.about() {
             Some(Target::Profile(p)) => !self.visible(&p),
-            Some(Target::Id(id)) => {
-                if let Ok(item) = self.find_item(&id) {
-                    return !self.visible(&item.profile);
-                }
-                if let Ok(other) = self.find_note(&id) {
-                    return self.note_hidden_rec(&other, seen);
-                }
-                false
-            }
+            Some(Target::Id(id)) => match self.find_any(&id, true) {
+                Ok(Holder::Item(item)) => !self.visible(&item.profile),
+                Ok(Holder::Note(other)) => self.note_hidden_rec(&other, seen),
+                Ok(_) | Err(Error::NotFound(_)) => false,
+                Err(_) => true,
+            },
             _ => false,
         }
     }
 }
 
-/// Disposable, mtime-validated metadata cache for large `notes/` directories.
-/// Stored inside `.inline/` (ignored by the file watcher and git), self-healing if deleted
-/// or corrupted, and validated against live `(size, mtime)` from `read_dir` on every read.
+fn read_note(
+    path: &std::path::Path,
+    name: String,
+    rel: String,
+) -> std::result::Result<Note, String> {
+    let doc = fs::read_to_string(path)
+        .map_err(|e| format!("{rel}: {e}"))
+        .and_then(|text| Doc::parse(&text).map_err(|e| format!("{rel}: {e}")))?;
+    Ok(Note {
+        id: doc.get_str("id").unwrap_or_else(|| rel.clone()),
+        name,
+        rel,
+        doc,
+    })
+}
+
+fn cache_file_identity(meta: &fs::Metadata) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        format!("{}:{}:{}", meta.ino(), meta.ctime(), meta.ctime_nsec())
+    }
+    #[cfg(not(unix))]
+    {
+        meta.created()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|t| t.as_nanos().to_string())
+            .unwrap_or_default()
+    }
+}
+
+/// Disposable cache derived from parsed notes and validated against directory metadata.
 const NOTES_META_CACHE: &str = ".inline/notes-meta.tsv";
-const NOTES_META_HEADER: &str = "v1";
+const NOTES_META_HEADER: &str = "v2";
 const NOTES_META_MIN_FILES: usize = 64;
 
 pub(crate) const META_FLAG_FOR: u8 = 1 << 0;
@@ -1719,30 +1778,59 @@ pub(crate) const META_FLAG_ABOUT: u8 = 1 << 5;
 
 #[derive(Clone, Copy)]
 pub(crate) struct NoteMetaView<'a> {
-    pub(crate) size: u64,
-    pub(crate) mtime_s: u64,
-    pub(crate) mtime_ns: u32,
+    size: u64,
+    mtime_s: u64,
+    mtime_ns: u32,
+    created: &'a str,
     pub(crate) flags: u8,
     pub(crate) id: &'a str,
-    pub(crate) about: &'a str,
+    about: &'a str,
 }
 
-#[derive(Clone)]
 struct NoteMetaEntry {
     size: u64,
     mtime_s: u64,
     mtime_ns: u32,
+    created: String,
     flags: u8,
     id: String,
     about: String,
 }
 
 impl NoteMetaEntry {
+    fn from_note(note: &Note, size: u64, mtime_s: u64, mtime_ns: u32, created: &str) -> Self {
+        let about = note
+            .about()
+            .map(|target| target.to_string())
+            .unwrap_or_default();
+        let flags = [
+            (note.is_letter(), META_FLAG_FOR),
+            (note.is_shared(), META_FLAG_SHARE),
+            (note.remind().is_some(), META_FLAG_REMIND),
+            (note.is_archived(), META_FLAG_ARCHIVED),
+            (note.doc.meta.contains_key("links"), META_FLAG_LINKS),
+            (!about.is_empty(), META_FLAG_ABOUT),
+        ]
+        .into_iter()
+        .filter_map(|(has, flag)| has.then_some(flag))
+        .fold(0, |flags, flag| flags | flag);
+        Self {
+            size,
+            mtime_s,
+            mtime_ns,
+            created: created.into(),
+            flags,
+            id: note.id.clone(),
+            about,
+        }
+    }
+
     fn as_view(&self) -> NoteMetaView<'_> {
         NoteMetaView {
             size: self.size,
             mtime_s: self.mtime_s,
             mtime_ns: self.mtime_ns,
+            created: &self.created,
             flags: self.flags,
             id: &self.id,
             about: &self.about,
@@ -1750,57 +1838,33 @@ impl NoteMetaEntry {
     }
 }
 
-fn scan_note_meta(text: &str, size: u64, mtime_s: u64, mtime_ns: u32) -> NoteMetaEntry {
-    let fm = crate::frontmatter::frontmatter_slice(text).unwrap_or("");
-    let mut flags = 0u8;
-    let mut id = String::new();
-    let mut about = String::new();
-    for line in fm.lines() {
-        if line.starts_with([' ', '\t', '#']) || line.is_empty() {
-            continue;
-        }
-        let Some((raw_k, raw_v)) = line.split_once(':') else {
-            continue;
-        };
-        let k = raw_k.trim().trim_matches(['"', '\'']);
-        let v = raw_v.trim().trim_matches(['"', '\'']);
-        match k {
-            "for" => flags |= META_FLAG_FOR,
-            "share" => flags |= META_FLAG_SHARE,
-            "remind" => flags |= META_FLAG_REMIND,
-            "archived" => flags |= META_FLAG_ARCHIVED,
-            "links" => flags |= META_FLAG_LINKS,
-            "about" => {
-                flags |= META_FLAG_ABOUT;
-                if !v.contains(['\t', '\r', '\n']) {
-                    about = v.to_string();
-                }
-            }
-            "id" if !v.contains(['\t', '\r', '\n']) => {
-                id = v.to_string();
-            }
-            _ => {}
-        }
-    }
-    NoteMetaEntry {
-        size,
-        mtime_s,
-        mtime_ns,
-        flags,
-        id,
-        about,
-    }
-}
-
 fn parse_notes_meta_cache_borrowed(raw: &str) -> HashMap<&str, NoteMetaView<'_>> {
-    let mut lines = raw.lines();
-    if lines.next() != Some(NOTES_META_HEADER) {
+    let Some((header, body)) = raw.split_once('\n') else {
+        return HashMap::new();
+    };
+    let Some(checksum) = header
+        .strip_prefix(NOTES_META_HEADER)
+        .and_then(|v| v.strip_prefix('\t'))
+    else {
+        return HashMap::new();
+    };
+    if crate::store::sha256_hex(body.as_bytes()) != checksum {
         return HashMap::new();
     }
-    let mut out = HashMap::with_capacity(raw.len() / 70);
-    for line in lines {
+    let mut out = HashMap::with_capacity(raw.len() / 100);
+    for line in body.lines() {
         let mut cols = line.split('\t');
-        let (Some(stem), Some(size), Some(ms), Some(mns), Some(flags), Some(id), Some(about)) = (
+        let (
+            Some(stem),
+            Some(size),
+            Some(ms),
+            Some(mns),
+            Some(flags),
+            Some(id),
+            Some(about),
+            Some(created),
+            None,
+        ) = (
             cols.next(),
             cols.next(),
             cols.next(),
@@ -1808,26 +1872,36 @@ fn parse_notes_meta_cache_borrowed(raw: &str) -> HashMap<&str, NoteMetaView<'_>>
             cols.next(),
             cols.next(),
             cols.next(),
-        ) else {
-            continue;
+            cols.next(),
+            cols.next(),
+        )
+        else {
+            return HashMap::new();
         };
-        if let (Ok(size), Ok(mtime_s), Ok(mtime_ns), Ok(flags)) = (
+        let (Ok(size), Ok(mtime_s), Ok(mtime_ns), Ok(flags)) = (
             size.parse::<u64>(),
             ms.parse::<u64>(),
             mns.parse::<u32>(),
             flags.parse::<u8>(),
-        ) {
-            out.insert(
+        ) else {
+            return HashMap::new();
+        };
+        if out
+            .insert(
                 stem,
                 NoteMetaView {
                     size,
                     mtime_s,
                     mtime_ns,
+                    created,
                     flags,
                     id,
                     about,
                 },
-            );
+            )
+            .is_some()
+        {
+            return HashMap::new();
         }
     }
     out
@@ -1840,9 +1914,7 @@ fn save_notes_meta_cache_mixed<T>(
     scanned: &HashMap<usize, NoteMetaEntry>,
     stem_of: impl Fn(&T) -> &str,
 ) -> Result<()> {
-    let mut buf = String::with_capacity(dir_notes.len() * 80 + 8);
-    buf.push_str(NOTES_META_HEADER);
-    buf.push('\n');
+    let mut buf = String::with_capacity(dir_notes.len() * 100);
     for (idx, dn) in dir_notes.iter().enumerate() {
         let stem = stem_of(dn);
         let view = if let Some(m) = scanned.get(&idx) {
@@ -1852,12 +1924,22 @@ fn save_notes_meta_cache_mixed<T>(
         } else {
             continue;
         };
+        if [stem, view.id, view.about]
+            .iter()
+            .any(|field| field.contains(['\n', '\r', '\t']))
+        {
+            continue;
+        }
         use std::fmt::Write;
         let _ = writeln!(
             buf,
-            "{stem}\t{}\t{}\t{}\t{}\t{}\t{}",
-            view.size, view.mtime_s, view.mtime_ns, view.flags, view.id, view.about
+            "{stem}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            view.size, view.mtime_s, view.mtime_ns, view.flags, view.id, view.about, view.created
         );
     }
-    crate::util::atomic_write(path, buf.as_bytes())
+    let checksum = crate::store::sha256_hex(buf.as_bytes());
+    crate::util::atomic_write(
+        path,
+        format!("{NOTES_META_HEADER}\t{checksum}\n{buf}").as_bytes(),
+    )
 }

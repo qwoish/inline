@@ -382,7 +382,9 @@ fn checked_note_part_edit_detects_shift_and_concurrent_modifications_while_allow
     let before = v.find_note(&note.id).unwrap();
     let parts = v.note_parts(&before);
     assert_eq!(parts.len(), 3);
-    let target_at = parts[2].at.clone();
+    let target =
+        inline_core::NotePartEdit::capture(parts.iter().map(inline_core::NotePart::edit_key), 2)
+            .unwrap();
     let target_text = parts[2].text.clone();
     assert_eq!(target_text, "Entry two.");
 
@@ -390,14 +392,8 @@ fn checked_note_part_edit_detects_shift_and_concurrent_modifications_while_allow
     // timestamp and text, succeeds, and preserves the external addition!
     v.append_note(&note.id, "Entry three from elsewhere.", None)
         .unwrap();
-    v.edit_note_part_checked(
-        &note.id,
-        2,
-        target_at.as_deref(),
-        &target_text,
-        "Entry two revised.",
-    )
-    .unwrap();
+    v.edit_note_part_checked(&note.id, 2, &target, "Entry two revised.")
+        .unwrap();
     let after_ok = v.find_note(&note.id).unwrap();
     let parts_ok = v.note_parts(&after_ok);
     assert_eq!(parts_ok.len(), 4);
@@ -429,8 +425,11 @@ fn checked_note_part_edit_detects_shift_and_concurrent_modifications_while_allow
         .edit_note_part_checked(
             &note.id,
             2,
-            parts_ok[2].at.as_deref(),
-            "Entry two revised.",
+            &inline_core::NotePartEdit::capture(
+                parts_ok.iter().map(inline_core::NotePart::edit_key),
+                2,
+            )
+            .unwrap(),
             "User draft that must not hit Entry three.",
         )
         .unwrap_err();
@@ -452,11 +451,17 @@ fn checked_note_part_edit_detects_shift_and_concurrent_modifications_while_allow
 
     // 3. Modify the same entry externally while editing it -> Conflict, external edit survives.
     let current = v.find_note(&note.id).unwrap();
-    let p0_text = v.note_parts(&current)[0].text.clone();
+    let p0 = inline_core::NotePartEdit::capture(
+        v.note_parts(&current)
+            .iter()
+            .map(inline_core::NotePart::edit_key),
+        0,
+    )
+    .unwrap();
     v.edit_note_part(&note.id, 0, "Opening paragraph updated externally.")
         .unwrap();
     let err2 = v
-        .edit_note_part_checked(&note.id, 0, None, &p0_text, "My stale edit.")
+        .edit_note_part_checked(&note.id, 0, &p0, "My stale edit.")
         .unwrap_err();
     assert!(matches!(err2, Error::Conflict(_)), "got {err2:?}");
     let after_ext = v.find_note(&note.id).unwrap();

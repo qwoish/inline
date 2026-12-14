@@ -31,7 +31,8 @@ pub use gallery::{Photo, PhotoKind};
 pub use gitconfig::GitEnv;
 pub use links::{Backlink, Holder, Link, LinkList, LinkView, Target};
 pub use notes::{
-    LETTER_CHARS, NewNote, Note, NoteFilter, NotePart, NoteSummary, NoteView, START_CHARS,
+    LETTER_CHARS, NewNote, Note, NoteFilter, NotePart, NotePartEdit, NotePartKey, NoteSummary,
+    NoteView, START_CHARS,
 };
 pub use ops::{
     AddRule, GetResult, ImageInput, ProfileSummary, Saved, StartResult, UndoResult, hook_text,

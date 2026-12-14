@@ -526,99 +526,80 @@ impl Vault {
 
     /// Finds an item by id, or by a unique id prefix of at least 6 characters.
     pub fn find_item(&self, id: &str) -> Result<Item> {
-        let want = id.trim().to_ascii_uppercase();
+        let want = item_id_selector(id).to_ascii_uppercase();
         if want.len() < 6 {
             return Err(Error::Invalid(
                 "Give at least 6 characters of the id.".into(),
             ));
         }
-        let mut files: Vec<(PathBuf, String, String, Kind)> = Vec::new();
-        for name in self.profile_names()? {
-            let rel_base = Self::profile_rel(&name);
-            let dir = self.path(&rel_base);
-            for kind in [Kind::Rule, Kind::Reference, Kind::Memory] {
-                let kdir = dir.join(kind.dir());
-                let Ok(entries) = fs::read_dir(&kdir) else {
-                    continue;
-                };
-                for entry in entries.flatten() {
-                    let fname = entry.file_name().to_string_lossy().into_owned();
-                    if !fname.ends_with(".md") || fname.starts_with('.') {
-                        continue;
-                    }
-                    let rel = format!("{rel_base}/{}/{fname}", kind.dir());
-                    files.push((entry.path(), rel, name.clone(), kind));
-                }
+        let matches = self.matching_items(&want, true)?;
+        let mut exact = matches.iter().filter(|i| i.id.eq_ignore_ascii_case(&want));
+        if let Some(item) = exact.next() {
+            if exact.next().is_some() {
+                return Err(Error::Conflict(format!(
+                    "More than one item has the id {id}."
+                )));
             }
+            return Ok(item.clone());
         }
-        let matches: Vec<Item> = crate::util::par_map(files, |(path, rel, profile, kind)| {
-            let text = fs::read_to_string(&path).ok()?;
-            let fm = crate::frontmatter::frontmatter_slice(&text)?;
-            if !crate::frontmatter::ascii_contains_ignore_case(fm, &want) {
-                return None;
-            }
-            let doc = Doc::parse(&text).ok()?;
-            let item_id = doc.get_str("id").unwrap_or_else(|| rel.clone());
-            if item_id.to_ascii_uppercase().starts_with(&want) {
-                Some(Item {
-                    kind,
-                    id: item_id,
-                    profile,
-                    rel,
-                    doc,
-                })
-            } else {
-                None
-            }
-        })
-        .into_iter()
-        .flatten()
-        .collect();
-        if let Some(exact) = matches.iter().find(|i| i.id.to_ascii_uppercase() == want) {
-            return Ok(exact.clone());
-        }
-        match matches.len() {
-            0 => Err(Error::NotFound(format!("Nothing has the id {id}."))),
-            1 => Ok(matches[0].clone()),
-            n => Err(Error::Invalid(format!(
-                "{n} items start with {id}. Give more of the id."
+        match matches.as_slice() {
+            [] => Err(Error::NotFound(format!("Nothing has the id {id}."))),
+            [item] => Ok(item.clone()),
+            _ => Err(Error::Invalid(format!(
+                "More than one item starts with {id}. Give more of the id."
             ))),
         }
     }
 
-    /// Loads only profile items whose frontmatter contains a `links:` key (for fast backlinks).
+    pub(crate) fn matching_items(&self, want: &str, private: bool) -> Result<Vec<Item>> {
+        self.scan_items(private, |id, _| {
+            id.get(..want.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(want))
+        })
+    }
+
     pub(crate) fn items_with_links(&self) -> Vec<Item> {
-        let Ok(names) = self.profile_names() else {
-            return Vec::new();
-        };
-        let mut files: Vec<(PathBuf, String, String, Kind)> = Vec::new();
-        for name in names {
-            let rel_base = Self::profile_rel(&name);
-            let dir = self.path(&rel_base);
+        let mut items = self
+            .scan_items(true, |_, doc| doc.meta.contains_key("links"))
+            .unwrap_or_default();
+        items.sort_by(|a, b| {
+            a.profile
+                .cmp(&b.profile)
+                .then_with(|| a.id.cmp(&b.id))
+                .then_with(|| a.rel.cmp(&b.rel))
+        });
+        items
+    }
+
+    fn scan_items(
+        &self,
+        private: bool,
+        keep: impl Fn(&str, &Doc) -> bool + Sync,
+    ) -> Result<Vec<Item>> {
+        let mut files = Vec::new();
+        for profile in self.profile_names()? {
+            if !private && !self.visible(&profile) {
+                continue;
+            }
+            let rel_base = Self::profile_rel(&profile);
             for kind in [Kind::Rule, Kind::Reference, Kind::Memory] {
-                let kdir = dir.join(kind.dir());
-                let Ok(entries) = fs::read_dir(&kdir) else {
+                let Ok(entries) = fs::read_dir(self.path(&format!("{rel_base}/{}", kind.dir())))
+                else {
                     continue;
                 };
                 for entry in entries.flatten() {
                     let fname = entry.file_name().to_string_lossy().into_owned();
-                    if !fname.ends_with(".md") || fname.starts_with('.') {
-                        continue;
+                    if fname.ends_with(".md") && !fname.starts_with('.') {
+                        let rel = format!("{rel_base}/{}/{fname}", kind.dir());
+                        files.push((entry.path(), rel, profile.clone(), kind));
                     }
-                    let rel = format!("{rel_base}/{}/{fname}", kind.dir());
-                    files.push((entry.path(), rel, name.clone(), kind));
                 }
             }
         }
-        let mut out: Vec<Item> = crate::util::par_map(files, |(path, rel, profile, kind)| {
-            let text = fs::read_to_string(&path).ok()?;
-            let fm = crate::frontmatter::frontmatter_slice(&text)?;
-            if !crate::frontmatter::frontmatter_has_key(fm, "links") {
-                return None;
-            }
-            let doc = Doc::parse(&text).ok()?;
+        Ok(crate::util::par_map(files, |(path, rel, profile, kind)| {
+            let doc = Doc::parse(&fs::read_to_string(&path).ok()?).ok()?;
             let id = doc.get_str("id").unwrap_or_else(|| rel.clone());
-            Some(Item {
+            keep(&id, &doc).then_some(Item {
                 kind,
                 id,
                 profile,
@@ -628,15 +609,18 @@ impl Vault {
         })
         .into_iter()
         .flatten()
-        .collect();
-        out.sort_by(|a, b| {
-            a.profile
-                .cmp(&b.profile)
-                .then_with(|| a.id.cmp(&b.id))
-                .then_with(|| a.rel.cmp(&b.rel))
-        });
-        out
+        .collect())
     }
+}
+
+pub(crate) fn item_id_selector(id: &str) -> &str {
+    let raw = id.trim();
+    if let Some((kind, id)) = raw.split_once(':')
+        && kind.trim().eq_ignore_ascii_case("id")
+    {
+        return id.trim();
+    }
+    raw
 }
 
 fn collect_profiles(dir: &Path, prefix: &str, out: &mut Vec<String>) -> Result<()> {

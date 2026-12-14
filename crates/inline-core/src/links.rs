@@ -446,95 +446,49 @@ impl Vault {
     /// With `private` false, private/archived/proposed notes and items in profiles locked
     /// to other folders are treated as if they weren't there.
     pub(crate) fn find_any(&self, id: &str, private: bool) -> Result<Holder> {
-        let raw = id.trim();
-        let raw = raw
-            .strip_prefix("id:")
-            .or_else(|| raw.strip_prefix("ID:"))
-            .unwrap_or(raw);
-        let want = raw.trim().to_ascii_uppercase();
+        let raw = crate::vault::item_id_selector(id);
+        let want = raw.to_ascii_uppercase();
         if want.len() < 6 {
             return Err(Error::Invalid(
                 "Give at least 6 characters of the id.".into(),
             ));
         }
-        let mut found: Vec<Holder> = Vec::new();
-        let mut consider = |have: &str, h: Holder| -> Option<Holder> {
-            let have = have.to_ascii_uppercase();
-            if have == want {
-                return Some(h);
-            }
-            if have.starts_with(&want) {
-                found.push(h);
-            }
-            None
-        };
-        let mut item_files: Vec<(PathBuf, String, String, Kind)> = Vec::new();
-        for name in self.profile_names()? {
-            if !private && !self.visible(&name) {
-                continue;
-            }
-            let rel_base = Vault::profile_rel(&name);
-            let dir = self.path(&rel_base);
-            for kind in [Kind::Rule, Kind::Reference, Kind::Memory] {
-                let kdir = dir.join(kind.dir());
-                let Ok(entries) = std::fs::read_dir(&kdir) else {
-                    continue;
-                };
-                for entry in entries.flatten() {
-                    let fname = entry.file_name().to_string_lossy().into_owned();
-                    if !fname.ends_with(".md") || fname.starts_with('.') {
-                        continue;
-                    }
-                    let rel = format!("{rel_base}/{}/{fname}", kind.dir());
-                    item_files.push((entry.path(), rel, name.clone(), kind));
-                }
-            }
-        }
-        let matched_items: Vec<crate::Item> =
-            crate::util::par_map(item_files, |(path, rel, profile, kind)| {
-                let text = std::fs::read_to_string(&path).ok()?;
-                let fm = crate::frontmatter::frontmatter_slice(&text)?;
-                if !crate::frontmatter::ascii_contains_ignore_case(fm, &want) {
-                    return None;
-                }
-                let doc = crate::Doc::parse(&text).ok()?;
-                let item_id = doc.get_str("id").unwrap_or_else(|| rel.clone());
-                if item_id.to_ascii_uppercase().starts_with(&want) {
-                    Some(crate::Item {
-                        kind,
-                        id: item_id,
-                        profile,
-                        rel,
-                        doc,
-                    })
-                } else {
-                    None
-                }
-            })
+        let mut matches: Vec<_> = self
+            .matching_items(&want, private)?
             .into_iter()
-            .flatten()
+            .map(Holder::Item)
             .collect();
-        for item in matched_items {
-            let item_id = item.id.clone();
-            if let Some(h) = consider(&item_id, Holder::Item(item)) {
-                return Ok(h);
-            }
-        }
-        for n in self
-            .notes_by_meta(|m| m.id.is_empty() || m.id.to_ascii_uppercase().starts_with(&want))
+        matches.extend(
+            self.notes_by_meta(|m| {
+                m.id.get(..want.len())
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(&want))
+            })
             .0
-        {
-            if !private && !self.agent_can_see_note(&n) {
-                continue;
+            .into_iter()
+            .filter(|n| private || self.agent_can_see_note(n))
+            .filter(|n| {
+                n.id.get(..want.len())
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(&want))
+            })
+            .map(Holder::Note),
+        );
+        let mut exact = matches
+            .iter()
+            .filter(|h| h.id().eq_ignore_ascii_case(&want));
+        if let Some(holder) = exact.next() {
+            if exact.next().is_some() {
+                return Err(Error::Conflict(format!(
+                    "More than one item has the id {raw}."
+                )));
             }
-            let id = n.id.clone();
-            if let Some(h) = consider(&id, Holder::Note(n)) {
-                return Ok(h);
-            }
+            return Ok(holder.clone());
         }
-        match found.len() {
+        if raw.parse::<ulid::Ulid>().is_ok() || raw.ends_with(".md") {
+            return Err(Error::NotFound(format!("Nothing has the id {raw}.")));
+        }
+        match matches.len() {
             0 => Err(Error::NotFound(format!("Nothing has the id {raw}."))),
-            1 => Ok(found.remove(0)),
+            1 => Ok(matches.remove(0)),
             n => Err(Error::Invalid(format!(
                 "{n} items start with {raw}. Give more of the id."
             ))),

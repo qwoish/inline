@@ -5,7 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use inline_core::{
-    AddRule, Error, GitEnv, ImageInput, Level, NewNote, NoteFilter, Target, Vault, hook_text,
+    AddRule, Error, GitEnv, ImageInput, Level, NewNote, NoteFilter, NotePart, NotePartEdit, Target,
+    Vault, hook_text,
 };
 
 /// A 1x1 PNG.
@@ -20,6 +21,84 @@ const PNG: &[u8] = &[
 fn write(p: &Path, text: &str) {
     fs::create_dir_all(p.parent().unwrap()).unwrap();
     fs::write(p, text).unwrap();
+}
+
+#[test]
+fn note_ids_cannot_redirect_writes_to_matching_filenames() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = Vault::open(tmp.path()).unwrap().with_agent("you");
+    let target = v
+        .add_note(NewNote {
+            title: Some("Intended letter".into()),
+            body: "Original letter".into(),
+            about: Some("profile:main".into()),
+            letter: true,
+            ..NewNote::default()
+        })
+        .unwrap();
+    let decoy = v
+        .add_note(NewNote {
+            title: Some(target.id.clone()),
+            body: "Sibling contents".into(),
+            about: Some("profile:main".into()),
+            letter: true,
+            ..NewNote::default()
+        })
+        .unwrap();
+    let decoy_before = fs::read(&decoy.path).unwrap();
+    assert_eq!(v.find_note("intended-letter").unwrap().id, target.id);
+    assert_eq!(
+        v.append_note(&target.id, "First", None).unwrap().id,
+        target.id
+    );
+    let typed = format!("id:{}", target.id);
+    assert_eq!(v.append_note(&typed, "Second", None).unwrap().id, target.id);
+    v.set_note_title(&typed, "Updated title").unwrap();
+    v.set_note_share(&typed, true).unwrap();
+    v.set_note_remind(&typed, Some("2030-01-01")).unwrap();
+    assert_eq!(v.holder(&typed).unwrap().key().to_string(), typed);
+    assert_eq!(v.ack(&typed).unwrap().id, target.id);
+    v.archive_note(&typed, true).unwrap();
+    let target_after = fs::read_to_string(&target.path).unwrap();
+    assert!(target_after.contains("First"));
+    assert!(target_after.contains("Second"));
+    assert_eq!(fs::read(&decoy.path).unwrap(), decoy_before);
+
+    fs::remove_file(&target.path).unwrap();
+    assert!(matches!(
+        v.append_note(&typed, "Third", None),
+        Err(Error::NotFound(_))
+    ));
+    assert!(matches!(
+        v.append_note(&target.id, "Fourth", None),
+        Err(Error::NotFound(_))
+    ));
+    assert_eq!(fs::read(&decoy.path).unwrap(), decoy_before);
+}
+
+#[test]
+fn note_prefixes_must_be_unique_even_when_a_filename_matches() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = Vault::open(tmp.path()).unwrap();
+    let directory = tmp.path().join("notes");
+    write(
+        &directory.join("first.md"),
+        "---\nid: ABCDEF1\n---\nFirst\n",
+    );
+    write(
+        &directory.join("second.md"),
+        "---\nid: ABCDEF2\n---\nSecond\n",
+    );
+    write(
+        &directory.join("abcdef.md"),
+        "---\nid: nearby\n---\nSibling\n",
+    );
+    assert!(matches!(
+        v.append_note("ABCDEF", "Ambiguous", None),
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(v.find_note("FIRST").unwrap().id, "ABCDEF1");
+    assert_eq!(v.find_note("NEARBY").unwrap().id, "nearby");
 }
 
 /// A vault with one project (`app`, folder `work/app`) and a folder outside it.
@@ -524,6 +603,58 @@ fn a_moved_file_is_reported_with_a_suggestion() {
         fs::read(w.app.join("assets").join("shot.png")).unwrap(),
         PNG
     );
+}
+
+#[test]
+fn checked_edit_does_not_caption_a_shifted_image_entry() {
+    let w = World::new();
+    let v = w.vault();
+    let id = w.note(note("Start.", None));
+    let path = PathBuf::from(v.note_show(&id).unwrap().summary.path);
+    let initial = fs::read_to_string(&path).unwrap();
+    let entry = "## 2026-12-12 14:03 UTC";
+    let image_a = format!("\n{entry}\n![](assets/first.png)\n");
+    let image_b = format!("\n{entry}\n![](assets/second.png)\n");
+    fs::write(&path, format!("{initial}{image_a}{image_b}")).unwrap();
+    let before = v.note_parts(&v.find_note(&id).unwrap());
+    let expected = NotePartEdit::capture(before.iter().map(NotePart::edit_key), 1).unwrap();
+    let changed = format!("{initial}{image_b}");
+    fs::write(&path, &changed).unwrap();
+
+    assert!(matches!(
+        v.edit_note_part_checked(&id, 1, &expected, "Caption A"),
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(fs::read_to_string(path).unwrap(), changed);
+}
+
+#[test]
+fn checked_edit_handles_duplicate_text_and_unrelated_appends() {
+    let w = World::new();
+    let v = w.vault();
+    let id = w.note(note("Start.", None));
+    let path = PathBuf::from(v.note_show(&id).unwrap().summary.path);
+    let initial = fs::read_to_string(&path).unwrap();
+    let entry = "\n## 2026-12-12 14:03 UTC\nDuplicate text.\n";
+    let other = "\n## 2026-12-12 14:04 UTC\nA separate addition.\n";
+    fs::write(&path, format!("{initial}{entry}{entry}")).unwrap();
+    let before = v.note_parts(&v.find_note(&id).unwrap());
+    let expected = NotePartEdit::capture(before.iter().map(NotePart::edit_key), 1).unwrap();
+    let changed = format!("{initial}{entry}");
+    fs::write(&path, &changed).unwrap();
+    assert!(matches!(
+        v.edit_note_part_checked(&id, 1, &expected, "My original draft."),
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(fs::read_to_string(&path).unwrap(), changed);
+
+    fs::write(&path, format!("{initial}{entry}{entry}{other}")).unwrap();
+    v.edit_note_part_checked(&id, 1, &expected, "My original draft.")
+        .unwrap();
+    let after = v.note_parts(&v.find_note(&id).unwrap());
+    assert_eq!(after[1].text, "My original draft.");
+    assert_eq!(after[2].text, "Duplicate text.");
+    assert_eq!(after[3].text, "A separate addition.");
 }
 
 #[test]

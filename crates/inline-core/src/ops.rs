@@ -884,6 +884,7 @@ impl Vault {
     ) -> Result<Saved> {
         let lock = self.write_lock()?;
         let mut item = self.find_item(id)?;
+        let original = self.current_doc_bytes(&item.rel, &item.doc)?;
         if let Some(exp) = expected_text {
             let current = match item.kind {
                 Kind::Rule => item.text(),
@@ -925,7 +926,10 @@ impl Vault {
             "edit",
             vec![item.profile.clone()],
             vec![item.id.clone()],
-            vec![Change::write(item.rel.clone(), item.doc.to_text()?)],
+            vec![
+                Change::write(item.rel.clone(), item.doc.to_text()?)
+                    .if_unchanged(Some(crate::store::sha256_hex(original.as_bytes()))),
+            ],
             None,
         )?;
         Ok(self.reviewed(&item, op, "Saved changes.".into()))
@@ -1034,6 +1038,8 @@ impl Vault {
     ) -> Result<Saved> {
         let lock = self.write_lock()?;
         let mut p = self.load(profile)?;
+        let rel = format!("{}/{PROFILE_FILE}", Vault::profile_rel(&p.name));
+        let original = self.current_doc_bytes(&rel, &p.doc)?;
         if let Some(exp) = expected_when
             && p.when().trim() != exp.trim()
         {
@@ -1043,13 +1049,15 @@ impl Vault {
         }
         let when = one_line(&need(new_when, "The when line")?);
         p.doc.set("when", when);
-        let rel = format!("{}/{PROFILE_FILE}", Vault::profile_rel(&p.name));
         let op = self.commit_locked(
             &lock,
             "edit_profile",
             vec![p.name.clone()],
             vec![p.name.clone()],
-            vec![Change::write(rel.clone(), p.doc.to_text()?)],
+            vec![
+                Change::write(rel.clone(), p.doc.to_text()?)
+                    .if_unchanged(Some(crate::store::sha256_hex(original.as_bytes()))),
+            ],
             None,
         )?;
         Ok(Saved {
@@ -1073,7 +1081,7 @@ impl Vault {
         bullet_index: usize,
         new_text: Option<&str>,
     ) -> Result<Saved> {
-        self.edit_profile_bullet_inner(profile, section_label, bullet_index, None, new_text)
+        self.edit_profile_bullet_inner(profile, section_label, bullet_index, None, None, new_text)
     }
 
     /// Optimistic-concurrency version of [`Vault::edit_profile_bullet`]: verifies that bullet
@@ -1092,6 +1100,27 @@ impl Vault {
             section_label,
             bullet_index,
             Some(expected_text),
+            None,
+            new_text,
+        )
+    }
+
+    /// Checks the original section as well as its selected line for positional desktop edits.
+    pub fn edit_profile_bullet_in_section_checked(
+        &self,
+        profile: &str,
+        section: &str,
+        index: usize,
+        expected_text: &str,
+        expected_section: &str,
+        new_text: Option<&str>,
+    ) -> Result<Saved> {
+        self.edit_profile_bullet_inner(
+            profile,
+            section,
+            index,
+            Some(expected_text),
+            Some(expected_section),
             new_text,
         )
     }
@@ -1102,10 +1131,29 @@ impl Vault {
         section_label: &str,
         bullet_index: usize,
         expected_text: Option<&str>,
+        expected_section: Option<&str>,
         new_text: Option<&str>,
     ) -> Result<Saved> {
         let lock = self.write_lock()?;
         let mut p = self.load(profile)?;
+        let rel = format!("{}/{PROFILE_FILE}", Vault::profile_rel(&p.name));
+        let original = self.current_doc_bytes(&rel, &p.doc)?;
+        let section_changed = || {
+            Error::Conflict(
+                "This profile section changed on disk. Review the current lines.".into(),
+            )
+        };
+        if let Some(expected) = expected_section {
+            let sections = p.sections();
+            let mut matching = sections
+                .iter()
+                .filter(|(heading, _)| heading.eq_ignore_ascii_case(section_label));
+            if matching.next().map(|(_, body)| body.as_str()) != Some(expected)
+                || matching.next().is_some()
+            {
+                return Err(section_changed());
+            }
+        }
         let replacement = match new_text {
             Some(t) => Some(format!("- {}", one_line(&need(t, "The item text")?))),
             None => None,
@@ -1117,7 +1165,11 @@ impl Vault {
 
         for line in p.doc.body.lines() {
             if let Some(h) = line.strip_prefix("## ") {
-                in_section = section_matches(h.trim(), section_label);
+                in_section = if expected_section.is_some() {
+                    h.trim().eq_ignore_ascii_case(section_label)
+                } else {
+                    section_matches(h.trim(), section_label)
+                };
                 idx = 0;
                 out_lines.push(line.to_string());
                 continue;
@@ -1125,7 +1177,12 @@ impl Vault {
             if in_section && !line.trim().is_empty() {
                 if idx == bullet_index {
                     if let Some(exp) = expected_text {
-                        let current = line.trim().trim_start_matches(['-', '*', ' ']).trim();
+                        let line = line.trim();
+                        let current = line
+                            .strip_prefix("- ")
+                            .or_else(|| line.strip_prefix("* "))
+                            .unwrap_or(line)
+                            .trim();
                         if current != exp.trim() {
                             return Err(Error::Conflict(
                                 "This profile changed on disk while you were editing it. Your draft is still here — review the updated list and try again.".into(),
@@ -1159,7 +1216,6 @@ impl Vault {
         if trailing_nl && !p.doc.body.ends_with('\n') {
             p.doc.body.push('\n');
         }
-        let rel = format!("{}/{PROFILE_FILE}", Vault::profile_rel(&p.name));
         let action = if replacement.is_some() {
             "edit_profile"
         } else {
@@ -1175,7 +1231,10 @@ impl Vault {
             action,
             vec![p.name.clone()],
             vec![p.name.clone()],
-            vec![Change::write(rel.clone(), p.doc.to_text()?)],
+            vec![
+                Change::write(rel.clone(), p.doc.to_text()?)
+                    .if_unchanged(Some(crate::store::sha256_hex(original.as_bytes()))),
+            ],
             None,
         )?;
         Ok(Saved {
