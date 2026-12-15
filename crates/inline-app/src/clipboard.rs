@@ -300,6 +300,16 @@ pub fn read_snip(seq: u32) -> Option<CapturedImage> {
     read_current_image(&WinClipboardSource, seq)
 }
 
+pub fn read_pasted_url() -> Option<String> {
+    let mut clipboard = arboard::Clipboard::new().ok()?;
+    let text = clipboard.get_text().ok()?;
+    let url = text.trim();
+    let lower = url.to_ascii_lowercase();
+    ((lower.starts_with("http://") || lower.starts_with("https://"))
+        && !url.chars().any(char::is_whitespace))
+    .then(|| url.to_owned())
+}
+
 /// Reads an explicitly pasted clipboard image strictly in memory (no temp files).
 pub fn read_pasted_image() -> Option<CapturedImage> {
     let seq = WinClipboardSource.sequence();

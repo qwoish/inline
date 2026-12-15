@@ -19,6 +19,7 @@ pub struct HomeModel {
     pub plugins: Vec<PluginUiSpec>,
     /// Needs you: requests, account mismatches, then rules waiting.
     pub needs: Vec<NeedItem>,
+    pub saved: Vec<inline_core::Note>,
     pub projects: Vec<ProjectRow>,
     /// Project files Inline couldn't read, said under Projects.
     pub project_problems: Vec<String>,
@@ -147,15 +148,17 @@ impl HomeModel {
         }
 
         let (projects, project_problems) = vault.projects();
+        let (needs, saved) = build_needs(
+            vault,
+            &loaded,
+            &projects,
+            &crate::notes_model::local_today(),
+        );
         let home = Self {
             cards,
             plugins,
-            needs: build_needs(
-                vault,
-                &loaded,
-                &projects,
-                &crate::notes_model::local_today(),
-            ),
+            needs,
+            saved,
             projects: project_rows(&projects),
             project_problems,
         };

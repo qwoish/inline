@@ -15,7 +15,6 @@ use crate::theme::{self, Palette, TextStyled};
 pub struct HomePage {
     palette: Palette,
     /// Waiting banner above Profiles.
-    before: Vec<AnyElement>,
     cards: Vec<CardEntry>,
     /// Projects title list below Profiles.
     after: Vec<AnyElement>,
@@ -30,7 +29,6 @@ impl HomePage {
     pub fn new(palette: Palette, cards: Vec<CardEntry>, plugins: Vec<PluginUiSpec>) -> Self {
         Self {
             palette,
-            before: Vec::new(),
             cards,
             after: Vec::new(),
             plugins,
@@ -41,12 +39,6 @@ impl HomePage {
     }
 
     /// A block above Profiles (the slim waiting banner).
-    pub fn before(mut self, el: impl IntoElement) -> Self {
-        self.before.push(el.into_any_element());
-        self
-    }
-
-    /// A block below Profiles (Projects title list).
     pub fn after(mut self, el: impl IntoElement) -> Self {
         self.after.push(el.into_any_element());
         self
@@ -156,7 +148,6 @@ impl RenderOnce for HomePage {
             .flex()
             .flex_col()
             .gap(theme::block_gap())
-            .children(self.before)
             .child(profiles)
             .children(self.after)
             .when_some(plugins, |el, p| el.child(p))

@@ -351,7 +351,6 @@ pub struct WaitingLine {
     action: SharedString,
     accent: bool,
     on_action: Option<ClickHandler>,
-    second: Option<(SharedString, ClickHandler)>,
 }
 
 impl WaitingLine {
@@ -366,14 +365,7 @@ impl WaitingLine {
             action: action.into(),
             accent: true,
             on_action: None,
-            second: None,
         }
-    }
-
-    /// A second action in `muted` (a reminder's `Done`, the design).
-    pub fn second(mut self, label: impl Into<SharedString>, f: ClickHandler) -> Self {
-        self.second = Some((label.into(), f));
-        self
     }
 
     /// `Done` in Review is quiet; `Review them` is the accent.
@@ -420,13 +412,6 @@ impl RenderOnce for WaitingLine {
                 .style(theme::BODY_MEDIUM)
                 .on_click_opt(self.on_action),
             )
-            .when_some(self.second, |el, (label, f)| {
-                el.child(
-                    Link::new("waiting-second", label, LinkTone::Muted, pal)
-                        .style(theme::BODY_MEDIUM)
-                        .on_click(move |ev, w, cx| f(ev, w, cx)),
-                )
-            })
     }
 }
 

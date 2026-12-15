@@ -23,6 +23,9 @@ pub mod settings_page;
 pub mod toast;
 pub mod top_bar;
 
+pub(crate) mod inbox;
+pub(crate) mod saved;
+
 use std::rc::Rc;
 
 use gpui::{
@@ -40,7 +43,7 @@ pub use gallery::{AddPhotoCard, GalleryGrid, PhotoPanel};
 pub use home_page::HomePage;
 pub use inline_editor::InlineEditor;
 pub use motion::MotionPrefs;
-pub use needs_you::{FixBox, NeedsYou, ProjectList};
+pub use needs_you::{FixBox, ProjectList};
 pub use notes::{
     ActionMenu, AddBox, Anchor, DatedParts, KeyHandler, PartLook, PasteHandler, TitleList,
     TitleListRow, anchored, back_link,
@@ -127,6 +130,7 @@ pub struct Button {
     selected: bool,
     occlude: bool,
     flush: bool,
+    keyboard: bool,
     tooltip: Option<(SharedString, Option<&'static str>)>,
     on_click: Option<ClickHandler>,
 }
@@ -141,9 +145,15 @@ impl Button {
             selected: false,
             occlude: false,
             flush: false,
+            keyboard: false,
             tooltip: None,
             on_click: None,
         }
+    }
+
+    pub fn keyboard(mut self) -> Self {
+        self.keyboard = true;
+        self
     }
 
     pub fn kind(mut self, kind: ButtonKind) -> Self {
@@ -225,6 +235,9 @@ impl RenderOnce for Button {
             .bg(bg)
             .text_token(theme::SMALL_MEDIUM)
             .text_color(fg)
+            .when(self.keyboard && self.on_click.is_some(), |el| {
+                keyboard_target(el, pal, window)
+            })
             .when(self.occlude, |el| el.occlude())
             .on_hover(on_hover)
             .when_some(tooltip, |el, (label, keys)| {
@@ -333,6 +346,7 @@ pub struct Segmented {
     id: SharedString,
     options: Vec<SharedString>,
     selected: usize,
+    keyboard: bool,
     palette: Palette,
     on_select: Option<IndexHandler>,
 }
@@ -348,9 +362,15 @@ impl Segmented {
             id: id.into(),
             options,
             selected,
+            keyboard: false,
             palette,
             on_select: None,
         }
+    }
+
+    pub fn keyboard(mut self) -> Self {
+        self.keyboard = true;
+        self
     }
 
     pub fn on_select(mut self, f: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Self {
@@ -390,6 +410,9 @@ impl RenderOnce for Segmented {
                     .text_token(theme::SMALL_MEDIUM)
                     .when(on, |el| el.bg(pal.control).text_color(pal.text))
                     .when(!on, |el| el.text_color(theme::mix(pal.muted, pal.text, h)))
+                    .when(self.keyboard && cb.is_some(), |el| {
+                        keyboard_target(el, pal, window)
+                    })
                     .on_hover(on_hover)
                     .when_some(cb, |el, cb| {
                         el.on_click(move |_, window, cx| cb(&i, window, cx))
@@ -399,6 +422,18 @@ impl RenderOnce for Segmented {
         }
         track
     }
+}
+
+/// Reserve the same border space in both states so focusing a control does not move it.
+pub(crate) fn keyboard_target<E>(element: E, pal: Palette, window: &Window) -> E
+where
+    E: gpui::StatefulInteractiveElement + Styled,
+{
+    element
+        .tab_index(0)
+        .border(theme::hairline(window))
+        .border_color(pal.muted.opacity(0.0))
+        .focus(|style| style.border_color(pal.muted))
 }
 
 /// Quiet tooltip: a small `float` label with its keys.

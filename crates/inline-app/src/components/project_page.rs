@@ -169,6 +169,22 @@ impl RenderOnce for ProjectOverview {
             ));
         }
 
+        for repo in &m.repositories {
+            let branch = repo.branch.as_deref().unwrap_or("Detached HEAD");
+            let folder = repo
+                .folder
+                .file_name()
+                .unwrap_or(repo.folder.as_os_str())
+                .to_string_lossy();
+            let context = match &repo.commit {
+                Some(commit) => {
+                    format!("{folder} · {branch} · {}", &commit[..commit.len().min(12)])
+                }
+                None => format!("{folder} · {branch}"),
+            };
+            folders.push(muted(context, pal));
+        }
+
         let mut account = vec![match &m.account {
             Some(a) => text(format!("Commits and pushes as {a}."), pal),
             None => muted(
@@ -262,7 +278,7 @@ impl RenderOnce for ProjectOverview {
         let sheet = Sheet::new(pal)
             .group(SheetGroup::new("Folders", stack(folders)))
             .group(SheetGroup::new("Account", stack(account)))
-            .group(SheetGroup::new("Profiles", profiles))
+            .group(SheetGroup::new("Associated profiles", profiles))
             .group(SheetGroup::new("Tests", tests))
             .group(SheetGroup::new("Data", data))
             .group(SheetGroup::new("For agents", stack(notes)));

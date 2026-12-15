@@ -10,7 +10,7 @@ use gpui_component::input::{InputEvent, InputState};
 use inline_core::{ImageInput, secrets};
 
 use super::{ActivePage, MainWindow};
-use crate::clipboard::{self, CapturedImage, ClipboardTracker};
+use crate::clipboard::{CapturedImage, ClipboardTracker};
 use crate::components::{AddPhotoCard, GalleryGrid, PhotoPanel, StrHandler};
 use crate::model::{PageModel, PhotoEntry};
 use crate::platform;
@@ -74,6 +74,7 @@ impl MainWindow {
     /// Opens a profile from Home: lands on Gallery when it has photos, else Rules.
     pub(super) fn open_profile_from_home(&mut self, profile_name: &str, cx: &mut Context<Self>) {
         self.page = PageModel::load_with_thumbs(&self.vault, profile_name, &self.thumbs);
+        self.sync_saved_gallery();
         self.active_page = if self.page.has_photos() {
             ActivePage::Gallery
         } else {
@@ -210,10 +211,8 @@ impl MainWindow {
             Some(i) => ((i as isize + delta).rem_euclid(n as isize)) as usize,
             None => 0,
         };
-        self.gallery.selected_id = Some(self.page.photos[next_idx].id.clone());
-        self.gallery.move_picker_open = false;
-        self.gallery.confirm_remove = false;
-        cx.notify();
+        let id = self.page.photos[next_idx].id.clone();
+        self.select_photo(&id, cx);
     }
 
     pub(super) fn selected_photo(&self) -> Option<PhotoEntry> {
@@ -279,7 +278,12 @@ impl MainWindow {
             return;
         }
         self.gallery.confirm_remove = false;
-        match self.vault.remove_item(&photo.item_id) {
+        let result = if let Some(id) = photo.id.strip_prefix("saved:") {
+            self.vault.archive_note(&format!("id:{id}"), true)
+        } else {
+            self.vault.remove_item(&photo.item_id)
+        };
+        match result {
             Ok(saved) => {
                 self.advance_after_removal(&photo.id);
                 self.reload_from_vault(cx);
@@ -332,30 +336,46 @@ impl MainWindow {
         cx.notify();
     }
 
-    /// `Ctrl+V` on a profile page: if the clipboard has an image, encode it off the UI thread
-    /// and open the in-place add card.
-    pub(super) fn paste_photo_here(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !platform::clipboard_has_image() {
-            return false;
+    pub(super) fn browse_profile_photo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.file_picker_allowed || self.gallery.add_image.is_some() {
+            return;
         }
-        let profile_at_paste = self.page.profile_name.clone();
+        let profile = self.page.profile_name.clone();
+        let reply = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose a profile picture".into()),
+        });
         cx.spawn_in(window, async move |this, cx| {
-            let img = cx
+            let Ok(Ok(Some(paths))) = reply.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let image = cx
                 .background_executor()
-                .spawn(async move { clipboard::read_pasted_image() })
+                .spawn(async move { ClipboardTracker::from_file(&path) })
                 .await;
-            if let Some(img) = img {
-                let _ = this.update_in(cx, |view, window, cx| {
-                    if view.page.profile_name == profile_at_paste
-                        && matches!(view.active_page, ActivePage::Profile | ActivePage::Gallery)
-                    {
-                        view.begin_add_photo(img, window, cx);
-                    }
-                });
-            }
+            let _ = this.update_in(cx, |view, window, cx| {
+                if view.page.profile_name != profile
+                    || view.gallery.add_image.is_some()
+                    || !matches!(
+                        view.active_page,
+                        ActivePage::Profile | ActivePage::Gallery | ActivePage::AgentView
+                    )
+                {
+                    return;
+                }
+                if let Some(image) = image {
+                    view.begin_add_photo(image, window, cx);
+                } else {
+                    view.push_toast("Choose a supported image file.".into(), None, None, cx);
+                }
+            });
         })
         .detach();
-        true
     }
 
     /// Handles file drops across the window: image files on a profile page open the add photo
@@ -380,6 +400,16 @@ impl MainWindow {
                 self.begin_add_photo(first, window, cx);
                 return;
             }
+        }
+        if matches!(
+            self.active_page,
+            ActivePage::Home | ActivePage::Saved | ActivePage::Project(_)
+        ) && paths
+            .paths()
+            .iter()
+            .any(|path| self.drop_saved_file(path, window, cx))
+        {
+            return;
         }
         self.drop_paths(paths, cx);
     }
@@ -496,6 +526,14 @@ impl MainWindow {
         narrow: bool,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
+        if self
+            .gallery
+            .selected_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("saved:"))
+        {
+            return self.render_saved_detail(!narrow, cx);
+        }
         let photo = self.selected_photo()?;
         let pal = self.theme_mode.palette();
         let can_step = self.page.photos.len() > 1;
@@ -549,7 +587,7 @@ impl MainWindow {
     }
 }
 
-fn is_image_file(path: &Path) -> bool {
+pub(super) fn is_image_file(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
         return false;
     };

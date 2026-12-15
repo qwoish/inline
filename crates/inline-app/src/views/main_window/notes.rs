@@ -1203,7 +1203,7 @@ fn title_rows(rows: &[TitleRow]) -> Vec<TitleListRow> {
 }
 
 /// The web address in a Windows `.url` shortcut (`URL=` under `[InternetShortcut]`).
-fn url_of_shortcut(path: &Path) -> Option<String> {
+pub(super) fn url_of_shortcut(path: &Path) -> Option<String> {
     let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
     if ext != "url" {
         return None;

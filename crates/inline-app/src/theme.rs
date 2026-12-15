@@ -341,6 +341,7 @@ pub fn caption_icon_size() -> Rems {
 /// Below this window width the name "Inline" hides, the search field becomes a button and
 /// the page padding shrinks.
 pub const NARROW_WIDTH: f32 = 760.0;
+pub const TOP_BAR_SEARCH_BREAKPOINT: f32 = 900.0;
 
 pub fn column_max_width() -> Rems {
     r(1000.0)
@@ -815,6 +816,11 @@ pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
 // ---------------------------------------------------------------------------
 // The inbox, and tests that keep the look to its own sizes
 // ---------------------------------------------------------------------------
+
+/// Available scrolling height for the inbox.
+pub fn inbox_max_height() -> Rems {
+    rems(30.0)
+}
 
 #[cfg(test)]
 mod tests {

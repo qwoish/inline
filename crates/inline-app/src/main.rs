@@ -162,7 +162,18 @@ fn parse_args() -> CliArgs {
                     launch.start_project = Some(n);
                 }
             }
+            "--project-folder" => {
+                if let Some(folder) = args.next() {
+                    launch.start_project_folders.push(PathBuf::from(folder));
+                }
+            }
+            "--project-commit" => launch.start_project_commit = true,
+            "--offscreen-keys" => launch.offscreen_keys = args.next(),
             "--project-agent" => launch.start_project_agent = true,
+            "--saved" => launch.start_saved = true,
+            "--saved-item" => launch.start_saved_item = args.next(),
+            "--workflows" => launch.start_workflows = true,
+            "--inbox" => launch.start_needs_expanded = true,
             "--notes" => launch.start_notes = Some(0),
             "--letters" => launch.start_notes = Some(1),
             "--note" => {
@@ -312,6 +323,8 @@ fn parse_args() -> CliArgs {
                     Some("note") => Some(CaptureKind::Note),
                     Some("letter") => Some(CaptureKind::Letter),
                     Some("add") => Some(CaptureKind::AddToNote),
+                    Some("website") => Some(CaptureKind::Website),
+                    Some("picture") => Some(CaptureKind::SavedPicture),
                     _ => None,
                 };
             }
@@ -591,6 +604,8 @@ fn main() {
                         settings,
                         settings_path,
                         hotkey_handle: hk_for_main,
+                        clipboard_allowed: !cli.no_clipboard,
+                        file_picker_allowed: !cli.offscreen,
                         event_tx: event_tx.clone(),
                         launch: cli.launch,
                         on_appearance_changed: Some(on_appearance_changed),

@@ -95,6 +95,7 @@ pub struct GalleryGrid {
     photos: Vec<PhotoEntry>,
     selected_id: Option<String>,
     panel_open: bool,
+    headings: bool,
     on_select: Option<StrHandler>,
 }
 
@@ -110,8 +111,14 @@ impl GalleryGrid {
             photos,
             selected_id,
             panel_open,
+            headings: true,
             on_select: None,
         }
+    }
+
+    pub fn without_headings(mut self) -> Self {
+        self.headings = false;
+        self
     }
 
     pub fn on_select(mut self, f: StrHandler) -> Self {
@@ -178,6 +185,9 @@ impl RenderOnce for GalleryGrid {
                             .bg(pal.surface_hi)
                             .overflow_hidden()
                             .cursor_pointer()
+                            .when(!self.headings && cb.is_some(), |el| {
+                                super::keyboard_target(el, pal, window)
+                            })
                             .on_hover(on_hover)
                             .when_some(cb, |el, cb| el.on_click(move |_, w, cx| cb(&pid, w, cx)))
                             .child(
@@ -207,7 +217,9 @@ impl RenderOnce for GalleryGrid {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .child(block_heading(kind.heading(), pal))
+                    .when(self.headings, |section| {
+                        section.child(block_heading(kind.heading(), pal))
+                    })
                     .child(rows),
             );
         }

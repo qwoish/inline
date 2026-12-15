@@ -18,6 +18,7 @@ const ICON_CHEVRON_RIGHT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" v
 const ICON_CLOSE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>"##;
 const ICON_ARROW_LEFT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 6H2.5M5.5 3L2.5 6l3 3"/></svg>"##;
 const ICON_SEARCH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.25" cy="7.25" r="4.75"/><path d="M10.8 10.8L13.75 13.75"/></svg>"##;
+const ICON_INBOX: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9.5v2A1.5 1.5 0 0 0 3.5 13h9a1.5 1.5 0 0 0 1.5-1.5v-2L12.2 4a1 1 0 0 0-1-.8H4.8a1 1 0 0 0-1 .8L2 9.5h3.5l1 1.5h3l1-1.5H14"/></svg>"##;
 const ICON_CHECK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.5l2.5 2.5 4.5-5.5"/></svg>"##;
 const ICON_CAPTION_MIN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" fill="none" stroke="black" stroke-width="1"><path d="M0 5.5h10"/></svg>"##;
 const ICON_CAPTION_MAX: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" fill="none" stroke="black" stroke-width="1"><rect x="0.5" y="0.5" width="9" height="9"/></svg>"##;
@@ -30,6 +31,7 @@ pub const CHEVRON_RIGHT: &str = "icons/chevron-right.svg";
 pub const CLOSE: &str = "icons/close.svg";
 pub const ARROW_LEFT: &str = "icons/arrow-left.svg";
 pub const SEARCH: &str = "icons/search.svg";
+pub const INBOX: &str = "icons/inbox.svg";
 pub const CHECK: &str = "icons/check.svg";
 pub const CAPTION_MIN: &str = "icons/caption-min.svg";
 pub const CAPTION_MAX: &str = "icons/caption-max.svg";
@@ -47,6 +49,7 @@ impl AssetSource for InlineAssets {
             CLOSE => Some(ICON_CLOSE),
             ARROW_LEFT => Some(ICON_ARROW_LEFT),
             SEARCH => Some(ICON_SEARCH),
+            INBOX => Some(ICON_INBOX),
             CHECK => Some(ICON_CHECK),
             CAPTION_MIN => Some(ICON_CAPTION_MIN),
             CAPTION_MAX => Some(ICON_CAPTION_MAX),
@@ -65,6 +68,7 @@ impl AssetSource for InlineAssets {
             CLOSE.into(),
             ARROW_LEFT.into(),
             SEARCH.into(),
+            INBOX.into(),
             CHECK.into(),
             CAPTION_MIN.into(),
             CAPTION_MAX.into(),

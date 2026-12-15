@@ -31,10 +31,12 @@ pub enum CaptureKind {
     Letter,
     /// A dated entry at the end of a note.
     AddToNote,
+    Website,
+    SavedPicture,
 }
 
 impl CaptureKind {
-    pub const ALL: [CaptureKind; 9] = [
+    pub const ALL: [CaptureKind; 11] = [
         CaptureKind::Dislike,
         CaptureKind::Like,
         CaptureKind::Never,
@@ -44,13 +46,19 @@ impl CaptureKind {
         CaptureKind::Note,
         CaptureKind::Letter,
         CaptureKind::AddToNote,
+        CaptureKind::Website,
+        CaptureKind::SavedPicture,
     ];
 
     /// Goes into a profile (`in`): the first six.
     pub fn is_profile_item(self) -> bool {
         !matches!(
             self,
-            CaptureKind::Note | CaptureKind::Letter | CaptureKind::AddToNote
+            CaptureKind::Note
+                | CaptureKind::Letter
+                | CaptureKind::AddToNote
+                | CaptureKind::Website
+                | CaptureKind::SavedPicture
         )
     }
 
@@ -70,6 +78,8 @@ impl CaptureKind {
             CaptureKind::Note => "Note",
             CaptureKind::Letter => "Letter",
             CaptureKind::AddToNote => "Add to a note",
+            CaptureKind::Website => "Website",
+            CaptureKind::SavedPicture => "Thing I like",
         }
     }
 }

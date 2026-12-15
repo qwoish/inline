@@ -22,6 +22,7 @@ use crate::theme::{self, Palette, TextStyled};
 pub struct TopBarAnchors {
     pub profile_tab: Cell<Option<Bounds<Pixels>>>,
     pub search: Cell<Option<Bounds<Pixels>>>,
+    pub inbox: Cell<Option<Bounds<Pixels>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -45,6 +46,7 @@ pub struct TopBar {
     on_profile_menu: Option<ClickHandler>,
     on_search: Option<ClickHandler>,
     on_settings: Option<ClickHandler>,
+    inbox: Option<(usize, ClickHandler)>,
 }
 
 impl TopBar {
@@ -59,6 +61,7 @@ impl TopBar {
             on_profile_menu: None,
             on_search: None,
             on_settings: None,
+            inbox: None,
         }
     }
 
@@ -92,6 +95,15 @@ impl TopBar {
 
     pub fn on_search(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_search = Some(Box::new(f));
+        self
+    }
+
+    pub fn inbox(
+        mut self,
+        count: usize,
+        f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.inbox = Some((count, Box::new(f)));
         self
     }
 
@@ -166,6 +178,7 @@ impl RenderOnce for TopBar {
                 .cursor_pointer()
                 .text_token(theme::SMALL_MEDIUM)
                 .text_color(color)
+                .when(id == "saved", |el| super::keyboard_target(el, pal, window))
                 .on_hover(on_hover)
                 .when_some(on_tab, |el, cb| {
                     el.on_click(move |_, window, cx| cb(&id, window, cx))
@@ -229,49 +242,106 @@ impl RenderOnce for TopBar {
             tabs = tabs.child(el);
         }
 
-        let search: gpui::AnyElement = if narrow {
-            Button::new("top-bar-search", "Search", pal)
-                .kind(ButtonKind::Quiet)
-                .occlude()
-                .tooltip("Search", Some("Ctrl+K"))
-                .on_click_opt(self.on_search)
-                .into_any_element()
-        } else {
-            let (h, on_hover) = motion::hover("top-bar-search-field", window, cx);
+        let search: gpui::AnyElement =
+            if theme::layout_width(window) < theme::TOP_BAR_SEARCH_BREAKPOINT {
+                Button::new("top-bar-search", "Search", pal)
+                    .kind(ButtonKind::Quiet)
+                    .occlude()
+                    .tooltip("Search", Some("Ctrl+K"))
+                    .on_click_opt(self.on_search)
+                    .into_any_element()
+            } else {
+                let (h, on_hover) = motion::hover("top-bar-search-field", window, cx);
+                let anchors = self.anchors.clone();
+                div()
+                    .id("top-bar-search-field")
+                    .occlude()
+                    .relative()
+                    .w(theme::search_field_width())
+                    .h(theme::ctl_height())
+                    .px(theme::ctl_pad_x())
+                    .flex()
+                    .items_center()
+                    .gap(theme::s8())
+                    .rounded(theme::r_ctl())
+                    .bg(pal.surface)
+                    .border(line)
+                    .border_color(theme::mix(pal.edge, pal.line_strong, h))
+                    .cursor_text()
+                    .text_token(theme::SMALL)
+                    .text_color(pal.muted)
+                    .on_hover(on_hover)
+                    .when_some(self.on_search, |el, f| {
+                        el.on_click(move |ev, window, cx| f(ev, window, cx))
+                    })
+                    .child(recorder(move |b| anchors.search.set(Some(b))))
+                    .child(
+                        svg()
+                            .path(assets::SEARCH)
+                            .size(theme::ctl_icon())
+                            .text_color(pal.muted),
+                    )
+                    .child(div().flex_1().child("Search"))
+                    .child("Ctrl K")
+                    .into_any_element()
+            };
+
+        let inbox = self.inbox.map(|(count, click)| {
             let anchors = self.anchors.clone();
+            let (h, on_hover) = motion::hover("top-bar-inbox", window, cx);
             div()
-                .id("top-bar-search-field")
-                .occlude()
+                .id("top-bar-inbox")
+                .tab_index(0)
+                .border(theme::hairline(window))
+                .border_color(pal.muted.opacity(0.0))
+                .focus(|style| style.border_color(pal.muted))
                 .relative()
-                .w(theme::search_field_width())
-                .h(theme::ctl_height())
-                .px(theme::ctl_pad_x())
+                .occlude()
+                .size(theme::ctl_height())
                 .flex()
                 .items_center()
-                .gap(theme::s8())
+                .justify_center()
+                .cursor_pointer()
                 .rounded(theme::r_ctl())
-                .bg(pal.surface)
-                .border(line)
-                .border_color(theme::mix(pal.edge, pal.line_strong, h))
-                .cursor_text()
-                .text_token(theme::SMALL)
-                .text_color(pal.muted)
-                .on_hover(on_hover)
-                .when_some(self.on_search, |el, f| {
-                    el.on_click(move |ev, window, cx| f(ev, window, cx))
+                .bg(theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, h))
+                .tooltip(move |_, cx| {
+                    tooltip_view(
+                        SharedString::from(format!("Inbox, {count} waiting")),
+                        None,
+                        pal,
+                        cx,
+                    )
                 })
-                .child(recorder(move |b| anchors.search.set(Some(b))))
+                .on_hover(on_hover)
+                .on_click(move |event, window, cx| click(event, window, cx))
+                .child(recorder(move |b| anchors.inbox.set(Some(b))))
                 .child(
                     svg()
-                        .path(assets::SEARCH)
+                        .path(assets::INBOX)
                         .size(theme::ctl_icon())
                         .text_color(pal.muted),
                 )
-                .child(div().flex_1().child("Search"))
-                .child("Ctrl K")
+                .when(count > 0, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .right_0()
+                            .min_w(theme::s16())
+                            .h(theme::s16())
+                            .px(theme::s4())
+                            .rounded(theme::r_ctl())
+                            .bg(pal.danger)
+                            .text_color(pal.shell)
+                            .text_token(theme::SMALL_MEDIUM)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(SharedString::from(count.to_string())),
+                    )
+                })
                 .into_any_element()
-        };
-
+        });
         let settings = Button::new("top-bar-settings", "Settings", pal)
             .kind(ButtonKind::Quiet)
             .selected(self.settings_open)
@@ -344,6 +414,7 @@ impl RenderOnce for TopBar {
                     .items_center()
                     .gap(theme::s8())
                     .child(search)
+                    .when_some(inbox, |el, inbox| el.child(inbox))
                     .child(settings),
             )
             .child(caption_buttons)

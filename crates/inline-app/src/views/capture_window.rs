@@ -402,6 +402,13 @@ impl CaptureWindow {
             }
             _ => {}
         }
+        let title_hint = match kind {
+            CaptureKind::Website => "Website address",
+            CaptureKind::SavedPicture => "Title (optional)",
+            _ => "What did you notice?",
+        };
+        self.title_input
+            .update(cx, |s, cx| s.set_placeholder(title_hint, window, cx));
         let hint = if kind.is_profile_item() {
             "Why (optional)"
         } else {
@@ -435,10 +442,12 @@ impl CaptureWindow {
             })
         };
         match self.kind {
-            CaptureKind::Note => match place(&self.about) {
-                Some(l) => ("about".into(), l),
-                None => (String::new(), "Loose".into()),
-            },
+            CaptureKind::Note | CaptureKind::Website | CaptureKind::SavedPicture => {
+                match place(&self.about) {
+                    Some(l) => ("about".into(), l),
+                    None => (String::new(), "Loose".into()),
+                }
+            }
             CaptureKind::Letter => (
                 "to agents in".into(),
                 place(&self.letter_to).unwrap_or_else(|| "a project".into()),
@@ -503,7 +512,7 @@ impl CaptureWindow {
             extra_px = theme::CAPTURE_MENU_DIVIDER_PX;
         } else {
             match self.kind {
-                CaptureKind::Note => {
+                CaptureKind::Note | CaptureKind::Website | CaptureKind::SavedPicture => {
                     row(
                         "Loose".into(),
                         0,
@@ -871,7 +880,12 @@ impl CaptureWindow {
         }
         let title = self.title_input.read(cx).value().trim().to_string();
         let why = self.why_input.read(cx).value().trim().to_string();
-        if title.is_empty() && !(self.kind == CaptureKind::AddToNote && self.screenshot.is_some()) {
+        if title.is_empty()
+            && !(matches!(
+                self.kind,
+                CaptureKind::AddToNote | CaptureKind::SavedPicture
+            ) && self.screenshot.is_some())
+        {
             self.error = Some("Write a rule or note before saving.".into());
             cx.notify();
             return;
@@ -937,6 +951,17 @@ impl CaptureWindow {
                 img_input,
                 None,
             ),
+            CaptureKind::Website | CaptureKind::SavedPicture => {
+                let website = self.kind == CaptureKind::Website;
+                self.vault.save_item(inline_core::NewSaved {
+                    url: website.then(|| title.clone()),
+                    title: (!website).then_some(title),
+                    about: self.about.clone(),
+                    body: why_opt.unwrap_or_default(),
+                    image: img_input,
+                    share: Some(false),
+                })
+            }
             CaptureKind::Note | CaptureKind::Letter => {
                 let letter = self.kind == CaptureKind::Letter;
                 let about = if letter {

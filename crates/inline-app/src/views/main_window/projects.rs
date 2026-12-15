@@ -1,0 +1,351 @@
+use std::path::PathBuf;
+
+use gpui::{AnyElement, AppContext, Context, IntoElement, PathPromptOptions, SharedString, Window};
+use gpui_component::input::InputState;
+use inline_core::{Project, ProjectDraft, ProjectEdit, ProjectRepository};
+
+use super::{ActivePage, MainWindow};
+use crate::components::saved::{
+    saved_actions, saved_heading, saved_input, saved_surface, saved_text,
+};
+use crate::components::{Button, ButtonKind, PageHeader};
+
+enum ProjectSource {
+    New(Box<ProjectDraft>),
+    Existing(Project),
+}
+
+pub(super) struct ProjectEditor {
+    source: ProjectSource,
+    title: gpui::Entity<InputState>,
+    purpose: gpui::Entity<InputState>,
+    folders: Vec<PathBuf>,
+    profiles: Vec<String>,
+    repositories: Vec<ProjectRepository>,
+    error: Option<String>,
+}
+
+impl MainWindow {
+    pub(super) fn browse_project_folders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.file_picker_allowed || self.project_browse_pending {
+            return;
+        }
+        self.project_browse_pending = true;
+        let page = self.active_page.clone();
+        let editor = self.project_editor.is_some();
+        let choice = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: true,
+            prompt: Some("Choose project folders".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = choice.await;
+            let _ = this.update_in(cx, |view, window, cx| {
+                view.project_browse_pending = false;
+                if view.active_page != page || view.project_editor.is_some() != editor {
+                    return;
+                }
+                match result {
+                    Ok(Ok(Some(folders))) => view.receive_project_folders(folders, window, cx),
+                    Ok(Ok(None)) => {}
+                    Ok(Err(error)) => view.project_problem(error.to_string(), cx),
+                    Err(_) => view.project_problem("The folder picker closed.".into(), cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn receive_project_folders(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        if let Some(editor) = &mut self.project_editor {
+            let same_project = match &editor.source {
+                ProjectSource::Existing(project) => Some(project.name.as_str()),
+                ProjectSource::New(_) => None,
+            };
+            match self.vault.inspect_project_folders(&paths, same_project) {
+                Ok(info) => {
+                    append_unique(&mut editor.folders, info.folders);
+                    if same_project.is_none() {
+                        append_unique(&mut editor.profiles, info.profiles);
+                    }
+                    append_unique(&mut editor.repositories, info.repositories);
+                    editor.error = None;
+                    cx.notify();
+                }
+                Err(error) => self.project_problem(error.to_string(), cx),
+            }
+            return;
+        }
+        let result = self
+            .vault
+            .inspect_project_folder(&paths[0])
+            .and_then(|draft| {
+                let info = self.vault.inspect_project_folders(&paths, None)?;
+                let mut defaults = draft.defaults.clone();
+                defaults.folders = info.folders;
+                append_unique(&mut defaults.profiles, info.profiles);
+                Ok((draft, defaults, info.repositories))
+            });
+        match result {
+            Ok((draft, defaults, repositories)) => {
+                self.project_editor = Some(ProjectEditor::new(
+                    ProjectSource::New(Box::new(draft)),
+                    defaults,
+                    repositories,
+                    window,
+                    cx,
+                ));
+                self.active_page = ActivePage::NewProject;
+                self.scroll_handle.set_offset(gpui::Point::default());
+                cx.notify();
+            }
+            Err(error) => self.project_problem(error.to_string(), cx),
+        }
+    }
+
+    pub(super) fn begin_project_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project_editor.is_some() {
+            return;
+        }
+        let ActivePage::Project(name) = &self.active_page else {
+            return;
+        };
+        match self.vault.project(name) {
+            Ok(project) => {
+                let repositories = self.vault.project_repositories(&project);
+                let defaults = ProjectEdit {
+                    title: project.title(),
+                    purpose: project.purpose().unwrap_or_default(),
+                    folders: project.folders().into_iter().map(PathBuf::from).collect(),
+                    profiles: project.profiles(),
+                };
+                self.project_editor = Some(ProjectEditor::new(
+                    ProjectSource::Existing(project),
+                    defaults,
+                    repositories,
+                    window,
+                    cx,
+                ));
+                cx.notify();
+            }
+            Err(error) => self.project_problem(error.to_string(), cx),
+        }
+    }
+
+    pub(super) fn cancel_project_edit(&mut self, cx: &mut Context<Self>) {
+        self.project_editor = None;
+        if self.active_page == ActivePage::NewProject {
+            self.go_home(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn save_project_editor(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = &self.project_editor else {
+            return;
+        };
+        let input = ProjectEdit {
+            title: editor.title.read(cx).value().to_string(),
+            purpose: editor.purpose.read(cx).value().to_string(),
+            folders: editor.folders.clone(),
+            profiles: editor.profiles.clone(),
+        };
+        let result = match &editor.source {
+            ProjectSource::New(draft) => self.vault.create_project(draft, input),
+            ProjectSource::Existing(project) => self.vault.edit_project(project, input),
+        };
+        match result {
+            Ok(saved) => {
+                self.project_editor = None;
+                self.reload_from_vault(cx);
+                self.open_project(&saved.id, cx);
+                self.push_toast(
+                    saved.message,
+                    saved.op.as_ref().map(|_| "Undo".into()),
+                    saved.op,
+                    cx,
+                );
+            }
+            Err(error) => self.project_problem(error.to_string(), cx),
+        }
+    }
+
+    fn project_problem(&mut self, error: String, cx: &mut Context<Self>) {
+        if let Some(editor) = &mut self.project_editor {
+            editor.error = Some(error);
+            cx.notify();
+        } else {
+            self.push_toast(error, None, None, cx);
+        }
+    }
+
+    pub(super) fn render_project_editor(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let editor = self.project_editor.as_ref()?;
+        let pal = self.theme_mode.palette();
+        let new = matches!(editor.source, ProjectSource::New(_));
+        let mut content = Vec::new();
+        if new {
+            content.push(PageHeader::new(pal, "New project").into_any_element());
+        }
+        content.extend([
+            saved_input("Name", &editor.title, pal),
+            saved_input("Purpose", &editor.purpose, pal),
+            saved_heading("Folders", pal),
+        ]);
+        for (idx, folder) in editor.folders.iter().enumerate() {
+            let remove = Button::new(
+                SharedString::from(format!("remove-project-folder-{idx}")),
+                "Remove folder",
+                pal,
+            )
+            .keyboard()
+            .kind(ButtonKind::Quiet)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(editor) = &mut this.project_editor
+                    && idx < editor.folders.len()
+                {
+                    editor.folders.remove(idx);
+                    cx.notify();
+                }
+            }));
+            content.push(crate::components::saved::project_folder_row(
+                folder.display().to_string(),
+                remove,
+                pal,
+            ));
+        }
+        content.push(
+            Button::new("browse-project-folders", "Browse for folders", pal)
+                .keyboard()
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.browse_project_folders(window, cx)),
+                )
+                .into_any_element(),
+        );
+        let visible_repositories: Vec<_> = editor
+            .repositories
+            .iter()
+            .filter(|repo| {
+                editor
+                    .folders
+                    .iter()
+                    .any(|folder| folder.starts_with(&repo.folder))
+            })
+            .collect();
+        if matches!(editor.source, ProjectSource::New(_)) && !visible_repositories.is_empty() {
+            content.push(saved_heading("Repository", pal));
+            for repo in visible_repositories {
+                let branch = repo.branch.as_deref().unwrap_or("Detached HEAD");
+                let rev = repo.commit.as_deref().map(|id| &id[..id.len().min(12)]);
+                let folder = repo
+                    .folder
+                    .file_name()
+                    .unwrap_or(repo.folder.as_os_str())
+                    .to_string_lossy();
+                let summary = match rev {
+                    Some(rev) => format!("{folder} · {branch} · {rev}"),
+                    None => format!("{folder} · {branch}"),
+                };
+                content.push(saved_text(summary, pal));
+            }
+        }
+        content.push(saved_heading("Associated profiles", pal));
+        let entries = self
+            .page
+            .switcher
+            .iter()
+            .map(|profile| {
+                let selected = editor.profiles.contains(&profile.name);
+                let name = profile.name.clone();
+                let label = if selected {
+                    format!("✓ {}", profile.title)
+                } else {
+                    profile.title.clone()
+                };
+                Button::new(
+                    SharedString::from(format!("project-profile-{name}")),
+                    SharedString::from(label),
+                    pal,
+                )
+                .keyboard()
+                .kind(ButtonKind::Quiet)
+                .selected(selected)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(editor) = &mut this.project_editor {
+                        if editor.profiles.contains(&name) {
+                            editor.profiles.retain(|profile| profile != &name);
+                        } else {
+                            editor.profiles.push(name.clone());
+                        }
+                        cx.notify();
+                    }
+                }))
+                .into_any_element()
+            })
+            .collect();
+        content.push(saved_actions(entries));
+        if let Some(error) = &editor.error {
+            content.push(saved_text(error.clone(), pal));
+        }
+        content.push(saved_actions(vec![
+            Button::new("cancel-project-edit", "Cancel", pal)
+                .keyboard()
+                .kind(ButtonKind::Quiet)
+                .on_click(cx.listener(|this, _, _, cx| this.cancel_project_edit(cx)))
+                .into_any_element(),
+            Button::new("save-project-edit", "Save project", pal)
+                .keyboard()
+                .kind(ButtonKind::Main)
+                .on_click(cx.listener(|this, _, _, cx| this.save_project_editor(cx)))
+                .into_any_element(),
+        ]));
+        Some(saved_surface(pal, content))
+    }
+}
+
+fn append_unique<T: PartialEq>(values: &mut Vec<T>, next: Vec<T>) {
+    for value in next {
+        if !values.contains(&value) {
+            values.push(value);
+        }
+    }
+}
+
+impl ProjectEditor {
+    fn new(
+        source: ProjectSource,
+        defaults: ProjectEdit,
+        repositories: Vec<ProjectRepository>,
+        window: &mut Window,
+        cx: &mut Context<MainWindow>,
+    ) -> Self {
+        let title = cx.new(|cx| {
+            let mut state = InputState::new(window, cx);
+            state.set_value(defaults.title, window, cx);
+            state
+        });
+        let purpose = cx.new(|cx| {
+            let mut state = InputState::new(window, cx);
+            state.set_value(defaults.purpose, window, cx);
+            state
+        });
+        Self {
+            source,
+            title,
+            purpose,
+            folders: defaults.folders,
+            profiles: defaults.profiles,
+            repositories,
+            error: None,
+        }
+    }
+}

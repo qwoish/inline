@@ -12,9 +12,6 @@ use inline_core::{
 use crate::components::{count_word, sentence_case};
 use crate::model::{format_age, now_unix_secs, review_items, waiting_phrase};
 
-/// Most items the Needs you sheet shows before "N more waiting.".
-pub const NEEDS_SHOWN: usize = 5;
-
 /// What an item in Needs you leads to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NeedTarget {
@@ -60,7 +57,7 @@ pub fn build_needs(
     profiles: &[Profile],
     projects: &[Project],
     today: &str,
-) -> Vec<NeedItem> {
+) -> (Vec<NeedItem>, Vec<inline_core::Note>) {
     let mut out = Vec::new();
 
     let mut reviews: Vec<Review> = vault
@@ -81,8 +78,8 @@ pub fn build_needs(
         }
     }
 
-    let (letters, due) = vault.note_attention(today);
-    out.extend(letter_needs(vault, letters));
+    let notes = vault.home_notes(today);
+    out.extend(letter_needs(vault, notes.proposed_letters));
 
     for p in profiles {
         let items = review_items(p);
@@ -104,20 +101,38 @@ pub fn build_needs(
         });
     }
 
-    out.extend(due.into_iter().map(|note| reminder_need(note, today)));
-    out
+    out.extend(
+        notes
+            .reminders
+            .into_iter()
+            .map(|note| reminder_need(note, today)),
+    );
+    (out, notes.saved)
 }
 
 /// Refreshes note-derived items without loading profile items or review requests again.
-pub fn refresh_note_needs(vault: &Vault, today: &str, needs: &mut Vec<NeedItem>) {
-    let (letters, due) = vault.note_attention(today);
+pub fn refresh_note_needs(
+    vault: &Vault,
+    today: &str,
+    needs: &mut Vec<NeedItem>,
+) -> Vec<inline_core::Note> {
+    let notes = vault.home_notes(today);
     needs.retain(|n| !matches!(n.target, NeedTarget::Note(_)));
     let insert_at = needs
         .iter()
         .position(|n| matches!(n.target, NeedTarget::Rules(_)))
         .unwrap_or(needs.len());
-    needs.splice(insert_at..insert_at, letter_needs(vault, letters));
-    needs.extend(due.into_iter().map(|note| reminder_need(note, today)));
+    needs.splice(
+        insert_at..insert_at,
+        letter_needs(vault, notes.proposed_letters),
+    );
+    needs.extend(
+        notes
+            .reminders
+            .into_iter()
+            .map(|note| reminder_need(note, today)),
+    );
+    notes.saved
 }
 
 fn letter_needs(vault: &Vault, notes: Vec<inline_core::Note>) -> impl Iterator<Item = NeedItem> {
@@ -384,6 +399,7 @@ pub struct ProjectModel {
     pub purpose: Option<String>,
     pub path: PathBuf,
     pub folders: Vec<String>,
+    pub repositories: Vec<inline_core::ProjectRepository>,
     /// `github.com/owner/repo`, one per remote the project names.
     pub remotes: Vec<String>,
     pub account: Option<String>,
@@ -439,6 +455,7 @@ impl ProjectModel {
             purpose: p.purpose(),
             path: vault.root().join(&p.rel),
             folders: p.folders(),
+            repositories: vault.project_repositories(&p),
             remotes,
             account: p.account(),
             commit_name: p.commit_name(),
@@ -653,7 +670,7 @@ mod tests {
             .iter()
             .filter_map(|n| vault.load(n).ok())
             .collect();
-        let needs = build_needs(&vault, &profiles, &vault.projects().0, "2026-12-12");
+        let (needs, _) = build_needs(&vault, &profiles, &vault.projects().0, "2026-12-12");
         assert_eq!(needs.len(), 1);
         assert_eq!(needs[0].key, "account:current");
         assert_eq!(
