@@ -1,25 +1,45 @@
-use gpui::{AnyElement, AppContext, Context, Entity, IntoElement, Window};
-use gpui_component::input::InputState;
-use inline_core::{ImageInput, NewSaved, Note, Saved, SavedKind, Target};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
+
+use gpui::{
+    AnyElement, AppContext, Context, Entity, IntoElement, PathPromptOptions, SharedString, Window,
+};
+use gpui_component::input::InputState;
+use inline_core::{ImageInput, NewSaved, Note, NotePart, Saved, SavedKind, Target};
 
 use super::{ActivePage, MainWindow};
 use crate::components::saved::{
-    SavedDetails, saved_actions, saved_button, saved_input, saved_multiline, saved_picture,
-    saved_surface, saved_text,
+    SavedDetails, saved_actions, saved_button, saved_button_kind, saved_detail_title, saved_error,
+    saved_input, saved_multiline, saved_muted, saved_pasted_preview, saved_picture, saved_surface,
+    saved_text, saved_url_link,
 };
 use crate::components::{
     Button, ButtonKind, GalleryGrid, PageHeader, Segmented, StrHandler, TitleList, TitleListRow,
     empty_state,
 };
-use crate::model::PhotoEntry;
+use crate::model::{PhotoEntry, display_author};
+use crate::theme;
 
 #[derive(Default)]
 pub(super) struct SavedUi {
     pub index: usize,
     selected: Option<String>,
     editor: Option<SavedEditor>,
+    entries: Vec<SavedEntryView>,
+    confirm_remove: Option<String>,
+    thumb_gen: u64,
+}
+
+#[derive(Clone)]
+struct SavedEntryView {
+    note: Note,
+    about_heading: (bool, String),
+    parts: Vec<NotePart>,
+    first_image: Option<PathBuf>,
+    thumb_path: Option<PathBuf>,
+    by_label: String,
 }
 
 struct SavedEditor {
@@ -31,12 +51,17 @@ struct SavedEditor {
     about: Entity<InputState>,
     original: Option<Note>,
     error: Option<String>,
+    conflict: bool,
     pasted: Option<crate::clipboard::CapturedImage>,
 }
 
 impl SavedUi {
     pub(super) fn has_draft(&self) -> bool {
         self.editor.is_some()
+    }
+
+    pub(super) fn selected_id(&self) -> Option<&str> {
+        self.selected.as_deref()
     }
 }
 
@@ -163,6 +188,7 @@ impl MainWindow {
 
     pub(super) fn open_saved_tab(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
         self.home.saved = self.vault.saved_items();
+        self.rebuild_saved_entries();
         if let Some(id) = id {
             self.saved.selected = Some(id.to_owned());
             self.saved.index = usize::from(
@@ -172,67 +198,181 @@ impl MainWindow {
                     .any(|n| n.id == id && n.saved_kind() == Some(SavedKind::Picture)),
             );
         }
+        self.saved.confirm_remove = None;
         self.active_page = ActivePage::Saved;
+        self.menu_open = false;
+        self.search_open = false;
+        self.inbox_open = false;
+        self.profile_add_open = false;
+        self.ensure_saved_thumbs(cx);
         cx.notify();
     }
 
+    pub(super) fn rebuild_saved_entries(&mut self) {
+        let profile_titles: std::collections::HashMap<&str, String> = self
+            .profiles_cache
+            .iter()
+            .map(|p| (p.name.as_str(), p.title()))
+            .collect();
+        self.saved.entries = self
+            .home
+            .saved
+            .iter()
+            .map(|note| {
+                let about_heading = match note.about() {
+                    Some(Target::Profile(p)) => (
+                        false,
+                        profile_titles
+                            .get(p.as_str())
+                            .cloned()
+                            .unwrap_or_else(|| self.vault.profile_title(&p)),
+                    ),
+                    Some(Target::Project(p)) => (
+                        false,
+                        self.projects_cache
+                            .iter()
+                            .find(|x| x.name == p)
+                            .map_or(p, |x| x.title()),
+                    ),
+                    _ => (true, "Other".into()),
+                };
+                let parts = self.vault.note_parts(note);
+                let first_image = parts
+                    .iter()
+                    .flat_map(|part| part.images.iter())
+                    .next()
+                    .cloned();
+                let thumb_path = first_image
+                    .as_ref()
+                    .map(|p| self.thumbs.lookup(p).unwrap_or_else(|| p.clone()));
+                let by_label = display_author(note.by());
+                SavedEntryView {
+                    note: note.clone(),
+                    about_heading,
+                    parts,
+                    first_image,
+                    thumb_path,
+                    by_label,
+                }
+            })
+            .collect();
+        if let Some(ref sel) = self.saved.selected
+            && !self.saved.entries.iter().any(|e| &e.note.id == sel)
+        {
+            self.saved.selected = None;
+        }
+        if let Some(ref cid) = self.saved.confirm_remove
+            && !self.saved.entries.iter().any(|e| &e.note.id == cid)
+        {
+            self.saved.confirm_remove = None;
+        }
+    }
+
+    pub(super) fn ensure_saved_thumbs(&mut self, cx: &mut Context<Self>) {
+        let missing: Vec<PathBuf> = self
+            .saved
+            .entries
+            .iter()
+            .filter_map(|e| {
+                let img = e.first_image.as_ref()?;
+                let cur = e.thumb_path.as_ref()?;
+                (cur == img && img.is_file()).then(|| img.clone())
+            })
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        self.saved.thumb_gen += 1;
+        let generation = self.saved.thumb_gen;
+        let thumbs = self.thumbs.clone();
+        cx.spawn(async move |this, cx| {
+            let built = cx
+                .background_executor()
+                .spawn(async move { thumbs.ensure_all(&missing) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.saved.thumb_gen == generation {
+                    for entry in &mut view.saved.entries {
+                        if let Some(ref img) = entry.first_image
+                            && let Some(t) = built.get(img)
+                        {
+                            entry.thumb_path = Some(t.clone());
+                        }
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn refresh_saved_media(&mut self, cx: &mut Context<Self>) {
-        self.sync_saved_gallery();
+        self.rebuild_saved_entries();
         if self.active_page == ActivePage::Gallery {
             self.ensure_gallery_thumbs(cx);
+        } else if self.active_page == ActivePage::Saved {
+            self.ensure_saved_thumbs(cx);
         }
         self.recent = self.vault.recent_notes(6);
         cx.notify();
     }
 
-    pub(super) fn sync_saved_gallery(&mut self) {
-        self.page
-            .photos
-            .retain(|photo| !photo.id.starts_with("saved:"));
-        let target = Target::Profile(self.page.profile_name.clone());
-        self.page.photos.extend(
-            self.home
-                .saved
-                .iter()
-                .filter(|note| {
-                    note.saved_kind() == Some(SavedKind::Picture)
-                        && note.about().as_ref() == Some(&target)
-                })
-                .filter_map(|note| {
-                    let path = self
-                        .vault
-                        .note_parts(note)
-                        .into_iter()
-                        .flat_map(|part| part.images)
-                        .next()?;
-                    Some(PhotoEntry {
-                        id: format!("saved:{}", note.id),
-                        item_id: note.id.clone(),
-                        kind: inline_core::PhotoKind::Liked,
-                        user_said: None,
-                        text: note.title(),
-                        detail: None,
-                        image_path: path.clone(),
-                        thumb_path: self.thumbs.lookup(&path).unwrap_or(path),
-                        is_rule: false,
-                    })
-                }),
-        );
+    fn selected_saved(&self) -> Option<&SavedEntryView> {
+        let selected = if self.active_page == ActivePage::Gallery {
+            self.selected_photo()
+                .filter(|p| p.is_saved)
+                .map(|p| p.item_id)
+        } else {
+            self.saved.selected.clone()
+        }?;
+        self.saved
+            .entries
+            .iter()
+            .find(|entry| entry.note.id == selected)
     }
 
-    fn selected_saved(&self) -> Option<&Note> {
-        let selected = if self.active_page == ActivePage::Gallery {
-            self.gallery
-                .selected_id
-                .as_deref()
-                .and_then(|id| id.strip_prefix("saved:"))
+    fn visible_saved_ids(&self) -> Vec<String> {
+        let kind = if self.saved.index == 0 {
+            SavedKind::Website
         } else {
-            self.saved.selected.as_deref()
+            SavedKind::Picture
         };
-        self.home
+        let mut groups: BTreeMap<(bool, String), Vec<&str>> = Default::default();
+        for entry in self
             .saved
+            .entries
             .iter()
-            .find(|entry| Some(entry.id.as_str()) == selected)
+            .filter(|e| e.note.saved_kind() == Some(kind))
+        {
+            groups
+                .entry(entry.about_heading.clone())
+                .or_default()
+                .push(&entry.note.id);
+        }
+        groups
+            .into_values()
+            .flat_map(|ids| ids.into_iter().map(str::to_owned))
+            .collect()
+    }
+
+    pub(super) fn step_saved(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let ids = self.visible_saved_ids();
+        let n = ids.len();
+        if n == 0 {
+            return;
+        }
+        let next = match self
+            .saved
+            .selected
+            .as_deref()
+            .and_then(|id| ids.iter().position(|x| x == id))
+        {
+            Some(i) => ((i as isize + delta).rem_euclid(n as isize)) as usize,
+            None => 0,
+        };
+        self.saved.selected = Some(ids[next].clone());
+        self.saved.confirm_remove = None;
+        cx.notify();
     }
 
     pub(super) fn begin_saved_editor(
@@ -271,11 +411,18 @@ impl MainWindow {
         let address = input
             .or_else(|| original.as_ref().and_then(Note::saved_url))
             .unwrap_or_default();
+        let address_input = make(address, window, cx);
+        let title_input = make(title, window, cx);
+        if original.is_some() {
+            title_input.update(cx, |s, cx| s.focus(window, cx));
+        } else {
+            address_input.update(cx, |s, cx| s.focus(window, cx));
+        }
         let editor = SavedEditor {
             kind,
-            address: make(address, window, cx),
+            address: address_input,
             screenshot_path: make(String::new(), window, cx),
-            title: make(title, window, cx),
+            title: title_input,
             body: cx.new(|cx| {
                 let mut input = InputState::new(window, cx).auto_grow(2, 10);
                 input.set_value(body, window, cx);
@@ -284,19 +431,104 @@ impl MainWindow {
             about: make(about, window, cx),
             original,
             error: None,
+            conflict: false,
             pasted: None,
         };
         self.saved.editor = Some(editor);
         cx.notify();
     }
 
-    pub(super) fn dismiss_saved(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.saved.editor.take().is_some() || self.saved.selected.take().is_some() {
-            cx.notify();
-            true
-        } else {
-            false
+    fn browse_saved_image(
+        &mut self,
+        for_screenshot: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.file_picker_allowed || self.saved.editor.is_none() {
+            return;
         }
+        let reply = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(if for_screenshot {
+                "Choose a screenshot".into()
+            } else {
+                "Choose a picture".into()
+            }),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = reply.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update_in(cx, |view, window, cx| {
+                let Some(editor) = &mut view.saved.editor else {
+                    return;
+                };
+                let value = path.to_string_lossy().into_owned();
+                if for_screenshot {
+                    editor
+                        .screenshot_path
+                        .update(cx, |s, cx| s.set_value(value, window, cx));
+                } else {
+                    editor.pasted = None;
+                    editor
+                        .address
+                        .update(cx, |s, cx| s.set_value(value, window, cx));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn reload_saved_edit_latest(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = &mut self.saved.editor else {
+            return;
+        };
+        let Some(id) = editor.original.as_ref().map(|n| n.id.clone()) else {
+            editor.conflict = false;
+            editor.error = None;
+            cx.notify();
+            return;
+        };
+        match self.vault.find_note(&format!("id:{id}")) {
+            Ok(latest) => {
+                editor.original = Some(latest);
+                editor.conflict = false;
+                editor.error = None;
+                self.push_toast(
+                    "Loaded the latest version. Click Save to apply your changes.".into(),
+                    None,
+                    None,
+                    cx,
+                );
+            }
+            Err(_) => {
+                editor.original = None;
+                editor.conflict = false;
+                editor.error = Some(
+                    "That saved item was removed. Click Save to save your draft as new.".into(),
+                );
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn dismiss_saved(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.saved.editor.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if self.saved.selected.take().is_some() {
+            self.saved.confirm_remove = None;
+            cx.notify();
+            return true;
+        }
+        false
     }
 
     pub(super) fn save_from_editor(&mut self, cx: &mut Context<Self>) {
@@ -308,13 +540,14 @@ impl MainWindow {
         let body = editor.body.read(cx).value().to_string();
         let about = editor.about.read(cx).value().trim().to_string();
         let about = (!about.is_empty()).then_some(about);
+        let kind = editor.kind;
         let result = if let Some(original) = &editor.original {
             let url =
                 (original.saved_kind() == Some(SavedKind::Website)).then_some(address.as_str());
             self.vault
                 .edit_saved(original, &title, &body, about.as_deref(), url)
         } else {
-            let picture = editor.kind == SavedKind::Picture;
+            let picture = kind == SavedKind::Picture;
             self.vault.save_item(NewSaved {
                 title: Some(title),
                 body,
@@ -335,18 +568,63 @@ impl MainWindow {
         };
         match result {
             Ok(saved) => {
-                self.saved.index = usize::from(editor.kind == SavedKind::Picture);
+                self.saved.index = usize::from(kind == SavedKind::Picture);
                 self.saved.editor = None;
                 self.saved.selected = Some(saved.id.clone());
                 self.saved_write(Ok(saved), cx);
             }
+            Err(inline_core::Error::Conflict(msg)) => {
+                if let Some(editor) = &mut self.saved.editor {
+                    editor.error = Some(msg);
+                    editor.conflict = true;
+                }
+                self.reload_from_vault(cx);
+                cx.notify();
+            }
             Err(error) => {
                 if let Some(editor) = &mut self.saved.editor {
                     editor.error = Some(error.to_string());
+                    editor.conflict = false;
                 }
                 cx.notify();
             }
         }
+    }
+
+    pub(super) fn remove_saved_click(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.active_page == ActivePage::Gallery {
+            self.remove_selected_photo(cx);
+            return;
+        }
+        if self.saved.confirm_remove.as_deref() != Some(id) {
+            let owned = id.to_string();
+            self.saved.confirm_remove = Some(owned.clone());
+            cx.notify();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(theme::REMOVE_CONFIRM_MS))
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    if view.saved.confirm_remove.as_deref() == Some(owned.as_str()) {
+                        view.saved.confirm_remove = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
+        self.saved.confirm_remove = None;
+        let ids = self.visible_saved_ids();
+        let next_sel = ids.iter().position(|x| x == id).and_then(|i| {
+            let rem: Vec<&String> = ids.iter().filter(|x| x.as_str() != id).collect();
+            rem.get(i).or_else(|| rem.last()).map(|s| (*s).clone())
+        });
+        let result = self.vault.archive_note(&format!("id:{id}"), true);
+        if result.is_ok() {
+            self.saved.selected = next_sel;
+        }
+        self.saved_write(result, cx);
     }
 
     fn saved_write(&mut self, result: inline_core::Result<Saved>, cx: &mut Context<Self>) {
@@ -379,11 +657,13 @@ impl MainWindow {
             if this.saved.editor.is_none() {
                 this.saved.index = *index;
                 this.saved.selected = None;
+                this.saved.confirm_remove = None;
                 cx.notify();
             }
         }));
         let mut out = vec![
             PageHeader::new(pal, "Saved")
+                .when("Websites and things you like, kept in your vault.")
                 .trailing(switch)
                 .trailing(
                     Button::new("add-saved", "Add", pal)
@@ -397,9 +677,44 @@ impl MainWindow {
         ];
         if let Some(editor) = &self.saved.editor {
             let mut fields = Vec::new();
-            if (editor.original.is_none() || editor.kind == SavedKind::Website)
-                && editor.pasted.is_none()
-            {
+            if editor.original.is_none() {
+                fields.push(saved_actions(vec![
+                    Segmented::new(
+                        "saved-editor-kind",
+                        vec!["Website".into(), "Thing I like".into()],
+                        usize::from(editor.kind == SavedKind::Picture),
+                        pal,
+                    )
+                    .keyboard()
+                    .on_select(cx.listener(|this, idx: &usize, _, cx| {
+                        if let Some(editor) = &mut this.saved.editor {
+                            editor.kind = if *idx == 0 {
+                                SavedKind::Website
+                            } else {
+                                SavedKind::Picture
+                            };
+                            editor.error = None;
+                            cx.notify();
+                        }
+                    }))
+                    .into_any_element(),
+                ]));
+            }
+            if let Some(pasted) = &editor.pasted {
+                fields.push(saved_pasted_preview(pasted.preview(), pal));
+                fields.push(saved_actions(vec![saved_button_kind(
+                    "clear-pasted-saved",
+                    "Use a file instead",
+                    ButtonKind::Quiet,
+                    pal,
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(editor) = &mut this.saved.editor {
+                            editor.pasted = None;
+                            cx.notify();
+                        }
+                    }),
+                )]));
+            } else if editor.original.is_none() || editor.kind == SavedKind::Website {
                 fields.push(saved_input(
                     if editor.kind == SavedKind::Website {
                         "Website address"
@@ -409,44 +724,122 @@ impl MainWindow {
                     &editor.address,
                     pal,
                 ));
+                if editor.kind == SavedKind::Picture && self.file_picker_allowed {
+                    fields.push(saved_actions(vec![saved_button_kind(
+                        "browse-saved-picture",
+                        "Choose file\u{2026}",
+                        ButtonKind::Quiet,
+                        pal,
+                        cx.listener(|this, _, window, cx| {
+                            this.browse_saved_image(false, window, cx)
+                        }),
+                    )]));
+                }
             }
-            if editor.kind == SavedKind::Website && editor.original.is_none() {
+            if editor.kind == SavedKind::Website
+                && editor.original.is_none()
+                && editor.pasted.is_none()
+            {
                 fields.push(saved_input(
                     "Screenshot file path (optional)",
                     &editor.screenshot_path,
                     pal,
                 ));
+                if self.file_picker_allowed {
+                    fields.push(saved_actions(vec![saved_button_kind(
+                        "browse-saved-screenshot",
+                        "Choose screenshot\u{2026}",
+                        ButtonKind::Quiet,
+                        pal,
+                        cx.listener(|this, _, window, cx| {
+                            this.browse_saved_image(true, window, cx)
+                        }),
+                    )]));
+                }
             }
             fields.push(saved_input("Title", &editor.title, pal));
             fields.push(saved_multiline("Personal note", &editor.body, pal));
             fields.push(saved_input(
-                "About (profile:name or project:name)",
+                "About (optional: profile:name or project:name)",
                 &editor.about,
                 pal,
             ));
-            if let Some(error) = &editor.error {
-                fields.push(saved_text(error.clone(), pal));
+            let mut about_pills: Vec<AnyElement> = self
+                .page
+                .switcher
+                .iter()
+                .map(|p| {
+                    let target = format!("profile:{}", p.name);
+                    Button::new(
+                        SharedString::from(format!("saved-about-profile-{}", p.name)),
+                        SharedString::from(p.title.clone()),
+                        pal,
+                    )
+                    .kind(ButtonKind::Quiet)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.set_saved_draft_about(Some(target.clone()), window, cx);
+                    }))
+                    .into_any_element()
+                })
+                .collect();
+            for project in &self.projects_cache {
+                let target = format!("project:{}", project.name);
+                about_pills.push(
+                    Button::new(
+                        SharedString::from(format!("saved-about-project-{}", project.name)),
+                        SharedString::from(project.title()),
+                        pal,
+                    )
+                    .kind(ButtonKind::Quiet)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.set_saved_draft_about(Some(target.clone()), window, cx);
+                    }))
+                    .into_any_element(),
+                );
             }
-            fields.push(saved_actions(vec![
-                saved_button(
+            if !about_pills.is_empty() {
+                fields.push(saved_actions(about_pills));
+            }
+            if let Some(error) = &editor.error {
+                fields.push(saved_error(error.clone(), pal));
+            }
+            let mut actions = vec![
+                saved_button_kind(
                     "commit-saved",
                     "Save",
+                    ButtonKind::Main,
                     pal,
                     cx.listener(|this, _, _, cx| this.save_from_editor(cx)),
                 ),
-                saved_button(
+                saved_button_kind(
                     "cancel-saved",
                     "Cancel",
+                    ButtonKind::Quiet,
                     pal,
                     cx.listener(|this, _, _, cx| {
                         this.saved.editor = None;
                         cx.notify();
                     }),
                 ),
-            ]));
+            ];
+            if editor.conflict {
+                actions.insert(
+                    1,
+                    saved_button(
+                        "reload-saved-latest",
+                        "Reload latest",
+                        pal,
+                        cx.listener(|this, _, _, cx| this.reload_saved_edit_latest(cx)),
+                    ),
+                );
+            }
+            fields.push(saved_actions(actions));
             out.push(saved_surface(pal, fields));
         }
-        if !wide && let Some(detail) = self.render_saved_detail(false, cx) {
+        if !wide
+            && self.saved.editor.is_none()
+            && let Some(detail) = self.render_saved_detail(false, cx)
+        {
             out.push(detail);
             return out;
         }
@@ -455,32 +848,24 @@ impl MainWindow {
         } else {
             SavedKind::Picture
         };
-        let mut groups: std::collections::BTreeMap<(bool, String), Vec<&Note>> = Default::default();
+        let mut groups: BTreeMap<(bool, String), Vec<&SavedEntryView>> = Default::default();
         for entry in self
-            .home
             .saved
+            .entries
             .iter()
-            .filter(|n| n.saved_kind() == Some(kind))
+            .filter(|e| e.note.saved_kind() == Some(kind))
         {
-            let heading = match entry.about() {
-                Some(Target::Profile(p)) => (false, self.vault.profile_title(&p)),
-                Some(Target::Project(p)) => (
-                    false,
-                    self.projects_cache
-                        .iter()
-                        .find(|x| x.name == p)
-                        .map_or(p, |x| x.title()),
-                ),
-                _ => (true, "Other".into()),
-            };
-            groups.entry(heading).or_default().push(entry);
+            groups
+                .entry(entry.about_heading.clone())
+                .or_default()
+                .push(entry);
         }
-        if groups.is_empty() {
+        if groups.is_empty() && self.saved.editor.is_none() {
             out.push(empty_state(
                 if self.saved.index == 0 {
-                    "No websites saved yet."
+                    "No websites saved yet. Click Add, or paste a link with Ctrl+V."
                 } else {
-                    "No pictures saved yet."
+                    "No pictures saved yet. Click Add, drop an image here, or paste with Ctrl+V."
                 },
                 pal,
             ));
@@ -488,6 +873,7 @@ impl MainWindow {
         for ((_, heading), entries) in groups {
             let select: StrHandler = Rc::new(cx.listener(|this, id: &str, _, cx| {
                 this.saved.selected = Some(id.to_string());
+                this.saved.confirm_remove = None;
                 cx.notify();
             }));
             if kind == SavedKind::Website {
@@ -497,7 +883,9 @@ impl MainWindow {
                         pal,
                         entries
                             .iter()
-                            .map(|entry| TitleListRow::plain(entry.id.clone(), entry.title()))
+                            .map(|entry| {
+                                TitleListRow::plain(entry.note.id.clone(), entry.note.title())
+                            })
                             .collect(),
                     )
                     .heading(heading)
@@ -510,22 +898,19 @@ impl MainWindow {
                 let images: Vec<_> = entries
                     .iter()
                     .filter_map(|entry| {
-                        let path = self
-                            .vault
-                            .note_parts(entry)
-                            .into_iter()
-                            .flat_map(|part| part.images)
-                            .next()?;
+                        let path = entry.first_image.clone()?;
+                        let thumb = entry.thumb_path.clone().unwrap_or_else(|| path.clone());
                         Some(PhotoEntry {
-                            id: entry.id.clone(),
-                            item_id: entry.id.clone(),
+                            id: entry.note.id.clone(),
+                            item_id: entry.note.id.clone(),
                             kind: inline_core::PhotoKind::Liked,
                             user_said: None,
-                            text: entry.title(),
+                            text: entry.note.title(),
                             detail: None,
-                            image_path: path.clone(),
-                            thumb_path: self.thumbs.lookup(&path).unwrap_or(path),
+                            image_path: path,
+                            thumb_path: thumb,
                             is_rule: false,
+                            is_saved: true,
                         })
                     })
                     .collect();
@@ -557,34 +942,75 @@ impl MainWindow {
         wide: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let entry = self.selected_saved()?;
+        let view = self.selected_saved()?;
+        let entry = &view.note;
         let pal = self.theme_mode.palette();
         let id = entry.id.clone();
         let item = entry.clone();
-        let mut detail = vec![PageHeader::new(pal, entry.title()).into_any_element()];
+        let in_gallery = self.active_page == ActivePage::Gallery;
+        let confirming = if in_gallery {
+            self.gallery.confirm_remove
+        } else {
+            self.saved.confirm_remove.as_deref() == Some(id.as_str())
+        };
+        let mut detail = Vec::new();
+        for (idx, part) in view.parts.iter().enumerate() {
+            for (img_idx, image) in part.images.iter().enumerate() {
+                let open_path = image.clone();
+                detail.push(saved_picture(
+                    format!("saved-pic-{id}-{idx}-{img_idx}"),
+                    image.clone(),
+                    !wide,
+                    pal,
+                    Some(Box::new(cx.listener(move |this, _, _, cx| {
+                        if let Err(error) = crate::platform::open_in_external_editor(&open_path) {
+                            this.push_toast(error, None, None, cx);
+                        }
+                    }))),
+                ));
+            }
+        }
+        detail.push(saved_detail_title(entry.title(), pal));
         if let Some(url) = entry.saved_url() {
-            detail.push(saved_text(url.clone(), pal));
-            detail.push(saved_actions(vec![saved_button(
+            let link_url = url.clone();
+            detail.push(saved_url_link(
+                format!("saved-url-{id}"),
+                url.clone(),
+                pal,
+                Box::new(cx.listener(move |this, _, _, cx| {
+                    if let Err(error) = crate::platform::open_url(&link_url) {
+                        this.push_toast(error, None, None, cx);
+                    }
+                })),
+            ));
+        }
+        detail.push(saved_muted(
+            format!("Saved by {} · {}", view.by_label, view.about_heading.1),
+            pal,
+        ));
+        for part in &view.parts {
+            if !part.text.is_empty() {
+                detail.push(saved_text(part.text.clone(), pal));
+            }
+        }
+        let mut primary_actions = Vec::new();
+        if let Some(url) = entry.saved_url() {
+            primary_actions.push(saved_button(
                 "open-site",
                 "Open in browser",
                 pal,
                 cx.listener(move |this, _, _, cx| {
-                    if let Err(error) = crate::platform::open_in_external_editor(Path::new(&url)) {
+                    if let Err(error) = crate::platform::open_url(&url) {
                         this.push_toast(error, None, None, cx);
                     }
                 }),
-            )]));
+            ));
         }
         if self.clipboard_allowed
             && entry.saved_kind() == Some(SavedKind::Picture)
-            && let Some(path) = self
-                .vault
-                .note_parts(entry)
-                .into_iter()
-                .flat_map(|part| part.images)
-                .next()
+            && let Some(path) = view.first_image.clone()
         {
-            detail.push(saved_button(
+            primary_actions.push(saved_button(
                 "copy-saved-image",
                 "Copy picture",
                 pal,
@@ -596,15 +1022,15 @@ impl MainWindow {
                 }),
             ));
         }
-        for part in self.vault.note_parts(entry) {
-            if !part.text.is_empty() {
-                detail.push(saved_text(part.text, pal));
-            }
-            for image in part.images {
-                detail.push(saved_picture(image, pal));
-            }
+        if !primary_actions.is_empty() {
+            detail.push(saved_actions(primary_actions));
         }
         let share_id = id.clone();
+        let share_hint = if entry.is_shared() {
+            "Agents can find it."
+        } else {
+            "Only you see it."
+        };
         detail.push(saved_actions(vec![
             Segmented::new(
                 "saved-share",
@@ -620,39 +1046,73 @@ impl MainWindow {
                 this.saved_write(result, cx);
             }))
             .into_any_element(),
+            saved_muted(share_hint.into(), pal),
         ]));
+        let remove_id = id.clone();
         detail.push(saved_actions(vec![
-            saved_button(
+            saved_button_kind(
                 "edit-saved",
                 "Edit or move",
+                ButtonKind::Quiet,
                 pal,
                 cx.listener(move |this, _, window, cx| {
                     this.open_saved_tab(Some(&item.id), cx);
                     this.begin_saved_editor(Some(item.clone()), None, window, cx);
                 }),
             ),
-            saved_button(
+            saved_button_kind(
                 "remove-saved",
-                "Remove",
+                if confirming {
+                    "Click again to remove"
+                } else {
+                    "Remove"
+                },
+                if confirming {
+                    ButtonKind::Danger
+                } else {
+                    ButtonKind::Quiet
+                },
                 pal,
-                cx.listener(move |this, _, _, cx| {
-                    let result = this.vault.archive_note(&format!("id:{id}"), true);
-                    if result.is_ok() {
-                        this.saved.selected = None;
-                        this.close_photo_panel(cx);
-                    }
-                    this.saved_write(result, cx);
-                }),
+                cx.listener(move |this, _, _, cx| this.remove_saved_click(&remove_id, cx)),
             ),
         ]));
+        let can_step = if in_gallery {
+            self.page.photos.len() > 1
+        } else {
+            self.visible_saved_ids().len() > 1
+        };
+        let on_prev = can_step.then(|| {
+            Box::new(cx.listener(move |this, _, _, cx| {
+                this.keyboard_focus = false;
+                if in_gallery {
+                    this.step_photo(-1, cx);
+                } else {
+                    this.step_saved(-1, cx);
+                }
+            })) as crate::components::ClickHandler
+        });
+        let on_next = can_step.then(|| {
+            Box::new(cx.listener(move |this, _, _, cx| {
+                this.keyboard_focus = false;
+                if in_gallery {
+                    this.step_photo(1, cx);
+                } else {
+                    this.step_saved(1, cx);
+                }
+            })) as crate::components::ClickHandler
+        });
         Some(
             SavedDetails {
                 palette: pal,
+                back_label: if in_gallery { "Gallery" } else { "Saved" }.into(),
                 children: detail,
+                can_step,
+                on_prev,
+                on_next,
                 wide,
                 on_close: Box::new(cx.listener(|this, _, _, cx| {
                     this.saved.selected = None;
-                    this.close_photo_panel(cx);
+                    this.saved.confirm_remove = None;
                     this.close_photo_panel(cx);
                     cx.notify();
                 })),

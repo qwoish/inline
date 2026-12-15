@@ -886,7 +886,14 @@ impl CaptureWindow {
                 CaptureKind::AddToNote | CaptureKind::SavedPicture
             ) && self.screenshot.is_some())
         {
-            self.error = Some("Write a rule or note before saving.".into());
+            self.error = Some(
+                match self.kind {
+                    CaptureKind::Website => "Paste a website address before saving.",
+                    CaptureKind::SavedPicture => "Attach or paste a picture before saving.",
+                    _ => "Write a rule or note before saving.",
+                }
+                .into(),
+            );
             cx.notify();
             return;
         }

@@ -41,6 +41,7 @@ pub struct TopBar {
     tabs: Vec<TopBarTab>,
     settings_open: bool,
     menu_open: bool,
+    inbox_open: bool,
     anchors: Rc<TopBarAnchors>,
     on_select_tab: Option<StrHandler>,
     on_profile_menu: Option<ClickHandler>,
@@ -56,6 +57,7 @@ impl TopBar {
             tabs: Vec::new(),
             settings_open: false,
             menu_open: false,
+            inbox_open: false,
             anchors,
             on_select_tab: None,
             on_profile_menu: None,
@@ -77,6 +79,11 @@ impl TopBar {
 
     pub fn menu_open(mut self, open: bool) -> Self {
         self.menu_open = open;
+        self
+    }
+
+    pub fn inbox_open(mut self, open: bool) -> Self {
+        self.inbox_open = open;
         self
     }
 
@@ -244,11 +251,17 @@ impl RenderOnce for TopBar {
 
         let search: gpui::AnyElement =
             if theme::layout_width(window) < theme::TOP_BAR_SEARCH_BREAKPOINT {
-                Button::new("top-bar-search", "Search", pal)
-                    .kind(ButtonKind::Quiet)
-                    .occlude()
-                    .tooltip("Search", Some("Ctrl+K"))
-                    .on_click_opt(self.on_search)
+                let anchors = self.anchors.clone();
+                div()
+                    .relative()
+                    .child(
+                        Button::new("top-bar-search", "Search", pal)
+                            .kind(ButtonKind::Quiet)
+                            .occlude()
+                            .tooltip("Search", Some("Ctrl+K"))
+                            .on_click_opt(self.on_search),
+                    )
+                    .child(recorder(move |b| anchors.search.set(Some(b))))
                     .into_any_element()
             } else {
                 let (h, on_hover) = motion::hover("top-bar-search-field", window, cx);
@@ -286,9 +299,16 @@ impl RenderOnce for TopBar {
                     .into_any_element()
             };
 
+        let inbox_open = self.inbox_open;
         let inbox = self.inbox.map(|(count, click)| {
             let anchors = self.anchors.clone();
             let (h, on_hover) = motion::hover("top-bar-inbox", window, cx);
+            let tooltip_text = if count == 0 {
+                "Inbox".to_string()
+            } else {
+                format!("Inbox, {count} waiting")
+            };
+            let active_t = if inbox_open { 1.0 } else { h };
             div()
                 .id("top-bar-inbox")
                 .tab_index(0)
@@ -303,14 +323,13 @@ impl RenderOnce for TopBar {
                 .justify_center()
                 .cursor_pointer()
                 .rounded(theme::r_ctl())
-                .bg(theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, h))
+                .bg(theme::mix(
+                    pal.surface_hi.opacity(0.0),
+                    pal.surface_hi,
+                    active_t,
+                ))
                 .tooltip(move |_, cx| {
-                    tooltip_view(
-                        SharedString::from(format!("Inbox, {count} waiting")),
-                        None,
-                        pal,
-                        cx,
-                    )
+                    tooltip_view(SharedString::from(tooltip_text.clone()), None, pal, cx)
                 })
                 .on_hover(on_hover)
                 .on_click(move |event, window, cx| click(event, window, cx))
@@ -319,20 +338,22 @@ impl RenderOnce for TopBar {
                     svg()
                         .path(assets::INBOX)
                         .size(theme::ctl_icon())
-                        .text_color(pal.muted),
+                        .text_color(theme::mix(pal.muted, pal.text, active_t)),
                 )
                 .when(count > 0, |el| {
                     el.child(
                         div()
                             .absolute()
-                            .top_0()
-                            .right_0()
+                            .top(theme::badge_offset())
+                            .right(theme::badge_offset())
                             .min_w(theme::s16())
                             .h(theme::s16())
                             .px(theme::s4())
-                            .rounded(theme::r_ctl())
+                            .rounded_full()
+                            .border(theme::badge_ring())
+                            .border_color(pal.shell)
                             .bg(pal.danger)
-                            .text_color(pal.shell)
+                            .text_color(pal.on_accent)
                             .text_token(theme::SMALL_MEDIUM)
                             .flex()
                             .items_center()

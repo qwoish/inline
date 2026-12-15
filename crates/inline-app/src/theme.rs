@@ -281,6 +281,15 @@ pub fn ctl_pad_x() -> Rems {
 pub fn ctl_icon() -> Rems {
     r(12.0)
 }
+pub fn badge_offset() -> Rems {
+    r(-2.0)
+}
+pub fn badge_ring() -> Rems {
+    r(2.0)
+}
+pub fn step_badge_size() -> Rems {
+    r(20.0)
+}
 pub fn seg_pad() -> Rems {
     r(3.0)
 }

@@ -241,6 +241,15 @@ impl RemoveConfirmation {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct InboxRuleRow {
+    id: String,
+    profile_title: String,
+    by: String,
+    text: String,
+    is_proposed: bool,
+}
+
 pub type AppearanceSyncCallback = Rc<dyn Fn(ThemeMode, f32, &mut App) + 'static>;
 pub type OpenCaptureCallback = Rc<dyn Fn(CaptureStart, &mut App) + 'static>;
 
@@ -276,7 +285,8 @@ pub struct MainWindow {
     home_focused: Option<usize>,
     /// Whether Home's Needs you list is expanded below the slim banner.
     inbox_open: bool,
-    inbox_rules: std::collections::HashMap<String, Vec<(String, String, String)>>,
+    inbox_rules: std::collections::HashMap<String, Vec<InboxRuleRow>>,
+    profiles_cache: Vec<inline_core::Profile>,
     plugin_view: usize,
     anchors: Rc<TopBarAnchors>,
     history: Vec<String>,
@@ -384,8 +394,13 @@ impl MainWindow {
         let reminder_date = crate::notes_model::local_date_in(0);
         let (home, loaded_profiles, projects_cache) =
             HomeModel::load_with_data(&vault, &thumbs, opts.sample_plugins, &[]);
-        let page =
-            PageModel::from_loaded_profiles(&vault, &opts.profile, &thumbs, &loaded_profiles);
+        let page = PageModel::from_loaded_profiles_with_saved(
+            &vault,
+            &opts.profile,
+            &thumbs,
+            &loaded_profiles,
+            Some(&home.saved),
+        );
         let search_snapshot = Some(Vault::search_snapshot_from_profiles(&loaded_profiles));
         let load_elapsed = load_t0.elapsed();
         let open_item_id = opts.open_index.and_then(|idx| {
@@ -504,6 +519,7 @@ impl MainWindow {
             home_focused: None,
             inbox_open: opts.start_needs_expanded,
             inbox_rules: inbox_rules(&loaded_profiles),
+            profiles_cache: loaded_profiles,
             plugin_view: 0,
             anchors: Rc::new(TopBarAnchors::default()),
             history: Vec::new(),
@@ -592,7 +608,7 @@ impl MainWindow {
             }
         }
 
-        this.sync_saved_gallery();
+        this.rebuild_saved_entries();
         if opts.start_gallery && this.page.has_photos() {
             this.active_page = ActivePage::Gallery;
         }
@@ -1089,6 +1105,30 @@ impl MainWindow {
                 &self.projects_cache,
                 &mut self.home.needs,
             );
+            self.home
+                .refresh_card_photos(&self.vault, &self.thumbs, &self.profiles_cache);
+            if let Some(profile) = self
+                .profiles_cache
+                .iter()
+                .find(|p| p.name == self.page.profile_name)
+            {
+                self.page.refresh_saved_photos(
+                    &self.vault,
+                    &self.thumbs,
+                    profile,
+                    &self.home.saved,
+                );
+            }
+            if self.active_page == ActivePage::Gallery {
+                if !self.page.has_photos() {
+                    self.active_page = ActivePage::Profile;
+                    self.gallery.selected_id = None;
+                } else if let Some(ref sid) = self.gallery.selected_id
+                    && !self.page.photos.iter().any(|p| &p.id == sid)
+                {
+                    self.gallery.selected_id = None;
+                }
+            }
             self.reminder_date = reminder_date;
             self.vault_stamp = vault_stamp;
             if let ActivePage::Project(name) | ActivePage::ProjectAgent(name) = &self.active_page {
@@ -1107,10 +1147,16 @@ impl MainWindow {
             &self.accepted_plugin_ids,
         );
         self.inbox_rules = inbox_rules(&loaded_profiles);
-        self.home = home;
-        self.page =
-            PageModel::from_loaded_profiles(&self.vault, &name, &self.thumbs, &loaded_profiles);
+        self.page = PageModel::from_loaded_profiles_with_saved(
+            &self.vault,
+            &name,
+            &self.thumbs,
+            &loaded_profiles,
+            Some(&home.saved),
+        );
         self.search_snapshot = Some(Vault::search_snapshot_from_profiles(&loaded_profiles));
+        self.home = home;
+        self.profiles_cache = loaded_profiles;
         self.projects_cache = projects;
         self.vault_stamp = vault_stamp;
         self.reminder_date = reminder_date;
@@ -1217,6 +1263,24 @@ impl MainWindow {
         }
     }
 
+    fn block_for_project_editor(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.project_editor.is_some() {
+            self.push_toast(
+                "Save or cancel the project changes first.".into(),
+                None,
+                None,
+                cx,
+            );
+            true
+        } else {
+            false
+        }
+    }
+
+    fn inbox_count(&self) -> usize {
+        inbox_row_count(&self.home.needs, &self.inbox_rules)
+    }
+
     fn render_inbox(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         use crate::components::inbox::{InboxRow, inbox_panel};
         let pal = self.theme_mode.palette();
@@ -1225,12 +1289,28 @@ impl MainWindow {
             if let NeedTarget::Rules(profile) = &item.target
                 && let Some(group) = self.inbox_rules.get(profile)
             {
-                for (id, by, text) in group {
-                    let keep = id.clone();
-                    let discard = id.clone();
+                for rule in group {
+                    let keep = rule.id.clone();
+                    let second = rule.id.clone();
+                    let second_btn: (String, crate::components::ClickHandler) = if rule.is_proposed
+                    {
+                        (
+                            "Discard".into(),
+                            Box::new(
+                                cx.listener(move |this, _, _, cx| this.handle_discard(&second, cx)),
+                            ),
+                        )
+                    } else {
+                        (
+                            "Undo".into(),
+                            Box::new(cx.listener(move |this, _, _, cx| {
+                                this.handle_undo_item(&second, cx)
+                            })),
+                        )
+                    };
                     rows.push(InboxRow {
-                        label: by.clone(),
-                        text: text.clone(),
+                        label: format!("{} · {}", rule.by, rule.profile_title),
+                        text: rule.text.clone(),
                         extra: None,
                         buttons: vec![
                             (
@@ -1239,12 +1319,7 @@ impl MainWindow {
                                     cx.listener(move |this, _, _, cx| this.handle_keep(&keep, cx)),
                                 ),
                             ),
-                            (
-                                "Discard".into(),
-                                Box::new(cx.listener(move |this, _, _, cx| {
-                                    this.handle_discard(&discard, cx)
-                                })),
-                            ),
+                            second_btn,
                         ],
                     });
                 }
@@ -1529,27 +1604,40 @@ impl MainWindow {
     }
 
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_project_editor(cx) {
+            return;
+        }
         if self.active_page != ActivePage::Settings {
             self.return_page = self.active_page.clone();
         }
         self.active_page = ActivePage::Settings;
         self.menu_open = false;
         self.search_open = false;
+        self.inbox_open = false;
+        self.profile_add_open = false;
         self.claude_connected = check_claude_connected();
         self.scroll_handle.set_offset(gpui::Point::default());
         cx.notify();
     }
 
     fn go_home(&mut self, cx: &mut Context<Self>) {
-        self.home = HomeModel::load(
+        let (home, loaded_profiles, projects) = HomeModel::load_with_data(
             &self.vault,
             &self.thumbs,
             self.sample_plugins,
             &self.accepted_plugin_ids,
         );
+        self.inbox_rules = inbox_rules(&loaded_profiles);
+        self.profiles_cache = loaded_profiles;
+        self.projects_cache = projects;
+        self.home = home;
+        self.recent = self.vault.recent_notes(6);
+        self.rebuild_saved_entries();
         self.active_page = ActivePage::Home;
         self.menu_open = false;
         self.search_open = false;
+        self.inbox_open = false;
+        self.profile_add_open = false;
         self.review_mode = false;
         self.open_item_id = None;
         self.closing_item_id = None;
@@ -1663,8 +1751,13 @@ impl MainWindow {
         if push_history && profile_name != self.page.profile_name {
             self.history.push(self.page.profile_name.clone());
         }
-        self.page = PageModel::load_with_thumbs(&self.vault, profile_name, &self.thumbs);
-        self.sync_saved_gallery();
+        self.page = PageModel::from_loaded_profiles_with_saved(
+            &self.vault,
+            profile_name,
+            &self.thumbs,
+            &self.profiles_cache,
+            Some(&self.home.saved),
+        );
         self.active_page = ActivePage::Profile;
         self.reset_profile_ui(cx);
         cx.notify();
@@ -1775,10 +1868,14 @@ impl MainWindow {
     }
 
     fn toggle_menu(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_project_editor(cx) {
+            return;
+        }
         self.menu_open = !self.menu_open;
         if self.menu_open {
             self.search_open = false;
             self.profile_add_open = false;
+            self.inbox_open = false;
             self.menu_focused = self
                 .page
                 .switcher
@@ -1791,18 +1888,25 @@ impl MainWindow {
 
     fn toggle_agent_view(&mut self, cx: &mut Context<Self>) {
         if self.active_page == ActivePage::AgentView {
-            self.active_page = if self.gallery.return_to_gallery && self.page.has_photos() {
+            self.active_page = if self.gallery.return_to_workflows
+                && (self.page.has_workflows || self.workflows.has_draft())
+            {
+                ActivePage::Workflows
+            } else if self.gallery.return_to_gallery && self.page.has_photos() {
                 ActivePage::Gallery
             } else {
                 ActivePage::Profile
             };
         } else {
             self.gallery.return_to_gallery = self.active_page == ActivePage::Gallery;
+            self.gallery.return_to_workflows = self.active_page == ActivePage::Workflows;
             self.active_page = ActivePage::AgentView;
             self.gallery.selected_id = None;
         }
         self.menu_open = false;
         self.search_open = false;
+        self.inbox_open = false;
+        self.profile_add_open = false;
         self.copied = false;
         cx.notify();
     }
@@ -1833,6 +1937,9 @@ impl MainWindow {
     }
 
     fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.block_for_project_editor(cx) {
+            return;
+        }
         self.search_open = true;
         self.profile_add_open = false;
         self.inbox_open = false;
@@ -1899,15 +2006,31 @@ impl MainWindow {
         if let Some(local) = &self.local_search
             && !query.trim().is_empty()
         {
+            let profile_titles: std::collections::HashMap<&str, &str> = self
+                .page
+                .switcher
+                .iter()
+                .map(|e| (e.name.as_str(), e.title.as_str()))
+                .collect();
             hits.extend(local.query(&query).into_iter().map(|hit| {
                 let page = if matches!(hit.section.as_str(), "Website" | "Saved picture") {
                     "saved:"
                 } else {
                     "note:"
                 };
+                let label = profile_titles
+                    .get(hit.profile.as_str())
+                    .map(|t| (*t).to_string())
+                    .or_else(|| {
+                        self.projects_cache
+                            .iter()
+                            .find(|p| p.name == hit.profile)
+                            .map(|p| p.title())
+                    })
+                    .unwrap_or(hit.profile);
                 SearchRow {
                     profile: page.into(),
-                    profile_title: hit.profile,
+                    profile_title: label,
                     section: hit.section,
                     item_id: hit.id,
                     text: hit.text,
@@ -2658,7 +2781,10 @@ impl MainWindow {
             cx.notify();
             return;
         }
-        if key == "escape" && self.active_page == ActivePage::Saved && self.dismiss_saved(cx) {
+        if key == "escape" && self.active_page == ActivePage::Saved {
+            if !self.dismiss_saved(cx) {
+                self.go_back(cx);
+            }
             return;
         }
         if key == "enter"
@@ -2667,6 +2793,20 @@ impl MainWindow {
             && self.saved.has_draft()
         {
             self.save_from_editor(cx);
+            return;
+        }
+        if key == "escape" && self.active_page == ActivePage::Workflows {
+            if !self.dismiss_workflows(cx) {
+                self.go_back(cx);
+            }
+            return;
+        }
+        if key == "enter"
+            && mods.control
+            && self.active_page == ActivePage::Workflows
+            && self.workflows.has_draft()
+        {
+            self.save_workflow(cx);
             return;
         }
         if self.inbox_open && key == "escape" {
@@ -2777,7 +2917,10 @@ impl MainWindow {
                 "b" | "B" => {
                     if matches!(
                         self.active_page,
-                        ActivePage::Profile | ActivePage::Gallery | ActivePage::AgentView
+                        ActivePage::Profile
+                            | ActivePage::Gallery
+                            | ActivePage::Workflows
+                            | ActivePage::AgentView
                     ) {
                         self.keyboard_focus = true;
                         self.toggle_agent_view(cx);
@@ -2872,6 +3015,18 @@ impl MainWindow {
             self.remove_selected_photo(cx);
             return;
         }
+        // Single-key Delete in Saved removes the selected item (with click/press-again confirm).
+        if !mods.control
+            && !mods.alt
+            && self.active_page == ActivePage::Saved
+            && !self.menu_open
+            && !self.saved.has_draft()
+            && key == "delete"
+            && let Some(id) = self.saved.selected_id().map(str::to_owned)
+        {
+            self.remove_saved_click(&id, cx);
+            return;
+        }
 
         match key {
             "escape" => {
@@ -2919,6 +3074,12 @@ impl MainWindow {
                     && !self.page.photos.is_empty()
                 {
                     self.step_photo(1, cx);
+                } else if self.active_page == ActivePage::Saved
+                    && key == "right"
+                    && !self.menu_open
+                    && !self.saved.has_draft()
+                {
+                    self.step_saved(1, cx);
                 } else if self.active_page == ActivePage::Home {
                     self.move_home_focus(key, window, cx);
                 } else if self.active_page == ActivePage::Profile && key == "down" {
@@ -2946,6 +3107,12 @@ impl MainWindow {
                     && !self.page.photos.is_empty()
                 {
                     self.step_photo(-1, cx);
+                } else if self.active_page == ActivePage::Saved
+                    && key == "left"
+                    && !self.menu_open
+                    && !self.saved.has_draft()
+                {
+                    self.step_saved(-1, cx);
                 } else if self.active_page == ActivePage::Home {
                     self.move_home_focus(key, window, cx);
                 } else if self.active_page == ActivePage::Profile && key == "up" {
@@ -3189,7 +3356,9 @@ impl MainWindow {
         let pal = self.theme_mode.palette();
         let agent_view = self.active_page == ActivePage::AgentView;
         let gallery_view = self.active_page == ActivePage::Gallery;
+        let workflows_view = self.active_page == ActivePage::Workflows;
         let has_photos = self.page.has_photos();
+        let show_workflows = self.page.has_workflows || workflows_view;
         let editing_when = matches!(self.edit_target, Some(EditTarget::When { .. }));
         let when_editor = if editing_when && let Some(input) = &self.edit_input {
             Some(
@@ -3204,24 +3373,30 @@ impl MainWindow {
                 as crate::components::ClickHandler
         });
 
-        let modes = if has_photos {
-            let selected = if gallery_view {
-                1
-            } else if agent_view {
-                2
-            } else {
-                0
-            };
-            Segmented::new(
-                "profile-modes",
-                vec!["Rules".into(), "Gallery".into(), "Agent view".into()],
-                selected,
-                pal,
-            )
-            .on_select(cx.listener(|this, i: &usize, _, cx| {
+        let mut mode_pages = vec![ActivePage::Profile];
+        let mut mode_labels: Vec<gpui::SharedString> = vec!["Rules".into()];
+        if has_photos {
+            mode_pages.push(ActivePage::Gallery);
+            mode_labels.push("Gallery".into());
+        }
+        if show_workflows {
+            mode_pages.push(ActivePage::Workflows);
+            mode_labels.push("Workflows".into());
+        }
+        mode_pages.push(ActivePage::AgentView);
+        mode_labels.push("Agent view".into());
+        let selected = mode_pages
+            .iter()
+            .position(|p| p == &self.active_page)
+            .unwrap_or(0);
+        let modes = Segmented::new("profile-modes", mode_labels, selected, pal).on_select(
+            cx.listener(move |this, i: &usize, _, cx| {
                 this.keyboard_focus = false;
-                match *i {
-                    0 => {
+                let Some(target) = mode_pages.get(*i) else {
+                    return;
+                };
+                match target {
+                    ActivePage::Profile => {
                         this.active_page = ActivePage::Profile;
                         this.gallery.selected_id = None;
                         this.gallery.move_picker_open = false;
@@ -3230,28 +3405,15 @@ impl MainWindow {
                         this.scroll_handle.set_offset(gpui::Point::default());
                         cx.notify();
                     }
-                    1 => this.open_gallery(cx),
-                    2 if this.active_page != ActivePage::AgentView => {
+                    ActivePage::Gallery => this.open_gallery(cx),
+                    ActivePage::Workflows => this.open_workflows(cx),
+                    ActivePage::AgentView if this.active_page != ActivePage::AgentView => {
                         this.toggle_agent_view(cx);
                     }
                     _ => {}
                 }
-            }))
-        } else {
-            Segmented::new(
-                "profile-modes",
-                vec!["Rules".into(), "Agent view".into()],
-                usize::from(agent_view),
-                pal,
-            )
-            .on_select(cx.listener(|this, i: &usize, _, cx| {
-                this.keyboard_focus = false;
-                let want_agent = *i == 1;
-                if want_agent != (this.active_page == ActivePage::AgentView) {
-                    this.toggle_agent_view(cx);
-                }
-            }))
-        };
+            }),
+        );
         let add = crate::components::anchored(
             self.profile_add_anchor.clone(),
             Button::new("profile-add", "Add", pal)
@@ -3260,6 +3422,8 @@ impl MainWindow {
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.profile_add_open = !this.profile_add_open;
                     this.menu_open = false;
+                    this.inbox_open = false;
+                    this.search_open = false;
                     if this.profile_add_open {
                         this.focus_handle.focus(window);
                     }
@@ -3272,14 +3436,7 @@ impl MainWindow {
             .when_editor(when_editor)
             .on_edit_when(on_edit_when)
             .trailing(modes)
-            .trailing(add)
-            .trailing(
-                Button::new("profile-workflows", "Workflows", pal)
-                    .keyboard()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_workflows(cx);
-                    })),
-            );
+            .trailing(add);
         if !editing_when {
             header = header.when(self.page.when.clone());
         }
@@ -3290,6 +3447,11 @@ impl MainWindow {
                 format!("Inline couldn't read this profile: {err}"),
                 pal,
             ));
+            return out;
+        }
+
+        if workflows_view {
+            out.extend(self.render_workflows_body(cx));
             return out;
         }
 
@@ -3586,7 +3748,10 @@ impl Render for MainWindow {
         let pal = self.theme_mode.palette();
         let on_profile = matches!(
             self.active_page,
-            ActivePage::Profile | ActivePage::Gallery | ActivePage::AgentView
+            ActivePage::Profile
+                | ActivePage::Gallery
+                | ActivePage::Workflows
+                | ActivePage::AgentView
         );
 
         // Tabs: Home, the profile tab (its chevron opens the profile menu), then plugins.
@@ -3635,18 +3800,14 @@ impl Render for MainWindow {
             .tabs(tabs)
             .settings_open(self.active_page == ActivePage::Settings)
             .menu_open(self.menu_open)
+            .inbox_open(self.inbox_open)
             .on_select_tab(cx.listener(|this, tab_id: &str, _, cx| {
                 this.keyboard_focus = false;
-                if this.project_editor.is_some() {
-                    this.push_toast(
-                        "Save or cancel the project changes first.".into(),
-                        None,
-                        None,
-                        cx,
-                    );
+                if this.block_for_project_editor(cx) {
                     return;
                 }
                 this.profile_add_open = false;
+                this.inbox_open = false;
                 match tab_id {
                     "home" => this.go_home(cx),
                     "notes" => this.open_notes_tab(None, cx),
@@ -3655,7 +3816,10 @@ impl Render for MainWindow {
                         let name = this.page.profile_name.clone();
                         let on_prof = matches!(
                             this.active_page,
-                            ActivePage::Profile | ActivePage::Gallery | ActivePage::AgentView
+                            ActivePage::Profile
+                                | ActivePage::Gallery
+                                | ActivePage::Workflows
+                                | ActivePage::AgentView
                         );
                         if !on_prof && this.page.has_photos() {
                             this.open_profile_from_home(&name, cx);
@@ -3676,11 +3840,15 @@ impl Render for MainWindow {
                 this.open_search(window, cx);
             }))
             .inbox(
-                self.home.needs.len(),
+                self.inbox_count(),
                 cx.listener(|this, _, _, cx| {
+                    if this.block_for_project_editor(cx) {
+                        return;
+                    }
                     this.inbox_open = !this.inbox_open;
                     this.menu_open = false;
                     this.search_open = false;
+                    this.profile_add_open = false;
                     cx.notify();
                 }),
             )
@@ -3936,11 +4104,11 @@ impl Render for MainWindow {
                 )
             }
 
-            ActivePage::Profile | ActivePage::Gallery | ActivePage::AgentView => {
-                frame.children(self.render_profile(window, cx))
-            }
+            ActivePage::Profile
+            | ActivePage::Gallery
+            | ActivePage::Workflows
+            | ActivePage::AgentView => frame.children(self.render_profile(window, cx)),
             ActivePage::Notes => frame.children(self.render_notes_tab(cx)),
-            ActivePage::Workflows => frame.children(self.render_workflows(cx)),
             ActivePage::Saved => frame.children(
                 self.render_saved(theme::layout_width(window) >= theme::PANEL_BREAKPOINT, cx),
             ),
@@ -4020,7 +4188,10 @@ impl Render for MainWindow {
         let profile_add = (self.profile_add_open
             && matches!(
                 self.active_page,
-                ActivePage::Profile | ActivePage::Gallery | ActivePage::AgentView
+                ActivePage::Profile
+                    | ActivePage::Gallery
+                    | ActivePage::Workflows
+                    | ActivePage::AgentView
             ))
         .then(|| {
             let menu = crate::components::ActionMenu::new(
@@ -4203,24 +4374,34 @@ impl VaultStamp {
     }
 }
 
+fn inbox_row_count(
+    needs: &[NeedItem],
+    rules: &std::collections::HashMap<String, Vec<InboxRuleRow>>,
+) -> usize {
+    needs
+        .iter()
+        .map(|item| match &item.target {
+            NeedTarget::Rules(profile) => rules.get(profile).map_or(1, |group| group.len().max(1)),
+            _ => 1,
+        })
+        .sum()
+}
+
 fn inbox_rules(
     profiles: &[inline_core::Profile],
-) -> std::collections::HashMap<String, Vec<(String, String, String)>> {
+) -> std::collections::HashMap<String, Vec<InboxRuleRow>> {
     profiles
         .iter()
         .filter_map(|profile| {
-            let rows: Vec<_> = profile
-                .rules
-                .iter()
-                .filter(|rule| rule.is_proposed())
-                .map(|rule| {
-                    (
-                        rule.id.clone(),
-                        rule.doc
-                            .get_str("by")
-                            .unwrap_or_else(|| "Agent rule".into()),
-                        rule.text(),
-                    )
+            let profile_title = profile.title();
+            let rows: Vec<_> = crate::model::review_items(profile)
+                .into_iter()
+                .map(|item| InboxRuleRow {
+                    id: item.id.clone(),
+                    profile_title: profile_title.clone(),
+                    by: crate::model::display_author(item.doc.get_str("by")),
+                    text: item.text(),
+                    is_proposed: item.is_proposed(),
                 })
                 .collect();
             (!rows.is_empty()).then(|| (profile.name.clone(), rows))
@@ -4404,5 +4585,111 @@ mod tests {
             "n2",
             false,
         ));
+    }
+
+    #[test]
+    fn inbox_rules_include_proposed_and_live_unreviewed_and_count_matches_rows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let user = Vault::open(tmp.path())
+            .unwrap()
+            .with_agent("you")
+            .with_git_env(Default::default());
+        let agent = user.clone().with_agent("claude-code");
+        agent
+            .add_rule(inline_core::AddRule {
+                profile: "ui".into(),
+                level: inline_core::Level::Prefer,
+                text: "First proposed rule.".into(),
+                why: None,
+                user_said: None,
+                screenshot: None,
+            })
+            .unwrap();
+        agent
+            .add_rule(inline_core::AddRule {
+                profile: "ui".into(),
+                level: inline_core::Level::Avoid,
+                text: "Second proposed rule.".into(),
+                why: None,
+                user_said: None,
+                screenshot: None,
+            })
+            .unwrap();
+        agent
+            .add_rule(inline_core::AddRule {
+                profile: "ui".into(),
+                level: inline_core::Level::Prefer,
+                text: "Live unreviewed rule.".into(),
+                why: None,
+                user_said: Some("I like this spacing".into()),
+                screenshot: None,
+            })
+            .unwrap();
+        let (home, profiles, _) =
+            HomeModel::load_with_data(&user, &ThumbCache::default(), false, &[]);
+        let rules = inbox_rules(&profiles);
+        let ui_rows = rules.get("ui").expect("ui inbox rows");
+        assert_eq!(ui_rows.len(), 3);
+        assert_eq!(ui_rows.iter().filter(|r| r.is_proposed).count(), 2);
+        assert_eq!(ui_rows.iter().filter(|r| !r.is_proposed).count(), 1);
+        assert!(ui_rows.iter().all(|r| r.profile_title == "UI"));
+        // Even though home.needs collapses UI rules into 1 NeedItem, inbox_row_count counts all 3 rows.
+        assert_eq!(home.needs.len(), 1);
+        assert_eq!(inbox_row_count(&home.needs, &rules), 3);
+    }
+
+    #[test]
+    fn home_cards_and_page_model_integrate_saved_pictures_and_workflows() {
+        const TINY_PNG: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0xF0, 0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99,
+            0x3D, 0x1D, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = Vault::open(tmp.path())
+            .unwrap()
+            .with_agent("you")
+            .with_git_env(Default::default());
+        let saved_pic = vault
+            .save_item(inline_core::NewSaved {
+                title: Some("Warm card".into()),
+                body: "Nice contrast".into(),
+                about: Some("profile:ui".into()),
+                share: Some(false),
+                image: Some(inline_core::ImageInput::Bytes(TINY_PNG.to_vec())),
+                url: None,
+            })
+            .unwrap();
+        let thumb_dir = tempfile::tempdir().unwrap();
+        let thumbs = ThumbCache::new(thumb_dir.path().to_path_buf());
+        let (home, profiles, _) = HomeModel::load_with_data(&vault, &thumbs, false, &[]);
+        let ui_card = home.cards.iter().find(|c| c.name == "ui").unwrap();
+        assert_eq!(ui_card.photos.len(), 1);
+        let ui_page = PageModel::from_loaded_profiles_with_saved(
+            &vault,
+            "ui",
+            &thumbs,
+            &profiles,
+            Some(&home.saved),
+        );
+        assert!(ui_page.has_workflows);
+        assert!(ui_page.has_photos());
+        let pic = ui_page
+            .photos
+            .iter()
+            .find(|p| p.item_id == saved_pic.id)
+            .expect("saved picture in gallery");
+        assert!(pic.is_saved);
+        assert!(!ui_page.rendered_text.contains(&saved_pic.id));
+        let main_page = PageModel::from_loaded_profiles_with_saved(
+            &vault,
+            "main",
+            &thumbs,
+            &profiles,
+            Some(&home.saved),
+        );
+        assert!(!main_page.has_workflows);
     }
 }

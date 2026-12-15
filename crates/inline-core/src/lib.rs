@@ -49,7 +49,7 @@ pub use review::{Review, ReviewAnswer, ReviewKind, ReviewStatus, SubmitReview, S
 pub use search::{Hit, SearchSnapshot};
 pub use seed::SeedAddition;
 pub use store::{FileChange, LogEntry, RecoveryReport};
-pub use util::count_word;
+pub use util::{count_word, folder_contains};
 pub use vault::{Item, Kind, Level, Profile, Vault};
 
 /// Sent to every MCP client as `instructions`, and printed by `inl setup`.

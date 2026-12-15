@@ -216,7 +216,7 @@ impl RenderOnce for ProjectOverview {
                     .rounded(theme::r_row())
                     .bg(theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, h))
                     .flex()
-                    .items_baseline()
+                    .items_start()
                     .gap(theme::s12())
                     .when(cb.is_some(), |el| el.cursor_pointer())
                     .on_hover(on_hover)

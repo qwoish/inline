@@ -433,6 +433,32 @@ pub fn open_in_external_editor(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Opens an `http://` or `https://` URL in the user's default browser.
+pub fn open_url(url: &str) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return Err("Only http:// and https:// addresses can be opened in a browser.".into());
+    }
+    let op = wide("open");
+    let target = wide(trimmed);
+    // SAFETY: Standard ShellExecuteW "open" on a validated http(s) URL.
+    let res = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(op.as_ptr()),
+            PCWSTR(target.as_ptr()),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
+    if (res.0 as isize) <= 32 {
+        Err(format!("Could not open {trimmed} in your browser."))
+    } else {
+        Ok(())
+    }
+}
+
 /// Opens a folder in Windows Explorer.
 pub fn reveal_in_explorer(folder: &Path) -> Result<(), String> {
     Command::new("explorer.exe")

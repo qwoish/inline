@@ -440,6 +440,7 @@ impl RenderOnce for ProfileSection {
         let line = theme::hairline(window);
         let mut list = div()
             .w_full()
+            .min_w_0()
             .max_w(theme::rules_max_width())
             .flex()
             .flex_col();
@@ -447,12 +448,16 @@ impl RenderOnce for ProfileSection {
             list = list.child(
                 div()
                     .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
                     .when(i > 0, |el| el.border_t(line).border_color(pal.line))
                     .child(row),
             );
         }
         div()
             .w_full()
+            .min_w_0()
             .flex()
             .flex_col()
             .child(

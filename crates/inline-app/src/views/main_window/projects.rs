@@ -6,9 +6,9 @@ use inline_core::{Project, ProjectDraft, ProjectEdit, ProjectRepository};
 
 use super::{ActivePage, MainWindow};
 use crate::components::saved::{
-    saved_actions, saved_heading, saved_input, saved_surface, saved_text,
+    saved_actions, saved_button, saved_error, saved_heading, saved_input, saved_surface, saved_text,
 };
-use crate::components::{Button, ButtonKind, PageHeader};
+use crate::components::{Button, ButtonKind, PageHeader, back_link};
 
 enum ProjectSource {
     New(Box<ProjectDraft>),
@@ -23,6 +23,7 @@ pub(super) struct ProjectEditor {
     profiles: Vec<String>,
     repositories: Vec<ProjectRepository>,
     error: Option<String>,
+    conflict: bool,
 }
 
 impl MainWindow {
@@ -49,8 +50,8 @@ impl MainWindow {
                 match result {
                     Ok(Ok(Some(folders))) => view.receive_project_folders(folders, window, cx),
                     Ok(Ok(None)) => {}
-                    Ok(Err(error)) => view.project_problem(error.to_string(), cx),
-                    Err(_) => view.project_problem("The folder picker closed.".into(), cx),
+                    Ok(Err(error)) => view.project_problem(error.to_string(), false, cx),
+                    Err(_) => view.project_problem("The folder picker closed.".into(), false, cx),
                 }
             });
         })
@@ -79,9 +80,10 @@ impl MainWindow {
                     }
                     append_unique(&mut editor.repositories, info.repositories);
                     editor.error = None;
+                    editor.conflict = false;
                     cx.notify();
                 }
-                Err(error) => self.project_problem(error.to_string(), cx),
+                Err(error) => self.project_problem(error.to_string(), false, cx),
             }
             return;
         }
@@ -105,10 +107,14 @@ impl MainWindow {
                     cx,
                 ));
                 self.active_page = ActivePage::NewProject;
+                self.menu_open = false;
+                self.search_open = false;
+                self.inbox_open = false;
+                self.profile_add_open = false;
                 self.scroll_handle.set_offset(gpui::Point::default());
                 cx.notify();
             }
-            Err(error) => self.project_problem(error.to_string(), cx),
+            Err(error) => self.project_problem(error.to_string(), false, cx),
         }
     }
 
@@ -137,8 +143,39 @@ impl MainWindow {
                 ));
                 cx.notify();
             }
-            Err(error) => self.project_problem(error.to_string(), cx),
+            Err(error) => self.project_problem(error.to_string(), false, cx),
         }
+    }
+
+    fn reload_project_edit_latest(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = &mut self.project_editor else {
+            return;
+        };
+        let ProjectSource::Existing(existing) = &editor.source else {
+            editor.conflict = false;
+            editor.error = None;
+            cx.notify();
+            return;
+        };
+        let name = existing.name.clone();
+        match self.vault.project(&name) {
+            Ok(latest) => {
+                editor.source = ProjectSource::Existing(latest);
+                editor.conflict = false;
+                editor.error = None;
+                self.push_toast(
+                    "Loaded the latest version. Click Save project to apply your changes.".into(),
+                    None,
+                    None,
+                    cx,
+                );
+            }
+            Err(error) => {
+                editor.conflict = false;
+                editor.error = Some(error.to_string());
+            }
+        }
+        cx.notify();
     }
 
     pub(super) fn cancel_project_edit(&mut self, cx: &mut Context<Self>) {
@@ -175,13 +212,18 @@ impl MainWindow {
                     cx,
                 );
             }
-            Err(error) => self.project_problem(error.to_string(), cx),
+            Err(inline_core::Error::Conflict(msg)) => {
+                self.project_problem(msg, true, cx);
+                self.reload_from_vault(cx);
+            }
+            Err(error) => self.project_problem(error.to_string(), false, cx),
         }
     }
 
-    fn project_problem(&mut self, error: String, cx: &mut Context<Self>) {
+    fn project_problem(&mut self, error: String, conflict: bool, cx: &mut Context<Self>) {
         if let Some(editor) = &mut self.project_editor {
             editor.error = Some(error);
+            editor.conflict = conflict;
             cx.notify();
         } else {
             self.push_toast(error, None, None, cx);
@@ -194,6 +236,11 @@ impl MainWindow {
         let new = matches!(editor.source, ProjectSource::New(_));
         let mut content = Vec::new();
         if new {
+            content.push(back_link(
+                "Home",
+                pal,
+                Box::new(cx.listener(|this, _, _, cx| this.cancel_project_edit(cx))),
+            ));
             content.push(PageHeader::new(pal, "New project").into_any_element());
         }
         content.extend([
@@ -223,25 +270,27 @@ impl MainWindow {
                 pal,
             ));
         }
-        content.push(
+        content.push(saved_actions(vec![
             Button::new("browse-project-folders", "Browse for folders", pal)
                 .keyboard()
                 .on_click(
                     cx.listener(|this, _, window, cx| this.browse_project_folders(window, cx)),
                 )
                 .into_any_element(),
-        );
+        ]));
         let visible_repositories: Vec<_> = editor
             .repositories
             .iter()
             .filter(|repo| {
-                editor
-                    .folders
-                    .iter()
-                    .any(|folder| folder.starts_with(&repo.folder))
+                let repo_str = repo.folder.to_string_lossy();
+                editor.folders.iter().any(|folder| {
+                    let folder_str = folder.to_string_lossy();
+                    inline_core::folder_contains(&repo_str, folder)
+                        || inline_core::folder_contains(&folder_str, &repo.folder)
+                })
             })
             .collect();
-        if matches!(editor.source, ProjectSource::New(_)) && !visible_repositories.is_empty() {
+        if !visible_repositories.is_empty() {
             content.push(saved_heading("Repository", pal));
             for repo in visible_repositories {
                 let branch = repo.branch.as_deref().unwrap_or("Detached HEAD");
@@ -263,6 +312,7 @@ impl MainWindow {
             .page
             .switcher
             .iter()
+            .filter(|profile| profile.name != "main")
             .map(|profile| {
                 let selected = editor.profiles.contains(&profile.name);
                 let name = profile.name.clone();
@@ -294,9 +344,9 @@ impl MainWindow {
             .collect();
         content.push(saved_actions(entries));
         if let Some(error) = &editor.error {
-            content.push(saved_text(error.clone(), pal));
+            content.push(saved_error(error.clone(), pal));
         }
-        content.push(saved_actions(vec![
+        let mut actions = vec![
             Button::new("cancel-project-edit", "Cancel", pal)
                 .keyboard()
                 .kind(ButtonKind::Quiet)
@@ -307,7 +357,19 @@ impl MainWindow {
                 .kind(ButtonKind::Main)
                 .on_click(cx.listener(|this, _, _, cx| this.save_project_editor(cx)))
                 .into_any_element(),
-        ]));
+        ];
+        if editor.conflict {
+            actions.insert(
+                1,
+                saved_button(
+                    "reload-project-latest",
+                    "Reload latest",
+                    pal,
+                    cx.listener(|this, _, _, cx| this.reload_project_edit_latest(cx)),
+                ),
+            );
+        }
+        content.push(saved_actions(actions));
         Some(saved_surface(pal, content))
     }
 }
@@ -346,6 +408,7 @@ impl ProjectEditor {
             profiles: defaults.profiles,
             repositories,
             error: None,
+            conflict: false,
         }
     }
 }

@@ -4,7 +4,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use inline_core::{Item, Level, Photo, PhotoKind, Profile, Vault, estimate_tokens};
+use inline_core::{
+    Item, Level, Photo, PhotoKind, Profile, ProfileTextKind, Vault, estimate_tokens,
+};
 
 use crate::components::{
     CardEntry, ReviewActions, RuleLead, SwitcherEntry, count_word, sentence_case,
@@ -41,6 +43,7 @@ pub struct PhotoEntry {
     /// Cached thumbnail path (or `image_path` until built) for the gallery grid.
     pub thumb_path: PathBuf,
     pub is_rule: bool,
+    pub is_saved: bool,
 }
 
 impl PhotoEntry {
@@ -58,6 +61,7 @@ impl PhotoEntry {
             image_path: p.image_path,
             thumb_path,
             is_rule: p.is_rule,
+            is_saved: p.is_saved,
         }
     }
 }
@@ -127,21 +131,6 @@ impl HomeModel {
             }
         }
 
-        let cards = loaded
-            .iter()
-            .map(|p| {
-                let raw_photos = vault.profile_photos(p);
-                let photos = pick_card_photos(&raw_photos, thumbs);
-                CardEntry {
-                    name: p.name.clone(),
-                    title: p.title(),
-                    parent_prefix: parent_prefix(&p.name, &titles),
-                    when: p.when(),
-                    photos,
-                }
-            })
-            .collect();
-
         let mut plugins = Vec::new();
         if include_sample_plugins {
             plugins.push(sample_knock_plugin(accepted_plugin_ids));
@@ -154,6 +143,20 @@ impl HomeModel {
             &projects,
             &crate::notes_model::local_today(),
         );
+        let cards = loaded
+            .iter()
+            .map(|p| {
+                let raw_photos = vault.profile_photos_with_saved(p, &saved);
+                let photos = pick_card_photos(&raw_photos, thumbs);
+                CardEntry {
+                    name: p.name.clone(),
+                    title: p.title(),
+                    parent_prefix: parent_prefix(&p.name, &titles),
+                    when: p.when(),
+                    photos,
+                }
+            })
+            .collect();
         let home = Self {
             cards,
             plugins,
@@ -163,6 +166,21 @@ impl HomeModel {
             project_problems,
         };
         (home, loaded, projects)
+    }
+
+    /// Refreshes Home card photo collages when only notes/saved pictures changed.
+    pub fn refresh_card_photos(
+        &mut self,
+        vault: &Vault,
+        thumbs: &ThumbCache,
+        profiles: &[Profile],
+    ) {
+        for card in &mut self.cards {
+            if let Some(p) = profiles.iter().find(|p| p.name == card.name) {
+                let raw = vault.profile_photos_with_saved(p, &self.saved);
+                card.photos = pick_card_photos(&raw, thumbs);
+            }
+        }
     }
 }
 
@@ -224,8 +242,10 @@ pub struct PageModel {
     /// "Three new rules from claude-code." when something waits for review.
     pub waiting: Option<String>,
     pub sections: Vec<SectionData>,
-    /// Gallery photos (rule screenshots + standalone reference images) in display order.
+    /// Gallery photos (rule screenshots + standalone reference images + saved pictures) in display order.
     pub photos: Vec<PhotoEntry>,
+    /// True when the profile has at least one workflow or reusable prompt.
+    pub has_workflows: bool,
     pub switcher: Vec<SwitcherEntry>,
     pub rendered_text: String,
     pub tokens: usize,
@@ -327,15 +347,25 @@ impl PageModel {
     /// Loads a profile and switcher data from `vault`.
     #[cfg(test)]
     pub fn load(vault: &Vault, profile_name: &str) -> Self {
-        Self::load_with_thumbs(vault, profile_name, &ThumbCache::default())
+        Self::load_with_thumbs_and_saved(vault, profile_name, &ThumbCache::default(), None)
     }
 
-    /// Builds a `PageModel` reusing already-loaded profiles (avoiding duplicate disk reads).
+    /// Builds a `PageModel` reusing already-loaded profiles and saved items.
     pub fn from_loaded_profiles(
         vault: &Vault,
         profile_name: &str,
         thumbs: &ThumbCache,
         profiles: &[Profile],
+    ) -> Self {
+        Self::from_loaded_profiles_with_saved(vault, profile_name, thumbs, profiles, None)
+    }
+
+    pub fn from_loaded_profiles_with_saved(
+        vault: &Vault,
+        profile_name: &str,
+        thumbs: &ThumbCache,
+        profiles: &[Profile],
+        saved: Option<&[inline_core::Note]>,
     ) -> Self {
         let mut titles: HashMap<String, String> = HashMap::with_capacity(profiles.len());
         let mut switcher = Vec::with_capacity(profiles.len());
@@ -350,12 +380,17 @@ impl PageModel {
             });
         }
         if let Some(profile) = profiles.iter().find(|p| p.name == profile_name) {
-            return Self::from_profile(vault, profile, thumbs, &titles, switcher);
+            return Self::from_profile(vault, profile, thumbs, &titles, switcher, saved);
         }
-        Self::load_with_thumbs(vault, profile_name, thumbs)
+        Self::load_with_thumbs_and_saved(vault, profile_name, thumbs, saved)
     }
 
-    pub fn load_with_thumbs(vault: &Vault, profile_name: &str, thumbs: &ThumbCache) -> Self {
+    pub fn load_with_thumbs_and_saved(
+        vault: &Vault,
+        profile_name: &str,
+        thumbs: &ThumbCache,
+        saved: Option<&[inline_core::Note]>,
+    ) -> Self {
         let all_names = vault.profile_names().unwrap_or_default();
 
         let mut titles: HashMap<String, String> = HashMap::with_capacity(all_names.len());
@@ -388,6 +423,7 @@ impl PageModel {
                     waiting: None,
                     sections: Vec::new(),
                     photos: Vec::new(),
+                    has_workflows: false,
                     switcher,
                     rendered_text: String::new(),
                     tokens: 0,
@@ -397,7 +433,7 @@ impl PageModel {
             }
         };
 
-        Self::from_profile(vault, &profile, thumbs, &titles, switcher)
+        Self::from_profile(vault, &profile, thumbs, &titles, switcher, saved)
     }
 
     fn from_profile(
@@ -406,23 +442,40 @@ impl PageModel {
         thumbs: &ThumbCache,
         titles: &HashMap<String, String>,
         switcher: Vec<SwitcherEntry>,
+        saved: Option<&[inline_core::Note]>,
     ) -> Self {
         let now_secs = now_unix_secs();
         let parent_prefix = parent_prefix(&profile.name, titles);
         let profile_path = vault
             .profile_file_path(&profile.name)
             .unwrap_or_else(|_| vault.root().to_path_buf());
-        let rendered_text = vault.render(profile).unwrap_or_default();
+        let rendered_text = match saved {
+            Some(saved) => vault
+                .render_with_saved(profile, Some(saved))
+                .unwrap_or_default(),
+            None => vault.render(profile).unwrap_or_default(),
+        };
         let tokens = estimate_tokens(&rendered_text);
         let budget = profile.budget();
         let ref_images = collect_reference_images(vault, profile);
         let sections = build_sections(vault, profile, &profile_path, &ref_images, now_secs);
-        let photos: Vec<PhotoEntry> = vault
-            .profile_photos(profile)
+        let raw_photos = match saved {
+            Some(saved) => vault.profile_photos_with_saved(profile, saved),
+            None => vault.profile_photos(profile),
+        };
+        let photos: Vec<PhotoEntry> = raw_photos
             .into_iter()
             .filter(|p| p.image_path.is_file())
             .map(|p| PhotoEntry::from_core(p, thumbs))
             .collect();
+        let has_workflows = [ProfileTextKind::Workflow, ProfileTextKind::Prompt]
+            .into_iter()
+            .any(|kind| {
+                vault
+                    .profile_texts_with_problems(&profile.name, kind)
+                    .map(|(items, _)| !items.is_empty())
+                    .unwrap_or(false)
+            });
         let waiting_items = review_items(profile);
         let waiting =
             (!waiting_items.is_empty()).then(|| format!("{}.", waiting_phrase(&waiting_items)));
@@ -436,12 +489,33 @@ impl PageModel {
             waiting,
             sections,
             photos,
+            has_workflows,
             switcher,
             rendered_text,
             tokens,
             budget,
             load_error: None,
         }
+    }
+
+    /// Rebuilds the current profile's Gallery photos and rendered agent text when saved pictures change.
+    pub fn refresh_saved_photos(
+        &mut self,
+        vault: &Vault,
+        thumbs: &ThumbCache,
+        profile: &Profile,
+        saved: &[inline_core::Note],
+    ) {
+        self.photos = vault
+            .profile_photos_with_saved(profile, saved)
+            .into_iter()
+            .filter(|p| p.image_path.is_file())
+            .map(|p| PhotoEntry::from_core(p, thumbs))
+            .collect();
+        self.rendered_text = vault
+            .render_with_saved(profile, Some(saved))
+            .unwrap_or_default();
+        self.tokens = estimate_tokens(&self.rendered_text);
     }
 
     pub fn has_photos(&self) -> bool {
@@ -811,7 +885,7 @@ fn build_memory_row(vault: &Vault, item: &Item, now_secs: u64) -> RowData {
 }
 
 /// Formats author name for people: SEED.md items (`seed`) and app/user items read as `"you"`.
-fn display_author(by: Option<String>) -> String {
+pub(crate) fn display_author(by: Option<String>) -> String {
     match by.as_deref().map(str::trim) {
         None | Some("") | Some("seed") | Some("app") | Some("user") | Some("you") => {
             "you".to_string()

@@ -20,6 +20,7 @@ pub fn inbox_panel(pal: Palette, rows: Vec<InboxRow>, window: &Window, _: &App) 
         .max_w_full()
         .max_h(theme::inbox_max_height())
         .overflow_y_scroll()
+        .on_click(|_, _, cx| cx.stop_propagation())
         .child(
             div()
                 .px(theme::s16())
@@ -49,6 +50,8 @@ pub fn inbox_panel(pal: Palette, rows: Vec<InboxRow>, window: &Window, _: &App) 
                 .keyboard()
                 .kind(if i == 0 && j == 0 {
                     ButtonKind::Main
+                } else if j == 0 {
+                    ButtonKind::Default
                 } else {
                     ButtonKind::Quiet
                 })
@@ -63,15 +66,20 @@ pub fn inbox_panel(pal: Palette, rows: Vec<InboxRow>, window: &Window, _: &App) 
                 .border_color(pal.line)
                 .flex()
                 .flex_col()
+                .min_w_0()
                 .gap(theme::s8())
                 .child(
                     div()
+                        .w_full()
+                        .min_w_0()
                         .text_token(theme::SMALL)
                         .text_color(pal.muted)
                         .child(SharedString::from(row.label)),
                 )
                 .child(
                     div()
+                        .w_full()
+                        .min_w_0()
                         .text_token(theme::BODY)
                         .text_color(pal.text)
                         .child(SharedString::from(row.text)),

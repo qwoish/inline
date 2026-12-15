@@ -28,8 +28,9 @@ pub(super) struct GalleryUi {
     pub(super) add_liked: bool,
     pub(super) add_input: Entity<InputState>,
     pub(super) add_error: Option<String>,
-    /// Remembers whether the user came to Agent view from Gallery so `Ctrl+B` returns there.
+    /// Remembers which profile sub-view the user came to Agent view from so `Ctrl+B` returns there.
     pub(super) return_to_gallery: bool,
+    pub(super) return_to_workflows: bool,
     thumb_gen: u64,
     _subs: Vec<Subscription>,
 }
@@ -64,6 +65,7 @@ impl GalleryUi {
             add_input,
             add_error: None,
             return_to_gallery: false,
+            return_to_workflows: false,
             thumb_gen: 0,
             _subs: vec![sub],
         }
@@ -73,8 +75,13 @@ impl GalleryUi {
 impl MainWindow {
     /// Opens a profile from Home: lands on Gallery when it has photos, else Rules.
     pub(super) fn open_profile_from_home(&mut self, profile_name: &str, cx: &mut Context<Self>) {
-        self.page = PageModel::load_with_thumbs(&self.vault, profile_name, &self.thumbs);
-        self.sync_saved_gallery();
+        self.page = PageModel::from_loaded_profiles_with_saved(
+            &self.vault,
+            profile_name,
+            &self.thumbs,
+            &self.profiles_cache,
+            Some(&self.home.saved),
+        );
         self.active_page = if self.page.has_photos() {
             ActivePage::Gallery
         } else {
@@ -115,8 +122,10 @@ impl MainWindow {
         self.review_mode = false;
         self.menu_open = false;
         self.search_open = false;
-        self.focused_row = None;
+        self.inbox_open = false;
+        self.profile_add_open = false;
         self.copied = false;
+        self.workflows.reset();
         self.gallery.selected_id = None;
         self.gallery.move_picker_open = false;
         self.gallery.confirm_remove = false;
@@ -278,8 +287,9 @@ impl MainWindow {
             return;
         }
         self.gallery.confirm_remove = false;
-        let result = if let Some(id) = photo.id.strip_prefix("saved:") {
-            self.vault.archive_note(&format!("id:{id}"), true)
+        let result = if photo.is_saved {
+            self.vault
+                .archive_note(&format!("id:{}", photo.item_id), true)
         } else {
             self.vault.remove_item(&photo.item_id)
         };
@@ -363,12 +373,25 @@ impl MainWindow {
                     || view.gallery.add_image.is_some()
                     || !matches!(
                         view.active_page,
-                        ActivePage::Profile | ActivePage::Gallery | ActivePage::AgentView
+                        ActivePage::Profile
+                            | ActivePage::Gallery
+                            | ActivePage::Workflows
+                            | ActivePage::AgentView
                     )
                 {
                     return;
                 }
                 if let Some(image) = image {
+                    if matches!(
+                        view.active_page,
+                        ActivePage::AgentView | ActivePage::Workflows
+                    ) {
+                        view.active_page = if view.page.has_photos() {
+                            ActivePage::Gallery
+                        } else {
+                            ActivePage::Profile
+                        };
+                    }
                     view.begin_add_photo(image, window, cx);
                 } else {
                     view.push_toast("Choose a supported image file.".into(), None, None, cx);
@@ -401,13 +424,11 @@ impl MainWindow {
                 return;
             }
         }
-        if matches!(
-            self.active_page,
-            ActivePage::Home | ActivePage::Saved | ActivePage::Project(_)
-        ) && paths
-            .paths()
-            .iter()
-            .any(|path| self.drop_saved_file(path, window, cx))
+        if matches!(self.active_page, ActivePage::Home | ActivePage::Saved)
+            && paths
+                .paths()
+                .iter()
+                .any(|path| self.drop_saved_file(path, window, cx))
         {
             return;
         }
@@ -526,15 +547,10 @@ impl MainWindow {
         narrow: bool,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        if self
-            .gallery
-            .selected_id
-            .as_deref()
-            .is_some_and(|id| id.starts_with("saved:"))
-        {
+        let photo = self.selected_photo()?;
+        if photo.is_saved {
             return self.render_saved_detail(!narrow, cx);
         }
-        let photo = self.selected_photo()?;
         let pal = self.theme_mode.palette();
         let can_step = self.page.photos.len() > 1;
         let move_targets = self.gallery.move_picker_open.then(|| {

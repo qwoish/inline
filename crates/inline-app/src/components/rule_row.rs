@@ -103,6 +103,8 @@ impl RenderOnce for RuleRow {
 
         let text: AnyElement = match self.lead {
             RuleLead::None => div()
+                .w_full()
+                .min_w_0()
                 .text_token(theme::BODY)
                 .text_color(pal.text)
                 .child(SharedString::from(self.text))
@@ -118,16 +120,22 @@ impl RenderOnce for RuleRow {
                     ..Default::default()
                 };
                 div()
+                    .w_full()
+                    .min_w_0()
                     .text_token(theme::BODY)
                     .text_color(pal.text)
                     .child(StyledText::new(full).with_highlights(vec![(0..lead.len(), strong)]))
                     .into_any_element()
             }
             RuleLead::Profile(name) => div()
+                .w_full()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .child(
                     div()
+                        .w_full()
+                        .min_w_0()
                         .text_token(theme::BODY_MEDIUM)
                         .text_color(pal.text)
                         .child(SharedString::from(name)),
@@ -135,6 +143,8 @@ impl RenderOnce for RuleRow {
                 .when(!self.text.is_empty(), |el| {
                     el.child(
                         div()
+                            .w_full()
+                            .min_w_0()
                             .text_token(theme::BODY)
                             .text_color(pal.muted)
                             .child(SharedString::from(self.text)),
@@ -149,6 +159,9 @@ impl RenderOnce for RuleRow {
                 "head".into(),
             ))
             .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
             .cursor_pointer()
             .when_some(self.on_click, |el, f| {
                 el.on_click(move |ev, window, cx| f(ev, window, cx))
@@ -174,6 +187,7 @@ impl RenderOnce for RuleRow {
         div()
             .id(row_id)
             .relative()
+            .min_w_0()
             .mx(-theme::row_pad_x())
             .px(theme::row_pad_x())
             .py(theme::row_pad_y())
