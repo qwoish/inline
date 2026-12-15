@@ -685,4 +685,66 @@ fn saved_websites_and_reminders_work_through_cli() {
             .iter()
             .any(|n| n.title == "Reopen the reference")
     );
+
+    // Explicit `inl save website` and `inl save picture` + gallery list + image on `inl get`.
+    let site = inl(
+        root,
+        &[
+            "--agent",
+            "test-agent",
+            "--json",
+            "save",
+            "website",
+            "--url",
+            "https://example.org/guide",
+            "--title",
+            "Guide",
+        ],
+    );
+    assert!(
+        site.status.success(),
+        "{}",
+        String::from_utf8_lossy(&site.stderr)
+    );
+
+    let png: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8,
+        0xCF, 0xC0, 0xF0, 0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99, 0x3D, 0x1D, 0x00, 0x00,
+        0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    let img_path = tmp.path().join("saved-pic.png");
+    std::fs::write(&img_path, png).unwrap();
+    let pic = inl(
+        root,
+        &[
+            "--agent",
+            "test-agent",
+            "--json",
+            "save",
+            "picture",
+            "--image",
+            img_path.to_str().unwrap(),
+            "--title",
+            "Saved calm card",
+            "--profile",
+            "ui",
+        ],
+    );
+    assert!(
+        pic.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pic.stderr)
+    );
+    let pic_val: serde_json::Value = serde_json::from_slice(&pic.stdout).unwrap();
+    let pic_id = pic_val["id"].as_str().unwrap();
+
+    let gal = inl(root, &["gallery", "list", "ui"]);
+    assert!(gal.status.success());
+    assert!(String::from_utf8_lossy(&gal.stdout).contains(pic_id));
+
+    let got_pic = inl(root, &["get", pic_id]);
+    assert!(got_pic.status.success());
+    assert!(String::from_utf8_lossy(&got_pic.stdout).contains("Image: "));
 }

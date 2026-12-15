@@ -10,7 +10,7 @@ use crate::util::folder_contains;
 use crate::{Error, Result};
 
 pub const PROFILE_FILE: &str = "profile.md";
-const ITEM_DIRS: [&str; 3] = ["rules", "references", "memory"];
+const ITEM_DIRS: [&str; 5] = ["rules", "references", "memory", "workflows", "prompts"];
 
 /// An open vault folder. Cheap to create; every call reads the files directly.
 #[derive(Debug, Clone)]
@@ -659,6 +659,8 @@ mod tests {
         assert_eq!(check_profile_name("UI/Roblox").unwrap(), "ui/roblox");
         assert!(check_profile_name("../x").is_err());
         assert!(check_profile_name("ui/rules").is_err());
+        assert!(check_profile_name("ui/workflows").is_err());
+        assert!(check_profile_name("ui/prompts").is_err());
         assert!(check_profile_name("").is_err());
         assert_eq!(default_title("ui"), "UI");
         assert_eq!(default_title("ui/roblox"), "Roblox");

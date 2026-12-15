@@ -221,7 +221,6 @@ impl Vault {
             return None;
         }
         let folder = absolute(folder);
-        let env = self.git_env();
         let repo = Repo::find(&folder);
         let mut best: Option<(usize, &Project, String)> = None;
         for p in &projects {
@@ -234,12 +233,14 @@ impl Vault {
                 }
             }
         }
+        let mut env_cache: Option<GitEnv> = None;
         let mut cfg: Option<Config> = None;
         let found = match best {
             Some((_, p, f)) => Some((p.clone(), MatchedBy::Folder(f))),
             None => {
                 let r = repo.as_ref()?;
-                let c = cfg.insert(Config::load(&env, Some(r)));
+                let env = env_cache.get_or_insert_with(|| self.git_env());
+                let c = cfg.insert(Config::load(env, Some(r)));
                 let urls: Vec<RemoteUrl> = c
                     .with_prefix("remote.")
                     .filter(|e| e.key.ends_with(".url") || e.key.ends_with(".pushurl"))
@@ -258,13 +259,14 @@ impl Vault {
         let (project, by) = found?;
         let check = match &repo {
             Some(r) if !project.expected().is_empty() => {
+                let env = env_cache.get_or_insert_with(|| self.git_env());
                 let c = match cfg {
                     Some(c) => c,
-                    None => Config::load(&env, Some(r)),
+                    None => Config::load(env, Some(r)),
                 };
                 Some(account::check(
                     &project.expected(),
-                    &account::facts_from(&env, r, &c),
+                    &account::facts_from(env, r, &c),
                 ))
             }
             _ => None,
@@ -277,21 +279,47 @@ impl Vault {
         })
     }
 
-    /// The account check for a project, run in its first folder that is a repo.
+    /// The account check for a project across its git folders: returns the first mismatch
+    /// or uncertain check if any repo fails, otherwise `Ok` when at least one repo checks out.
     pub fn check_project(&self, project: &Project) -> Option<AccountCheck> {
         if project.expected().is_empty() {
             return None;
         }
-        let env = self.git_env();
-        let repo = project
-            .folders()
-            .iter()
-            .filter(|f| Path::new(f).is_dir())
-            .find_map(|f| Repo::find(Path::new(f)))?;
-        Some(account::check(
-            &project.expected(),
-            &account::read_facts(&env, &repo),
-        ))
+        let expected = project.expected();
+        let mut env_cache: Option<GitEnv> = None;
+        let mut seen_tops: Vec<String> = Vec::new();
+        let mut first_ok: Option<AccountCheck> = None;
+        let mut first_uncertain: Option<AccountCheck> = None;
+        for f in project.folders() {
+            let path = Path::new(&f);
+            if !path.is_dir() {
+                continue;
+            }
+            let Some(repo) = Repo::find(path) else {
+                continue;
+            };
+            let key = norm_folder(&repo.top.to_string_lossy());
+            if seen_tops.contains(&key) {
+                continue;
+            }
+            seen_tops.push(key);
+            let env = env_cache.get_or_insert_with(|| self.git_env());
+            let checked = account::check(&expected, &account::read_facts(env, &repo));
+            match checked.state {
+                crate::CheckState::Mismatch => return Some(checked),
+                crate::CheckState::Unknown | crate::CheckState::NotSet => {
+                    if first_uncertain.is_none() {
+                        first_uncertain = Some(checked);
+                    }
+                }
+                crate::CheckState::Ok => {
+                    if first_ok.is_none() {
+                        first_ok = Some(checked);
+                    }
+                }
+            }
+        }
+        first_uncertain.or(first_ok)
     }
 
     /// The facts the account check reads for a folder, without a project.
@@ -345,10 +373,10 @@ impl Vault {
             let Some(repo) = Repo::find(&path) else {
                 continue;
             };
-            if repositories
-                .iter()
-                .any(|seen: &ProjectRepository| seen.folder == repo.top)
-            {
+            if repositories.iter().any(|seen: &ProjectRepository| {
+                norm_folder(&seen.folder.to_string_lossy())
+                    == norm_folder(&repo.top.to_string_lossy())
+            }) {
                 continue;
             }
             repositories.push(ProjectRepository {
@@ -364,7 +392,8 @@ impl Vault {
     pub fn edit_project(&self, original: &Project, edit: ProjectEdit) -> Result<Saved> {
         let lock = self.write_lock()?;
         let raw = self.current_doc_bytes(&original.rel, &original.doc)?;
-        let (doc, profiles) = self.apply_project_edit(original, edit, Some(&original.name))?;
+        let (mut doc, profiles) = self.apply_project_edit(original, edit, Some(&original.name))?;
+        self.merge_folder_git_metadata(&mut doc);
         let op = self.commit_locked(
             &lock,
             "edit_project",
@@ -391,7 +420,7 @@ impl Vault {
                 "Give the project a name and at least one existing folder.".into(),
             ));
         }
-        let mut folders = Vec::new();
+        let mut folders: Vec<String> = Vec::new();
         for folder in edit.folders {
             let folder = absolute(&folder);
             if !folder.is_dir() {
@@ -410,7 +439,8 @@ impl Vault {
                 )));
             }
             let folder = folder.to_string_lossy().into_owned();
-            if !folders.contains(&folder) {
+            let norm = norm_folder(&folder);
+            if !folders.iter().any(|seen| norm_folder(seen) == norm) {
                 folders.push(folder);
             }
         }
@@ -428,11 +458,64 @@ impl Vault {
         }
         let mut doc = original.doc.clone();
         doc.set("title", title);
-        doc.remove("purpose");
-        doc.set_opt("purpose", Some(&edit.purpose));
+        let purpose = one_line(&edit.purpose);
+        if !purpose.is_empty() {
+            doc.set("purpose", purpose);
+        } else {
+            doc.remove("purpose");
+        }
         doc.set("folders", yaml_list(&folders));
         doc.set("profiles", yaml_list(&profiles));
         Ok((doc, profiles))
+    }
+
+    /// Reads Git remotes (and default account metadata when absent) across all folders in `doc`.
+    fn merge_folder_git_metadata(&self, doc: &mut Doc) {
+        let folders = doc.get_list("folders");
+        let mut env_cache: Option<GitEnv> = None;
+        let mut remotes = doc.get_list("remotes");
+        let mut seen_tops: Vec<String> = Vec::new();
+        let mut need_account = doc.get_str("account").is_none();
+        for folder in folders {
+            let path = PathBuf::from(&folder);
+            if !path.is_dir() {
+                continue;
+            }
+            let Some(repo) = Repo::find(&path) else {
+                continue;
+            };
+            let top_key = norm_folder(&repo.top.to_string_lossy());
+            if seen_tops.contains(&top_key) {
+                continue;
+            }
+            seen_tops.push(top_key);
+            let env = env_cache.get_or_insert_with(|| self.git_env());
+            let cfg = Config::load(env, Some(&repo));
+            for e in cfg.with_prefix("remote.") {
+                if e.key.ends_with(".url")
+                    && let Some(v) = e.value.clone()
+                    && RemoteUrl::parse(&v).is_some()
+                    && !remotes.contains(&v)
+                {
+                    remotes.push(v);
+                }
+            }
+            if need_account {
+                let facts = account::facts_from(env, &repo, &cfg);
+                let account = facts.push_account.or(facts.gh_user);
+                doc.set("account", account.unwrap_or_else(|| "not set".into()));
+                if doc.get_str("commit_name").is_none() {
+                    doc.set_opt("commit_name", facts.commit_name.as_deref());
+                }
+                if doc.get_str("commit_email").is_none() {
+                    doc.set_opt("commit_email", facts.commit_email.as_deref());
+                }
+                need_account = false;
+            }
+        }
+        if !remotes.is_empty() {
+            doc.set("remotes", yaml_list(&remotes));
+        }
     }
 
     /// Describe selected folders for the desktop editor without writing either project data or Git settings.
@@ -469,10 +552,10 @@ impl Vault {
                 }
             }
             if let Some(repo) = Repo::find(&folder)
-                && !result
-                    .repositories
-                    .iter()
-                    .any(|seen| seen.folder == repo.top)
+                && !result.repositories.iter().any(|seen| {
+                    norm_folder(&seen.folder.to_string_lossy())
+                        == norm_folder(&repo.top.to_string_lossy())
+                })
             {
                 result.repositories.push(ProjectRepository {
                     branch: repo.branch.clone(),
@@ -480,7 +563,12 @@ impl Vault {
                     folder: repo.top,
                 });
             }
-            if !result.folders.contains(&folder) {
+            let norm = norm_folder(&folder.to_string_lossy());
+            if !result
+                .folders
+                .iter()
+                .any(|seen| norm_folder(&seen.to_string_lossy()) == norm)
+            {
                 result.folders.push(folder);
             }
         }
@@ -580,7 +668,8 @@ impl Vault {
             _ => None,
         };
         let mut project = refreshed.as_ref().unwrap_or(draft).project.clone();
-        let (doc, profiles) = self.apply_project_edit(&project, edit, None)?;
+        let (mut doc, profiles) = self.apply_project_edit(&project, edit, None)?;
+        self.merge_folder_git_metadata(&mut doc);
         project.doc = doc;
         let base = slug(&project.title());
         let path = crate::ops::Names::new(self).free(PROJECTS_DIR, &base, &["md"]);

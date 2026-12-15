@@ -51,7 +51,7 @@ impl SearchSnapshot {
         let mut terms: Vec<String> = Vec::new();
 
         for word in raw_query.split_whitespace() {
-            let low = word.to_ascii_lowercase();
+            let low = word.to_lowercase();
             if let Some(v) = low.strip_prefix("in:").filter(|v| !v.is_empty()) {
                 in_filter = Some(v.to_string());
             } else if let Some(v) = low.strip_prefix("is:").filter(|v| !v.is_empty()) {
@@ -252,10 +252,10 @@ impl Vault {
                 };
                 SnapshotEntry {
                     order,
-                    title_low: title.to_ascii_lowercase(),
+                    title_low: title.to_lowercase(),
                     body_low: format!("{}\n{}", note.saved_url().unwrap_or_default(), note.body())
-                        .to_ascii_lowercase(),
-                    author_low: note.by().unwrap_or_default().to_ascii_lowercase(),
+                        .to_lowercase(),
+                    author_low: note.by().unwrap_or_default().to_lowercase(),
                     hit: Hit {
                         profile,
                         section: section.into(),
@@ -450,7 +450,7 @@ impl Vault {
         let mut terms: Vec<String> = Vec::new();
 
         for word in raw_query.split_whitespace() {
-            let low = word.to_ascii_lowercase();
+            let low = word.to_lowercase();
             if let Some(v) = low.strip_prefix("in:").filter(|v| !v.is_empty()) {
                 in_filter = Some(v.to_string());
             } else if let Some(v) = low.strip_prefix("is:").filter(|v| !v.is_empty()) {

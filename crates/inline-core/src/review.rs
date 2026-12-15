@@ -304,7 +304,9 @@ impl Vault {
                 };
                 n += 1;
             }
-            changes.push(Change::write(format!("{REVIEWS_DIR}/{id}/{name}"), bytes));
+            changes.push(
+                Change::write(format!("{REVIEWS_DIR}/{id}/{name}"), bytes).if_unchanged(None),
+            );
             names.push(name);
         }
         let lock = self.write_lock()?;
@@ -340,7 +342,7 @@ impl Vault {
         doc.body = format!("{body}\n");
         let rel = format!("{REVIEWS_DIR}/{id}.md");
         // The request file goes last, so its attachments are in place first.
-        changes.push(Change::write(rel.clone(), doc.to_text()?));
+        changes.push(Change::write(rel.clone(), doc.to_text()?).if_unchanged(None));
         let op = self.commit_locked(
             &lock,
             "submit_review",
@@ -426,6 +428,7 @@ impl Vault {
         }
         let lock = self.write_lock()?;
         let mut r = self.review(id)?;
+        let original = self.current_doc_bytes(&r.rel, &r.doc)?;
         if r.status() != ReviewStatus::Pending {
             return Err(Error::Invalid(format!(
                 "\"{}\" was already {}.",
@@ -444,7 +447,10 @@ impl Vault {
             "answer_review",
             Vec::new(),
             vec![r.id.clone()],
-            vec![Change::write(r.rel.clone(), r.doc.to_text()?)],
+            vec![
+                Change::write(r.rel.clone(), r.doc.to_text()?)
+                    .if_unchanged(Some(crate::store::sha256_hex(original.as_bytes()))),
+            ],
             None,
         )
     }

@@ -1,6 +1,7 @@
 //! The text agents receive. Fixed section order, stable sorting, no timestamps:
 //! the same vault always gives the same bytes, so prompt caching works.
 
+use crate::notes::Note;
 use crate::util::one_line;
 use crate::vault::{Item, Level, Profile};
 use crate::{Result, Vault};
@@ -11,6 +12,11 @@ pub const LIST_CAP: usize = 12;
 impl Vault {
     /// Renders a profile as agents receive it.
     pub fn render(&self, profile: &Profile) -> Result<String> {
+        self.render_with_saved(profile, None)
+    }
+
+    /// Renders a profile reusing preloaded shared saved pictures when available.
+    pub fn render_with_saved(&self, profile: &Profile, saved: Option<&[Note]>) -> Result<String> {
         let mut out = String::new();
         // A child profile's heading carries its parents: `# UI / Roblox`.
         let mut titles = Vec::new();
@@ -91,7 +97,7 @@ impl Vault {
             "References (fetch with get)",
             &capped(&refs, reference_line, &profile.name),
         );
-        let mem: Vec<&Item> = profile.memory.iter().collect();
+        let mem: Vec<&Item> = profile.memory.iter().filter(|m| !m.is_proposed()).collect();
         push_lines(
             &mut out,
             "Memory",
@@ -150,7 +156,7 @@ impl Vault {
             });
         }
         push_lines(&mut out, "Profiles (load with load_profile)", &links);
-        if let Some(line) = self.photos_agent_line(profile) {
+        if let Some(line) = self.photos_agent_line_with_saved(profile, saved) {
             out.push('\n');
             out.push_str(&line);
             out.push('\n');

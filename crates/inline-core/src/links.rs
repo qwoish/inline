@@ -688,6 +688,7 @@ impl Vault {
     pub fn add_link(&self, item: &str, target: &str, why: Option<&str>) -> Result<Saved> {
         let lock = self.write_lock()?;
         let mut holder = self.holder(item)?;
+        let original = self.current_doc_bytes(holder.rel(), holder.doc())?;
         let to = self.check_target(self.read_target(target)?)?;
         if to == holder.key() {
             return Err(Error::Invalid("An item can't link to itself.".into()));
@@ -707,7 +708,10 @@ impl Vault {
             "link_add",
             holder.profiles(),
             vec![holder.id()],
-            vec![Change::write(rel, text)],
+            vec![
+                Change::write(rel, text)
+                    .if_unchanged(Some(crate::store::sha256_hex(original.as_bytes()))),
+            ],
             None,
         )?;
         Ok(self.link_saved(&holder, Some(op), format!("Linked to {to}.")))
@@ -717,6 +721,7 @@ impl Vault {
     pub fn remove_link(&self, item: &str, target: &str) -> Result<Saved> {
         let lock = self.write_lock()?;
         let mut holder = self.holder(item)?;
+        let original = self.current_doc_bytes(holder.rel(), holder.doc())?;
         let to = self.find_link(&holder, target)?;
         let rel = holder.rel().to_string();
         drop_link(holder.doc_mut(), &rel, &to)?;
@@ -726,7 +731,10 @@ impl Vault {
             "link_remove",
             holder.profiles(),
             vec![holder.id()],
-            vec![Change::write(rel, text)],
+            vec![
+                Change::write(rel, text)
+                    .if_unchanged(Some(crate::store::sha256_hex(original.as_bytes()))),
+            ],
             None,
         )?;
         Ok(self.link_saved(&holder, Some(op), format!("Removed the link to {to}.")))
@@ -736,6 +744,7 @@ impl Vault {
     pub fn relink(&self, item: &str, old: &str, new: &str) -> Result<Saved> {
         let lock = self.write_lock()?;
         let mut holder = self.holder(item)?;
+        let original = self.current_doc_bytes(holder.rel(), holder.doc())?;
         let old = self.find_link(&holder, old)?;
         let new = self.check_target(self.read_target(new)?)?;
         if new == holder.key() {
@@ -766,7 +775,10 @@ impl Vault {
             "relink",
             holder.profiles(),
             vec![holder.id()],
-            vec![Change::write(rel, text)],
+            vec![
+                Change::write(rel, text)
+                    .if_unchanged(Some(crate::store::sha256_hex(original.as_bytes()))),
+            ],
             None,
         )?;
         Ok(self.link_saved(&holder, Some(op), format!("Relinked {old} to {new}.")))

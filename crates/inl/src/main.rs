@@ -404,6 +404,8 @@ enum SetupCmd {
 enum SaveKind {
     Memory,
     Reference,
+    Website,
+    Picture,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -672,6 +674,39 @@ fn run(cli: Cli) -> Result<i32, Error> {
                     file.map(ImageInput::Path),
                     source.as_deref(),
                 )?,
+                Some(SaveKind::Website) => v.save_item(inline_core::NewSaved {
+                    title,
+                    url: Some(need(url, "--url")?),
+                    body: body.unwrap_or_default(),
+                    about: about.or_else(|| profile.map(|name| format!("profile:{name}"))),
+                    share: if private {
+                        Some(false)
+                    } else if shared {
+                        Some(true)
+                    } else {
+                        None
+                    },
+                    image: image.or(file).map(ImageInput::Path),
+                })?,
+                Some(SaveKind::Picture) => {
+                    let pic = image
+                        .or(file)
+                        .ok_or_else(|| Error::Invalid("Give --image or --file.".into()))?;
+                    v.save_item(inline_core::NewSaved {
+                        title,
+                        url: None,
+                        body: body.unwrap_or_default(),
+                        about: about.or_else(|| profile.map(|name| format!("profile:{name}"))),
+                        share: if private {
+                            Some(false)
+                        } else if shared {
+                            Some(true)
+                        } else {
+                            None
+                        },
+                        image: Some(ImageInput::Path(pic)),
+                    })?
+                }
                 None => v.save_item(inline_core::NewSaved {
                     title,
                     url,

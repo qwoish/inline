@@ -641,6 +641,42 @@ fn saved_websites_and_reminders_use_the_stdio_vault() {
         text(&fetched).contains("https://example.com/manual"),
         "{saved} {fetched}"
     );
+    // Saving a picture via MCP returns an image block when fetched with get,
+    // and string "false" for share keeps a saved website private.
+    let pic = c.call(
+        "save",
+        json!({"kind":"picture","title":"Calm grid","file":PNG_B64,"profile":"ui"}),
+    );
+    assert_ne!(pic["isError"], true, "{pic}");
+    let pic_id = text(&pic)
+        .trim_end_matches('.')
+        .split_whitespace()
+        .last()
+        .unwrap()
+        .to_string();
+    let got_pic = c.call("get", json!({"id": pic_id}));
+    assert!(
+        got_pic["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["type"] == "image" && b["data"] == PNG_B64),
+        "{got_pic}"
+    );
+    let priv_site = c.call(
+        "save",
+        json!({"kind":"website","url":"https://example.com/private-ref","share":"false"}),
+    );
+    let priv_id = text(&priv_site)
+        .trim_end_matches('.')
+        .split_whitespace()
+        .last()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        c.call("get", json!({"id": priv_id}))["isError"],
+        json!(true)
+    );
     let reminder = c.call(
         "remind",
         json!({"date":"2030-07-14","text":"Review the manual"}),

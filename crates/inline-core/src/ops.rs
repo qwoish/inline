@@ -166,6 +166,11 @@ impl<'a> Names<'a> {
             taken: HashSet::new(),
         }
     }
+
+    /// Marks `rel` as unavailable so `free` will pick a numbered alternative.
+    pub fn reserve(&mut self, rel: &str) {
+        self.taken.insert(rel.to_string());
+    }
     /// `dir/stem.ext`, with `-2`, `-3`... when taken. All `exts` must be free for the stem.
     pub fn free(&mut self, dir: &str, base: &str, exts: &[&str]) -> String {
         let mut n = 1;
@@ -214,15 +219,21 @@ impl Vault {
                 names.push(n);
             }
         }
+        let matched = self.match_project(self.cwd());
+        let project = matched.as_ref().map(|m| m.project.name.clone());
+        let mut targets: Vec<Target> = names.iter().cloned().map(Target::Profile).collect();
+        if let Some(p) = &project {
+            targets.push(Target::Project(p.clone()));
+        }
+        // Single note scan for both unacknowledged letters and shared saved pictures.
+        let (letters, shared_saved_pics) = self.start_notes(&targets, &names);
         let mut texts = Vec::new();
         let mut problems = Vec::new();
         for n in &names {
             let p = self.load(n)?;
             problems.extend(p.problems.iter().cloned());
-            texts.push(self.render(&p)?);
+            texts.push(self.render_with_saved(&p, Some(&shared_saved_pics))?);
         }
-        let matched = self.match_project(self.cwd());
-        let mut project = None;
         let mut account = None;
         if let Some(m) = &matched {
             let mut t = self.project_text(&m.project);
@@ -231,14 +242,8 @@ impl Vault {
                 account = Some(c.state);
             }
             texts.push(t);
-            project = Some(m.project.name.clone());
         }
         // Letters come last, so Main, the project and its check keep their bytes.
-        let mut targets: Vec<Target> = names.iter().cloned().map(Target::Profile).collect();
-        if let Some(p) = &project {
-            targets.push(Target::Project(p.clone()));
-        }
-        let letters = self.letters_for(&targets);
         if !letters.is_empty() {
             // Letters never push start past what Claude Code takes from a start hook.
             let used = texts.join("\n").chars().count();
@@ -260,8 +265,11 @@ impl Vault {
     /// One profile, rendered, as agents receive it.
     pub fn load_profile(&self, name: &str) -> Result<String> {
         let p = self.load_visible(name)?;
-        let mut text = self.render(&p)?;
-        let letters = self.letters_for(&[Target::Profile(p.name.clone())]);
+        let (letters, shared_saved_pics) = self.start_notes(
+            &[Target::Profile(p.name.clone())],
+            std::slice::from_ref(&p.name),
+        );
+        let mut text = self.render_with_saved(&p, Some(&shared_saved_pics))?;
         if !letters.is_empty() {
             text.push('\n');
             text.push_str(&self.letters_text(&letters));
@@ -327,14 +335,32 @@ impl Vault {
                     Some(Target::Profile(p)) => p,
                     _ => String::new(),
                 };
+                let (image_path, mime, image) = if let Some((_, path)) = self.note_first_image(&n) {
+                    let bytes = fs::read(&path).map_err(|e| Error::io(path.display(), e))?;
+                    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+                    let mime = crate::util::image_ext(&bytes)
+                        .map(|(_, m)| m)
+                        .unwrap_or_else(|| mime_for_ext(ext));
+                    (
+                        Some(path.to_string_lossy().into_owned()),
+                        Some(mime.to_string()),
+                        Some(bytes),
+                    )
+                } else {
+                    (None, None, None)
+                };
+                let kind = n
+                    .saved_kind()
+                    .map_or(if n.is_letter() { "letter" } else { "note" }, |k| k.key())
+                    .into();
                 return Ok(GetResult {
                     id: n.id.clone(),
-                    kind: if n.is_letter() { "letter" } else { "note" }.into(),
+                    kind,
                     profile,
                     text,
-                    image_path: None,
-                    mime: None,
-                    image: None,
+                    image_path,
+                    mime,
+                    image,
                 });
             }
             Ok(Holder::Project(_) | Holder::Profile(..)) => return Err(not_found()),
@@ -458,8 +484,9 @@ impl Vault {
                 }
                 doc.set("created", now.clone());
                 doc.set("by", self.agent().to_string());
-                changes.push(Change::write(format!("{stem}.{ext}"), bytes));
-                changes.push(Change::write(format!("{stem}.md"), doc.to_text()?));
+                changes.push(Change::write(format!("{stem}.{ext}"), bytes).if_unchanged(None));
+                changes
+                    .push(Change::write(format!("{stem}.md"), doc.to_text()?).if_unchanged(None));
                 items.push(id.clone());
                 Some(id)
             }
@@ -478,7 +505,7 @@ impl Vault {
         doc.body = format!("{text}\n");
         let rel = format!("{}.md", names.free(&format!("{dir}/rules"), &base, &["md"]));
         // The rule goes last, so a screenshot is in place before the rule points to it.
-        changes.push(Change::write(rel.clone(), doc.to_text()?));
+        changes.push(Change::write(rel.clone(), doc.to_text()?).if_unchanged(None));
 
         let op = self.commit_locked(
             &lock,
@@ -528,7 +555,7 @@ impl Vault {
             "save_memory",
             vec![profile.name.clone()],
             vec![id.clone()],
-            vec![Change::write(rel.clone(), doc.to_text()?)],
+            vec![Change::write(rel.clone(), doc.to_text()?).if_unchanged(None)],
             None,
         )?;
         Ok(Saved {
@@ -591,7 +618,7 @@ impl Vault {
                 let stem = names.free(&dir, &slug(&title), &["md", ext]);
                 let file = stem.rsplit('/').next().unwrap_or(&stem).to_string();
                 doc.set("image", format!("{file}.{ext}"));
-                changes.push(Change::write(format!("{stem}.{ext}"), bytes));
+                changes.push(Change::write(format!("{stem}.{ext}"), bytes).if_unchanged(None));
                 stem
             }
             None => names.free(&dir, &slug(&title), &["md"]),
@@ -608,7 +635,7 @@ impl Vault {
             format!("{body}\n")
         };
         let rel = format!("{stem}.md");
-        changes.push(Change::write(rel.clone(), doc.to_text()?));
+        changes.push(Change::write(rel.clone(), doc.to_text()?).if_unchanged(None));
         let op = self.commit_locked(
             &lock,
             "save_reference",
@@ -679,7 +706,7 @@ impl Vault {
             "new_profile",
             vec![name.clone()],
             vec![name.clone()],
-            vec![Change::write(rel.clone(), doc.to_text()?)],
+            vec![Change::write(rel.clone(), doc.to_text()?).if_unchanged(None)],
             None,
         )?;
         Ok(Saved {
@@ -771,6 +798,7 @@ impl Vault {
         let items = related.iter().map(|i| i.id.clone()).collect();
         let mut changes = Vec::new();
         for mut i in related {
+            let original = self.current_doc_bytes(&i.rel, &i.doc)?;
             let mut changed = false;
             if i.is_proposed() {
                 i.doc.remove("status");
@@ -781,7 +809,10 @@ impl Vault {
                 changed = true;
             }
             if changed {
-                changes.push(Change::write(i.rel.clone(), i.doc.to_text()?));
+                changes.push(
+                    Change::write(i.rel.clone(), i.doc.to_text()?)
+                        .if_unchanged(Some(crate::store::sha256_hex(original.as_bytes()))),
+                );
             }
         }
         let op = self.commit_locked(
@@ -807,14 +838,22 @@ impl Vault {
         let items = related.iter().map(|i| i.id.clone()).collect();
         let mut changes = Vec::new();
         for i in &related {
+            let original = self.current_doc_bytes(&i.rel, &i.doc)?;
             if let Some(file) = i.doc.get_str("image")
                 && !file.contains(['/', '\\'])
                 && !file.contains("..")
                 && let Some((dir, _)) = i.rel.rsplit_once('/')
             {
-                changes.push(Change::delete(format!("{dir}/{file}")));
+                let img_rel = format!("{dir}/{file}");
+                let img_sha = fs::read(self.path(&img_rel))
+                    .ok()
+                    .map(|b| crate::store::sha256_hex(&b));
+                changes.push(Change::delete(img_rel).if_unchanged(img_sha));
             }
-            changes.push(Change::delete(i.rel.clone()));
+            changes.push(
+                Change::delete(i.rel.clone())
+                    .if_unchanged(Some(crate::store::sha256_hex(original.as_bytes()))),
+            );
         }
         let op = self.commit_locked(
             &lock,
@@ -835,14 +874,22 @@ impl Vault {
         let items = related.iter().map(|i| i.id.clone()).collect();
         let mut changes = Vec::new();
         for i in &related {
+            let original = self.current_doc_bytes(&i.rel, &i.doc)?;
             if let Some(file) = i.doc.get_str("image")
                 && !file.contains(['/', '\\'])
                 && !file.contains("..")
                 && let Some((dir, _)) = i.rel.rsplit_once('/')
             {
-                changes.push(Change::delete(format!("{dir}/{file}")));
+                let img_rel = format!("{dir}/{file}");
+                let img_sha = fs::read(self.path(&img_rel))
+                    .ok()
+                    .map(|b| crate::store::sha256_hex(&b));
+                changes.push(Change::delete(img_rel).if_unchanged(img_sha));
             }
-            changes.push(Change::delete(i.rel.clone()));
+            changes.push(
+                Change::delete(i.rel.clone())
+                    .if_unchanged(Some(crate::store::sha256_hex(original.as_bytes()))),
+            );
         }
         let title = self
             .load(&item.profile)
@@ -951,6 +998,8 @@ impl Vault {
         let items: Vec<String> = related.iter().map(|i| i.id.clone()).collect();
 
         for i in &related {
+            let original = self.current_doc_bytes(&i.rel, &i.doc)?;
+            let original_sha = Some(crate::store::sha256_hex(original.as_bytes()));
             let base = slug(&i.title());
             if let Some(img_file) = i.doc.get_str("image")
                 && !img_file.contains(['/', '\\'])
@@ -968,23 +1017,24 @@ impl Vault {
                 let mut moved_doc = i.doc.clone();
                 moved_doc.set("image", new_img_name);
                 if let Ok(bytes) = fs::read(self.path(&old_img_rel)) {
-                    changes.push(Change::write(format!("{stem}.{ext}"), bytes));
-                    changes.push(Change::delete(old_img_rel));
+                    let img_sha = Some(crate::store::sha256_hex(&bytes));
+                    changes.push(Change::write(format!("{stem}.{ext}"), bytes).if_unchanged(None));
+                    changes.push(Change::delete(old_img_rel).if_unchanged(img_sha));
                 }
                 let dest_rel = format!("{stem}.md");
                 if i.id == item.id {
                     new_item_rel = dest_rel.clone();
                 }
-                changes.push(Change::write(dest_rel, moved_doc.to_text()?));
-                changes.push(Change::delete(i.rel.clone()));
+                changes.push(Change::write(dest_rel, moved_doc.to_text()?).if_unchanged(None));
+                changes.push(Change::delete(i.rel.clone()).if_unchanged(original_sha));
             } else {
                 let stem = names.free(&format!("{target_dir}/{}", i.kind.dir()), &base, &["md"]);
                 let dest_rel = format!("{stem}.md");
                 if i.id == item.id {
                     new_item_rel = dest_rel.clone();
                 }
-                changes.push(Change::write(dest_rel, i.doc.to_text()?));
-                changes.push(Change::delete(i.rel.clone()));
+                changes.push(Change::write(dest_rel, i.doc.to_text()?).if_unchanged(None));
+                changes.push(Change::delete(i.rel.clone()).if_unchanged(original_sha));
             }
         }
 

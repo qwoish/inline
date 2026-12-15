@@ -41,6 +41,17 @@ impl ProfileText {
 
 impl Vault {
     pub fn profile_texts(&self, profile: &str, kind: ProfileTextKind) -> Result<Vec<ProfileText>> {
+        self.profile_texts_with_problems(profile, kind)
+            .map(|(items, _)| items)
+    }
+
+    /// Reads workflows or prompts for `profile`, skipping malformed `.md` files and returning
+    /// any read/parse problems so a single corrupt file never breaks `start` or `load`.
+    pub fn profile_texts_with_problems(
+        &self,
+        profile: &str,
+        kind: ProfileTextKind,
+    ) -> Result<(Vec<ProfileText>, Vec<String>)> {
         let profile = crate::vault::check_profile_name(profile)?;
         let relative = format!("{}/{}", Self::profile_rel(&profile), kind.directory());
         let entries = match fs::read_dir(self.path(&relative)) {
@@ -49,8 +60,15 @@ impl Vault {
             Err(error) => return Err(Error::io(&relative, error)),
         };
         let mut result = Vec::new();
+        let mut problems = Vec::new();
         for entry in entries.into_iter().flatten() {
-            let entry = entry.map_err(|error| Error::io(&relative, error))?;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    problems.push(format!("{relative}: {error}"));
+                    continue;
+                }
+            };
             let name = entry.file_name().to_string_lossy().into_owned();
             if name == "profile.md" {
                 continue;
@@ -65,9 +83,20 @@ impl Vault {
                 continue;
             }
             let path = format!("{relative}/{name}");
-            let text = fs::read_to_string(entry.path()).map_err(|error| Error::io(&path, error))?;
-            let doc =
-                Doc::parse(&text).map_err(|error| Error::Invalid(format!("{path}: {error}")))?;
+            let text = match fs::read_to_string(entry.path()) {
+                Ok(text) => text,
+                Err(error) => {
+                    problems.push(format!("{path}: {error}"));
+                    continue;
+                }
+            };
+            let doc = match Doc::parse(&text) {
+                Ok(doc) => doc,
+                Err(error) => {
+                    problems.push(format!("{path}: {error}"));
+                    continue;
+                }
+            };
             result.push(ProfileText {
                 id: doc.get_str("id").unwrap_or_else(|| path.clone()),
                 title: doc.get_str("title").unwrap_or_else(|| stem.to_owned()),
@@ -116,7 +145,7 @@ impl Vault {
                 .cmp(&b.title.to_ascii_lowercase())
                 .then_with(|| a.relative.cmp(&b.relative))
         });
-        Ok(result)
+        Ok((result, problems))
     }
 
     pub fn save_profile_text(
@@ -161,14 +190,25 @@ impl Vault {
             (original.relative.clone(), original.doc.clone(), expected)
         } else {
             let dir = format!("{}/{}", Self::profile_rel(&profile), kind.directory());
-            let stem = Names::new(self).free(&dir, &slug(&title), &["md"]);
+            let mut names = Names::new(self);
+            // Never allocate the builtin UI workflow's reserved path for a brand-new user
+            // workflow, so it neither shadows the virtual default nor collides with
+            // `.default-removed` if the default was previously removed.
+            if profile == "ui" && kind == ProfileTextKind::Workflow {
+                names.reserve(UI_WORKFLOW_REL);
+            }
+            let stem = names.free(&dir, &slug(&title), &["md"]);
             let mut doc = Doc::default();
             doc.set("id", new_id());
             (format!("{stem}.md"), doc, None)
         };
         doc.set("title", title);
-        doc.remove("when");
-        doc.set_opt("when", when);
+        let when = when.map(one_line).filter(|w| !w.is_empty());
+        if let Some(when) = when {
+            doc.set("when", when);
+        } else {
+            doc.remove("when");
+        }
         doc.body = body.to_owned();
         let id = doc.get_str("id").unwrap_or_else(|| rel.clone());
         let op = self.commit_locked(
@@ -208,7 +248,12 @@ impl Vault {
                 Change::delete(&original.relative).if_unchanged(Some(sha256_hex(raw.as_bytes()))),
             );
         }
-        if original.relative == UI_WORKFLOW_REL {
+        if original.relative == UI_WORKFLOW_REL
+            && !self
+                .path(UI_WORKFLOW_REMOVED)
+                .try_exists()
+                .map_err(|e| Error::io(UI_WORKFLOW_REMOVED, e))?
+        {
             changes
                 .push(Change::write(UI_WORKFLOW_REMOVED, b"removed\n".to_vec()).if_unchanged(None));
         }

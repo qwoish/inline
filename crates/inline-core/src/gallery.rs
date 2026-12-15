@@ -9,9 +9,10 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 
+use crate::notes::{Note, SavedKind};
 use crate::ops::{AddRule, ImageInput, Saved};
 use crate::vault::{Item, Level, Profile};
-use crate::{Error, Result, Vault};
+use crate::{Error, Result, Target, Vault};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -66,8 +67,14 @@ pub struct Photo {
     pub image_path: PathBuf,
     /// Vault-relative path to the image file (`/`-separated).
     pub image_rel: String,
-    /// True for a rule screenshot, false for a standalone reference.
+    /// True for a rule screenshot, false for a standalone reference or saved picture.
     pub is_rule: bool,
+    /// True when backed by a Saved picture note about this profile.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_saved: bool,
+    /// True when private to the user (excluded from agent briefings).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
     /// True when waiting for review; excluded from agent text.
     pub proposed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -91,8 +98,14 @@ pub(crate) fn item_image_rel(item: &Item) -> Option<String> {
 
 impl Vault {
     /// Every photo in `profile`, in deterministic creation order grouped as
-    /// Disliked, Liked, References.
+    /// Disliked, Liked (including Saved pictures about `profile`), References.
     pub fn profile_photos(&self, profile: &Profile) -> Vec<Photo> {
+        let saved = self.saved_pictures_about_profile(&profile.name);
+        self.profile_photos_with_saved(profile, &saved)
+    }
+
+    /// Same as [`Vault::profile_photos`], reusing preloaded `saved` notes to avoid repeated scans.
+    pub fn profile_photos_with_saved(&self, profile: &Profile, saved: &[Note]) -> Vec<Photo> {
         let mut ref_images: HashMap<&str, (&Item, String, PathBuf)> = HashMap::new();
         for r in &profile.references {
             if let Some(rel) = item_image_rel(r) {
@@ -100,81 +113,118 @@ impl Vault {
                 ref_images.insert(r.id.as_str(), (r, rel, path));
             }
         }
-        if ref_images.is_empty() {
-            return Vec::new();
-        }
 
         let mut disliked = Vec::new();
         let mut liked = Vec::new();
-        for rule in &profile.rules {
-            let Some(level) = rule.level() else {
-                continue;
-            };
-            let Some(shot_id) = rule.doc.get_str("screenshot") else {
-                continue;
-            };
-            let Some((shot, image_rel, image_path)) = ref_images.get(shot_id.as_str()) else {
-                continue;
-            };
-            let kind = match level {
-                Level::Avoid | Level::Never => PhotoKind::Disliked,
-                Level::Prefer | Level::Always => PhotoKind::Liked,
-            };
-            let photo = Photo {
-                id: shot.id.clone(),
-                item_id: rule.id.clone(),
-                kind,
-                profile: profile.name.clone(),
-                user_said: rule
-                    .doc
-                    .get_str("user_said")
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty()),
-                text: rule.text(),
-                detail: rule
-                    .doc
-                    .get_str("why")
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty()),
-                image_path: image_path.clone(),
-                image_rel: image_rel.clone(),
-                is_rule: true,
-                proposed: rule.is_proposed(),
-                created: rule.doc.get_str("created"),
-            };
-            match kind {
-                PhotoKind::Disliked => disliked.push(photo),
-                PhotoKind::Liked => liked.push(photo),
-                PhotoKind::Reference => {}
+        if !ref_images.is_empty() {
+            for rule in &profile.rules {
+                let Some(level) = rule.level() else {
+                    continue;
+                };
+                let Some(shot_id) = rule.doc.get_str("screenshot") else {
+                    continue;
+                };
+                let Some((shot, image_rel, image_path)) = ref_images.get(shot_id.as_str()) else {
+                    continue;
+                };
+                let kind = match level {
+                    Level::Avoid | Level::Never => PhotoKind::Disliked,
+                    Level::Prefer | Level::Always => PhotoKind::Liked,
+                };
+                let photo = Photo {
+                    id: shot.id.clone(),
+                    item_id: rule.id.clone(),
+                    kind,
+                    profile: profile.name.clone(),
+                    user_said: rule
+                        .doc
+                        .get_str("user_said")
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty()),
+                    text: rule.text(),
+                    detail: rule
+                        .doc
+                        .get_str("why")
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty()),
+                    image_path: image_path.clone(),
+                    image_rel: image_rel.clone(),
+                    is_rule: true,
+                    is_saved: false,
+                    private: false,
+                    proposed: rule.is_proposed(),
+                    created: rule.doc.get_str("created"),
+                };
+                match kind {
+                    PhotoKind::Disliked => disliked.push(photo),
+                    PhotoKind::Liked => liked.push(photo),
+                    PhotoKind::Reference => {}
+                }
             }
         }
 
-        let mut references = Vec::new();
-        for r in &profile.references {
-            if r.doc.get_str("rule").is_some() {
+        for note in saved {
+            if note.is_archived()
+                || note.saved_kind() != Some(SavedKind::Picture)
+                || note.about().as_ref() != Some(&Target::Profile(profile.name.clone()))
+            {
                 continue;
             }
-            let Some((_, image_rel, image_path)) = ref_images.get(r.id.as_str()) else {
+            let Some((image_rel, image_path)) = self.note_first_image(note) else {
                 continue;
             };
-            references.push(Photo {
-                id: r.id.clone(),
-                item_id: r.id.clone(),
-                kind: PhotoKind::Reference,
+            let detail = {
+                let text = note.saved_note();
+                (!text.is_empty()).then_some(text)
+            };
+            liked.push(Photo {
+                id: note.id.clone(),
+                item_id: note.id.clone(),
+                kind: PhotoKind::Liked,
                 profile: profile.name.clone(),
                 user_said: None,
-                text: r.title(),
-                detail: r
-                    .doc
-                    .get_str("summary")
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty()),
-                image_path: image_path.clone(),
-                image_rel: image_rel.clone(),
+                text: note.title(),
+                detail,
+                image_path,
+                image_rel,
                 is_rule: false,
-                proposed: r.is_proposed(),
-                created: r.doc.get_str("created"),
+                is_saved: true,
+                private: !self.agent_can_see_note(note),
+                proposed: note.is_proposed(),
+                created: note.created(),
             });
+        }
+
+        let mut references = Vec::new();
+        if !ref_images.is_empty() {
+            for r in &profile.references {
+                if r.doc.get_str("rule").is_some() {
+                    continue;
+                }
+                let Some((_, image_rel, image_path)) = ref_images.get(r.id.as_str()) else {
+                    continue;
+                };
+                references.push(Photo {
+                    id: r.id.clone(),
+                    item_id: r.id.clone(),
+                    kind: PhotoKind::Reference,
+                    profile: profile.name.clone(),
+                    user_said: None,
+                    text: r.title(),
+                    detail: r
+                        .doc
+                        .get_str("summary")
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty()),
+                    image_path: image_path.clone(),
+                    image_rel: image_rel.clone(),
+                    is_rule: false,
+                    is_saved: false,
+                    private: false,
+                    proposed: r.is_proposed(),
+                    created: r.doc.get_str("created"),
+                });
+            }
         }
 
         let mut out = Vec::with_capacity(disliked.len() + liked.len() + references.len());
@@ -215,13 +265,29 @@ impl Vault {
         })
     }
 
-    /// One line at the end of a profile's agent text giving the counts and ids of its live photos,
-    /// so one `get` fetches them all. Returns `None` when the profile has no live photos.
+    /// One line at the end of a profile's agent text giving the counts and ids of its live
+    /// agent-visible photos, so one `get` fetches them all. Returns `None` when none exist.
     pub fn photos_agent_line(&self, profile: &Profile) -> Option<String> {
+        self.photos_agent_line_with_saved(profile, None)
+    }
+
+    pub(crate) fn photos_agent_line_with_saved(
+        &self,
+        profile: &Profile,
+        saved: Option<&[Note]>,
+    ) -> Option<String> {
+        let owned;
+        let saved = match saved {
+            Some(saved) => saved,
+            None => {
+                owned = self.shared_saved_pictures_about_profile(&profile.name);
+                &owned
+            }
+        };
         let live: Vec<Photo> = self
-            .profile_photos(profile)
+            .profile_photos_with_saved(profile, saved)
             .into_iter()
-            .filter(|p| !p.proposed)
+            .filter(|p| !p.proposed && !p.private)
             .collect();
         if live.is_empty() {
             return None;

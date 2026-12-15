@@ -227,6 +227,9 @@ impl Note {
 
 fn valid_saved_url(value: &str) -> Result<String> {
     let raw = value.trim();
+    if let Some(kind) = crate::secrets::find(raw) {
+        return Err(Error::Secret(kind));
+    }
     let target = Target::parse(&format!("url:{raw}"))?;
     let Target::Url(url) = target else {
         return Err(Error::Invalid(
@@ -516,8 +519,12 @@ fn entry_at(line: &str) -> Option<String> {
 fn image_rel(line: &str) -> Option<&str> {
     let t = line.trim();
     let rest = t.strip_prefix("![")?;
-    let (_, path) = rest.split_once("](")?;
-    path.strip_suffix(')')
+    let (alt, path) = rest.split_once("](")?;
+    let path = path.strip_suffix(')')?;
+    if alt.contains(']') || path.is_empty() || path.contains([')', '\n', '\r']) {
+        return None;
+    }
+    Some(path)
 }
 
 fn part(
@@ -899,6 +906,164 @@ impl Vault {
         )
     }
 
+    /// First safe image attached to `note` that exists on disk, as `(vault_rel, full_path)`.
+    pub(crate) fn note_first_image(&self, note: &Note) -> Option<(String, PathBuf)> {
+        let dir = self.path(NOTES_DIR);
+        for line in note.body().lines() {
+            let Some(rel) = image_rel(line) else {
+                continue;
+            };
+            let safe = !rel.contains("..") && !rel.contains(':') && !rel.starts_with(['/', '\\']);
+            if !safe {
+                continue;
+            }
+            let path = dir.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+            if path.is_file() {
+                return Some((format!("{NOTES_DIR}/{rel}"), path));
+            }
+        }
+        None
+    }
+
+    /// Live saved pictures about `profile`, including private ones (for desktop Gallery/Home/CLI).
+    pub(crate) fn saved_pictures_about_profile(&self, profile: &str) -> Vec<Note> {
+        let needle = Target::Profile(profile.to_string()).to_string();
+        self.notes_by_meta(|m| {
+            (m.flags & META_FLAG_SAVED) != 0
+                && (m.flags & META_FLAG_ABOUT) != 0
+                && (m.about.is_empty() || m.about == needle)
+        })
+        .0
+        .into_iter()
+        .filter(|n| {
+            !n.is_archived()
+                && n.saved_kind() == Some(SavedKind::Picture)
+                && n.about().as_ref() == Some(&Target::Profile(profile.to_string()))
+        })
+        .collect()
+    }
+
+    /// Live agent-visible saved pictures about `profile` (for `photos_agent_line` / `render`).
+    pub(crate) fn shared_saved_pictures_about_profile(&self, profile: &str) -> Vec<Note> {
+        let needle = Target::Profile(profile.to_string()).to_string();
+        self.notes_by_meta(|m| {
+            (m.flags & META_FLAG_SAVED) != 0
+                && (m.flags & META_FLAG_SHARE) != 0
+                && (m.flags & META_FLAG_ABOUT) != 0
+                && (m.about.is_empty() || m.about == needle)
+        })
+        .0
+        .into_iter()
+        .filter(|n| {
+            n.saved_kind() == Some(SavedKind::Picture)
+                && self.agent_can_see_note(n)
+                && n.about().as_ref() == Some(&Target::Profile(profile.to_string()))
+        })
+        .collect()
+    }
+
+    /// Collects unacknowledged letters for `targets` AND shared saved pictures for `profiles`
+    /// in a single note scan (used by `start` and `load_profile`).
+    pub(crate) fn start_notes(
+        &self,
+        targets: &[Target],
+        profiles: &[String],
+    ) -> (Vec<Note>, Vec<Note>) {
+        let profile_targets: Vec<String> = profiles
+            .iter()
+            .map(|p| Target::Profile(p.clone()).to_string())
+            .collect();
+        let notes = self
+            .notes_by_meta(|m| {
+                let maybe_letter = (m.flags & META_FLAG_FOR) != 0;
+                let maybe_shared_saved = (m.flags & META_FLAG_SAVED) != 0
+                    && (m.flags & META_FLAG_SHARE) != 0
+                    && (m.flags & META_FLAG_ABOUT) != 0
+                    && (m.about.is_empty() || profile_targets.iter().any(|t| t == m.about));
+                maybe_letter || maybe_shared_saved
+            })
+            .0;
+        let mut letters = Vec::new();
+        let mut saved_pics = Vec::new();
+        for n in notes {
+            if !self.agent_can_see_note(&n) {
+                continue;
+            }
+            if n.is_waiting() && n.about().is_some_and(|a| targets.contains(&a)) {
+                letters.push(n.clone());
+            }
+            if n.saved_kind() == Some(SavedKind::Picture)
+                && let Some(Target::Profile(p)) = n.about()
+                && profiles.iter().any(|want| want == &p)
+            {
+                saved_pics.push(n);
+            }
+        }
+        (letters, saved_pics)
+    }
+
+    /// Resolves a note visible to agents without leaking the existence of private, archived,
+    /// proposed or folder-locked notes through prefix ambiguity errors.
+    fn find_agent_note(&self, spec: &str) -> Result<Note> {
+        let spec = spec.trim();
+        let explicit = spec
+            .split_once(':')
+            .filter(|(kind, _)| kind.trim().eq_ignore_ascii_case("id"));
+        let needle = explicit.map_or(spec, |(_, id)| id.trim());
+        let missing = || Error::NotFound(format!("No note has the id or name {needle}."));
+        if needle.is_empty() {
+            return Err(missing());
+        }
+        let complete_id = explicit.is_some() || needle.parse::<ulid::Ulid>().is_ok();
+        let allow_prefix = !complete_id && needle.len() >= 6 && !needle.contains(['/', '\\']);
+        let is_prefix = |id: &str| {
+            allow_prefix
+                && id
+                    .get(..needle.len())
+                    .is_some_and(|start| start.eq_ignore_ascii_case(needle))
+        };
+        let (notes, _) = self.notes_by_meta_or_name(
+            |m| {
+                (m.flags & (META_FLAG_SHARE | META_FLAG_FOR)) != 0
+                    && (m.id.is_empty() || m.id.eq_ignore_ascii_case(needle) || is_prefix(m.id))
+            },
+            (!complete_id).then_some(needle),
+        );
+        let visible: Vec<Note> = notes
+            .into_iter()
+            .filter(|n| self.agent_can_see_note(n))
+            .collect();
+        let mut exact = visible.iter().filter(|n| n.id.eq_ignore_ascii_case(needle));
+        if let Some(note) = exact.next() {
+            if exact.next().is_some() {
+                return Err(Error::Conflict(format!(
+                    "More than one note has the id {needle}."
+                )));
+            }
+            return Ok(note.clone());
+        }
+        if complete_id {
+            return Err(missing());
+        }
+        let mut prefixes = visible.iter().filter(|n| is_prefix(&n.id));
+        let prefix = prefixes.next();
+        if prefixes.next().is_some() {
+            return Err(Error::Invalid(format!(
+                "More than one note starts with {needle}. Give more of the id."
+            )));
+        }
+        let mut names = visible
+            .iter()
+            .filter(|n| n.name.eq_ignore_ascii_case(needle));
+        let name = names.next();
+        if names.next().is_some() {
+            return Err(Error::Conflict(format!(
+                "More than one note has the filename {needle}."
+            )));
+        }
+        name.or(prefix).cloned().ok_or_else(missing)
+    }
+
     /// Includes only live saved items. Agent access continues to use the note visibility check.
     pub fn saved_items(&self) -> Vec<Note> {
         self.notes_by_meta(|m| (m.flags & META_FLAG_SAVED) != 0)
@@ -1104,7 +1269,7 @@ impl Vault {
         doc.body = format!("{text}\n");
         let rel = format!("{stem}.md");
         // The note goes last, so its image is in place before the note points to it.
-        changes.push(Change::write(rel.clone(), doc.to_text()?));
+        changes.push(Change::write(rel.clone(), doc.to_text()?).if_unchanged(None));
         let profiles = match &about {
             Some(Target::Profile(p)) => vec![p.clone()],
             _ => Vec::new(),
@@ -1796,15 +1961,8 @@ impl Vault {
     /// An agent says it has read a letter. It stops showing until the user re-sends it.
     pub fn ack(&self, id: &str) -> Result<Saved> {
         let lock = self.write_lock()?;
-        let mut n = self.find_note(id)?;
+        let mut n = self.find_agent_note(id)?;
         let original = self.current_doc_bytes(&n.rel, &n.doc)?;
-        if !self.agent_can_see_note(&n) {
-            // Agents call this: a note they can't see isn't there for them.
-            return Err(Error::NotFound(format!(
-                "No note has the id or name {}.",
-                id.trim().trim_start_matches("id:")
-            )));
-        }
         if !n.is_letter() {
             return Err(Error::Invalid(format!(
                 "{} is a note, not a letter, so there's nothing to acknowledge.",
@@ -1912,7 +2070,10 @@ impl Vault {
 
     fn note_saved(&self, n: &Note, op: Option<String>, message: String) -> Saved {
         Saved {
-            kind: if n.is_letter() { "letter" } else { "note" }.into(),
+            kind: n
+                .saved_kind()
+                .map_or(if n.is_letter() { "letter" } else { "note" }, |k| k.key())
+                .into(),
             id: n.id.clone(),
             profile: String::new(),
             path: self.path(&n.rel).to_string_lossy().into_owned(),

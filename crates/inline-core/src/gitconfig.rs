@@ -76,13 +76,20 @@ impl GitEnv {
                 }
             }
         }
+        let git_config_nosystem = var("GIT_CONFIG_NOSYSTEM").is_some_and(|v| truthy(&v));
+        let git_config_system = var_path("GIT_CONFIG_SYSTEM");
+        let system_files = if git_config_nosystem || git_config_system.is_some() {
+            Vec::new()
+        } else {
+            system_candidates()
+        };
         GitEnv {
-            system_files: system_candidates(),
+            system_files,
             home,
             xdg_config_home: xdg,
             git_config_global: var_path("GIT_CONFIG_GLOBAL"),
-            git_config_system: var_path("GIT_CONFIG_SYSTEM"),
-            git_config_nosystem: var("GIT_CONFIG_NOSYSTEM").is_some_and(|v| truthy(&v)),
+            git_config_system,
+            git_config_nosystem,
             command,
             author_name: var("GIT_AUTHOR_NAME"),
             author_email: var("GIT_AUTHOR_EMAIL"),
@@ -167,7 +174,7 @@ impl Repo {
                 .then(|| value.to_owned())
         }
         let head = fs::read_to_string(self.git_dir.join("HEAD")).ok()?;
-        let Some(reference) = head.trim().strip_prefix("ref: ") else {
+        let Some(reference) = head.trim().strip_prefix("ref:").map(str::trim) else {
             return hash(&head);
         };
         if !reference.starts_with("refs/")

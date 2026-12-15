@@ -57,7 +57,7 @@ fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             "search",
-            "Search rules, references and memory across profiles. Each hit says its profile and section.",
+            "Search rules, references, memory, shared notes, letters and saved items across profiles. Each hit says its profile and section.",
             schema(json!({
                 "type": "object",
                 "properties": {
@@ -106,11 +106,12 @@ fn tools() -> Vec<Tool> {
                     "body": {"type": "string"},
                     "summary": {"type": "string", "description": "Reference: the one line agents see."},
                     "when": {"type": "string", "description": "Profile: when agents should load it."},
-                    "about": {"type": "string", "description": "Note, letter: project:<name>, profile:<name> or id:<id>. A letter needs a project or profile."},
-                    "share": {"type": "boolean", "description": "Note: let agents find it. Notes are private to the user otherwise."},
+                    "about": {"type": "string", "description": "Note, letter, website, picture: project:<name>, profile:<name> or id:<id>. A letter needs a project or profile."},
+                    "share": {"type": "boolean", "description": "Let agents find it. Notes default to private; websites and pictures saved by agents default to shared unless share is false."},
                     "remind": {"type": "string", "description": "Note: a date (YYYY-MM-DD) when it comes back to the user."},
-                    "url": {"type":"string","description":"Website address."},
-                    "file": {"type": "string", "description": "Reference, note, letter: an image file path, or base64 image data."},
+                    "url": {"type": "string", "description": "Website: HTTP or HTTPS address."},
+                    "file": {"type": "string", "description": "Reference, note, letter, picture (required), website (optional screenshot): an image file path, or base64 image data."},
+                    "image": {"type": "string", "description": "Alias for file on picture or website."},
                     "source": {"type": "string", "description": "Reference: the URL it came from, if from the web."}
                 },
                 "required": ["kind"]
@@ -169,6 +170,24 @@ fn arg(args: &JsonObject, key: &str) -> Option<String> {
         Value::Null => None,
         Value::String(_) => None,
         other => Some(other.to_string()),
+    }
+}
+
+fn bool_arg(args: &JsonObject, key: &str) -> Result<Option<bool>, inline_core::Error> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+            "" => Ok(None),
+            "true" => Ok(Some(true)),
+            "false" => Ok(Some(false)),
+            _ => Err(inline_core::Error::Invalid(format!(
+                "\"{key}\" must be true or false."
+            ))),
+        },
+        _ => Err(inline_core::Error::Invalid(format!(
+            "\"{key}\" must be true or false."
+        ))),
     }
 }
 
@@ -280,6 +299,7 @@ impl Server {
                 let kind = need(args, "kind")?;
                 if kind == "website" || kind == "picture" {
                     let image = arg(args, "file")
+                        .or_else(|| arg(args, "image"))
                         .map(|f| ImageInput::from_arg(&f))
                         .transpose()?;
                     let url = if kind == "website" {
@@ -294,12 +314,13 @@ impl Server {
                         image,
                         about: arg(args, "about")
                             .or_else(|| arg(args, "profile").map(|name| format!("profile:{name}"))),
-                        share: args.get("share").and_then(Value::as_bool),
+                        share: bool_arg(args, "share")?,
                     })?;
                     return text(format!("{} Id {}.", saved.message, saved.id));
                 }
                 if kind == "note" || kind == "letter" {
                     let image = arg(args, "file")
+                        .or_else(|| arg(args, "image"))
                         .map(|f| ImageInput::from_arg(&f))
                         .transpose()?;
                     let saved = v.add_note(NewNote {
@@ -307,7 +328,7 @@ impl Server {
                         body: arg(args, "body").unwrap_or_default(),
                         about: arg(args, "about"),
                         letter: kind == "letter",
-                        share: arg(args, "share").is_some_and(|s| s == "true"),
+                        share: bool_arg(args, "share")?.unwrap_or(false),
                         remind: arg(args, "remind"),
                         image,
                     })?;
@@ -343,7 +364,7 @@ impl Server {
                     )?,
                     other => {
                         return Err(inline_core::Error::Invalid(format!(
-                            "Unknown kind \"{other}\": use memory, reference, profile, note or letter."
+                            "Unknown kind \"{other}\": use memory, reference, profile, note, letter, website or picture."
                         )));
                     }
                 };
