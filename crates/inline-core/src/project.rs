@@ -513,7 +513,7 @@ impl Vault {
         let name = slug(&leaf);
         let rel = format!("{PROJECTS_DIR}/{name}.md");
         let mut doc = Doc::default();
-        doc.set("title", default_title(&name));
+        doc.set("title", one_line(&leaf));
         doc.set("purpose", "not set");
         let folder_text = folder.to_string_lossy().into_owned();
         doc.set("folders", yaml_list(std::slice::from_ref(&folder_text)));
@@ -613,7 +613,11 @@ impl Vault {
         }
         let folder = Repo::find(&chosen).map_or(chosen, |repo| repo.top);
         let lock = self.write_lock()?;
-        let draft = self.inspect_project_folder(&folder)?;
+        let mut draft = self.inspect_project_folder(&folder)?;
+        draft
+            .project
+            .doc
+            .set("title", default_title(&draft.project.name));
         let project = &draft.project;
         if self.path(&project.rel).exists() {
             return Err(Error::Invalid(format!(

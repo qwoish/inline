@@ -29,6 +29,9 @@ fn saved_sites_follow_note_privacy_and_history() {
     );
     let original = vault.saved_items().pop().unwrap();
     assert_eq!(original.saved_kind(), Some(SavedKind::Website));
+    let home = vault.home_notes("2026-12-15");
+    assert_eq!(home.saved[0].id, original.id);
+    assert!(home.proposed_letters.is_empty() && home.reminders.is_empty());
     assert!(vault.note_list(NoteFilter::All).is_empty());
     assert_eq!(vault.recent_notes(5)[0].id, created.id);
     let edit = vault

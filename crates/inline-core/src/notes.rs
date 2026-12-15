@@ -267,6 +267,13 @@ pub struct NewNote {
     pub image: Option<ImageInput>,
 }
 
+/// The note-derived parts of the desktop's Home base.
+pub struct HomeNotes {
+    pub proposed_letters: Vec<Note>,
+    pub reminders: Vec<NoteSummary>,
+    pub saved: Vec<Note>,
+}
+
 /// Which notes `note_list` returns: the Notes tab's All, Loose, Letters and Shared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NoteFilter {
@@ -1591,13 +1598,16 @@ impl Vault {
         })
     }
 
-    /// Note-backed inbox entries for the desktop, using one metadata scan.
-    pub fn note_attention(&self, today: &str) -> (Vec<Note>, Vec<NoteSummary>) {
+    /// Collects desktop inbox and Saved entries in one content-validated scan.
+    pub fn home_notes(&self, today: &str) -> HomeNotes {
         let notes = self
-            .notes_by_meta(|m| (m.flags & (META_FLAG_FOR | META_FLAG_REMIND)) != 0)
+            .notes_by_meta(|m| {
+                (m.flags & (META_FLAG_FOR | META_FLAG_REMIND | META_FLAG_SAVED)) != 0
+            })
             .0;
         let mut proposed = Vec::new();
         let mut due = Vec::new();
+        let mut saved = Vec::new();
         for note in notes {
             if note.is_archived() {
                 continue;
@@ -1606,10 +1616,25 @@ impl Vault {
                 due.push(note.clone());
             }
             if note.is_letter() && note.is_proposed() {
+                if note.saved_kind().is_some() {
+                    saved.push(note.clone());
+                }
                 proposed.push(note);
+            } else if note.saved_kind().is_some() {
+                saved.push(note);
             }
         }
-        (proposed, self.summaries(&due))
+        HomeNotes {
+            proposed_letters: proposed,
+            reminders: self.summaries(&due),
+            saved,
+        }
+    }
+
+    /// Note-backed inbox entries for compatibility with existing core callers.
+    pub fn note_attention(&self, today: &str) -> (Vec<Note>, Vec<NoteSummary>) {
+        let notes = self.home_notes(today);
+        (notes.proposed_letters, notes.reminders)
     }
 
     /// Letters no agent has acknowledged, about any of these targets, oldest first.
