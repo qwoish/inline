@@ -95,11 +95,27 @@ pub struct ProjectEdit {
     pub profiles: Vec<String>,
 }
 
+/// Uncommitted settings inferred from a selected folder.
+#[derive(Debug, Clone)]
+pub struct ProjectDraft {
+    project: Project,
+    pub defaults: ProjectEdit,
+    pub repositories: Vec<ProjectRepository>,
+    account_source: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectRepository {
     pub folder: PathBuf,
     pub branch: Option<String>,
     pub commit: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct ProjectFolders {
+    pub folders: Vec<PathBuf>,
+    pub profiles: Vec<String>,
+    pub repositories: Vec<ProjectRepository>,
 }
 
 /// How a folder found its project.
@@ -346,14 +362,35 @@ impl Vault {
 
     /// Updates the user's project fields while preserving unrelated configuration and Markdown.
     pub fn edit_project(&self, original: &Project, edit: ProjectEdit) -> Result<Saved> {
+        let lock = self.write_lock()?;
+        let raw = self.current_doc_bytes(&original.rel, &original.doc)?;
+        let (doc, profiles) = self.apply_project_edit(original, edit, Some(&original.name))?;
+        let op = self.commit_locked(
+            &lock,
+            "edit_project",
+            profiles,
+            vec![original.name.clone()],
+            vec![
+                Change::write(&original.rel, doc.to_text()?)
+                    .if_unchanged(Some(crate::store::sha256_hex(raw.as_bytes()))),
+            ],
+            None,
+        )?;
+        Ok(self.project_saved(original, op, "Saved project changes.".into()))
+    }
+
+    fn apply_project_edit(
+        &self,
+        original: &Project,
+        edit: ProjectEdit,
+        existing: Option<&str>,
+    ) -> Result<(Doc, Vec<String>)> {
         let title = one_line(&edit.title);
         if title.is_empty() || edit.folders.is_empty() {
             return Err(Error::Invalid(
                 "Give the project a name and at least one existing folder.".into(),
             ));
         }
-        let lock = self.write_lock()?;
-        let raw = self.current_doc_bytes(&original.rel, &original.doc)?;
         let mut folders = Vec::new();
         for folder in edit.folders {
             let folder = absolute(&folder);
@@ -364,7 +401,7 @@ impl Vault {
                 )));
             }
             if let Some(other) = self.match_project(&folder)
-                && other.project.name != original.name
+                && existing != Some(other.project.name.as_str())
             {
                 return Err(Error::Conflict(format!(
                     "{} is already associated with {}.",
@@ -372,9 +409,9 @@ impl Vault {
                     other.project.title()
                 )));
             }
-            let text = folder.to_string_lossy().into_owned();
-            if !folders.contains(&text) {
-                folders.push(text);
+            let folder = folder.to_string_lossy().into_owned();
+            if !folders.contains(&folder) {
+                folders.push(folder);
             }
         }
         let mut profiles = Vec::new();
@@ -395,31 +432,63 @@ impl Vault {
         doc.set_opt("purpose", Some(&edit.purpose));
         doc.set("folders", yaml_list(&folders));
         doc.set("profiles", yaml_list(&profiles));
-        let op = self.commit_locked(
-            &lock,
-            "edit_project",
-            profiles,
-            vec![original.name.clone()],
-            vec![
-                Change::write(&original.rel, doc.to_text()?)
-                    .if_unchanged(Some(crate::store::sha256_hex(raw.as_bytes()))),
-            ],
-            None,
-        )?;
-        Ok(Saved {
-            kind: "project".into(),
-            id: original.name.clone(),
-            profile: String::new(),
-            path: self.path(&original.rel).to_string_lossy().into_owned(),
-            status: None,
-            screenshot: None,
-            op: Some(op),
-            message: "Saved project changes.".into(),
-        })
+        Ok((doc, profiles))
     }
 
-    /// Writes a draft project for a folder from the repo's settings, for the user to correct.
-    pub fn draft_project(&self, folder: &Path) -> Result<Saved> {
+    /// Describe selected folders for the desktop editor without writing either project data or Git settings.
+    pub fn inspect_project_folders(
+        &self,
+        folders: &[PathBuf],
+        existing: Option<&str>,
+    ) -> Result<ProjectFolders> {
+        let mut result = ProjectFolders {
+            folders: Vec::new(),
+            profiles: Vec::new(),
+            repositories: Vec::new(),
+        };
+        for folder in folders {
+            let folder = absolute(folder);
+            if !folder.is_dir() {
+                return Err(Error::NotFound(format!(
+                    "{} isn't a folder.",
+                    folder.display()
+                )));
+            }
+            if let Some(other) = self.match_project(&folder)
+                && existing != Some(other.project.name.as_str())
+            {
+                return Err(Error::Conflict(format!(
+                    "{} is already associated with {}.",
+                    folder.display(),
+                    other.project.title()
+                )));
+            }
+            for profile in self.links_for(&folder) {
+                if !result.profiles.contains(&profile) && self.profile_exists(&profile) {
+                    result.profiles.push(profile);
+                }
+            }
+            if let Some(repo) = Repo::find(&folder)
+                && !result
+                    .repositories
+                    .iter()
+                    .any(|seen| seen.folder == repo.top)
+            {
+                result.repositories.push(ProjectRepository {
+                    branch: repo.branch.clone(),
+                    commit: repo.head_commit(),
+                    folder: repo.top,
+                });
+            }
+            if !result.folders.contains(&folder) {
+                result.folders.push(folder);
+            }
+        }
+        Ok(result)
+    }
+
+    /// Preview a new project's settings without writing to the vault or to Git.
+    pub fn inspect_project_folder(&self, folder: &Path) -> Result<ProjectDraft> {
         let folder = absolute(folder);
         if !folder.is_dir() {
             return Err(Error::NotFound(format!(
@@ -427,7 +496,6 @@ impl Vault {
                 folder.display()
             )));
         }
-        let lock = self.write_lock()?;
         if let Some(m) = self.match_project(&folder) {
             return Err(Error::Invalid(format!(
                 "{} already belongs to the {} project ({}).",
@@ -438,30 +506,19 @@ impl Vault {
         }
         let env = self.git_env();
         let repo = Repo::find(&folder);
-        let top: PathBuf = repo
-            .as_ref()
-            .map(|r| r.top.clone())
-            .unwrap_or_else(|| folder.clone());
-        let leaf = top
+        let leaf = folder
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "project".into());
         let name = slug(&leaf);
         let rel = format!("{PROJECTS_DIR}/{name}.md");
-        if self.path(&rel).exists() {
-            return Err(Error::Invalid(format!(
-                "A project named \"{name}\" already exists: {}",
-                self.path(&rel).display()
-            )));
-        }
-
         let mut doc = Doc::default();
         doc.set("title", default_title(&name));
         doc.set("purpose", "not set");
-        let top_s = top.to_string_lossy().into_owned();
-        doc.set("folders", yaml_list(std::slice::from_ref(&top_s)));
-        // A folder link from inline.toml carries over.
-        doc.set("profiles", yaml_list(&self.links_for(&top)));
+        let folder_text = folder.to_string_lossy().into_owned();
+        doc.set("folders", yaml_list(std::slice::from_ref(&folder_text)));
+        // Folder links are inherited from their matching parents in inline.toml.
+        doc.set("profiles", yaml_list(&self.links_for(&folder)));
         let mut source = "It isn't a git repo, so it has no account.".to_string();
         if let Some(r) = &repo {
             let cfg = Config::load(&env, Some(r));
@@ -499,29 +556,101 @@ impl Vault {
         doc.set("data", "not set");
         doc.set("created", now_rfc3339());
         doc.set("by", self.agent().to_string());
+        let project = Project { name, rel, doc };
+        Ok(ProjectDraft {
+            defaults: ProjectEdit {
+                title: project.title(),
+                purpose: project.purpose().unwrap_or_default(),
+                folders: vec![folder],
+                profiles: project.profiles(),
+            },
+            repositories: self.project_repositories(&project),
+            project,
+            account_source: source,
+        })
+    }
+
+    /// Commits the corrected preview as a single undoable creation.
+    pub fn create_project(&self, draft: &ProjectDraft, edit: ProjectEdit) -> Result<Saved> {
+        let lock = self.write_lock()?;
+        let refreshed = match edit.folders.first() {
+            Some(folder) if draft.defaults.folders.first() != Some(folder) => {
+                Some(self.inspect_project_folder(folder)?)
+            }
+            _ => None,
+        };
+        let mut project = refreshed.as_ref().unwrap_or(draft).project.clone();
+        let (doc, profiles) = self.apply_project_edit(&project, edit, None)?;
+        project.doc = doc;
+        let base = slug(&project.title());
+        let path = crate::ops::Names::new(self).free(PROJECTS_DIR, &base, &["md"]);
+        let Some((_, name)) = path.rsplit_once('/') else {
+            return Err(Error::Invalid(
+                "The project name could not be saved.".into(),
+            ));
+        };
+        project.name = name.to_owned();
+        project.rel = format!("{path}.md");
+        let op = self.commit_locked(
+            &lock,
+            "create_project",
+            profiles,
+            vec![project.name.clone()],
+            vec![Change::write(&project.rel, project.doc.to_text()?).if_unchanged(None)],
+            None,
+        )?;
+        Ok(self.project_saved(&project, op, "Project added.".into()))
+    }
+
+    /// Writes a CLI draft using the repository root, when one contains the selected folder.
+    pub fn draft_project(&self, folder: &Path) -> Result<Saved> {
+        let chosen = absolute(folder);
+        if !chosen.is_dir() {
+            return Err(Error::NotFound(format!(
+                "{} isn't a folder.",
+                chosen.display()
+            )));
+        }
+        let folder = Repo::find(&chosen).map_or(chosen, |repo| repo.top);
+        let lock = self.write_lock()?;
+        let draft = self.inspect_project_folder(&folder)?;
+        let project = &draft.project;
+        if self.path(&project.rel).exists() {
+            return Err(Error::Invalid(format!(
+                "A project named \"{}\" already exists: {}",
+                project.name,
+                self.path(&project.rel).display()
+            )));
+        }
         let op = self.commit_locked(
             &lock,
             "draft_project",
             Vec::new(),
-            vec![name.clone()],
-            vec![Change::write(rel.clone(), doc.to_text()?)],
+            vec![project.name.clone()],
+            vec![Change::write(&project.rel, project.doc.to_text()?).if_unchanged(None)],
             None,
         )?;
-        let path = self.path(&rel).to_string_lossy().into_owned();
-        Ok(Saved {
+        let result = format!(
+            "Drafted the {} project from {}. {} Check every line, then fix what's wrong: {}",
+            project.title(),
+            folder.display(),
+            draft.account_source,
+            self.path(&project.rel).display()
+        );
+        Ok(self.project_saved(project, op, result))
+    }
+
+    fn project_saved(&self, project: &Project, op: String, message: String) -> Saved {
+        Saved {
             kind: "project".into(),
-            id: name.clone(),
+            id: project.name.clone(),
             profile: String::new(),
-            message: format!(
-                "Drafted the {} project from {}. {source} Check every line, then fix what's wrong: {path}",
-                default_title(&name),
-                top.display()
-            ),
-            path,
+            message,
+            path: self.path(&project.rel).to_string_lossy().into_owned(),
             status: None,
             screenshot: None,
             op: Some(op),
-        })
+        }
     }
 }
 

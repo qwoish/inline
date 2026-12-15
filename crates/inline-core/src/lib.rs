@@ -41,7 +41,8 @@ pub use ops::{
 pub use plancheck::{Flag, check_plan};
 pub use profile_text::{ProfileText, ProfileTextKind};
 pub use project::{
-    MatchedBy, Project, ProjectEdit, ProjectMatch, ProjectRepository, ProjectSummary,
+    MatchedBy, Project, ProjectDraft, ProjectEdit, ProjectFolders, ProjectMatch, ProjectRepository,
+    ProjectSummary,
 };
 pub use render::estimate_tokens;
 pub use review::{Review, ReviewAnswer, ReviewKind, ReviewStatus, SubmitReview, Submitted};

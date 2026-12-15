@@ -33,6 +33,12 @@ pub struct ProfileText {
     builtin: bool,
 }
 
+impl ProfileText {
+    pub fn user_said(&self) -> Option<String> {
+        self.doc.get_str("user_said")
+    }
+}
+
 impl Vault {
     pub fn profile_texts(&self, profile: &str, kind: ProfileTextKind) -> Result<Vec<ProfileText>> {
         let profile = crate::vault::check_profile_name(profile)?;
@@ -90,6 +96,7 @@ impl Vault {
             doc.set("id", "ui-references-sketch-approval");
             doc.set("title", "References, sketch, approval");
             doc.set("when", "When designing a user interface.");
+            doc.set("user_said", "When doing UI: first references, then a sketch, and never go fully into the full design without approval.");
             doc.body = UI_WORKFLOW.into();
             result.push(ProfileText {
                 id: "ui-references-sketch-approval".into(),

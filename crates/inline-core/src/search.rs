@@ -228,6 +228,46 @@ impl Vault {
         }
         SearchSnapshot { entries }
     }
+    /// Builds the personal desktop search snapshot for live notes, letters and Saved.
+    pub fn local_note_search_snapshot(&self) -> SearchSnapshot {
+        let entries = self
+            .notes()
+            .0
+            .into_iter()
+            .rev()
+            .enumerate()
+            .filter(|(_, note)| !note.is_archived())
+            .map(|(order, note)| {
+                let title = note.title();
+                let section = match (note.saved_kind(), note.is_letter()) {
+                    (Some(crate::SavedKind::Website), _) => "Website",
+                    (Some(crate::SavedKind::Picture), _) => "Saved picture",
+                    (None, true) => "Letter",
+                    _ => "Note",
+                };
+                let profile = match note.about() {
+                    Some(Target::Profile(name)) => name,
+                    Some(Target::Project(name)) => format!("project:{name}"),
+                    _ => "loose".to_string(),
+                };
+                SnapshotEntry {
+                    order,
+                    title_low: title.to_ascii_lowercase(),
+                    body_low: format!("{}\n{}", note.saved_url().unwrap_or_default(), note.body())
+                        .to_ascii_lowercase(),
+                    author_low: note.by().unwrap_or_default().to_ascii_lowercase(),
+                    hit: Hit {
+                        profile,
+                        section: section.into(),
+                        id: Some(note.id),
+                        text: truncate(&title, 160),
+                    },
+                }
+            })
+            .collect();
+        SearchSnapshot { entries }
+    }
+
     /// Searches visible profiles. `profile` limits it to that profile and its children.
     pub fn search(&self, query: &str, profile: Option<&str>) -> Result<Vec<Hit>> {
         let scope = profile.map(check_profile_name).transpose()?;
@@ -570,6 +610,8 @@ fn matches_is_filter(section: &str, filter: &str) -> bool {
         "mem" | "memory" => sec == "memory",
         "skill" | "skills" => sec == "skills",
         "profile" | "profiles" => sec == "profile",
+        "saved" => matches!(sec.as_str(), "website" | "saved picture"),
+        "picture" | "image" => sec == "saved picture",
         other => sec.contains(other),
     }
 }

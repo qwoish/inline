@@ -211,6 +211,18 @@ impl Note {
         let raw = self.doc.get_str("url")?;
         valid_saved_url(&raw).ok()
     }
+
+    /// The editable personal note, without the standalone image references.
+    pub fn saved_note(&self) -> String {
+        self.doc
+            .body
+            .lines()
+            .filter(|line| image_rel(line).is_none())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim()
+            .to_owned()
+    }
 }
 
 fn valid_saved_url(value: &str) -> Result<String> {
@@ -224,11 +236,15 @@ fn valid_saved_url(value: &str) -> Result<String> {
     let (_, rest) = url
         .split_once("://")
         .ok_or_else(|| Error::Invalid("Give a website address.".into()))?;
-    if rest.split(['/', '?', '#']).next().is_none_or(str::is_empty)
-        || url.chars().any(|c| c.is_whitespace() || c.is_control())
-    {
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if host.is_empty() || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err(Error::Invalid(
             "Give a website address with a host and no spaces.".into(),
+        ));
+    }
+    if host.contains('@') {
+        return Err(Error::Invalid(
+            "Remove the credentials from the website address before saving it.".into(),
         ));
     }
     Ok(url)
@@ -923,6 +939,7 @@ impl Vault {
         title: &str,
         body: &str,
         about: Option<&str>,
+        url: Option<&str>,
     ) -> Result<Saved> {
         let lock = self.write_lock()?;
         let mut note = self.find_note(&format!("id:{}", original.id))?;
@@ -945,20 +962,31 @@ impl Vault {
         } else {
             note.doc.remove("about");
         }
+        if let Some(url) = url {
+            if note.saved_kind() != Some(SavedKind::Website) {
+                return Err(Error::Invalid(
+                    "Only a saved website has an address.".into(),
+                ));
+            }
+            note.doc.set("url", valid_saved_url(url)?);
+        }
         note.doc.set("title", title);
-        let images: Vec<_> = note
-            .doc
-            .body
-            .lines()
-            .filter(|line| image_rel(line).is_some())
-            .map(str::to_owned)
-            .collect();
-        note.doc.body = [body.trim().to_string(), images.join("\n")]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n")
-            + "\n";
+        let body = body.trim();
+        if body != note.saved_note() {
+            let images = note
+                .doc
+                .body
+                .lines()
+                .filter(|line| image_rel(line).is_some())
+                .collect::<Vec<_>>()
+                .join("\n");
+            note.doc.body = [body, images.as_str()]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n")
+                + "\n";
+        }
         let op = self.commit_locked(
             &lock,
             "edit_saved",

@@ -13,16 +13,36 @@ fn saved_sites_follow_note_privacy_and_history() {
         })
         .unwrap();
     assert!(vault.get(&created.id).is_err());
+    assert!(
+        vault
+            .search("typography", None)
+            .unwrap()
+            .iter()
+            .all(|hit| { hit.id.as_deref() != Some(created.id.as_str()) })
+    );
+    let desktop = vault.local_note_search_snapshot();
+    assert!(
+        desktop
+            .query("in:ui is:saved typography")
+            .iter()
+            .any(|hit| { hit.id.as_deref() == Some(created.id.as_str()) })
+    );
     let original = vault.saved_items().pop().unwrap();
     assert_eq!(original.saved_kind(), Some(SavedKind::Website));
     assert!(vault.note_list(NoteFilter::All).is_empty());
     assert_eq!(vault.recent_notes(5)[0].id, created.id);
     let edit = vault
-        .edit_saved(&original, "Typography reference", "Useful examples", None)
+        .edit_saved(
+            &original,
+            "Typography reference",
+            "Useful examples",
+            None,
+            Some("https://example.com/updated"),
+        )
         .unwrap();
     assert!(
         vault
-            .edit_saved(&original, "Stale", "Expected refusal", None)
+            .edit_saved(&original, "Stale", "Expected refusal", None, None)
             .is_err()
     );
     vault.undo(edit.op.as_deref()).unwrap();
@@ -66,6 +86,7 @@ fn saved_sites_follow_note_privacy_and_history() {
         "javascript:alert(1)",
         "https://",
         "https://example.com/not valid",
+        "https://user@example.com/reference",
     ] {
         assert!(
             agent
@@ -76,6 +97,90 @@ fn saved_sites_follow_note_privacy_and_history() {
                 .is_err()
         );
     }
+}
+
+#[test]
+fn moving_a_saved_website_preserves_all_its_existing_markdown() {
+    let temp = tempfile::tempdir().unwrap();
+    let vault = Vault::open(temp.path()).unwrap().with_agent("you");
+    let saved = vault
+        .save_item(NewSaved {
+            url: Some("https://example.com/reference".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let raw = std::fs::read_to_string(&saved.path).unwrap();
+    let (header, _) = raw.split_once("\n---\n").unwrap();
+    let body = "First thought.\r\n\r\n![](reference/image.png)\r\n\r\n## 2026-11-14 12:30 UTC\r\nAnother thought.  \r\n";
+    std::fs::write(&saved.path, format!("{header}\n---\n{body}")).unwrap();
+    let original = vault.saved_items().pop().unwrap();
+    assert!(original.saved_note().contains("Another thought."));
+    assert!(!original.saved_note().contains("image.png"));
+    vault
+        .edit_saved(
+            &original,
+            "Renamed title",
+            &original.saved_note(),
+            Some("profile:ui"),
+            None,
+        )
+        .unwrap();
+    assert_eq!(vault.saved_items().pop().unwrap().body(), body);
+}
+
+#[test]
+fn folder_first_projects_preview_then_save_multiple_folders_and_profiles() {
+    let temp = tempfile::tempdir().unwrap();
+    let vault = Vault::open(temp.path().join("vault"))
+        .unwrap()
+        .with_git_env(Default::default());
+    let workspace = temp.path().join("sample-work");
+    let reference = temp.path().join("reference-assets");
+    std::fs::create_dir_all(workspace.join(".git")).unwrap();
+    std::fs::create_dir(&reference).unwrap();
+    let head = "0123456789abcdef0123456789abcdef01234567";
+    std::fs::write(workspace.join(".git/HEAD"), format!("{head}\n")).unwrap();
+    std::fs::write(
+        vault.root().join("inline.toml"),
+        format!(
+            "[[link]]\nfolder = '{}'\nprofiles = ['ui']\n",
+            workspace.display()
+        ),
+    )
+    .unwrap();
+    let draft = vault.inspect_project_folder(&workspace).unwrap();
+    assert_eq!(
+        draft.defaults.folders.as_slice(),
+        std::slice::from_ref(&workspace)
+    );
+    assert_eq!(draft.defaults.profiles, ["ui"]);
+    assert_eq!(draft.repositories[0].commit.as_deref(), Some(head));
+    assert!(vault.projects().0.is_empty());
+    let saved = vault
+        .create_project(
+            &draft,
+            inline_core::ProjectEdit {
+                title: "Sample archive".into(),
+                purpose: "Keep references close to ongoing work.".into(),
+                folders: vec![workspace.clone(), reference.clone()],
+                profiles: vec!["ui".into(), "me".into()],
+            },
+        )
+        .unwrap();
+    let project = vault.project(&saved.id).unwrap();
+    assert_eq!(project.folders().len(), 2);
+    assert_eq!(project.profiles(), ["ui", "me"]);
+    assert_eq!(
+        vault.match_project(&reference).unwrap().project.name,
+        saved.id
+    );
+    assert!(vault.inspect_project_folder(&reference).is_err());
+    assert_eq!(
+        std::fs::read_to_string(workspace.join(".git/HEAD")).unwrap(),
+        format!("{head}\n")
+    );
+    vault.undo(saved.op.as_deref()).unwrap();
+    assert!(vault.projects().0.is_empty());
 }
 
 #[test]
