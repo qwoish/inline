@@ -478,7 +478,8 @@ impl RenderOnce for CapturePanelView {
                     .tooltip("Snip part of the screen and attach it", None)
                     .on_click_opt(self.on_snip),
             )
-            .child(choice(
+            // The kind keeps its whole label; only the note or place beside it shortens.
+            .child(div().flex_none().child(choice(
                 "capture-save-as",
                 "Save as".into(),
                 self.kind.label().into(),
@@ -488,7 +489,7 @@ impl RenderOnce for CapturePanelView {
                 self.on_cycle_kind,
                 window,
                 cx,
-            ))
+            )))
             .child(choice(
                 "capture-in-profile",
                 self.second.0,
@@ -503,6 +504,7 @@ impl RenderOnce for CapturePanelView {
             .child(div().flex_1())
             .child(
                 div()
+                    .flex_none()
                     .mr(theme::s12())
                     .text_token(theme::SMALL)
                     .text_color(pal.muted)

@@ -588,7 +588,7 @@ impl CaptureWindow {
             search_input,
         });
         self.picks = picks;
-        self.resize(Some((n, extra_px)), window);
+        self.resize(Some((n, extra_px)), window, cx);
         if focus_search {
             self.note_search_input
                 .update(cx, |s, cx| s.focus(window, cx));
@@ -626,14 +626,14 @@ impl CaptureWindow {
             m.highlighted = 0;
         }
         self.picks = picks;
-        self.resize(Some((n.max(1), theme::CAPTURE_MENU_SEARCH_PX)), window);
+        self.resize(Some((n.max(1), theme::CAPTURE_MENU_SEARCH_PX)), window, cx);
         cx.notify();
     }
 
     fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(prev) = self.menu.take() {
             self.picks.clear();
-            self.resize(None, window);
+            self.resize(None, window, cx);
             if prev.search_input.is_some() {
                 self.title_input.update(cx, |s, cx| s.focus(window, cx));
             }
@@ -675,7 +675,7 @@ impl CaptureWindow {
     }
 
     /// The panel's size for what it holds, taller while a menu of `(menu_rows, extra_px)` is open.
-    fn resize(&self, menu_info: Option<(usize, f32)>, window: &mut Window) {
+    fn resize(&self, menu_info: Option<(usize, f32)>, window: &mut Window, cx: &mut Context<Self>) {
         let has_image = self.screenshot.is_some();
         let sz = match menu_info {
             Some((n, extra)) => {
@@ -683,7 +683,28 @@ impl CaptureWindow {
             }
             None => theme::capture_window_size(self.ui_scale, has_image),
         };
-        window.resize(sz);
+        self.set_size(sz, window, cx);
+    }
+
+    /// Resizes the panel. A test run's cloaked window is resized without activating it, on
+    /// the executor: outside GPUI's message handling, so GPUI sees the new size, and after
+    /// the launch has cloaked the window at its first size.
+    fn set_size(
+        &self,
+        size: gpui::Size<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.hwnd.filter(|_| self.offscreen) {
+            Some(hwnd) => {
+                let scale = window.scale_factor();
+                let w = (f32::from(size.width) * scale).round() as i32;
+                let h = (f32::from(size.height) * scale).round() as i32;
+                cx.spawn(async move |_, _| platform::resize_without_activating(hwnd, w, h))
+                    .detach();
+            }
+            None => window.resize(size),
+        }
     }
 
     /// Shows the panel at its size for what it holds, with focus in the title. A test run
@@ -695,8 +716,8 @@ impl CaptureWindow {
         let ph = (f32::from(win_sz.height) * scale).round() as i32;
 
         if self.offscreen {
-            // GPUI's own resize, so the layout follows while the window stays cloaked.
-            window.resize(win_sz);
+            // The layout follows the new size while the window stays cloaked and inactive.
+            self.set_size(win_sz, window, cx);
         } else if let Some(hwnd) = self.hwnd {
             platform::show_capture_on_cursor_monitor(hwnd, pw, ph);
         }
@@ -1112,7 +1133,7 @@ impl Render for CaptureWindow {
                 .on_clear_screenshot(cx.listener(|this, _, window, cx| {
                     this.screenshot = None;
                     this.sync_memory_image_notice();
-                    this.resize(None, window);
+                    this.resize(None, window, cx);
                     cx.notify();
                 }))
                 .on_snip(cx.listener(|this, _, window, cx| this.start_snip(true, window, cx)))
