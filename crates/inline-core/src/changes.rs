@@ -82,7 +82,7 @@ mod imp {
         BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
         FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_EXTD_DIR_INFO, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE,
         FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdExtdDirectoryInfo, FileIdExtdDirectoryRestartInfo,
-        GetFileInformationByHandle, GetFileInformationByHandleEx,
+        GetFileInformationByHandle, GetFileInformationByHandleEx, GetVolumeInformationByHandleW,
     };
     use windows_sys::Win32::System::IO::DeviceIoControl;
     use windows_sys::Win32::System::Ioctl::{
@@ -113,6 +113,30 @@ mod imp {
                 return None;
             }
             if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
+                return None;
+            }
+            // Only NTFS: its file ids fit the 64 bits journal records carry. ReFS (Dev Drives)
+            // and network shares read every file instead.
+            let mut fs_name = [0u16; 16];
+            // SAFETY: the handle is open; null buffers with zero sizes are allowed for the
+            // parts we don't want, and `fs_name` is writable for the length we pass.
+            let ok = unsafe {
+                GetVolumeInformationByHandleW(
+                    handle.as_raw_handle(),
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    fs_name.as_mut_ptr(),
+                    fs_name.len() as u32,
+                )
+            };
+            let len = fs_name
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(fs_name.len());
+            if ok == 0 || String::from_utf16_lossy(&fs_name[..len]) != "NTFS" {
                 return None;
             }
             let folder = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
