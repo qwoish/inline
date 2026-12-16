@@ -1,0 +1,11 @@
+[package]
+name = "inline-ui"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+# Inline's look for the app and for Tier 2 plugins: the theme, components and the plugin
+# trait. `inl` never links it.
+[dependencies]
+gpui.workspace = true
+gpui-component.workspace = true

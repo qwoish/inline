@@ -833,50 +833,7 @@ pub fn inbox_max_height() -> Rems {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-    use std::path::{Path, PathBuf};
-
     use super::*;
-
-    #[test]
-    fn no_raw_sizes_or_hex_colours_outside_theme_and_components() {
-        let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = Vec::new();
-        collect_rs_files(&src_dir, &mut files);
-
-        let mut violations = Vec::new();
-        for path in files {
-            let rel = path
-                .strip_prefix(&src_dir)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            if rel == "theme.rs" || rel.starts_with("components/") {
-                continue;
-            }
-            let content = fs::read_to_string(&path).expect("read source file");
-            for (idx, line) in content.lines().enumerate() {
-                let code = strip_line_comment(line);
-                if has_call(code, "px(") {
-                    violations.push(format!("{rel}:{}: raw `px(` call", idx + 1));
-                }
-                if has_call(code, "rems(") {
-                    violations.push(format!("{rel}:{}: raw `rems(` call", idx + 1));
-                }
-                if has_call(code, "rgb(") || has_call(code, "rgba(") || has_call(code, "hsla(") {
-                    violations.push(format!("{rel}:{}: raw colour constructor", idx + 1));
-                }
-                if has_hex_colour(code) {
-                    violations.push(format!("{rel}:{}: raw hex colour", idx + 1));
-                }
-            }
-        }
-        assert!(
-            violations.is_empty(),
-            "Raw sizes or colours outside theme.rs and components:\n{}",
-            violations.join("\n")
-        );
-    }
 
     #[test]
     fn four_sizes_three_weights_nothing_below_13px() {
@@ -937,65 +894,5 @@ mod tests {
         assert_eq!(mix(a, b, 1.0), b);
         let mid = Rgba::from(mix(a, b, 0.5));
         assert!((mid.r - 0.5).abs() < 0.01);
-    }
-
-    fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
-        let Ok(entries) = fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                collect_rs_files(&path, out);
-            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
-                out.push(path);
-            }
-        }
-    }
-
-    fn strip_line_comment(line: &str) -> &str {
-        match line.find("//") {
-            Some(i) => &line[..i],
-            None => line,
-        }
-    }
-
-    fn has_call(code: &str, needle: &str) -> bool {
-        let bytes = code.as_bytes();
-        let nbytes = needle.as_bytes();
-        let mut i = 0;
-        while i + nbytes.len() <= bytes.len() {
-            if &bytes[i..i + nbytes.len()] == nbytes {
-                let prev_ok = i == 0
-                    || !(bytes[i - 1].is_ascii_alphanumeric()
-                        || bytes[i - 1] == b'_'
-                        || bytes[i - 1] == b':');
-                if prev_ok {
-                    return true;
-                }
-            }
-            i += 1;
-        }
-        false
-    }
-
-    fn has_hex_colour(code: &str) -> bool {
-        let bytes = code.as_bytes();
-        for i in 0..bytes.len() {
-            if i + 8 <= bytes.len()
-                && bytes[i] == b'0'
-                && (bytes[i + 1] == b'x' || bytes[i + 1] == b'X')
-                && bytes[i + 2..i + 8].iter().all(|b| b.is_ascii_hexdigit())
-            {
-                return true;
-            }
-            if i + 7 <= bytes.len()
-                && bytes[i] == b'#'
-                && bytes[i + 1..i + 7].iter().all(|b| b.is_ascii_hexdigit())
-            {
-                return true;
-            }
-        }
-        false
     }
 }

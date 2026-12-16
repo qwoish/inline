@@ -8,7 +8,7 @@ use gpui::{
     Window, div, prelude::FluentBuilder,
 };
 
-use crate::components::{Link, LinkTone, motion, profile_menu::float_panel};
+use crate::components::{Link, LinkTone, float::float_panel, motion};
 use crate::theme::{self, Palette, TextStyled};
 
 #[derive(Debug, Clone)]

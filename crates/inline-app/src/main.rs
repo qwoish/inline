@@ -1,9 +1,9 @@
 //! Inline's desktop app (editing, Review, Remove, Search, Capture, Tray, Settings,
 //! live vault watching, single instance, start at login).
 
-mod assets;
 mod clipboard;
 mod components;
+mod design_rules;
 mod hotkey_tray;
 mod keys;
 mod model;
@@ -12,11 +12,11 @@ mod notes_model;
 mod platform;
 mod plugin_ui;
 mod settings;
-mod theme;
 mod thumbs;
 mod views;
 mod watcher;
 
+pub(crate) use inline_ui::{assets, theme};
 use std::path::PathBuf;
 use std::rc::Rc;
 

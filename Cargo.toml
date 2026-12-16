@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/inline-core", "crates/inl", "crates/inline-app"]
+members = ["crates/inline-core", "crates/inline-ui", "crates/inl", "crates/inline-app"]
 
 [workspace.package]
 edition = "2024"
@@ -9,6 +9,7 @@ license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
 inline-core = { path = "crates/inline-core" }
+inline-ui = { path = "crates/inline-ui" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 yaml_serde = "0.10.7"
