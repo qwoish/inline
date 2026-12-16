@@ -156,6 +156,13 @@ impl Vault {
             });
         }
         push_lines(&mut out, "Profiles (load with load_profile)", &links);
+        if profile.name == "main" {
+            push_lines(
+                &mut out,
+                "Plugins (load_plugin for how, run_plugin to run)",
+                &self.plugin_lines_for_agents(),
+            );
+        }
         if let Some(line) = self.photos_agent_line_with_saved(profile, saved) {
             out.push('\n');
             out.push_str(&line);

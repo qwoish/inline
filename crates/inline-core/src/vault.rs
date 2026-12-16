@@ -22,6 +22,8 @@ pub struct Vault {
     git_env: Option<std::sync::Arc<crate::gitconfig::GitEnv>>,
     /// How long a write waits for the per-vault write lock before returning `Error::Busy`.
     lock_timeout: std::time::Duration,
+    /// Where plugin caches go, when not the default (tests).
+    cache_root: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -274,6 +276,7 @@ impl Vault {
             cwd: std::env::current_dir().unwrap_or_default(),
             git_env: None,
             lock_timeout: crate::store::DEFAULT_LOCK_TIMEOUT,
+            cache_root: None,
         };
         vault.prepare_open()?;
         Ok(vault)
@@ -287,6 +290,21 @@ impl Vault {
 
     pub(crate) fn lock_timeout(&self) -> std::time::Duration {
         self.lock_timeout
+    }
+
+    /// Puts plugin caches under this folder instead of `INLINE_CACHE` or `%LOCALAPPDATA%\Inline`.
+    pub fn with_cache_root(mut self, root: impl Into<PathBuf>) -> Vault {
+        self.cache_root = Some(root.into());
+        self
+    }
+
+    /// Where a plugin may keep caches: `<cache root>/plugins/<id>`.
+    pub fn plugin_cache_dir(&self, id: &str) -> PathBuf {
+        self.cache_root
+            .clone()
+            .unwrap_or_else(crate::plugin_run::cache_root)
+            .join("plugins")
+            .join(id)
     }
 
     pub fn with_agent(mut self, agent: impl Into<String>) -> Vault {

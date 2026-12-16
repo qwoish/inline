@@ -1,5 +1,6 @@
 //! `inl mcp`: the MCP server AI clients launch over stdio. Six tools for guidance
-//! (save also takes notes and letters), ack for letters, and two for requests for review.
+//! (save also takes notes and letters), ack for letters, two for requests for review and
+//! two for plugins.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -161,6 +162,28 @@ fn tools() -> Vec<Tool> {
                 "about":{"type":"string"}
             },"required":["date","text"]})),
         ),
+        Tool::new(
+            "load_plugin",
+            "How to use a plugin listed under Plugins in Main: its actions and their fields.",
+            schema(json!({
+                "type": "object",
+                "properties": {"name": {"type": "string"}},
+                "required": ["name"]
+            })),
+        ),
+        Tool::new(
+            "run_plugin",
+            "Run a plugin's action with its fields. Returns its text, or the file it made.",
+            schema(json!({
+                "type": "object",
+                "properties": {
+                    "plugin": {"type": "string"},
+                    "action": {"type": "string"},
+                    "fields": {"type": "object", "description": "Field values by field id.", "additionalProperties": true}
+                },
+                "required": ["plugin", "action"]
+            })),
+        ),
     ]
 }
 
@@ -220,6 +243,66 @@ impl Server {
             "start" => {
                 let v = vault()?;
                 text(v.start()?.text)
+            }
+            "load_plugin" => {
+                let v = vault()?;
+                let p = v.plugin(&need(args, "name")?)?;
+                if p.state != inline_core::PluginState::Live {
+                    return Err(inline_core::Error::NotFound(format!(
+                        "{} isn't live: it's {}.",
+                        p.id,
+                        p.state.words()
+                    )));
+                }
+                text(p.usage())
+            }
+            "run_plugin" => {
+                let v = vault()?;
+                let mut fields = std::collections::BTreeMap::new();
+                match args.get("fields") {
+                    None | Some(Value::Null) => {}
+                    Some(Value::Object(m)) => {
+                        for (k, val) in m {
+                            let s = match val {
+                                Value::String(s) => s.clone(),
+                                Value::Null => continue,
+                                other => other.to_string(),
+                            };
+                            fields.insert(k.clone(), s);
+                        }
+                    }
+                    Some(_) => {
+                        return Err(inline_core::Error::Invalid(
+                            "\"fields\" is an object of field values.".into(),
+                        ));
+                    }
+                }
+                let out = v.run_plugin(inline_core::RunPlugin {
+                    plugin: need(args, "plugin")?,
+                    action: need(args, "action")?,
+                    fields,
+                    by_agent: true,
+                })?;
+                let mut blocks = Vec::new();
+                let mut said = out.text.clone();
+                if let Some(f) = &out.file {
+                    if !said.is_empty() {
+                        said.push('\n');
+                    }
+                    said.push_str(&f.display().to_string());
+                }
+                if said.is_empty() {
+                    said = "Done. It printed nothing.".into();
+                }
+                blocks.push(ContentBlock::text(said));
+                if let (Some(f), Some(mime)) = (&out.file, out.mime)
+                    && let Ok(bytes) = std::fs::read(f)
+                    && bytes.len() <= 4 << 20
+                {
+                    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+                    blocks.push(ContentBlock::image(data, mime));
+                }
+                Ok(blocks)
             }
             "load_profile" => {
                 let v = vault()?;

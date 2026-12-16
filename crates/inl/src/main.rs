@@ -140,6 +140,11 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         rest: Vec<String>,
     },
+    /// Plugins: tool screens for you and commands for agents. Start with `inl plugin guide`.
+    Plugin {
+        #[command(subcommand)]
+        cmd: PluginCmd,
+    },
     /// Restore the previous version of an item, or undo the last change.
     Undo { id: Option<String> },
     /// Recent loads and writes.
@@ -333,6 +338,43 @@ enum ProjectCmd {
     List,
     /// A project as agents receive it, with its account check.
     Show { name: String },
+}
+
+#[derive(Subcommand)]
+enum PluginCmd {
+    /// How to build a plugin: everything you need, without reading Inline's code.
+    Guide,
+    /// Write a starter plugin in the vault that runs as it is.
+    New {
+        /// Lowercase letters, digits and dashes, such as colour-codes.
+        id: String,
+        #[arg(long, default_value_t = 1)]
+        tier: u8,
+        /// The name people see. Default: from the id.
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Say what's wrong with a plugin, or with every plugin, in plain words.
+    Check { id: Option<String> },
+    /// Every plugin and where it stands.
+    List,
+    /// What agents read about a plugin: its actions and their fields.
+    Show { id: String },
+    /// Run an action: inl plugin run <plugin> <action> field=value ...
+    Run {
+        id: String,
+        action: String,
+        /// Field values as field=value.
+        fields: Vec<String>,
+    },
+    /// Keep a waiting plugin so it goes live. Asks you first, in your own terminal.
+    Keep { id: String },
+    /// Discard a waiting plugin. Asks you first, in your own terminal.
+    Discard { id: String },
+    /// Turn a kept plugin on. Asks you first, in your own terminal.
+    On { id: String },
+    /// Turn a kept plugin off.
+    Off { id: String },
 }
 
 #[derive(Subcommand)]
@@ -883,6 +925,7 @@ fn run(cli: Cli) -> Result<i32, Error> {
                 }
             }
         },
+        Cmd::Plugin { cmd } => return plugin_cmd(open()?, cmd, json),
         Cmd::Review { cmd } => match cmd {
             ReviewCmd::Submit {
                 kind,
@@ -1315,6 +1358,173 @@ fn gallery(v: Vault, cmd: GalleryCmd, json: bool) -> Result<i32, Error> {
                     saved.message, saved.id, saved.id
                 );
             }
+        }
+    }
+    Ok(0)
+}
+
+const PLUGIN_GUIDE: &str = include_str!("../../../docs/guide/PLUGINS.md");
+
+/// Asks the person at the terminal. Agents run without one, so what's the user's call stays theirs.
+fn confirm(question: &str) -> Result<(), Error> {
+    if !std::io::stdin().is_terminal() {
+        return Err(Error::Invalid(
+            "That's the user's call: they keep plugins in Inline's inbox, or run this in their own terminal."
+                .into(),
+        ));
+    }
+    eprint!("{question} [y/N] ");
+    let mut answer = String::new();
+    std::io::stdin()
+        .read_line(&mut answer)
+        .map_err(|e| Error::Io(format!("stdin: {e}")))?;
+    if matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+        Ok(())
+    } else {
+        Err(Error::Invalid("Left as it was.".into()))
+    }
+}
+
+fn plugin_line(p: &inline_core::Plugin) -> String {
+    format!("{} ({}): {}", p.id, p.name, p.state.words())
+}
+
+fn plugin_cmd(v: Vault, cmd: PluginCmd, json: bool) -> Result<i32, Error> {
+    match cmd {
+        PluginCmd::Guide => print!("{PLUGIN_GUIDE}"),
+        PluginCmd::New { id, tier, name } => {
+            let dir = v.new_plugin(&id, name.as_deref(), tier)?;
+            if json {
+                print_json(&serde_json::json!({"id": id, "folder": dir}))?;
+            } else {
+                println!("Wrote a starter plugin in {}.", dir.display());
+                if tier == 1 {
+                    println!("Try it: inl plugin run {id} change-case text=\"hello there\"");
+                }
+                println!("Check it: inl plugin check {id}. The guide: inl plugin guide.");
+            }
+        }
+        PluginCmd::Check { id } => {
+            let plugins = match id {
+                Some(id) => vec![v.plugin(&id)?],
+                None => v.plugins(),
+            };
+            let broken = plugins.iter().any(|p| !p.problems.is_empty());
+            if json {
+                print_json(&plugins)?;
+            } else if plugins.is_empty() {
+                println!("No plugins yet. Start one with: inl plugin new <name>");
+            } else {
+                for p in &plugins {
+                    if p.problems.is_empty() {
+                        println!("{} ({}): ready. It's {}.", p.id, p.name, p.state.words());
+                    } else {
+                        println!("{} ({}): can't run yet.", p.id, p.name);
+                    }
+                    for e in &p.problems {
+                        println!("  Problem: {e}");
+                    }
+                    for w in &p.warnings {
+                        println!("  Worth fixing: {w}");
+                    }
+                    if p.problems.is_empty() && p.tier == 1 {
+                        let programs = p.programs();
+                        if !programs.is_empty() {
+                            println!("  Runs {}.", programs.join(", "));
+                        }
+                    }
+                }
+            }
+            return Ok(if broken { 1 } else { 0 });
+        }
+        PluginCmd::List => {
+            let plugins = v.plugins();
+            if json {
+                print_json(&plugins)?;
+            } else if plugins.is_empty() {
+                println!("No plugins yet. Start one with: inl plugin new <name>");
+            } else {
+                for p in &plugins {
+                    println!("{}", plugin_line(p));
+                    if !p.about.is_empty() {
+                        println!("    {}", p.about);
+                    }
+                }
+            }
+        }
+        PluginCmd::Show { id } => {
+            let p = v.plugin(&id)?;
+            if json {
+                print_json(&p)?;
+            } else {
+                print!("{}", p.usage());
+                if p.state != inline_core::PluginState::Live {
+                    println!("\n(It's {}.)", p.state.words());
+                }
+            }
+        }
+        PluginCmd::Run { id, action, fields } => {
+            let mut map = std::collections::BTreeMap::new();
+            for f in fields {
+                let Some((k, val)) = f.split_once('=') else {
+                    return Err(Error::Invalid(format!(
+                        "\"{f}\" isn't field=value. Quote values with spaces: text=\"two words\"."
+                    )));
+                };
+                map.insert(k.trim().to_string(), val.to_string());
+            }
+            let out = v.run_plugin(inline_core::RunPlugin {
+                plugin: id,
+                action,
+                fields: map,
+                by_agent: false,
+            })?;
+            if let Some(n) = &out.note {
+                eprintln!("inl: {n}");
+            }
+            if json {
+                print_json(&out)?;
+            } else {
+                if !out.text.is_empty() {
+                    println!("{}", out.text);
+                }
+                if let Some(f) = &out.file {
+                    println!("{}", f.display());
+                }
+            }
+        }
+        PluginCmd::Keep { id } => {
+            let p = v.plugin(&id)?;
+            let programs = p.programs();
+            confirm(&format!(
+                "Keep {}? It runs {}.",
+                p.name,
+                if programs.is_empty() {
+                    "nothing yet".to_string()
+                } else {
+                    programs.join(", ")
+                }
+            ))?;
+            let p = v.keep_plugin(&id)?;
+            println!("{}", plugin_line(&p));
+        }
+        PluginCmd::Discard { id } => {
+            let p = v.plugin(&id)?;
+            confirm(&format!(
+                "Discard {}? Its folder stays where it is.",
+                p.name
+            ))?;
+            let p = v.discard_plugin(&id)?;
+            println!("{}", plugin_line(&p));
+        }
+        PluginCmd::On { id } => {
+            confirm(&format!("Turn {id} on?"))?;
+            let p = v.set_plugin_on(&id, true)?;
+            println!("{}", plugin_line(&p));
+        }
+        PluginCmd::Off { id } => {
+            let p = v.set_plugin_on(&id, false)?;
+            println!("{}", plugin_line(&p));
         }
     }
     Ok(0)

@@ -1,0 +1,253 @@
+//! Tier 1 plugins: the manifest check, keeping, the kept hash and running actions.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use inline_core::{PluginState, ResultKind, RunPlugin, Vault};
+
+fn vault(tmp: &Path) -> Vault {
+    Vault::open(tmp.join("vault"))
+        .unwrap()
+        .with_agent("tester")
+        .with_cache_root(tmp.join("cache"))
+}
+
+fn write_plugin(v: &Vault, id: &str, manifest: &str, files: &[(&str, &str)]) {
+    let dir = v.plugins_dir().join(id);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("plugin.md"), manifest).unwrap();
+    for (name, body) in files {
+        fs::write(dir.join(name), body).unwrap();
+    }
+}
+
+fn run(
+    v: &Vault,
+    plugin: &str,
+    action: &str,
+    fields: &[(&str, &str)],
+    by_agent: bool,
+) -> inline_core::Result<inline_core::PluginOutput> {
+    v.run_plugin(RunPlugin {
+        plugin: plugin.into(),
+        action: action.into(),
+        fields: fields
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect::<BTreeMap<_, _>>(),
+        by_agent,
+    })
+}
+
+#[test]
+fn starter_runs_and_waits_until_kept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = vault(tmp.path());
+    v.new_plugin("case-changer", None, 1).unwrap();
+    let p = v.plugin("case-changer").unwrap();
+    assert_eq!(p.name, "Case changer");
+    assert!(p.problems.is_empty(), "{:?}", p.problems);
+    assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+    assert_eq!(p.state, PluginState::Waiting);
+    assert_eq!(v.plugins_waiting().len(), 1);
+    assert_eq!(p.programs(), vec!["powershell.exe (run.ps1)".to_string()]);
+
+    // The developer can try it; agents can't until it's kept.
+    let out = run(
+        &v,
+        "case-changer",
+        "change-case",
+        &[("text", "hello wörld"), ("case", "Title")],
+        false,
+    )
+    .unwrap();
+    assert_eq!(out.text, "Hello Wörld");
+    assert!(out.note.is_some());
+    assert!(run(&v, "case-changer", "change-case", &[("text", "x")], true).is_err());
+    assert!(!v.start().unwrap().text.contains("case-changer"));
+
+    let p = v.keep_plugin("case-changer").unwrap();
+    assert_eq!(p.state, PluginState::Live);
+    assert!(v.plugins_waiting().is_empty());
+    let out = run(
+        &v,
+        "case-changer",
+        "change-case",
+        &[("text", "Quiet")],
+        true,
+    )
+    .unwrap();
+    assert_eq!(out.text, "QUIET");
+    assert!(out.note.is_none());
+    let main = v.start().unwrap().text;
+    assert!(main.contains("## Plugins (load_plugin for how, run_plugin to run)\n- case-changer: Changing the case of a piece of text.\n"), "{main}");
+
+    // A creation goes through the write path: it is in the log.
+    let log = v.log_entries().unwrap();
+    assert!(log.iter().any(|e| e.action == "new_plugin"));
+    assert!(log.iter().any(|e| e.action == "keep_plugin"));
+}
+
+#[test]
+fn a_changed_plugin_waits_again_and_off_stops_agents() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = vault(tmp.path());
+    v.new_plugin("echo", None, 1).unwrap();
+    v.keep_plugin("echo").unwrap();
+
+    // Editing any file outside data/ sends it back to the inbox.
+    let script = v.plugins_dir().join("echo").join("run.ps1");
+    let mut body = fs::read_to_string(&script).unwrap();
+    body.push_str("\n# changed\n");
+    fs::write(&script, body).unwrap();
+    assert_eq!(v.plugin("echo").unwrap().state, PluginState::Changed);
+    assert!(run(&v, "echo", "change-case", &[("text", "x")], true).is_err());
+    assert_eq!(v.plugins_waiting().len(), 1);
+    v.keep_plugin("echo").unwrap();
+
+    // The plugin's own data doesn't count.
+    let data = v.plugins_dir().join("echo").join("data");
+    fs::create_dir_all(&data).unwrap();
+    fs::write(data.join("seen.txt"), "1").unwrap();
+    assert_eq!(v.plugin("echo").unwrap().state, PluginState::Live);
+
+    v.set_plugin_on("echo", false).unwrap();
+    assert_eq!(v.plugin("echo").unwrap().state, PluginState::Off);
+    assert!(run(&v, "echo", "change-case", &[("text", "x")], true).is_err());
+    assert!(!v.start().unwrap().text.contains("- echo:"));
+    v.set_plugin_on("echo", true).unwrap();
+    assert!(run(&v, "echo", "change-case", &[("text", "x")], true).is_ok());
+
+    // Discarded stays out of the inbox until its files change.
+    v.new_plugin("other", None, 1).unwrap();
+    v.discard_plugin("other").unwrap();
+    assert_eq!(v.plugin("other").unwrap().state, PluginState::Discarded);
+    assert!(v.plugins_waiting().is_empty());
+    fs::write(v.plugins_dir().join("other").join("notes.txt"), "new").unwrap();
+    assert_eq!(v.plugin("other").unwrap().state, PluginState::Waiting);
+}
+
+#[test]
+fn check_says_what_is_wrong_in_plain_words() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = vault(tmp.path());
+    write_plugin(
+        &v,
+        "broken",
+        "---\nabout: Does things.\ncolour: red\nactions:\n  - id: go\n    fields:\n      - id: size\n        type: number\n        default: big\n      - id: kind\n        type: choice\n    run: [missing.ps1, \"{nope}\"]\n    result: picture\n---\n",
+        &[],
+    );
+    let p = v.plugin("broken").unwrap();
+    let all = p.problems.join("\n");
+    for want in [
+        "needs a name",
+        "the default \"big\" isn't a number",
+        "a choice needs `options`",
+        "there's no field called nope",
+        "runs missing.ps1, which isn't in the plugin's folder",
+        "`result` is text, image, file or saved",
+    ] {
+        assert!(all.contains(want), "missing {want:?} in:\n{all}");
+    }
+    assert!(
+        p.warnings.iter().any(|w| w.contains("\"colour\"")),
+        "{:?}",
+        p.warnings
+    );
+    assert!(v.keep_plugin("broken").is_err());
+    assert!(v.plugins_waiting().is_empty());
+    assert!(run(&v, "broken", "go", &[], false).is_err());
+    assert!(v.plugin("Bad_Name").is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn arguments_stay_whole_and_empty_optionals_drop_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = vault(tmp.path());
+    write_plugin(
+        &v,
+        "args",
+        "---\nname: Args\nabout: Prints its arguments.\nwhen: Testing.\nactions:\n  - id: show\n    fields:\n      - id: a\n      - id: b\n        optional: true\n    run: [args.ps1, \"{a}\", \"{b}\", \"x{a}y\", \"{{a}}\"]\n---\n",
+        &[(
+            "args.ps1",
+            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n$args.Count\nforeach ($x in $args) { \"[$x]\" }\n\"env=$env:INLINE_FIELD_A\"\n",
+        )],
+    );
+    let out = run(
+        &v,
+        "args",
+        "show",
+        &[("a", "two words; & \"quoted\"")],
+        false,
+    )
+    .unwrap();
+    let lines: Vec<&str> = out.text.lines().collect();
+    assert_eq!(lines[0], "3", "{}", out.text);
+    assert_eq!(lines[1], "[two words; & \"quoted\"]", "{}", out.text);
+    assert_eq!(lines[2], "[xtwo words; & \"quoted\"y]", "{}", out.text);
+    assert_eq!(lines[3], "[{a}]");
+    assert_eq!(lines[4], "env=two words; & \"quoted\"");
+}
+
+#[cfg(windows)]
+#[test]
+fn files_come_back_as_results() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = vault(tmp.path());
+    // A 1×1 PNG, written as bytes into the run's output folder.
+    write_plugin(
+        &v,
+        "pic",
+        "---\nname: Pic\nabout: Makes a picture.\nwhen: Testing.\nactions:\n  - id: make\n    run: [make.ps1]\n    result: image\n  - id: none\n    run: [none.ps1]\n    result: file\n---\n",
+        &[
+            (
+                "make.ps1",
+                "$b = [Convert]::FromBase64String('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==')\n[IO.File]::WriteAllBytes((Join-Path $env:INLINE_OUTPUT_DIR 'dot.png'), $b)\n'Made a dot.'\n",
+            ),
+            ("none.ps1", "'nothing here'\n"),
+        ],
+    );
+    let out = run(&v, "pic", "make", &[], false).unwrap();
+    assert_eq!(out.result, ResultKind::Image);
+    assert_eq!(out.mime, Some("image/png"));
+    let file = out.file.unwrap();
+    assert!(file.starts_with(tmp.path().join("cache").join("plugins").join("pic")));
+    assert_eq!(out.text, "Made a dot.");
+    let err = run(&v, "pic", "none", &[], false).unwrap_err().to_string();
+    assert!(err.contains("left no file"), "{err}");
+}
+
+#[cfg(windows)]
+#[test]
+fn failures_and_slow_programs_are_said_plainly() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = vault(tmp.path());
+    write_plugin(
+        &v,
+        "slow",
+        "---\nname: Slow\nabout: Takes too long.\nwhen: Testing.\nactions:\n  - id: wait\n    run: [wait.ps1]\n    timeout: 2\n  - id: fail\n    run: [fail.ps1]\n---\n",
+        &[
+            // A child process that would outlive its parent without the job object.
+            (
+                "wait.ps1",
+                "Start-Process -NoNewWindow powershell.exe -ArgumentList '-NoProfile','-Command','Start-Sleep 60'\nStart-Sleep 60\n",
+            ),
+            (
+                "fail.ps1",
+                "[Console]::Error.WriteLine('The colour was missing.')\nexit 3\n",
+            ),
+        ],
+    );
+    let t = Instant::now();
+    let err = run(&v, "slow", "wait", &[], false).unwrap_err().to_string();
+    assert!(err.contains("took longer than 2 s"), "{err}");
+    assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+    let err = run(&v, "slow", "fail", &[], false).unwrap_err().to_string();
+    assert!(
+        err.ends_with("stopped with an error: The colour was missing."),
+        "{err}"
+    );
+}

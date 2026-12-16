@@ -29,6 +29,7 @@ impl Client {
             .arg(vault)
             .arg("mcp")
             .env("INLINE_VAULT", vault)
+            .env("INLINE_CACHE", vault.with_extension("cache"))
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -257,7 +258,9 @@ fn start_load_profile_add_rule_over_stdio() {
             "ack",
             "submit_for_review",
             "get_review",
-            "remind"
+            "remind",
+            "load_plugin",
+            "run_plugin"
         ]
     );
 
@@ -691,4 +694,56 @@ fn saved_websites_and_reminders_use_the_stdio_vault() {
             .iter()
             .any(|n| n.title == "Review the manual")
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn agents_load_and_run_only_live_plugins() {
+    use inline_core::Vault;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("vault");
+    let vault = Vault::open(&root).unwrap();
+    vault.new_plugin("case-changer", None, 1).unwrap();
+    vault.new_plugin("waiting-one", None, 1).unwrap();
+    vault.keep_plugin("case-changer").unwrap();
+
+    let mut c = Client::start(&root);
+    c.request(
+        "initialize",
+        json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}),
+    );
+    c.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+
+    let main = text(&c.call("start", json!({})));
+    assert!(
+        main.contains("- case-changer: Changing the case of a piece of text."),
+        "{main}"
+    );
+    assert!(!main.contains("waiting-one"), "{main}");
+
+    let usage = text(&c.call("load_plugin", json!({"name": "case-changer"})));
+    assert!(usage.contains("## Action change-case"), "{usage}");
+    let out = c.call(
+        "run_plugin",
+        json!({"plugin": "case-changer", "action": "change-case", "fields": {"text": "loud", "case": "UPPER"}}),
+    );
+    assert_ne!(out["isError"], true, "{out}");
+    assert_eq!(text(&out), "LOUD");
+
+    let refused = c.call(
+        "run_plugin",
+        json!({"plugin": "waiting-one", "action": "change-case", "fields": {"text": "x"}}),
+    );
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(
+        text(&refused).contains("isn't live for agents"),
+        "{refused}"
+    );
+    assert_eq!(
+        c.call("load_plugin", json!({"name": "waiting-one"}))["isError"],
+        true
+    );
+    drop(c.stdin);
+    assert!(c.child.wait().unwrap().success());
 }

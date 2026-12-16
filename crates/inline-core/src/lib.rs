@@ -17,6 +17,9 @@ mod notes;
 mod notes_index;
 mod ops;
 pub mod plancheck;
+mod plugin_run;
+mod plugin_tier2;
+mod plugins;
 mod profile_text;
 mod project;
 mod render;
@@ -44,6 +47,11 @@ pub use ops::{
     AddRule, GetResult, ImageInput, ProfileSummary, Saved, StartResult, UndoResult, hook_text,
 };
 pub use plancheck::{Flag, check_plan};
+pub use plugin_run::{PluginOutput, RunPlugin, cache_root, env_name};
+pub use plugins::{
+    Action as PluginAction, Audience, Field as PluginField, FieldKind, PLUGIN_FILE, PLUGINS_DIR,
+    Plugin, PluginState, ResultKind, check_plugin_id,
+};
 pub use profile_text::{ProfileText, ProfileTextKind};
 pub use project::{
     MatchedBy, Project, ProjectDraft, ProjectEdit, ProjectFolders, ProjectMatch, ProjectRepository,

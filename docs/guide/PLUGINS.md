@@ -1,0 +1,3 @@
+# Inline plugin guide
+
+Draft.
