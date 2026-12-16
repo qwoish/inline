@@ -265,7 +265,13 @@ fn choice(
             div()
                 .min_w_0()
                 .max_w(theme::capture_choice_max_width())
-                .truncate()
+                // One wrapping line, clamped, rather than `truncate()`: GPUI 0.2.2 keeps the
+                // first measurement of a no-wrap line, taken before this shrinking row knows
+                // its width, so the ellipsis never applied and a long title was cut mid-letter.
+                // Wrapping text is measured again at the final width.
+                .whitespace_normal()
+                .line_clamp(1)
+                .text_ellipsis()
                 .text_token(theme::SMALL_MEDIUM)
                 .text_color(pal.text)
                 .child(value),
