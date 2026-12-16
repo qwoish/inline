@@ -251,3 +251,54 @@ fn failures_and_slow_programs_are_said_plainly() {
         "{err}"
     );
 }
+
+#[test]
+fn scripts_without_a_bom_must_stay_ascii() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = vault(tmp.path());
+    let manifest = "---\nname: Arrow\nabout: Prints an arrow.\nwhen: Testing.\nactions:\n  - id: go\n    run: [go.ps1]\n---\n";
+    write_plugin(&v, "arrow", manifest, &[("go.ps1", "'→'\n")]);
+    let p = v.plugin("arrow").unwrap();
+    assert!(
+        p.problems
+            .iter()
+            .any(|e| e.contains("no UTF-8 byte order mark")),
+        "{:?}",
+        p.problems
+    );
+    let mut with_bom = vec![0xEF, 0xBB, 0xBF];
+    with_bom.extend_from_slice("'→'\n".as_bytes());
+    fs::write(v.plugins_dir().join("arrow").join("go.ps1"), with_bom).unwrap();
+    assert!(v.plugin("arrow").unwrap().problems.is_empty());
+}
+
+#[test]
+fn add_copies_a_folder_and_replace_updates_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = vault(tmp.path());
+    let src = tmp.path().join("work").join("echo");
+    fs::create_dir_all(src.join("data")).unwrap();
+    fs::write(src.join("plugin.md"), "---\nname: Echo\nabout: Echoes.\nwhen: Testing.\nactions:\n  - id: go\n    run: [go.ps1]\n---\n").unwrap();
+    fs::write(src.join("go.ps1"), "'one'\n").unwrap();
+    fs::write(src.join("old.txt"), "old").unwrap();
+    fs::write(src.join("data").join("private.txt"), "mine").unwrap();
+    v.add_plugin(&src, None, false).unwrap();
+    let dir = v.plugins_dir().join("echo");
+    assert!(dir.join("go.ps1").is_file());
+    assert!(
+        !dir.join("data").join("private.txt").exists(),
+        "data/ isn't copied"
+    );
+    assert!(
+        v.add_plugin(&src, None, false).is_err(),
+        "no silent overwrite"
+    );
+    v.keep_plugin("echo").unwrap();
+
+    fs::write(src.join("go.ps1"), "'two'\n").unwrap();
+    fs::remove_file(src.join("old.txt")).unwrap();
+    v.add_plugin(&src, None, true).unwrap();
+    assert_eq!(fs::read_to_string(dir.join("go.ps1")).unwrap(), "'two'\n");
+    assert!(!dir.join("old.txt").exists());
+    assert_eq!(v.plugin("echo").unwrap().state, PluginState::Changed);
+}

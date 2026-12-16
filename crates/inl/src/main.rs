@@ -354,6 +354,16 @@ enum PluginCmd {
         #[arg(long)]
         name: Option<String>,
     },
+    /// Copy a plugin folder into the vault. It waits there until the user keeps it.
+    Add {
+        folder: PathBuf,
+        /// The plugin's name in the vault. Default: the folder's name.
+        #[arg(long)]
+        id: Option<String>,
+        /// Update the plugin already there with this folder's files.
+        #[arg(long)]
+        replace: bool,
+    },
     /// Say what's wrong with a plugin, or with every plugin, in plain words.
     Check { id: Option<String> },
     /// Every plugin and where it stands.
@@ -1402,6 +1412,27 @@ fn plugin_cmd(v: Vault, cmd: PluginCmd, json: bool) -> Result<i32, Error> {
                     println!("Try it: inl plugin run {id} change-case text=\"hello there\"");
                 }
                 println!("Check it: inl plugin check {id}. The guide: inl plugin guide.");
+            }
+        }
+        PluginCmd::Add {
+            folder,
+            id,
+            replace,
+        } => {
+            let dir = v.add_plugin(&folder, id.as_deref(), replace)?;
+            let id = dir
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let p = v.plugin(&id)?;
+            if json {
+                print_json(&p)?;
+            } else {
+                println!("Copied into {}.", dir.display());
+                println!("{}", plugin_line(&p));
+                for e in &p.problems {
+                    println!("  Problem: {e}");
+                }
             }
         }
         PluginCmd::Check { id } => {

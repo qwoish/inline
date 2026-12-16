@@ -19,6 +19,8 @@ use crate::{Error, Result, Vault};
 
 const STDOUT_CAP: usize = 1 << 20;
 const STDERR_CAP: usize = 64 << 10;
+/// Longer values reach the program only through the `INLINE_FIELDS` file.
+pub const MAX_ENV_CHARS: usize = 30_000;
 /// Run folders older than this are removed when the plugin runs again.
 const KEEP_RUNS: Duration = Duration::from_secs(24 * 3600);
 
@@ -388,7 +390,8 @@ impl Vault {
         let cache = self.plugin_cache_dir(&p.id);
         let runs = cache.join("runs");
         prune_runs(&runs);
-        let out_dir = runs.join(crate::util::new_id());
+        let run_dir = runs.join(crate::util::new_id());
+        let out_dir = run_dir.join("out");
         fs::create_dir_all(&data).map_err(|e| Error::io(data.display(), e))?;
         fs::create_dir_all(&out_dir).map_err(|e| Error::io(out_dir.display(), e))?;
         let mut builtins = values.clone();
@@ -445,7 +448,16 @@ impl Vault {
             )
             .env("PYTHONIOENCODING", "utf-8")
             .env("PYTHONUTF8", "1");
+        // Every value is in a JSON file too: Windows caps one variable near 32,000 characters.
+        let fields_file = run_dir.join("fields.json");
+        let json = serde_json::to_vec_pretty(&values)
+            .map_err(|e| Error::Invalid(format!("can't write the fields: {e}")))?;
+        fs::write(&fields_file, json).map_err(|e| Error::io(fields_file.display(), e))?;
+        cmd.env("INLINE_FIELDS", &fields_file);
         for (k, v) in &values {
+            if v.chars().count() > MAX_ENV_CHARS {
+                continue;
+            }
             cmd.env(env_name(k), v);
         }
         let started = Instant::now();
@@ -513,7 +525,9 @@ impl Vault {
             }
         }
         // Leave no empty run folders behind.
+        let _ = fs::remove_file(&fields_file);
         let _ = fs::remove_dir(&out_dir);
+        let _ = fs::remove_dir(&run_dir);
         Ok(out)
     }
 }

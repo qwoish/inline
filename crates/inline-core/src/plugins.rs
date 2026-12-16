@@ -194,6 +194,9 @@ pub struct Plugin {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub when: Option<String>,
     pub tier: u8,
+    /// Programs its scripts run that Inline can't see in `run`, such as ffmpeg.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<String>,
     pub actions: Vec<Action>,
     #[serde(skip)]
     pub body: String,
@@ -228,6 +231,11 @@ impl Plugin {
                 && !out.contains(&p)
             {
                 out.push(p);
+            }
+        }
+        for n in &self.needs {
+            if !out.contains(n) {
+                out.push(n.clone());
             }
         }
         out
@@ -520,23 +528,91 @@ impl Vault {
 
     /// Writes a new plugin from a starter. Fails if the folder exists.
     pub(crate) fn write_plugin_files(&self, id: &str, files: Vec<(String, Vec<u8>)>) -> Result<()> {
-        check_plugin_id(id)?;
-        let dir = self.plugins_dir().join(id);
-        if dir.exists() {
-            return Err(Error::Invalid(format!(
-                "plugins/{id} already exists. Pick another name or edit that one."
+        self.put_plugin_files(id, files, false, "new_plugin")
+    }
+
+    /// Copies a plugin folder from anywhere into the vault, where it waits to be kept.
+    /// `replace` updates a plugin already there: files gone from the source are removed,
+    /// and its data/ folder is left alone.
+    pub fn add_plugin(&self, from: &Path, id: Option<&str>, replace: bool) -> Result<PathBuf> {
+        let from = crate::util::absolute(from);
+        if !from.join(PLUGIN_FILE).is_file() {
+            return Err(Error::NotFound(format!(
+                "{} has no plugin.md, so it isn't a plugin folder.",
+                from.display()
             )));
         }
+        let id = match id {
+            Some(id) => id.to_string(),
+            None => from
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_string(),
+        };
+        check_plugin_id(&id)?;
+        if from == crate::util::absolute(&self.plugins_dir().join(&id)) {
+            return Err(Error::Invalid(format!("{id} is already in the vault.")));
+        }
+        folder_hash(&from).map_err(Error::Invalid)?;
+        let mut found = Vec::new();
+        collect_files(&from, &from, &mut found).map_err(Error::Invalid)?;
+        let mut files = Vec::with_capacity(found.len());
+        for (rel, path) in found {
+            let bytes = fs::read(&path).map_err(|e| Error::io(path.display(), e))?;
+            files.push((rel, bytes));
+        }
+        self.put_plugin_files(&id, files, replace, "add_plugin")?;
+        Ok(self.plugins_dir().join(id))
+    }
+
+    fn put_plugin_files(
+        &self,
+        id: &str,
+        files: Vec<(String, Vec<u8>)>,
+        replace: bool,
+        action: &str,
+    ) -> Result<()> {
+        check_plugin_id(id)?;
+        let dir = self.plugins_dir().join(id);
         let lock = self.write_lock()?;
-        let changes = files
-            .into_iter()
-            .map(|(rel, bytes)| {
-                Change::write(format!("{PLUGINS_DIR}/{id}/{rel}"), bytes).if_unchanged(None)
-            })
-            .collect();
+        let mut existing = Vec::new();
+        if dir.exists() {
+            if !replace {
+                return Err(Error::Invalid(format!(
+                    "plugins/{id} already exists. Pick another name, or replace it."
+                )));
+            }
+            collect_files(&dir, &dir, &mut existing).map_err(Error::Invalid)?;
+        }
+        let mut changes: Vec<Change> = Vec::new();
+        for (rel, bytes) in &files {
+            let target = format!("{PLUGINS_DIR}/{id}/{rel}");
+            let old = existing.iter().find(|(r, _)| r == rel);
+            match old {
+                Some((_, path)) => {
+                    let before = fs::read(path).map_err(|e| Error::io(path.display(), e))?;
+                    if before != *bytes {
+                        changes.push(
+                            Change::write(target, bytes.clone())
+                                .if_unchanged(Some(crate::store::sha256_hex(&before))),
+                        );
+                    }
+                }
+                None => changes.push(Change::write(target, bytes.clone()).if_unchanged(None)),
+            }
+        }
+        for (rel, _) in &existing {
+            if !files.iter().any(|(r, _)| r == rel) {
+                changes.push(Change::delete(format!("{PLUGINS_DIR}/{id}/{rel}")));
+            }
+        }
+        if changes.is_empty() {
+            return Ok(());
+        }
         self.commit_locked(
             &lock,
-            "new_plugin",
+            action,
             vec![],
             vec![format!("plugin:{id}")],
             changes,
@@ -554,6 +630,7 @@ fn read_plugin(id: &str, dir: &Path, state: &StateFile) -> Plugin {
         about: String::new(),
         when: None,
         tier: 1,
+        needs: Vec::new(),
         actions: Vec::new(),
         body: String::new(),
         problems: Vec::new(),
@@ -572,6 +649,9 @@ fn read_plugin(id: &str, dir: &Path, state: &StateFile) -> Plugin {
         Err(e) => p
             .problems
             .push(format!("plugin.md can't be read as UTF-8 text: {e}.")),
+    }
+    if p.tier == 1 {
+        check_powershell_encoding(&mut p);
     }
     // Tier 2 crates aren't kept here, and their build output can be large.
     if p.tier == 1 {
@@ -638,7 +718,7 @@ fn parse_manifest(p: &mut Plugin, doc: &Doc) {
     p.body = doc.body.clone();
     unknown_keys(
         m,
-        &["name", "about", "when", "tier", "actions"],
+        &["name", "about", "when", "tier", "needs", "actions"],
         "plugin.md",
         &mut p.warnings,
     );
@@ -655,6 +735,24 @@ fn parse_manifest(p: &mut Plugin, doc: &Doc) {
             .push("plugin.md needs `about`: one sentence on what it does.".into()),
     }
     p.when = m.get("when").and_then(text_of);
+    match m.get("needs") {
+        None => {}
+        Some(v) => match list_of(v) {
+            Some(list) => {
+                for n in list {
+                    if crate::plugin_run::find_on_path(&n).is_none() {
+                        p.warnings.push(format!(
+                            "It needs {n}, which isn't on this PC's PATH, so it fails until it's installed."
+                        ));
+                    }
+                    p.needs.push(n);
+                }
+            }
+            None => p
+                .problems
+                .push("`needs` is a list of programs, such as [ffmpeg].".into()),
+        },
+    }
     match m.get("tier") {
         None => {}
         Some(v) => match v.as_u64() {
@@ -947,6 +1045,26 @@ fn parse_field(p: &mut Plugin, m: &Mapping, place: &str, index: usize) -> Option
         optional,
         options,
     })
+}
+
+/// Windows PowerShell 5.1 reads a script without a byte order mark in the old Windows
+/// code page, which turns UTF-8 punctuation into stray quotes. Catch it before it runs.
+fn check_powershell_encoding(p: &mut Plugin) {
+    let mut files = Vec::new();
+    if collect_files(&p.dir, &p.dir, &mut files).is_err() {
+        return;
+    }
+    for (rel, path) in files {
+        if !rel.to_ascii_lowercase().ends_with(".ps1") {
+            continue;
+        }
+        let Ok(bytes) = fs::read(&path) else { continue };
+        if !bytes.starts_with(&[0xEF, 0xBB, 0xBF]) && !bytes.is_ascii() {
+            p.problems.push(format!(
+                "{rel} has non-ASCII characters but no UTF-8 byte order mark, so Windows PowerShell reads it wrongly. Save it as UTF-8 with BOM, or keep it to plain ASCII."
+            ));
+        }
+    }
 }
 
 /// SHA-256 over every file in the folder except `data/` and `.git/`, by relative path.
