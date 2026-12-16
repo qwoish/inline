@@ -58,7 +58,8 @@ impl VaultWatcher {
                             pending = Some(Instant::now());
                         }
                     }
-                    Ok(Err(_)) => {}
+                    // A watcher error may mean lost events: reload to be sure.
+                    Ok(Err(_)) => pending = Some(Instant::now()),
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
@@ -75,11 +76,15 @@ impl VaultWatcher {
     }
 }
 
-/// A change to vault content outside `.inline/`. Reading a folder can update its access
+/// A change to vault content outside `.inline/`, or lost events. Reading a folder can update its access
 /// time, which Windows reports as a plain modify of the folder: that is not a change. Real
 /// changes inside a folder also arrive for the files themselves, and renames of a folder
 /// keep their own kind.
 fn is_relevant(ev: &Event, own: &Path) -> bool {
+    // The system dropped events (its buffer overflowed): anything may have changed.
+    if ev.need_rescan() {
+        return true;
+    }
     let content = match ev.kind {
         EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_)) => {
             true
@@ -136,6 +141,11 @@ mod tests {
         ));
         assert!(!is_relevant(
             &event(EventKind::Modify(ModifyKind::Any), &own.join("log.jsonl")),
+            &own
+        ));
+        // Lost events always reload.
+        assert!(is_relevant(
+            &Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan),
             &own
         ));
     }

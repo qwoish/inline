@@ -533,3 +533,76 @@ fn loaded_items_follow_same_size_edits_and_open_writes() {
     );
     assert!(vault.find_item("ITEM-PROBE").is_err());
 }
+
+/// The content mark tells notes-only changes from others, ignores reads (which only write
+/// Inline's log), and sees same-size edits with restored times.
+#[test]
+fn content_marks_classify_changes_and_ignore_reads() {
+    use inline_core::ContentChange;
+    let tmp = tempfile::tempdir().unwrap();
+    let vault = Vault::open(tmp.path())
+        .unwrap()
+        .with_git_env(Default::default());
+    vault.start().unwrap();
+    fs::create_dir_all(tmp.path().join("notes")).unwrap();
+    let Some(mark) = vault.content_mark() else {
+        // No change journal here: the desktop compares files instead.
+        return;
+    };
+    let since = |m: &inline_core::ContentMark| vault.content_changes_since(&mut m.clone()).unwrap();
+    vault.start().unwrap();
+    vault.load_profile("ui").unwrap();
+    vault.search("typography", None).unwrap();
+    assert_eq!(since(&mark), ContentChange::Nothing);
+
+    vault
+        .add_note(inline_core::NewNote {
+            body: "New note".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(since(&mark), ContentChange::NotesOnly);
+
+    let mark = vault.content_mark().unwrap();
+    let profile = vault.profile_file_path("ui").unwrap();
+    let before = fs::read_to_string(&profile).unwrap();
+    let time = fs::metadata(&profile).unwrap().modified().unwrap();
+    let edited: String = before
+        .chars()
+        .map(|c| if c == 'a' { 'e' } else { c })
+        .collect();
+    assert_ne!(edited, before);
+    assert_eq!(edited.len(), before.len());
+    fs::write(&profile, edited).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&profile)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+    assert_eq!(since(&mark), ContentChange::Other);
+
+    // A new folder under profiles, and a new projects folder, count as well.
+    let mark = vault.content_mark().unwrap();
+    fs::create_dir_all(tmp.path().join("profiles/new-one")).unwrap();
+    assert_eq!(since(&mark), ContentChange::Other);
+    let mark = vault.content_mark().unwrap();
+    fs::create_dir_all(tmp.path().join("projects")).unwrap();
+    assert_eq!(since(&mark), ContentChange::Other);
+    let mut mark = vault.content_mark().unwrap();
+    assert_eq!(since(&mark), ContentChange::Nothing);
+
+    // Checking moves a quiet mark forward; a later change is still seen.
+    let before = format!("{mark:?}");
+    vault.start().unwrap();
+    assert_eq!(
+        vault.content_changes_since(&mut mark),
+        Some(ContentChange::Nothing)
+    );
+    assert_ne!(format!("{mark:?}"), before);
+    fs::write(tmp.path().join("projects/p.md"), "---\ntitle: P\n---\n").unwrap();
+    assert_eq!(
+        vault.content_changes_since(&mut mark),
+        Some(ContentChange::Other)
+    );
+}

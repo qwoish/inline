@@ -5,6 +5,7 @@
 
 pub mod account;
 mod changes;
+mod content_mark;
 mod error;
 mod folder_links;
 mod frontmatter;
@@ -29,6 +30,7 @@ mod util;
 mod vault;
 
 pub use account::{AccountCheck, AccountFacts, CheckState, Expected, PushSignIn};
+pub use content_mark::{ContentChange, ContentMark};
 pub use error::{Error, Result};
 pub use frontmatter::Doc;
 pub use gallery::{Photo, PhotoKind};

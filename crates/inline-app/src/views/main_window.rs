@@ -16,7 +16,7 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState};
 use inline_core::setup::{self, ClaudePaths};
-use inline_core::{ReviewStatus, Saved, Vault};
+use inline_core::{ContentChange, ReviewStatus, Saved, Vault};
 
 use crate::clipboard::ClipboardTracker;
 use crate::components::{
@@ -787,9 +787,23 @@ impl MainWindow {
     }
 
     fn activate_on(&mut self, date: String, cx: &mut Context<Self>) {
-        let now_stamp = VaultStamp::capture(&self.vault);
-        if now_stamp.is_none() || now_stamp != self.vault_stamp {
-            self.reload_with_stamp(now_stamp, cx);
+        // A journal mark answers without touching files; file stamps need a fresh capture.
+        let (change, captured) = match &mut self.vault_stamp {
+            Some(previous) if previous.journal.is_some() => {
+                (previous.change(&self.vault, None), None)
+            }
+            previous => {
+                let now = VaultStamp::capture(&self.vault);
+                let change = match (previous, &now) {
+                    (Some(previous), Some(now)) => previous.change(&self.vault, Some(now)),
+                    _ => ContentChange::Other,
+                };
+                (change, Some(now))
+            }
+        };
+        if change != ContentChange::Nothing {
+            let stamp = captured.unwrap_or_else(|| VaultStamp::capture(&self.vault));
+            self.reload_with_stamp(stamp, cx);
             self.refresh_reminders_on(date, cx);
             return;
         }
@@ -1136,8 +1150,8 @@ impl MainWindow {
             self.load_local_search(cx);
         }
         let reminder_date = crate::notes_model::local_date_in(0);
-        if let (Some(previous), Some(current)) = (&self.vault_stamp, &vault_stamp)
-            && previous.only_notes_changed(current)
+        if let (Some(previous), Some(current)) = (&mut self.vault_stamp, &vault_stamp)
+            && previous.change(&self.vault, Some(current)) == ContentChange::NotesOnly
         {
             self.home.saved =
                 crate::needs::refresh_note_needs(&self.vault, &reminder_date, &mut self.home.needs);
@@ -4358,9 +4372,11 @@ fn inl_exe_for_snippets() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("inl"))
 }
 
-/// File stamps let activation detect external changes even before the watcher fires.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Lets activation detect external changes even before the watcher fires: a change-journal
+/// mark where the volume has one (exact, and no file is touched), else every file's stamp.
+#[derive(Debug, Clone)]
 struct VaultStamp {
+    journal: Option<inline_core::ContentMark>,
     notes: Vec<ContentStamp>,
     other: Vec<ContentStamp>,
 }
@@ -4375,6 +4391,18 @@ struct ContentStamp {
 
 impl VaultStamp {
     fn capture(vault: &Vault) -> Option<Self> {
+        if let Some(mark) = vault.content_mark() {
+            return Some(Self {
+                journal: Some(mark),
+                notes: Vec::new(),
+                other: Vec::new(),
+            });
+        }
+        Self::capture_files(vault)
+    }
+
+    /// Every content file's size and times, for volumes without a change journal.
+    fn capture_files(vault: &Vault) -> Option<Self> {
         let mut notes = Vec::new();
         let mut other = Vec::new();
         Self::collect(&vault.root().join("notes"), &mut notes).ok()?;
@@ -4384,11 +4412,27 @@ impl VaultStamp {
         for entries in [&mut notes, &mut other] {
             entries.sort_unstable_by(|a, b| a.path.cmp(&b.path));
         }
-        Some(Self { notes, other })
+        Some(Self {
+            journal: None,
+            notes,
+            other,
+        })
     }
 
-    fn only_notes_changed(&self, current: &Self) -> bool {
-        self.other == current.other && self.notes != current.notes
+    /// What changed since this stamp. With a journal mark the journal answers (up to now);
+    /// file stamps compare with `current`, a fresh capture. Unsure means changed.
+    fn change(&mut self, vault: &Vault, current: Option<&Self>) -> ContentChange {
+        if let Some(mark) = &mut self.journal {
+            return vault
+                .content_changes_since(mark)
+                .unwrap_or(ContentChange::Other);
+        }
+        match current.filter(|current| current.journal.is_none()) {
+            Some(current) if self.other != current.other => ContentChange::Other,
+            Some(current) if self.notes != current.notes => ContentChange::NotesOnly,
+            Some(_) => ContentChange::Nothing,
+            None => ContentChange::Other,
+        }
     }
 
     fn collect(dir: &std::path::Path, entries: &mut Vec<ContentStamp>) -> std::io::Result<()> {
@@ -4556,29 +4600,43 @@ mod tests {
 
     #[test]
     fn activation_stamp_ignores_reads_and_detects_nested_external_changes() {
-        let tmp = tempfile::tempdir().unwrap();
-        let vault = Vault::open(tmp.path())
-            .unwrap()
-            .with_git_env(Default::default());
-        let before = VaultStamp::capture(&vault).unwrap();
-        vault.start().unwrap();
-        vault.load_profile("ui").unwrap();
-        vault.search("typography", None).unwrap();
-        assert_eq!(VaultStamp::capture(&vault), Some(before.clone()));
-        vault
-            .add_note(inline_core::NewNote {
-                body: "New note".into(),
-                ..Default::default()
-            })
-            .unwrap();
-        let after_note = VaultStamp::capture(&vault).unwrap();
-        assert!(before.only_notes_changed(&after_note));
-        let profile = vault.profile_file_path("ui").unwrap();
-        let contents = std::fs::read_to_string(&profile).unwrap();
-        std::fs::write(&profile, format!("{contents}\nNew guide\n")).unwrap();
-        let after_profile = VaultStamp::capture(&vault).unwrap();
-        assert_ne!(after_profile, after_note);
-        assert!(!after_note.only_notes_changed(&after_profile));
+        // Both kinds of stamp: the journal mark (where the volume has one) and file stamps.
+        for capture in [VaultStamp::capture, VaultStamp::capture_files] {
+            let tmp = tempfile::tempdir().unwrap();
+            let vault = Vault::open(tmp.path())
+                .unwrap()
+                .with_git_env(Default::default());
+            vault.start().unwrap();
+            std::fs::create_dir_all(tmp.path().join("notes")).unwrap();
+            let before = capture(&vault).unwrap();
+            vault.start().unwrap();
+            vault.load_profile("ui").unwrap();
+            vault.search("typography", None).unwrap();
+            let now = capture(&vault).unwrap();
+            assert_eq!(
+                before.clone().change(&vault, Some(&now)),
+                ContentChange::Nothing
+            );
+            vault
+                .add_note(inline_core::NewNote {
+                    body: "New note".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+            let after_note = capture(&vault).unwrap();
+            assert_eq!(
+                before.clone().change(&vault, Some(&after_note)),
+                ContentChange::NotesOnly
+            );
+            let profile = vault.profile_file_path("ui").unwrap();
+            let contents = std::fs::read_to_string(&profile).unwrap();
+            std::fs::write(&profile, format!("{contents}\nNew guide\n")).unwrap();
+            let after_profile = capture(&vault).unwrap();
+            assert_eq!(
+                after_note.clone().change(&vault, Some(&after_profile)),
+                ContentChange::Other
+            );
+        }
     }
 
     #[test]

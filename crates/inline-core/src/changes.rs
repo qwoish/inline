@@ -43,6 +43,34 @@ pub(crate) const MAX_JOURNAL_BYTES: i64 = 4 << 20;
 
 pub(crate) use imp::Folder;
 
+/// One journal record: the file it is about, the folder holding it, and whether it ends
+/// the file's changes with a close.
+pub(crate) struct Record {
+    pub(crate) file: u64,
+    pub(crate) parent: u64,
+    pub(crate) closed: bool,
+}
+
+impl Folder {
+    /// The files touched between `since` and this folder's mark: records whose parent is
+    /// one of `folders` or whose file is one of `files`. `None` when the journal can't
+    /// vouch for the whole range.
+    pub(crate) fn changes_since(
+        &self,
+        since: &Mark,
+        folders: &HashSet<u64>,
+        files: &HashSet<u64>,
+    ) -> Option<Changes> {
+        let mut changes = Changes::new();
+        self.records_since(since, |record| {
+            if folders.contains(&record.parent) || files.contains(&record.file) {
+                changes.insert(record.file, record.closed);
+            }
+        })?;
+        Some(changes)
+    }
+}
+
 #[cfg(windows)]
 mod imp {
     use super::*;
@@ -202,15 +230,13 @@ mod imp {
             }
         }
 
-        /// The files touched between `since` and this folder's mark: records whose parent is
-        /// one of `folders` or whose file is one of `files`. `None` when the journal can't
-        /// vouch for the whole range.
-        pub(crate) fn changes_since(
+        /// Every journal record from `since` to this folder's mark (and possibly a little
+        /// after), oldest first. `None` when the journal can't vouch for the whole range.
+        pub(crate) fn records_since(
             &self,
             since: &Mark,
-            folders: &HashSet<u64>,
-            files: &HashSet<u64>,
-        ) -> Option<Changes> {
+            mut each: impl FnMut(Record),
+        ) -> Option<()> {
             let until = self.mark.usn;
             if since.journal != self.mark.journal
                 || since.usn < self.first
@@ -219,7 +245,6 @@ mod imp {
             {
                 return None;
             }
-            let mut changes = Changes::new();
             let mut buf = vec![0u64; 8192];
             let mut start = since.usn;
             while start < until {
@@ -265,14 +290,11 @@ mod imp {
                     if record.MajorVersion != 2 || record.RecordLength == 0 {
                         return None;
                     }
-                    if folders.contains(&record.ParentFileReferenceNumber)
-                        || files.contains(&record.FileReferenceNumber)
-                    {
-                        changes.insert(
-                            record.FileReferenceNumber,
-                            record.Reason & USN_REASON_CLOSE != 0,
-                        );
-                    }
+                    each(Record {
+                        file: record.FileReferenceNumber,
+                        parent: record.ParentFileReferenceNumber,
+                        closed: record.Reason & USN_REASON_CLOSE != 0,
+                    });
                     offset += record.RecordLength as usize;
                 }
                 if next <= start {
@@ -281,7 +303,7 @@ mod imp {
                 }
                 start = next;
             }
-            Some(changes)
+            Some(())
         }
     }
 }
@@ -307,12 +329,7 @@ mod imp {
         pub(crate) fn list(&self) -> std::io::Result<Vec<Listed>> {
             Ok(Vec::new())
         }
-        pub(crate) fn changes_since(
-            &self,
-            _since: &Mark,
-            _folders: &HashSet<u64>,
-            _files: &HashSet<u64>,
-        ) -> Option<Changes> {
+        pub(crate) fn records_since(&self, _since: &Mark, _each: impl FnMut(Record)) -> Option<()> {
             None
         }
     }
