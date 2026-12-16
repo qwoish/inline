@@ -10,6 +10,7 @@ mod folder_links;
 mod frontmatter;
 mod gallery;
 pub mod gitconfig;
+mod item_cache;
 mod links;
 mod notes;
 mod notes_index;

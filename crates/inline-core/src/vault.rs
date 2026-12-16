@@ -406,40 +406,50 @@ impl Vault {
     /// files in one parallel pass. Results keep the order of `names`.
     pub fn load_many<S: AsRef<str>>(&self, names: &[S]) -> Vec<Result<Profile>> {
         let mut shells = Vec::with_capacity(names.len());
-        let mut raw_entries: Vec<(usize, Kind, PathBuf, String)> = Vec::new();
+        let mut dirs = Vec::new();
+        let mut owners = Vec::new();
         for (index, name) in names.iter().enumerate() {
-            shells.push(self.profile_shell(name.as_ref(), index, &mut raw_entries));
+            let shell = self.profile_shell(name.as_ref());
+            if let Ok((profile, dir)) = &shell {
+                for kind in [Kind::Rule, Kind::Reference, Kind::Memory] {
+                    dirs.push(dir.join(kind.dir()));
+                    owners.push((index, kind, Self::profile_rel(&profile.name)));
+                }
+            }
+            shells.push(shell);
         }
-        let results = crate::util::par_map(raw_entries, |(index, kind, path, item_rel)| {
-            let parsed = fs::read_to_string(&path)
-                .map_err(|e| format!("{item_rel}: {e}"))
-                .and_then(|text| Doc::parse(&text).map_err(|e| format!("{item_rel}: {e}")))
-                .map(|doc| {
-                    let id = doc.get_str("id").unwrap_or_else(|| item_rel.clone());
-                    (kind, id, item_rel, doc)
-                });
-            (index, parsed)
-        });
-        for (index, parsed) in results {
+        let read = crate::item_cache::read_folders(&dirs);
+        for (((index, kind, rel), kdir), files) in owners.into_iter().zip(&dirs).zip(read) {
+            let files = match files {
+                Ok(files) => files,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    shells[index] = Err(Error::io(kdir.display(), e));
+                    continue;
+                }
+            };
             let Some(Ok((profile, _))) = shells.get_mut(index) else {
                 continue;
             };
-            match parsed {
-                Ok((kind, id, rel, doc)) => {
-                    let item = Item {
-                        kind,
-                        id,
-                        profile: profile.name.clone(),
-                        rel,
-                        doc,
-                    };
-                    match kind {
-                        Kind::Rule => profile.rules.push(item),
-                        Kind::Reference => profile.references.push(item),
-                        Kind::Memory => profile.memory.push(item),
+            for (fname, doc) in files {
+                let item_rel = format!("{rel}/{}/{fname}", kind.dir());
+                match doc {
+                    Ok(doc) => {
+                        let item = Item {
+                            kind,
+                            id: doc.get_str("id").unwrap_or_else(|| item_rel.clone()),
+                            profile: profile.name.clone(),
+                            rel: item_rel,
+                            doc,
+                        };
+                        match kind {
+                            Kind::Rule => profile.rules.push(item),
+                            Kind::Reference => profile.references.push(item),
+                            Kind::Memory => profile.memory.push(item),
+                        }
                     }
+                    Err(e) => profile.problems.push(format!("{item_rel}: {e}")),
                 }
-                Err(prob) => profile.problems.push(prob),
             }
         }
         shells
@@ -470,13 +480,8 @@ impl Vault {
             .collect()
     }
 
-    /// Reads `profile.md` and lists the profile's item files into `raw_entries`.
-    fn profile_shell(
-        &self,
-        name: &str,
-        index: usize,
-        raw_entries: &mut Vec<(usize, Kind, PathBuf, String)>,
-    ) -> Result<(Profile, PathBuf)> {
+    /// Reads `profile.md`: the profile without its items, and its folder.
+    fn profile_shell(&self, name: &str) -> Result<(Profile, PathBuf)> {
         let name = check_profile_name(name)?;
         let rel = Self::profile_rel(&name);
         let dir = self.path(&rel);
@@ -499,23 +504,6 @@ impl Vault {
             children: Vec::new(),
             problems: Vec::new(),
         };
-        for kind in [Kind::Rule, Kind::Reference, Kind::Memory] {
-            let kdir = dir.join(kind.dir());
-            match fs::read_dir(&kdir) {
-                Ok(entries) => {
-                    for entry in entries.flatten() {
-                        let fname = entry.file_name().to_string_lossy().into_owned();
-                        if !fname.ends_with(".md") || fname.starts_with('.') {
-                            continue;
-                        }
-                        let item_rel = format!("{rel}/{}/{fname}", kind.dir());
-                        raw_entries.push((index, kind, entry.path(), item_rel));
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(Error::io(kdir.display(), e)),
-            }
-        }
         Ok((profile, dir))
     }
 
@@ -613,40 +601,39 @@ impl Vault {
                 .cloned()
                 .collect());
         }
-        let mut files = Vec::new();
+        let mut dirs = Vec::new();
+        let mut owners = Vec::new();
         for profile in self.profile_names()? {
             if !private && !self.visible(&profile) {
                 continue;
             }
             let rel_base = Self::profile_rel(&profile);
             for kind in [Kind::Rule, Kind::Reference, Kind::Memory] {
-                let Ok(entries) = fs::read_dir(self.path(&format!("{rel_base}/{}", kind.dir())))
-                else {
+                dirs.push(self.path(&format!("{rel_base}/{}", kind.dir())));
+                owners.push((profile.clone(), kind, rel_base.clone()));
+            }
+        }
+        let read = crate::item_cache::read_folders(&dirs);
+        let mut out = Vec::new();
+        for ((profile, kind, rel_base), files) in owners.into_iter().zip(read) {
+            for (fname, doc) in files.into_iter().flatten() {
+                let Ok(doc) = doc else {
                     continue;
                 };
-                for entry in entries.flatten() {
-                    let fname = entry.file_name().to_string_lossy().into_owned();
-                    if fname.ends_with(".md") && !fname.starts_with('.') {
-                        let rel = format!("{rel_base}/{}/{fname}", kind.dir());
-                        files.push((entry.path(), rel, profile.clone(), kind));
-                    }
+                let rel = format!("{rel_base}/{}/{fname}", kind.dir());
+                let id = doc.get_str("id").unwrap_or_else(|| rel.clone());
+                if keep(&id, &doc) {
+                    out.push(Item {
+                        kind,
+                        id,
+                        profile: profile.clone(),
+                        rel,
+                        doc,
+                    });
                 }
             }
         }
-        Ok(crate::util::par_map(files, |(path, rel, profile, kind)| {
-            let doc = Doc::parse(&fs::read_to_string(&path).ok()?).ok()?;
-            let id = doc.get_str("id").unwrap_or_else(|| rel.clone());
-            keep(&id, &doc).then_some(Item {
-                kind,
-                id,
-                profile,
-                rel,
-                doc,
-            })
-        })
-        .into_iter()
-        .flatten()
-        .collect())
+        Ok(out)
     }
 }
 

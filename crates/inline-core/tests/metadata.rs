@@ -455,3 +455,81 @@ fn notes_still_open_for_writing_are_read_until_closed() {
     assert_eq!(vault.start().unwrap().letters, ["OPEN-PROBE"]);
     assert_eq!(vault.start().unwrap().letters, ["OPEN-PROBE"]);
 }
+
+/// Profile items stay parsed in memory between loads; edits are always seen, including
+/// same-size edits with restored times and writes through a handle that stays open.
+#[test]
+fn loaded_items_follow_same_size_edits_and_open_writes() {
+    use std::io::{Seek, SeekFrom, Write};
+    let tmp = tempfile::tempdir().unwrap();
+    let vault = Vault::open(tmp.path()).unwrap();
+    let rules = tmp.path().join("profiles/ui/rules");
+    fs::create_dir_all(&rules).unwrap();
+    fs::write(
+        tmp.path().join("profiles/ui/profile.md"),
+        "---\ntitle: UI\nwhen: Interfaces.\n---\n",
+    )
+    .unwrap();
+    for n in 0..70 {
+        fs::write(
+            rules.join(format!("filler-{n}.md")),
+            format!("---\nid: FILLER-{n:03}\nlevel: prefer\n---\nPrefer filler {n}.\n"),
+        )
+        .unwrap();
+    }
+    let path = rules.join("probe.md");
+    let text = |word: &str| format!("---\nid: ITEM-PROBE\nlevel: prefer\n---\nPrefer {word}.\n");
+    fs::write(&path, text("amber")).unwrap();
+    let body = |v: &Vault| {
+        v.load("ui")
+            .unwrap()
+            .rules
+            .iter()
+            .find(|r| r.id == "ITEM-PROBE")
+            .unwrap()
+            .text()
+    };
+    assert_eq!(body(&vault), "Prefer amber.");
+    assert_eq!(
+        vault.find_item("ITEM-PROBE").unwrap().text(),
+        "Prefer amber."
+    );
+
+    let time = fs::metadata(&path).unwrap().modified().unwrap();
+    fs::write(&path, text("ochre")).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+    assert_eq!(body(&Vault::open(tmp.path()).unwrap()), "Prefer ochre.");
+    assert_eq!(
+        vault.find_item("ITEM-PROBE").unwrap().text(),
+        "Prefer ochre."
+    );
+
+    let mut file = fs::File::options().write(true).open(&path).unwrap();
+    let mut write = |word: &str| {
+        file.seek(SeekFrom::Start(0)).unwrap();
+        file.write_all(text(word).as_bytes()).unwrap();
+        file.flush().unwrap();
+    };
+    write("slate");
+    assert_eq!(body(&vault), "Prefer slate.");
+    write("umber");
+    assert_eq!(body(&vault), "Prefer umber.");
+    drop(file);
+    assert_eq!(body(&vault), "Prefer umber.");
+
+    fs::remove_file(&path).unwrap();
+    assert!(
+        vault
+            .load("ui")
+            .unwrap()
+            .rules
+            .iter()
+            .all(|r| r.id != "ITEM-PROBE")
+    );
+    assert!(vault.find_item("ITEM-PROBE").is_err());
+}
