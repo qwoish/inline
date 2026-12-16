@@ -253,7 +253,11 @@ fn project_fields_are_checked_and_repository_context_is_read_only() {
         folders: vec![PathBuf::from(&folder)],
         profiles: vec!["ui".into()],
     };
-    assert!(vault.edit_project(&p, edit.clone()).is_err());
+    // The desktop shows its conflict choices only for this error.
+    assert!(matches!(
+        vault.edit_project(&p, edit.clone()),
+        Err(inline_core::Error::Conflict(_))
+    ));
     vault.edit_project(&c, edit).unwrap();
     let updated = vault.project(&draft.id).unwrap();
     assert_eq!(updated.doc.get_str("custom").as_deref(), Some("preserve"));

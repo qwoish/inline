@@ -1129,6 +1129,20 @@ mod tests {
     }
 
     #[test]
+    fn only_the_vault_lock_drops_a_read_batch() {
+        let (_tmp, v) = test_vault();
+        let _batch = v.read_batch_with_profiles(&[]);
+        assert!(crate::notes::read_batch_items().is_some());
+
+        // A logged read takes the log lock; vault files can't change under it.
+        drop(v.lock_with_timeout(LOG_LOCK).unwrap());
+        assert!(crate::notes::read_batch_items().is_some());
+
+        drop(v.write_lock().unwrap());
+        assert!(crate::notes::read_batch_items().is_none());
+    }
+
+    #[test]
     fn failed_history_backup_leaves_vault_and_log_untouched() {
         let (tmp, v) = test_vault();
         let note = v
