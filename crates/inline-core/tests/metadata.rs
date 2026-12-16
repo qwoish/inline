@@ -421,3 +421,37 @@ fn batches_seeded_with_loaded_profiles_match_item_files() {
     }
     assert_eq!(vault.link_list("profile:main").unwrap().backlinks.len(), 1);
 }
+
+/// A note written through a handle that stays open has no close record yet, and a second
+/// write through the same handle may add no record at all. It is read again until closed.
+#[test]
+fn notes_still_open_for_writing_are_read_until_closed() {
+    use std::io::{Seek, SeekFrom, Write};
+    let tmp = tempfile::tempdir().unwrap();
+    let vault = Vault::open(tmp.path()).unwrap();
+    let dir = tmp.path().join("notes");
+    fs::create_dir_all(&dir).unwrap();
+    for n in 0..64 {
+        fs::write(dir.join(format!("filler-{n}.md")), "Private filler.").unwrap();
+    }
+    let path = dir.join("open.md");
+    let hidden = "---\nid: OPEN-PROBE\nfor: ignore\nabout: 'profile:main'\n---\nContents\n";
+    let visible = hidden.replace("ignore", "agents");
+    fs::write(&path, hidden).unwrap();
+    assert!(vault.start().unwrap().letters.is_empty());
+
+    let mut file = fs::File::options().write(true).open(&path).unwrap();
+    let mut write = |text: &str| {
+        file.seek(SeekFrom::Start(0)).unwrap();
+        file.write_all(text.as_bytes()).unwrap();
+        file.flush().unwrap();
+    };
+    write(&visible);
+    assert_eq!(vault.start().unwrap().letters, ["OPEN-PROBE"]);
+    write(hidden);
+    assert!(vault.start().unwrap().letters.is_empty());
+    write(&visible);
+    drop(file);
+    assert_eq!(vault.start().unwrap().letters, ["OPEN-PROBE"]);
+    assert_eq!(vault.start().unwrap().letters, ["OPEN-PROBE"]);
+}

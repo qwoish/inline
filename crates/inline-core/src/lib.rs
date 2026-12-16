@@ -4,6 +4,7 @@
 //! `inl` and the app only call into this crate.
 
 pub mod account;
+mod changes;
 mod error;
 mod folder_links;
 mod frontmatter;
@@ -11,6 +12,7 @@ mod gallery;
 pub mod gitconfig;
 mod links;
 mod notes;
+mod notes_index;
 mod ops;
 pub mod plancheck;
 mod profile_text;

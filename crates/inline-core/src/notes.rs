@@ -8,17 +8,20 @@
 //! `/compact`, resume and fork, so "shown once" would lose letters; reading stays
 //! read-only and only `ack` writes.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::ops::Range;
 use std::path::PathBuf;
-use std::rc::Rc;
 
 use serde::Serialize;
 
 use crate::frontmatter::Doc;
 use crate::links::{Holder, Link, Target, doc_links};
+pub use crate::notes_index::ReadBatchGuard;
+pub(crate) use crate::notes_index::{
+    META_FLAG_ABOUT, META_FLAG_ARCHIVED, META_FLAG_FOR, META_FLAG_LINKS, META_FLAG_REMIND,
+    META_FLAG_SAVED, META_FLAG_SHARE, clear_read_batch, parse_note, read_batch_items,
+};
 use crate::ops::{ImageInput, Names, item_doc};
 use crate::store::{Change, sha256_hex};
 use crate::util::{new_id, now_rfc3339, one_line, slug, truncate};
@@ -614,222 +617,6 @@ fn entry_heading() -> String {
 }
 
 impl Vault {
-    /// Every note, oldest first, and the files that couldn't be read.
-    pub fn notes(&self) -> (Vec<Note>, Vec<String>) {
-        let Ok(entries) = fs::read_dir(self.path(NOTES_DIR)) else {
-            return (Vec::new(), Vec::new());
-        };
-        let mut files: Vec<(PathBuf, String, String)> = Vec::new();
-        for entry in entries.flatten() {
-            let fname = entry.file_name().to_string_lossy().into_owned();
-            let Some(stem) = fname.strip_suffix(".md") else {
-                continue;
-            };
-            if stem.starts_with('.') {
-                continue;
-            }
-            let path = entry.path();
-            if entry
-                .file_type()
-                .map(|t| t.is_file())
-                .unwrap_or_else(|_| path.is_file())
-            {
-                let rel = format!("{NOTES_DIR}/{fname}");
-                files.push((path, stem.to_string(), rel));
-            }
-        }
-        let results = crate::util::par_map(files, |(path, stem, rel)| read_note(&path, stem, rel));
-        let mut out = Vec::new();
-        let mut problems = Vec::new();
-        for r in results {
-            match r {
-                Ok(n) => out.push(n),
-                Err(p) => problems.push(p),
-            }
-        }
-        // Ids are ULIDs, so this is creation order, and stable.
-        out.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.rel.cmp(&b.rel)));
-        (out, problems)
-    }
-
-    /// Filters parsed metadata. Cache entries only apply to matching file contents.
-    pub(crate) fn notes_by_meta(
-        &self,
-        keep_meta: impl Fn(&NoteMetaView<'_>) -> bool + Sync,
-    ) -> (Vec<Note>, Vec<String>) {
-        self.notes_by_meta_or_name(keep_meta, None)
-    }
-
-    fn notes_by_meta_or_name(
-        &self,
-        keep_meta: impl Fn(&NoteMetaView<'_>) -> bool + Sync,
-        name: Option<&str>,
-    ) -> (Vec<Note>, Vec<String>) {
-        let notes_dir = self.path(NOTES_DIR);
-        if READ_BATCH.with(|batch| batch.borrow().depth > 0) {
-            return match self.batch_notes(&notes_dir) {
-                Some(snapshot) => snapshot.select(&keep_meta, name),
-                None => (Vec::new(), Vec::new()),
-            };
-        }
-        let Some(scan) = self.scan_notes(&notes_dir, &keep_meta, name, false) else {
-            return (Vec::new(), Vec::new());
-        };
-        (scan.notes, scan.problems)
-    }
-
-    /// The notes folder as read once inside the current [`Vault::read_batch`] on this thread.
-    fn batch_notes(&self, notes_dir: &std::path::Path) -> Option<Rc<NotesSnapshot>> {
-        let current = READ_BATCH.with(|batch| batch.borrow().notes.clone());
-        if let Some(snapshot) = current.filter(|s| s.dir == notes_dir) {
-            return Some(snapshot);
-        }
-        let scan = self.scan_notes(notes_dir, &|_: &NoteMetaView<'_>| false, None, true)?;
-        let snapshot = Rc::new(NotesSnapshot {
-            dir: notes_dir.to_path_buf(),
-            entries: scan.entries,
-            problems: scan.problems,
-        });
-        READ_BATCH.with(|batch| batch.borrow_mut().notes = Some(Rc::clone(&snapshot)));
-        Some(snapshot)
-    }
-
-    /// Reads and digests every note. Cached metadata applies only to matching bytes.
-    /// With `keep_all`, every readable note is returned as a snapshot entry instead.
-    fn scan_notes(
-        &self,
-        notes_dir: &std::path::Path,
-        keep_meta: &(impl Fn(&NoteMetaView<'_>) -> bool + Sync),
-        name: Option<&str>,
-        keep_all: bool,
-    ) -> Option<NotesScan> {
-        let entries = fs::read_dir(notes_dir).ok()?;
-        let paths: Vec<_> = entries
-            .flatten()
-            .filter_map(|entry| {
-                let file = entry.file_name().into_string().ok()?;
-                let stem = file.strip_suffix(".md")?;
-                (!stem.starts_with('.') && entry.file_type().is_ok_and(|kind| kind.is_file()))
-                    .then(|| (stem.to_owned(), entry.path()))
-            })
-            .collect();
-        let use_cache = paths.len() >= NOTES_META_MIN_FILES;
-        let count = paths.len();
-        let cache_path = self.path(NOTES_META_CACHE);
-        let raw = use_cache
-            .then(|| fs::read_to_string(&cache_path).ok())
-            .flatten();
-        let cached = raw
-            .as_deref()
-            .map(parse_notes_meta_cache)
-            .unwrap_or_default();
-
-        let results = crate::util::par_map(paths, |(stem, path)| {
-            let rel = format!("{NOTES_DIR}/{stem}.md");
-            let bytes = fs::read(&path).map_err(|error| format!("{rel}: {error}"))?;
-            let digest = if use_cache {
-                sha256_hex(&bytes)
-            } else {
-                String::new()
-            };
-            let hit = cached
-                .get(stem.as_str())
-                .filter(|entry| entry.digest == digest);
-            if keep_all {
-                let (meta, fresh, note) = match hit {
-                    Some(hit) => (NoteMetaEntry::from_view(hit), None, None),
-                    None => {
-                        let note = parse_note(&bytes, stem.clone(), rel.clone())?;
-                        let meta = NoteMetaEntry::from_note(&note, digest);
-                        (meta.clone(), Some(meta), Some(note))
-                    }
-                };
-                let entry = SnapshotEntry {
-                    stem: stem.clone(),
-                    rel,
-                    bytes,
-                    meta,
-                    note,
-                };
-                return Ok((stem, fresh, None, Some(entry)));
-            }
-            let matches_name = name.is_some_and(|name| name.eq_ignore_ascii_case(&stem));
-            if let Some(hit) = hit
-                && !matches_name
-                && !keep_meta(hit)
-            {
-                return Ok((stem, None, None, None));
-            }
-            let note = parse_note(&bytes, stem.clone(), rel)?;
-            let meta = NoteMetaEntry::from_note(&note, digest);
-            let include = matches_name || keep_meta(&meta.as_view());
-            Ok((
-                stem,
-                hit.is_none().then_some(meta),
-                include.then_some(note),
-                None,
-            ))
-        });
-
-        let mut out = Vec::new();
-        let mut problems = Vec::new();
-        let mut rows = Vec::new();
-        let mut kept = Vec::new();
-        let mut dirty = cached.len() != count;
-        for result in results {
-            match result {
-                Ok((stem, fresh, note, entry)) => {
-                    out.extend(note);
-                    kept.extend(entry);
-                    dirty |= fresh.is_some();
-                    if use_cache {
-                        rows.push((stem, fresh));
-                    }
-                }
-                Err(error) => {
-                    problems.push(error);
-                    dirty = true;
-                }
-            }
-        }
-        if use_cache && dirty {
-            let _ = save_notes_meta_cache(&cache_path, &rows, &cached);
-        }
-        out.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.rel.cmp(&b.rel)));
-        Some(NotesScan {
-            notes: out,
-            problems,
-            entries: kept,
-        })
-    }
-
-    /// Starts a read batch on this thread: until the returned guard drops, note lookups
-    /// share one content-validated read of the notes folder, so one desktop action reads
-    /// each note once. For read-only model building: any vault write drops the snapshot.
-    #[must_use = "the batch ends when the guard drops"]
-    pub fn read_batch(&self) -> ReadBatchGuard {
-        READ_BATCH.with(|batch| batch.borrow_mut().depth += 1);
-        ReadBatchGuard {
-            _not_send: std::marker::PhantomData,
-        }
-    }
-
-    /// Like [`Vault::read_batch`], and profile item lookups in the batch (ids, backlinks)
-    /// use the items of `profiles`, already loaded by the caller, instead of reading every
-    /// item file again. A write in the batch drops them and lookups read the files.
-    #[must_use = "the batch ends when the guard drops"]
-    pub fn read_batch_with_profiles(&self, profiles: &[crate::vault::Profile]) -> ReadBatchGuard {
-        let guard = self.read_batch();
-        READ_BATCH.with(|batch| {
-            let mut batch = batch.borrow_mut();
-            if batch.items.is_none() {
-                let items = profiles.iter().flat_map(|p| p.items().cloned()).collect();
-                batch.items = Some(Rc::new(items));
-            }
-        });
-        guard
-    }
-
     /// Resolves a note by exact id, file name, or unique id prefix.
     /// An explicit id selector never falls back to a file name or a different id.
     pub fn find_note(&self, spec: &str) -> Result<Note> {
@@ -851,7 +638,7 @@ impl Vault {
                     .is_some_and(|start| start.eq_ignore_ascii_case(needle))
         };
         let (notes, _) = self.notes_by_meta_or_name(
-            |m| m.id.is_empty() || m.id.eq_ignore_ascii_case(needle) || is_prefix(m.id),
+            |m| m.id.is_empty() || m.id.eq_ignore_ascii_case(needle) || is_prefix(&m.id),
             (!complete_id).then_some(needle),
         );
         let mut exact = notes.iter().filter(|n| n.id.eq_ignore_ascii_case(needle));
@@ -1072,7 +859,7 @@ impl Vault {
                 let maybe_shared_saved = (m.flags & META_FLAG_SAVED) != 0
                     && (m.flags & META_FLAG_SHARE) != 0
                     && (m.flags & META_FLAG_ABOUT) != 0
-                    && (m.about.is_empty() || profile_targets.iter().any(|t| t == m.about));
+                    && (m.about.is_empty() || profile_targets.contains(&m.about));
                 maybe_letter || maybe_shared_saved
             })
             .0;
@@ -1118,7 +905,7 @@ impl Vault {
         let (notes, _) = self.notes_by_meta_or_name(
             |m| {
                 (m.flags & (META_FLAG_SHARE | META_FLAG_FOR)) != 0
-                    && (m.id.is_empty() || m.id.eq_ignore_ascii_case(needle) || is_prefix(m.id))
+                    && (m.id.is_empty() || m.id.eq_ignore_ascii_case(needle) || is_prefix(&m.id))
             },
             (!complete_id).then_some(needle),
         );
@@ -2222,266 +2009,4 @@ fn read_note(
 ) -> std::result::Result<Note, String> {
     let bytes = fs::read(path).map_err(|error| format!("{rel}: {error}"))?;
     parse_note(&bytes, name, rel)
-}
-
-fn parse_note(bytes: &[u8], name: String, rel: String) -> std::result::Result<Note, String> {
-    let text = std::str::from_utf8(bytes).map_err(|error| format!("{rel}: {error}"))?;
-    let doc = Doc::parse(text).map_err(|error| format!("{rel}: {error}"))?;
-    Ok(Note {
-        id: doc.get_str("id").unwrap_or_else(|| rel.clone()),
-        name,
-        rel,
-        doc,
-    })
-}
-
-const NOTES_META_CACHE: &str = ".inline/notes-meta.tsv";
-const NOTES_META_HEADER: &str = "v4";
-const NOTES_META_MIN_FILES: usize = 64;
-
-pub(crate) const META_FLAG_FOR: u8 = 1 << 0;
-pub(crate) const META_FLAG_SHARE: u8 = 1 << 1;
-pub(crate) const META_FLAG_REMIND: u8 = 1 << 2;
-pub(crate) const META_FLAG_ARCHIVED: u8 = 1 << 3;
-pub(crate) const META_FLAG_LINKS: u8 = 1 << 4;
-pub(crate) const META_FLAG_ABOUT: u8 = 1 << 5;
-const META_FLAG_SAVED: u8 = 1 << 6;
-
-#[derive(Clone, Copy)]
-pub(crate) struct NoteMetaView<'a> {
-    digest: &'a str,
-    pub(crate) flags: u8,
-    pub(crate) id: &'a str,
-    about: &'a str,
-}
-
-#[derive(Clone)]
-struct NoteMetaEntry {
-    digest: String,
-    flags: u8,
-    id: String,
-    about: String,
-}
-
-impl NoteMetaEntry {
-    fn from_note(note: &Note, digest: String) -> Self {
-        let about = note
-            .about()
-            .map(|target| target.to_string())
-            .unwrap_or_default();
-        let flags = [
-            (note.is_letter(), META_FLAG_FOR),
-            (note.is_shared(), META_FLAG_SHARE),
-            (note.remind().is_some(), META_FLAG_REMIND),
-            (note.is_archived(), META_FLAG_ARCHIVED),
-            (note.doc.meta.contains_key("links"), META_FLAG_LINKS),
-            (!about.is_empty(), META_FLAG_ABOUT),
-            (note.saved_kind().is_some(), META_FLAG_SAVED),
-        ]
-        .into_iter()
-        .filter_map(|(has, flag)| has.then_some(flag))
-        .fold(0, |flags, flag| flags | flag);
-        Self {
-            digest,
-            flags,
-            id: note.id.clone(),
-            about,
-        }
-    }
-
-    fn from_view(view: &NoteMetaView<'_>) -> Self {
-        Self {
-            digest: view.digest.to_string(),
-            flags: view.flags,
-            id: view.id.to_string(),
-            about: view.about.to_string(),
-        }
-    }
-
-    fn as_view(&self) -> NoteMetaView<'_> {
-        NoteMetaView {
-            digest: &self.digest,
-            flags: self.flags,
-            id: &self.id,
-            about: &self.about,
-        }
-    }
-}
-
-struct NotesScan {
-    notes: Vec<Note>,
-    problems: Vec<String>,
-    entries: Vec<SnapshotEntry>,
-}
-
-/// One note's bytes and validated metadata inside a read batch.
-struct SnapshotEntry {
-    stem: String,
-    rel: String,
-    bytes: Vec<u8>,
-    meta: NoteMetaEntry,
-    /// Already parsed when the metadata cache missed.
-    note: Option<Note>,
-}
-
-struct NotesSnapshot {
-    dir: PathBuf,
-    entries: Vec<SnapshotEntry>,
-    problems: Vec<String>,
-}
-
-impl NotesSnapshot {
-    fn select(
-        &self,
-        keep_meta: &impl Fn(&NoteMetaView<'_>) -> bool,
-        name: Option<&str>,
-    ) -> (Vec<Note>, Vec<String>) {
-        let mut out = Vec::new();
-        let mut problems = self.problems.clone();
-        for entry in &self.entries {
-            let matches_name = name.is_some_and(|name| name.eq_ignore_ascii_case(&entry.stem));
-            if !matches_name && !keep_meta(&entry.meta.as_view()) {
-                continue;
-            }
-            match &entry.note {
-                Some(note) => out.push(note.clone()),
-                None => match parse_note(&entry.bytes, entry.stem.clone(), entry.rel.clone()) {
-                    Ok(note) => out.push(note),
-                    Err(problem) => problems.push(problem),
-                },
-            }
-        }
-        out.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.rel.cmp(&b.rel)));
-        (out, problems)
-    }
-}
-
-/// Ends a [`Vault::read_batch`] when dropped. Tied to the thread that started it.
-pub struct ReadBatchGuard {
-    _not_send: std::marker::PhantomData<Rc<()>>,
-}
-
-impl Drop for ReadBatchGuard {
-    fn drop(&mut self) {
-        READ_BATCH.with(|batch| {
-            let mut batch = batch.borrow_mut();
-            batch.depth = batch.depth.saturating_sub(1);
-            if batch.depth == 0 {
-                batch.notes = None;
-                batch.items = None;
-            }
-        });
-    }
-}
-
-struct ReadBatch {
-    depth: u32,
-    notes: Option<Rc<NotesSnapshot>>,
-    /// Profile items the caller already loaded, for this batch only.
-    items: Option<Rc<Vec<crate::vault::Item>>>,
-}
-
-thread_local! {
-    static READ_BATCH: RefCell<ReadBatch> = const {
-        RefCell::new(ReadBatch {
-            depth: 0,
-            notes: None,
-            items: None,
-        })
-    };
-}
-
-/// Drops this thread's read-batch snapshot. Called whenever the vault write lock changes hands.
-pub(crate) fn clear_read_batch() {
-    READ_BATCH.with(|batch| {
-        let mut batch = batch.borrow_mut();
-        batch.notes = None;
-        batch.items = None;
-    });
-}
-
-/// Profile items seeded into this thread's read batch, if any.
-pub(crate) fn read_batch_items() -> Option<Rc<Vec<crate::vault::Item>>> {
-    READ_BATCH.with(|batch| batch.borrow().items.clone())
-}
-
-fn parse_notes_meta_cache(raw: &str) -> HashMap<&str, NoteMetaView<'_>> {
-    let Some((header, body)) = raw.split_once('\n') else {
-        return HashMap::new();
-    };
-    let Some(checksum) = header
-        .strip_prefix(NOTES_META_HEADER)
-        .and_then(|v| v.strip_prefix('\t'))
-    else {
-        return HashMap::new();
-    };
-    if crate::store::sha256_hex(body.as_bytes()) != checksum {
-        return HashMap::new();
-    }
-    let mut out = HashMap::with_capacity(raw.len() / 100);
-    for line in body.lines() {
-        let mut cols = line.split('\t');
-        let (Some(stem), Some(digest), Some(flags), Some(id), Some(about), None) = (
-            cols.next(),
-            cols.next(),
-            cols.next(),
-            cols.next(),
-            cols.next(),
-            cols.next(),
-        ) else {
-            return HashMap::new();
-        };
-        let Ok(flags) = flags.parse() else {
-            return HashMap::new();
-        };
-        if out
-            .insert(
-                stem,
-                NoteMetaView {
-                    digest,
-                    flags,
-                    id,
-                    about,
-                },
-            )
-            .is_some()
-        {
-            return HashMap::new();
-        }
-    }
-    out
-}
-
-fn save_notes_meta_cache(
-    path: &std::path::Path,
-    rows: &[(String, Option<NoteMetaEntry>)],
-    cached: &HashMap<&str, NoteMetaView<'_>>,
-) -> Result<()> {
-    use std::fmt::Write;
-    let mut buf = String::with_capacity(rows.len() * 100);
-    for (stem, fresh) in rows {
-        let Some(view) = fresh
-            .as_ref()
-            .map(NoteMetaEntry::as_view)
-            .or_else(|| cached.get(stem.as_str()).copied())
-        else {
-            continue;
-        };
-        if [stem.as_str(), view.id, view.about]
-            .iter()
-            .any(|field| field.contains(['\n', '\r', '\t']))
-        {
-            continue;
-        }
-        let _ = writeln!(
-            buf,
-            "{stem}\t{}\t{}\t{}\t{}",
-            view.digest, view.flags, view.id, view.about
-        );
-    }
-    let checksum = sha256_hex(buf.as_bytes());
-    crate::util::atomic_write(
-        path,
-        format!("{NOTES_META_HEADER}\t{checksum}\n{buf}").as_bytes(),
-    )
 }

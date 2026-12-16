@@ -748,3 +748,123 @@ fn saved_websites_and_reminders_work_through_cli() {
     assert!(got_pic.status.success());
     assert!(String::from_utf8_lossy(&got_pic.stdout).contains("Image: "));
 }
+
+/// Rewrites `path` with `text` (same length as before) and puts its old modified time back,
+/// so only the contents differ.
+fn same_size_edit(path: &Path, text: &str) {
+    let before = std::fs::read(path).unwrap();
+    assert_eq!(before.len(), text.len());
+    let time = std::fs::metadata(path).unwrap().modified().unwrap();
+    std::fs::write(path, text).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+    assert_eq!(std::fs::metadata(path).unwrap().modified().unwrap(), time);
+}
+
+fn start_letters(vault: &Path) -> Vec<String> {
+    let out = inl(vault, &["--json", "start"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    // Left out of the JSON when there are none.
+    v["letters"]
+        .as_array()
+        .map(|letters| {
+            letters
+                .iter()
+                .map(|l| l.as_str().unwrap().to_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn agent_finds(vault: &Path, word: &str) -> bool {
+    let out = inl(vault, &["search", word]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).contains(word)
+}
+
+/// Each `inl` run is a new process that starts from the notes index file: edits made between
+/// runs, even same-size edits with restored times and privacy flips, are always seen.
+#[test]
+fn notes_index_follows_edits_between_processes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let vault = tmp.path();
+    let notes = vault.join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    for n in 0..80 {
+        put(
+            &notes.join(format!("filler-{n:02}.md")),
+            "Private filler.\n",
+        );
+    }
+    let letter = notes.join("letter.md");
+    let hidden = "---\nid: INDEX-LETTER\nfor: ignore\nabout: 'profile:main'\n---\nRead me.\n";
+    let visible = hidden.replace("ignore", "agents");
+    put(&letter, hidden);
+    let shared = notes.join("shared.md");
+    let open = "---\nid: INDEX-SHARED\nshare: agents\n---\nzebrafjord lives here.\n";
+    let closed = open.replace("agents", "nobody");
+    put(&shared, open);
+
+    assert!(start_letters(vault).is_empty());
+    assert!(agent_finds(vault, "zebrafjord"));
+    let index = vault.join(".inline/notes-meta.tsv");
+    assert!(index.is_file());
+    // On Windows (NTFS) the index carries a change-journal mark, so the runs below trust
+    // unchanged notes without reading them: this exercises that path, not only a full read.
+    #[cfg(windows)]
+    {
+        let raw = std::fs::read_to_string(&index).unwrap();
+        let header = raw.lines().next().unwrap();
+        assert!(!header.ends_with("\t-\t-\t-"), "{header}");
+    }
+
+    same_size_edit(&letter, &visible);
+    assert_eq!(start_letters(vault), ["INDEX-LETTER"]);
+    same_size_edit(&letter, hidden);
+    assert!(start_letters(vault).is_empty());
+
+    // Making a shared note private is seen at once by the next agent call.
+    same_size_edit(&shared, &closed);
+    assert!(!agent_finds(vault, "zebrafjord"));
+    same_size_edit(&shared, open);
+    assert!(agent_finds(vault, "zebrafjord"));
+
+    // A file replaced by rename, and a new note, are read.
+    let tmp_file = notes.join("letter.tmp");
+    put(&tmp_file, &visible);
+    std::fs::rename(&tmp_file, &letter).unwrap();
+    assert_eq!(start_letters(vault), ["INDEX-LETTER"]);
+    put(
+        &notes.join("second.md"),
+        "---\nid: INDEX-SECOND\nfor: agents\nabout: 'profile:main'\n---\nAlso.\n",
+    );
+    assert_eq!(start_letters(vault), ["INDEX-LETTER", "INDEX-SECOND"]);
+    std::fs::remove_file(notes.join("second.md")).unwrap();
+    assert_eq!(start_letters(vault), ["INDEX-LETTER"]);
+
+    // A damaged or missing index file is rebuilt from the notes.
+    std::fs::write(
+        &index,
+        "v5\tnot-a-checksum\t1\t2\t3\nletter\tx\t0\tINDEX-LETTER\t\t1\t0\n",
+    )
+    .unwrap();
+    same_size_edit(&letter, hidden);
+    assert!(start_letters(vault).is_empty());
+    std::fs::remove_file(&index).unwrap();
+    same_size_edit(&letter, &visible);
+    assert_eq!(start_letters(vault), ["INDEX-LETTER"]);
+    assert!(index.is_file());
+}
