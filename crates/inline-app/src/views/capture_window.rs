@@ -131,7 +131,8 @@ pub struct CaptureWindow {
     /// Projects, then profiles: what a Note can be about or a Letter can go to.
     places: Vec<Place>,
     /// Every non-letter note, newest first, for Add to a note (typing searches all of them).
-    all_notes: Vec<TitleRow>,
+    /// Read when Add to a note needs it, not on every open: it reads every note.
+    all_notes: Option<Vec<TitleRow>>,
     note_search_input: Entity<InputState>,
     /// A Note's subject (None: Loose), a Letter's place, and the note to add to.
     about: Option<String>,
@@ -201,7 +202,6 @@ impl CaptureWindow {
             .position(|p| p.name == suggested)
             .unwrap_or(0);
         let places = notes_model::places(&vault);
-        let all_notes = notes_model::all_notes(&vault);
         let note_search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Find a note…"));
 
@@ -279,7 +279,7 @@ impl CaptureWindow {
             profiles,
             profile_idx,
             places,
-            all_notes,
+            all_notes: None,
             note_search_input,
             about: None,
             letter_to: None,
@@ -335,7 +335,7 @@ impl CaptureWindow {
         };
         self.profiles = PageModel::switcher_only(&self.vault, "main");
         self.places = notes_model::places(&self.vault);
-        self.all_notes = notes_model::all_notes(&self.vault);
+        self.all_notes = None;
         self.close_menu(window, cx);
         if self.screenshot.is_none()
             && let Some(img) = self.clipboard.recent_image()
@@ -392,12 +392,9 @@ impl CaptureWindow {
                     profile_place.or_else(|| self.places.first().map(|p| p.about.clone()));
             }
             CaptureKind::AddToNote => {
-                let known = self
-                    .note_to
-                    .as_ref()
-                    .is_some_and(|id| self.all_notes.iter().any(|n| &n.id == id));
-                if !known && self.note_to.is_none() {
-                    self.note_to = self.all_notes.first().map(|n| n.id.clone());
+                let first = self.note_rows().first().map(|n| n.id.clone());
+                if self.note_to.is_none() {
+                    self.note_to = first;
                 }
             }
             _ => {}
@@ -431,6 +428,12 @@ impl CaptureWindow {
     }
 
     /// The second choice: its word and value.
+    /// Every non-letter note for Add to a note, read on first use after each open.
+    fn note_rows(&mut self) -> &[TitleRow] {
+        self.all_notes
+            .get_or_insert_with(|| notes_model::all_notes(&self.vault))
+    }
+
     fn second(&self) -> (String, String) {
         let place = |about: &Option<String>| {
             about.as_ref().map(|a| {
@@ -456,6 +459,7 @@ impl CaptureWindow {
                 let title = self.note_to.as_ref().map(|id| {
                     self.all_notes
                         .iter()
+                        .flatten()
                         .find(|n| &n.id == id)
                         .map(|n| n.title.clone())
                         .or_else(|| {
@@ -544,13 +548,13 @@ impl CaptureWindow {
                     }
                 }
                 CaptureKind::AddToNote => {
-                    if self.all_notes.is_empty() {
+                    if self.note_rows().is_empty() {
                         return;
                     }
                     self.note_search_input
                         .update(cx, |s, cx| s.set_value("", window, cx));
                     for n in
-                        notes_model::filter_notes(&self.all_notes, "", notes_model::RECENT_NOTES)
+                        notes_model::filter_notes(self.note_rows(), "", notes_model::RECENT_NOTES)
                     {
                         let cur = self.note_to.as_ref() == Some(&n.id);
                         row(n.title, 0, cur, false, Pick::Note(n.id));
@@ -603,7 +607,7 @@ impl CaptureWindow {
         }
         let query = self.note_search_input.read(cx).value().to_string();
         let filtered =
-            notes_model::filter_notes(&self.all_notes, &query, notes_model::RECENT_NOTES);
+            notes_model::filter_notes(self.note_rows(), &query, notes_model::RECENT_NOTES);
         let mut rows = Vec::with_capacity(filtered.len());
         let mut picks = Vec::with_capacity(filtered.len());
         for n in filtered {
@@ -1016,7 +1020,7 @@ impl CaptureWindow {
                     .update(cx, |s, cx| s.set_value("", window, cx));
                 self.screenshot = None;
                 self.error = None;
-                self.all_notes = notes_model::all_notes(&self.vault);
+                self.all_notes = None;
                 if let Some(ref cb) = self.on_saved {
                     cb(saved, cx);
                 }

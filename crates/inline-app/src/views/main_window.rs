@@ -927,6 +927,26 @@ impl MainWindow {
         }
         print_row("search_keystroke", cold_search, &warm_search);
 
+        // Quick Capture: the reads `show_capture` makes each time it opens. The note list
+        // for Add to a note is read only when that choice is used, timed separately.
+        let mut capture_open = Vec::new();
+        let mut capture_note_list = Vec::new();
+        for _ in 0..11 {
+            let t = std::time::Instant::now();
+            let _profiles = PageModel::switcher_only(&self.vault, "main");
+            let _places = crate::notes_model::places(&self.vault);
+            capture_open.push(t.elapsed().as_secs_f64() * 1000.0);
+            let t = std::time::Instant::now();
+            let _notes = crate::notes_model::all_notes(&self.vault);
+            capture_note_list.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        print_row("capture_open", capture_open[0], &capture_open[1..]);
+        print_row(
+            "capture_add_to_note_list",
+            capture_note_list[0],
+            &capture_note_list[1..],
+        );
+
         // 4. Note opening & 5. Link/backlink resolution
         let sample_note_id = self
             .vault
