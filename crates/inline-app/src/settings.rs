@@ -53,6 +53,8 @@ pub struct AppSettings {
     pub ui_scale: f32,
     pub start_at_login: bool,
     pub vault: Option<String>,
+    /// Tier 2 plugins turned off, by id: by you, or by Inline after one crashed.
+    pub plugins_off: Vec<String>,
 }
 
 impl Default for AppSettings {
@@ -64,6 +66,7 @@ impl Default for AppSettings {
             ui_scale: 1.0,
             start_at_login: false,
             vault: None,
+            plugins_off: Vec::new(),
         }
     }
 }
@@ -122,11 +125,13 @@ mod tests {
             ui_scale: 1.25,
             start_at_login: true,
             vault: Some(r"C:\vault".into()),
+            plugins_off: vec!["snip".into()],
         };
         s.save(&path).unwrap();
         let loaded = AppSettings::load(&path);
         assert_eq!(loaded.hotkey, "Ctrl+Shift+Space");
         assert_eq!(loaded.snip_hotkey.as_deref(), Some("F13"));
+        assert_eq!(loaded.plugins_off, ["snip"]);
         assert_eq!(loaded.appearance, Appearance::Night);
         assert!((loaded.ui_scale - 1.25).abs() < 0.001);
         assert!(loaded.start_at_login);

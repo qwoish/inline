@@ -50,6 +50,8 @@ pub struct LaunchOptions {
     pub profile: String,
     pub start_home: bool,
     pub sample_plugins: bool,
+    /// Starts with every Tier 2 plugin off (`--no-plugins`).
+    pub no_plugins: bool,
     pub start_hover_profile: Option<usize>,
     pub start_plugin_tab: Option<String>,
     pub appearance_override: Option<Appearance>,
@@ -132,6 +134,7 @@ impl Default for LaunchOptions {
             profile: "main".to_string(),
             start_home: true,
             sample_plugins: false,
+            no_plugins: false,
             start_hover_profile: None,
             start_plugin_tab: None,
             appearance_override: None,
@@ -268,6 +271,11 @@ pub struct MainWindow {
     on_open_capture: Option<OpenCaptureCallback>,
     sample_plugins: bool,
     accepted_plugin_ids: Vec<String>,
+    /// Started Tier 2 plugins, each with a tab.
+    tier2: Vec<Box<dyn inline_ui::plugin::Running>>,
+    _tier2_subscriptions: Vec<gpui::Subscription>,
+    /// Said once the window is up, such as a plugin turned off at launch.
+    startup_notes: Vec<String>,
     home: HomeModel,
     page: PageModel,
     thumbs: ThumbCache,
@@ -388,6 +396,22 @@ impl MainWindow {
         theme::apply_ui_scale(window, settings.ui_scale);
         sync_component_theme(theme_mode.palette(), settings.ui_scale, cx);
 
+        let tier2 = crate::tier2::start(&vault, &mut settings, &settings_path, opts.no_plugins, cx);
+        let weak = cx.weak_entity();
+        let tier2_subscriptions = tier2
+            .running
+            .iter()
+            .map(|r| {
+                let weak = weak.clone();
+                r.on_change(
+                    cx,
+                    Box::new(move |cx| {
+                        let _ = weak.update(cx, |_, cx| cx.notify());
+                    }),
+                )
+            })
+            .collect();
+
         let thumbs = ThumbCache::default();
         let load_t0 = std::time::Instant::now();
         // Startup builds Home, the page and its lists from one read of the notes folder.
@@ -504,6 +528,9 @@ impl MainWindow {
             on_open_capture,
             sample_plugins: opts.sample_plugins,
             accepted_plugin_ids: Vec::new(),
+            tier2: tier2.running,
+            _tier2_subscriptions: tier2_subscriptions,
+            startup_notes: tier2.notes,
             home,
             page,
             thumbs,
@@ -1732,6 +1759,27 @@ impl MainWindow {
                 None,
                 cx,
             );
+        }
+    }
+
+    /// A Tier 2 plugin that panicked stays off from now on, and says so once.
+    fn note_stopped_plugins(&mut self, cx: &mut Context<Self>) {
+        let mut notes = std::mem::take(&mut self.startup_notes);
+        for (id, _) in inline_ui::plugin::take_stopped() {
+            if !self.settings.plugins_off.iter().any(|o| o == id) {
+                self.settings.plugins_off.push(id.to_string());
+                self.persist_settings();
+            }
+            let name = self
+                .tier2
+                .iter()
+                .map(|r| r.info())
+                .find(|i| i.id == id)
+                .map_or(id, |i| i.name);
+            notes.push(format!("{name} stopped working, so Inline turned it off."));
+        }
+        for n in notes {
+            self.push_toast(n, None, None, cx);
         }
     }
 
@@ -3800,6 +3848,7 @@ impl Focusable for MainWindow {
 
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.note_stopped_plugins(cx);
         // Leaving Settings while recording a hotkey cancels it.
         if self.active_page != ActivePage::Settings {
             self.cancel_recording(cx);
@@ -3844,6 +3893,16 @@ impl Render for MainWindow {
                 focused: false,
             },
         ];
+        tabs.extend(self.tier2.iter().map(|r| {
+            let info = r.info();
+            TopBarTab {
+                id: info.id.to_string(),
+                label: info.name.to_string(),
+                active: self.active_page == ActivePage::Plugin(info.id.to_string()),
+                menu: false,
+                focused: false,
+            }
+        }));
         tabs.extend(self.home.plugins.iter().filter_map(|p| {
             let t = p.tab.as_ref()?;
             Some(TopBarTab {
@@ -4034,6 +4093,23 @@ impl Render for MainWindow {
                 }
                 None => frame.child(empty_state("This request isn't there any more.", pal)),
             },
+
+            ActivePage::Plugin(plugin_id)
+                if self.tier2.iter().any(|r| r.info().id == plugin_id.as_str()) =>
+            {
+                let running = self
+                    .tier2
+                    .iter()
+                    .find(|r| r.info().id == plugin_id.as_str());
+                match running.map(|r| (r.info().name, r.page(window, cx))) {
+                    Some((_, Ok(page))) => frame.child(page),
+                    Some((name, Err(why))) => {
+                        cx.notify();
+                        frame.child(empty_state(format!("{name}: {why}"), pal))
+                    }
+                    None => frame.child(empty_state("This plugin isn't loaded.", pal)),
+                }
+            }
 
             ActivePage::Plugin(plugin_id) => {
                 match self

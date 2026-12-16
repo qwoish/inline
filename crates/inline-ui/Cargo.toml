@@ -9,3 +9,7 @@ license.workspace = true
 [dependencies]
 gpui.workspace = true
 gpui-component.workspace = true
+
+[dev-dependencies]
+# GPUI's headless test platform, to check that plugin panics are contained.
+gpui = { workspace = true, features = ["test-support"] }

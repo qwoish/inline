@@ -1,0 +1,14 @@
+[package]
+name = "__CRATE__"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+# Inline's theme, components and the plugin trait, from the Inline source this was made with.
+inline-ui = { path = "__UI__" }
+# The UI framework Inline is built on. Keep this exact version: it must match Inline's.
+gpui = "=0.2.2"

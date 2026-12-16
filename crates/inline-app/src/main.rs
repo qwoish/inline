@@ -13,6 +13,7 @@ mod platform;
 mod plugin_ui;
 mod settings;
 mod thumbs;
+mod tier2;
 mod views;
 mod watcher;
 
@@ -92,6 +93,7 @@ fn parse_args() -> CliArgs {
             }
             "--home" => launch.start_home = true,
             "--sample-plugins" => launch.sample_plugins = true,
+            "--no-plugins" => launch.no_plugins = true,
             "--hover-profile" => {
                 if let Some(i) = args.next()
                     && let Ok(idx) = i.parse::<usize>()

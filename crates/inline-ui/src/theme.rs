@@ -687,6 +687,18 @@ impl ThemeMode {
     }
 }
 
+/// The palette Inline is drawn in now, kept current as Day and Night change.
+#[derive(Debug, Clone, Copy)]
+pub struct ActivePalette(pub Palette);
+
+impl gpui::Global for ActivePalette {}
+
+/// The palette to draw with: Night until Inline has set one.
+pub fn palette(cx: &gpui::App) -> Palette {
+    cx.try_global::<ActivePalette>()
+        .map_or_else(|| ThemeMode::Night.palette(), |p| p.0)
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
     pub mode: ThemeMode,

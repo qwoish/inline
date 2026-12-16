@@ -30,6 +30,7 @@ pub type StrHandler = Rc<dyn Fn(&str, &mut Window, &mut App) + 'static>;
 /// Syncs gpui-component's theme (inputs, scrollbars, and the rem size its `Root` applies)
 /// with our palette and UI scale.
 pub fn sync_component_theme(palette: Palette, ui_scale: f32, cx: &mut App) {
+    cx.set_global(theme::ActivePalette(palette));
     let mode = match palette.mode {
         ThemeMode::Day => gpui_component::ThemeMode::Light,
         ThemeMode::Night => gpui_component::ThemeMode::Dark,
