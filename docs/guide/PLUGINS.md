@@ -26,7 +26,8 @@ inl plugin check word-count          # says what's wrong, in plain words
 inl plugin run word-count change-case text="hello there"
 ```
 
-The starter runs as it is. Then make it yours:
+The starter runs as it is. Its `run.ps1` comment names each variable it reads, and it reads
+its short text from the environment. Then make it yours:
 
 1. Edit `plugin.md`: its name, `about`, `when`, and the action's fields and `run`.
 2. Edit or replace `run.ps1`: the program that does the work.
@@ -34,8 +35,9 @@ The starter runs as it is. Then make it yours:
    `inl plugin run`.
 4. Hand it over (see [Handing it to the person](#handing-it-to-the-person)).
 
-`inl` finds the vault from `INLINE_VAULT`, else `%USERPROFILE%\Inline`. Pass `--vault
-<folder>` to work in another one, such as a test vault.
+`inl` finds the vault from `INLINE_VAULT`, else `%USERPROFILE%\Inline`, and creates it if
+it's missing. Pass `--vault <folder>` to work in another one, such as a test vault. If
+`inl` isn't on PATH, run it by its full path.
 
 ## The folder
 
@@ -85,7 +87,8 @@ Plugin keys:
 | `actions` | yes | A list of actions, below. |
 
 The text after the frontmatter is what agents read before using the plugin (`load_plugin`).
-A few lines: when it helps, what the results look like, anything surprising.
+A few lines: when it helps, what the results look like, anything surprising. Don't list the
+fields there: `load_plugin` and `inl plugin show` list them for you.
 
 ### Actions
 
@@ -104,18 +107,30 @@ A few lines: when it helps, what the results look like, anything surprising.
 
 | Key | Required | What it is |
 |---|---|---|
-| `id` | yes | Lowercase letters, digits, `-` and `_`. Not `output`, `data`, `cache` or `plugin`. |
+| `id` | yes | Lowercase letters, digits, `-` and `_`, starting with a letter. Not `output`, `data`, `cache` or `plugin`. |
 | `label` | no | What the form shows above it. Default: the id. |
 | `type` | no | One of the types below. Default: `text`. |
 | `help` | no | One line under the field: an example or the unit. |
 | `default` | no | Its value when none is given. |
 | `optional` | no | `true` lets it be empty. Fields are required otherwise, unless they have a default. |
 | `options` | for `choice` | The choices, such as `[PNG, JPEG]`. |
+| `min`, `max` | no | For a `number`: the lowest and highest it may be. |
 
 Types: `text` (one line), `long-text`, `number`, `choice`, `file`, `folder` and `toggle`
-(on or off). Inline checks values before your program runs: a number is a number, a choice
-is one of its options, and a file or folder exists. File and folder values reach your
-program as absolute paths. A toggle arrives as `true` or `false`.
+(on or off).
+
+Inline checks every value before your program runs, so your program doesn't need to:
+
+- A `number` is any number, with decimals or a minus sign, within `min` and `max` if
+  given. If it must be whole, check that yourself.
+- A `choice` matches one of its options in any case (`png` for `PNG`) and arrives spelled as
+  in `options`.
+- A `file` or `folder` exists. It arrives as an absolute path; a relative one is taken from
+  the folder `inl` runs in.
+- A `toggle` arrives as `true` or `false`.
+
+Every field arrives, with its default filled in. An optional field left empty arrives as
+an empty value.
 
 ### run
 
@@ -134,15 +149,26 @@ a shell, so a value can't turn into extra arguments or commands.
 Prefer reading values from environment variables (below) in scripts: PowerShell treats an
 argument starting with `-` as a parameter name.
 
+**Several actions, one script:** pass the action's name as an argument, `run: [tool.ps1,
+resize]` and `run: [tool.ps1, rotate]`, and read it with `param([string]$what)`.
+
+**An action with no fields** just leaves `fields` out:
+
+```yaml
+  - id: now
+    label: Current time
+    run: [time.ps1, now]
+```
+
 ## What your program gets
 
 - **Working folder:** the plugin's folder.
 - **No window.** It runs hidden, with nothing on stdin. Don't ask for input.
 - **Field values** as environment variables: `INLINE_FIELD_` plus the field id in capitals,
-  `-` as `_`. Field `long-side` is `INLINE_FIELD_LONG_SIDE`. Values over 30,000 characters
-  are only in the fields file.
+  `-` as `_`. Field `long-side` is `INLINE_FIELD_LONG_SIDE`. A value over 30,000 characters
+  is only in the fields file.
 - **`INLINE_FIELDS`:** the path of a JSON file with every field value, by id, as strings.
-  Use it for `long-text`.
+  Read it for a `long-text` that may be very long; the environment is fine for the rest.
 - **`INLINE_OUTPUT_DIR`:** an empty folder for this run's result file.
 - **`INLINE_PLUGIN_DIR`**, **`INLINE_PLUGIN_DATA`** (`data/`, kept), **`INLINE_PLUGIN_CACHE`**
   (safe to delete any time), **`INLINE_VAULT`**, and **`INLINE_CALLER`**: `you` when the
@@ -154,15 +180,17 @@ Everything your program starts is stopped when it ends, or when the time limit r
 
 - **Success:** exit code 0.
   - `text`: everything printed is the result.
-  - `image` or `file`: write the file into `INLINE_OUTPUT_DIR`, or save it where it
-    belongs and print its full path as the **last line**. Anything printed before that
-    line is shown with it (one sentence, such as "Saved next to the original."). An
-    `image` must be PNG, JPEG, GIF or WebP.
+  - `image` or `file`: either write it into `INLINE_OUTPUT_DIR` as the only file there,
+    or print its full path as the **last line** (needed when it's saved elsewhere, or when
+    you left several files in `INLINE_OUTPUT_DIR`). Anything printed before the path is
+    shown with it: one sentence, such as "Saved next to the original." An `image` must be
+    PNG, JPEG, GIF or WebP.
   - `saved`: your program saved something itself. Print one sentence saying where; a path
     on the last line is shown as a file.
 - **Failure:** a non-zero exit code and **one plain sentence on stderr** saying what went
   wrong and what to do: "That isn't a colour I can read. Try #3b4fd8." Inline shows it as it
-  is, so no stack traces.
+  is, so no stack traces. Only stderr is shown (stdout if stderr is empty), so put anything
+  useful into that sentence: "Doesn't match. The file's SHA-256 is a94…47."
 
 ### Windows PowerShell notes
 
@@ -197,8 +225,9 @@ inl plugin run word-count count text="one two three"
 inl --json plugin run word-count count text="one two"     # the result as JSON
 ```
 
-`inl plugin run` runs a plugin before it's kept, so you can develop it freely. Try every
-action, a wrong value for each field, and a missing tool if it `needs` one. To keep tests
+`inl plugin run` runs a plugin before it's kept, so you can develop it freely; with
+`--json` the answer adds a `note` saying it isn't kept yet. Try every action, a wrong value
+for each field, and a missing tool if it `needs` one. To keep tests
 away from the person's own vault, set `INLINE_VAULT` (and `INLINE_CACHE`) to a scratch
 folder, or pass `--vault`.
 

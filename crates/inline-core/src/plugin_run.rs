@@ -205,35 +205,45 @@ fn fill(arg: &str, values: &BTreeMap<String, String>) -> String {
     out
 }
 
-/// Whether `value` fits a field of this kind, in words that finish "the default …".
-pub(crate) fn check_value(
+/// Checks `value` against a field's kind, and returns it as the program gets it: a choice
+/// in its declared spelling (matched in any case), a toggle as `true` or `false`.
+/// Errors finish "the default …".
+pub(crate) fn normalize_value(
     kind: FieldKind,
     options: &[String],
+    range: (Option<f64>, Option<f64>),
     value: &str,
-) -> std::result::Result<(), String> {
+) -> std::result::Result<String, String> {
     match kind {
-        FieldKind::Number => value
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|n| n.is_finite())
-            .map(|_| ())
-            .ok_or_else(|| format!("\"{value}\" isn't a number.")),
-        FieldKind::Choice => {
-            if options.iter().any(|o| o == value) {
-                Ok(())
-            } else {
-                Err(format!(
-                    "\"{value}\" isn't one of the options: {}.",
-                    options.join(", ")
-                ))
+        FieldKind::Number => {
+            let n = value
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite())
+                .ok_or_else(|| format!("\"{value}\" isn't a number."))?;
+            match range {
+                (Some(min), _) if n < min => Err(format!("{value} is below {min}.")),
+                (_, Some(max)) if n > max => Err(format!("{value} is above {max}.")),
+                _ => Ok(value.trim().to_string()),
             }
         }
+        FieldKind::Choice => options
+            .iter()
+            .find(|o| o.eq_ignore_ascii_case(value.trim()))
+            .cloned()
+            .ok_or_else(|| {
+                format!(
+                    "\"{value}\" isn't one of the options: {}.",
+                    options.join(", ")
+                )
+            }),
         FieldKind::Toggle => match value.trim().to_ascii_lowercase().as_str() {
-            "true" | "false" | "yes" | "no" | "on" | "off" => Ok(()),
+            "true" | "yes" | "on" => Ok("true".into()),
+            "false" | "no" | "off" => Ok("false".into()),
             _ => Err(format!("\"{value}\" isn't true or false.")),
         },
-        _ => Ok(()),
+        _ => Ok(value.to_string()),
     }
 }
 
@@ -302,7 +312,7 @@ impl Vault {
                 )));
             }
             other => Some(format!(
-                "{} is {}, so only `inl plugin run` can run it for now.",
+                "{} isn't kept yet ({}): agents and Inline can't run it until the person keeps it.",
                 p.id,
                 other.words()
             )),
@@ -349,7 +359,7 @@ impl Vault {
                     action.label, f.id, f.label
                 )));
             };
-            check_value(f.kind, &f.options, &v)
+            v = normalize_value(f.kind, &f.options, (f.min, f.max), &v)
                 .map_err(|e| Error::Invalid(format!("{}: {e}", f.label)))?;
             match f.kind {
                 FieldKind::File | FieldKind::Folder => {
@@ -372,13 +382,6 @@ impl Vault {
                         )));
                     }
                     v = path.to_string_lossy().into_owned();
-                }
-                FieldKind::Toggle => {
-                    v = matches!(
-                        v.trim().to_ascii_lowercase().as_str(),
-                        "true" | "yes" | "on"
-                    )
-                    .to_string();
                 }
                 _ => {}
             }
@@ -784,12 +787,23 @@ mod tests {
 
     #[test]
     fn values_are_checked_by_kind() {
-        assert!(check_value(FieldKind::Number, &[], "12.5").is_ok());
-        assert!(check_value(FieldKind::Number, &[], "twelve").is_err());
+        let any = (None, None);
+        assert!(normalize_value(FieldKind::Number, &[], any, "12.5").is_ok());
+        assert!(normalize_value(FieldKind::Number, &[], any, "twelve").is_err());
+        assert!(normalize_value(FieldKind::Number, &[], (Some(1.0), Some(9.0)), "0").is_err());
+        assert!(normalize_value(FieldKind::Number, &[], (Some(1.0), Some(9.0)), "10").is_err());
+        assert!(normalize_value(FieldKind::Number, &[], (Some(1.0), Some(9.0)), "9").is_ok());
         let opts = vec!["PNG".to_string(), "JPEG".to_string()];
-        assert!(check_value(FieldKind::Choice, &opts, "PNG").is_ok());
-        assert!(check_value(FieldKind::Choice, &opts, "png").is_err());
-        assert!(check_value(FieldKind::Toggle, &[], "maybe").is_err());
+        assert_eq!(
+            normalize_value(FieldKind::Choice, &opts, any, "png").unwrap(),
+            "PNG"
+        );
+        assert!(normalize_value(FieldKind::Choice, &opts, any, "GIF").is_err());
+        assert!(normalize_value(FieldKind::Toggle, &[], any, "maybe").is_err());
+        assert_eq!(
+            normalize_value(FieldKind::Toggle, &[], any, "Yes").unwrap(),
+            "true"
+        );
         assert_eq!(env_name("long-side"), "INLINE_FIELD_LONG_SIDE");
     }
 }

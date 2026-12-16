@@ -302,3 +302,53 @@ fn add_copies_a_folder_and_replace_updates_it() {
     assert!(!dir.join("old.txt").exists());
     assert_eq!(v.plugin("echo").unwrap().state, PluginState::Changed);
 }
+
+#[test]
+fn choices_match_in_any_case_and_numbers_keep_to_their_range() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = vault(tmp.path());
+    v.new_plugin("case", None, 1).unwrap();
+    let out = run(
+        &v,
+        "case",
+        "change-case",
+        &[("text", "a b"), ("case", "title")],
+        false,
+    )
+    .unwrap();
+    assert_eq!(out.text, "A B");
+
+    let bad = "---\nname: Range\nabout: Ranges.\nwhen: Testing.\nactions:\n  - id: go\n    fields:\n      - id: n\n        type: number\n        min: 5\n        max: 1\n      - id: m\n        type: number\n        min: 1\n        default: 0\n      - id: t\n        max: 3\n    run: [go.ps1]\n---\n";
+    write_plugin(&v, "range", bad, &[("go.ps1", "$env:INLINE_FIELD_N\n")]);
+    let p = v.plugin("range").unwrap();
+    let all = p.problems.join("\n");
+    assert!(all.contains("`min` is above `max`"), "{all}");
+    assert!(all.contains("the default 0 is below 1"), "{all}");
+    assert!(
+        p.warnings
+            .iter()
+            .any(|w| w.contains("`max` only applies to a number")),
+        "{:?}",
+        p.warnings
+    );
+
+    let good = "---\nname: Range\nabout: Ranges.\nwhen: Testing.\nactions:\n  - id: go\n    fields:\n      - id: n\n        type: number\n        min: 1\n        max: 10\n    run: [go.ps1]\n---\n";
+    fs::write(v.plugins_dir().join("range").join("plugin.md"), good).unwrap();
+    assert!(
+        v.plugin("range")
+            .unwrap()
+            .usage()
+            .contains("- n (number, 1 to 10): n")
+    );
+    assert!(
+        run(&v, "range", "go", &[("n", "11")], false)
+            .unwrap_err()
+            .to_string()
+            .contains("above 10")
+    );
+    assert!(run(&v, "range", "go", &[("n", "-0")], false).is_err());
+    assert_eq!(
+        run(&v, "range", "go", &[("n", "2.5")], false).unwrap().text,
+        "2.5"
+    );
+}

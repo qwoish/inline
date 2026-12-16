@@ -122,6 +122,11 @@ pub struct Field {
     pub optional: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
+    /// The lowest and highest a number may be.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -173,10 +178,10 @@ pub enum PluginState {
 impl PluginState {
     pub fn words(self) -> &'static str {
         match self {
-            PluginState::Waiting => "waiting for you to keep it",
-            PluginState::Changed => "changed since you kept it, so it waits again",
+            PluginState::Waiting => "waiting in the inbox until the person keeps it",
+            PluginState::Changed => "changed since it was kept, so it waits in the inbox again",
             PluginState::Live => "live",
-            PluginState::Off => "off",
+            PluginState::Off => "kept but turned off",
             PluginState::Discarded => "discarded",
             PluginState::Built => "a Tier 2 crate, live once built into Inline",
         }
@@ -261,6 +266,12 @@ impl Plugin {
                 let mut line = format!("- {} ({}", f.id, f.kind.word());
                 if !f.options.is_empty() {
                     line.push_str(&format!(": {}", f.options.join(", ")));
+                }
+                match (f.min, f.max) {
+                    (Some(lo), Some(hi)) => line.push_str(&format!(", {lo} to {hi}")),
+                    (Some(lo), None) => line.push_str(&format!(", at least {lo}")),
+                    (None, Some(hi)) => line.push_str(&format!(", at most {hi}")),
+                    (None, None) => {}
                 }
                 if f.optional || f.default.is_some() {
                     line.push_str(", optional");
@@ -990,7 +1001,7 @@ fn parse_field(p: &mut Plugin, m: &Mapping, place: &str, index: usize) -> Option
     unknown_keys(
         m,
         &[
-            "id", "label", "type", "help", "default", "optional", "options",
+            "id", "label", "type", "help", "default", "optional", "options", "min", "max",
         ],
         &fplace,
         &mut p.warnings,
@@ -1017,11 +1028,33 @@ fn parse_field(p: &mut Plugin, m: &Mapping, place: &str, index: usize) -> Option
         p.warnings
             .push(format!("{fplace}: `options` only applies to a choice."));
     }
-    let default = m.get("default").and_then(text_of);
-    if let Some(d) = &default
-        && let Err(e) = crate::plugin_run::check_value(kind, &options, d)
+    let mut bound = |key: &str| match m.get(key) {
+        None => None,
+        Some(v) => match v.as_f64() {
+            Some(n) if kind == FieldKind::Number => Some(n),
+            Some(_) => {
+                p.warnings
+                    .push(format!("{fplace}: `{key}` only applies to a number."));
+                None
+            }
+            None => {
+                p.problems.push(format!("{fplace}: `{key}` is a number."));
+                None
+            }
+        },
+    };
+    let (min, max) = (bound("min"), bound("max"));
+    if let (Some(lo), Some(hi)) = (min, max)
+        && lo > hi
     {
-        p.problems.push(format!("{fplace}: the default {e}"));
+        p.problems.push(format!("{fplace}: `min` is above `max`."));
+    }
+    let mut default = m.get("default").and_then(text_of);
+    if let Some(d) = &default {
+        match crate::plugin_run::normalize_value(kind, &options, (min, max), d) {
+            Ok(v) => default = Some(v),
+            Err(e) => p.problems.push(format!("{fplace}: the default {e}")),
+        }
     }
     let optional = match m.get("optional") {
         None => false,
@@ -1044,6 +1077,8 @@ fn parse_field(p: &mut Plugin, m: &Mapping, place: &str, index: usize) -> Option
         default,
         optional,
         options,
+        min,
+        max,
     })
 }
 

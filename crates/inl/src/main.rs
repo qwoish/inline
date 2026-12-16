@@ -1510,9 +1510,7 @@ fn plugin_cmd(v: Vault, cmd: PluginCmd, json: bool) -> Result<i32, Error> {
                 fields: map,
                 by_agent: false,
             })?;
-            if let Some(n) = &out.note {
-                eprintln!("inl: {n}");
-            }
+            // A "not kept yet" note is in the JSON; plain output is only the result.
             if json {
                 print_json(&out)?;
             } else {
