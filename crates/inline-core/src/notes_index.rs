@@ -173,11 +173,13 @@ fn list_notes(dir: &Path, folder: Option<&Folder>) -> Option<Vec<(String, u64)>>
 /// Brings the in-memory index for `dir` up to date and returns it locked, or `None` when
 /// the notes folder can't be listed.
 fn refresh(vault: &Vault, dir: &Path) -> Option<MutexGuard<'static, Option<NotesIndex>>> {
+    // Locked first: the journal position must not be older than the index's mark, or a
+    // refresh racing another thread would fall back to reading every note.
+    let mut guard = lock_index();
     let folder = Folder::open(dir);
     let listed = list_notes(dir, folder.as_ref())?;
     let use_file = listed.len() >= NOTES_META_MIN_FILES;
     let cache_path = vault.path(NOTES_META_CACHE);
-    let mut guard = lock_index();
     if guard.as_ref().is_none_or(|index| index.dir != dir) {
         let mut index = NotesIndex {
             dir: dir.to_path_buf(),
@@ -572,7 +574,7 @@ fn save_index_file(
         None => "-\t-\t-".to_owned(),
     };
     let checksum = sha256_hex(format!("{mark_cols}\n{body}").as_bytes());
-    crate::util::atomic_write(
+    crate::util::cache_write(
         path,
         format!("{NOTES_META_HEADER}\t{checksum}\t{mark_cols}\n{body}").as_bytes(),
     )

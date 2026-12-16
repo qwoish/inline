@@ -12,6 +12,9 @@ use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::hotkey_tray::AppEvent;
 
+/// Errors closer together than this count as one burst.
+const ERROR_QUIET: Duration = Duration::from_secs(5);
+
 pub struct VaultWatcher {
     _stop_tx: mpsc::Sender<()>,
 }
@@ -40,6 +43,7 @@ impl VaultWatcher {
             }
 
             let mut pending: Option<Instant> = None;
+            let mut last_error: Option<Instant> = None;
             let debounce = Duration::from_millis(120);
 
             loop {
@@ -58,8 +62,15 @@ impl VaultWatcher {
                             pending = Some(Instant::now());
                         }
                     }
-                    // A watcher error may mean lost events: reload to be sure.
-                    Ok(Err(_)) => pending = Some(Instant::now()),
+                    // A watcher error may mean lost events: reload to be sure, once per
+                    // burst, so an error that keeps repeating can't keep reloading.
+                    Ok(Err(_)) => {
+                        let now = Instant::now();
+                        if last_error.is_none_or(|at| now.duration_since(at) >= ERROR_QUIET) {
+                            pending = Some(now);
+                        }
+                        last_error = Some(now);
+                    }
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }

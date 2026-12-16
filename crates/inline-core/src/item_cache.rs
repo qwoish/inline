@@ -63,13 +63,14 @@ fn list(dir: &Path, folder: Option<&Folder>) -> std::io::Result<Vec<(String, u64
 /// vouch for, in one parallel pass across all folders. One result per folder, in order;
 /// a missing folder gives its `NotFound` error.
 pub(crate) fn read_folders(dirs: &[PathBuf]) -> Vec<std::io::Result<Vec<FolderFile>>> {
+    // Locked first, so no folder's journal position is older than its cached mark.
+    let mut guard = lock_cache();
     let mut listed = Vec::with_capacity(dirs.len());
     for dir in dirs {
         let folder = Folder::open(dir);
         let files = list(dir, folder.as_ref());
         listed.push((folder, files));
     }
-    let mut guard = lock_cache();
     let cache = guard.get_or_insert_with(HashMap::new);
 
     // Per folder: the files kept as they are and the ones to read.

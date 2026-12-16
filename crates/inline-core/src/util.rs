@@ -114,6 +114,16 @@ pub fn one_line(text: &str) -> String {
 
 /// Writes a file atomically: a temp file in the same folder, then a rename.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_then_rename(path, bytes, true)
+}
+
+/// Like [`atomic_write`] without waiting for the disk, for disposable caches that check
+/// themselves on read (a torn file after a crash is rebuilt).
+pub(crate) fn cache_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_then_rename(path, bytes, false)
+}
+
+fn write_then_rename(path: &Path, bytes: &[u8], sync: bool) -> Result<()> {
     let dir = path
         .parent()
         .ok_or_else(|| Error::Invalid(format!("no parent folder for {}", path.display())))?;
@@ -126,7 +136,9 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let result = (|| {
         let mut f = fs::File::create(&tmp)?;
         f.write_all(bytes)?;
-        f.sync_all()?;
+        if sync {
+            f.sync_all()?;
+        }
         drop(f);
         rename_with_retry(&tmp, path)
     })();
