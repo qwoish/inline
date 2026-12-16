@@ -213,9 +213,9 @@ impl Vault {
     pub fn search_snapshot(&self) -> Result<SearchSnapshot> {
         let names = self.profile_names()?;
         let mut entries = Vec::new();
-        for (order, name) in names.into_iter().enumerate() {
-            let Ok(p) = self.load(&name) else { continue };
-            entries.extend(profile_snapshot_entries(order, &name, &p));
+        for (order, (name, p)) in names.iter().zip(self.load_many(&names)).enumerate() {
+            let Ok(p) = p else { continue };
+            entries.extend(profile_snapshot_entries(order, name, &p));
         }
         Ok(SearchSnapshot { entries })
     }
@@ -276,17 +276,20 @@ impl Vault {
         if terms.is_empty() {
             return Ok(Vec::new());
         }
-        for (order, name) in self.profile_names()?.into_iter().enumerate() {
-            if let Some(s) = &scope
-                && name != *s
-                && !name.starts_with(&format!("{s}/"))
-            {
-                continue;
-            }
-            if !self.visible(&name) {
-                continue;
-            }
-            let Ok(p) = self.load(&name) else { continue };
+        let wanted: Vec<(usize, String)> = self
+            .profile_names()?
+            .into_iter()
+            .enumerate()
+            .filter(|(_, name)| {
+                scope
+                    .as_ref()
+                    .is_none_or(|s| name == s || name.starts_with(&format!("{s}/")))
+                    && self.visible(name)
+            })
+            .collect();
+        let loaded = self.load_many(&wanted.iter().map(|(_, n)| n).collect::<Vec<_>>());
+        for ((order, name), p) in wanted.into_iter().zip(loaded) {
+            let Ok(p) = p else { continue };
             let mut cands = vec![Candidate {
                 hit: Hit {
                     profile: name.clone(),
@@ -463,14 +466,19 @@ impl Vault {
         }
 
         let mut scored: Vec<(u32, usize, usize, Hit)> = Vec::new();
-        for (order, name) in self.profile_names()?.into_iter().enumerate() {
-            if let Some(scope) = &in_filter
-                && name != *scope
-                && !name.starts_with(&format!("{scope}/"))
-            {
-                continue;
-            }
-            let Ok(p) = self.load(&name) else { continue };
+        let wanted: Vec<(usize, String)> = self
+            .profile_names()?
+            .into_iter()
+            .enumerate()
+            .filter(|(_, name)| {
+                in_filter
+                    .as_ref()
+                    .is_none_or(|scope| name == scope || name.starts_with(&format!("{scope}/")))
+            })
+            .collect();
+        let loaded = self.load_many(&wanted.iter().map(|(_, n)| n).collect::<Vec<_>>());
+        for ((order, name), p) in wanted.into_iter().zip(loaded) {
+            let Ok(p) = p else { continue };
             let p_by = p.doc.get_str("by").unwrap_or_default().to_ascii_lowercase();
             let mut cands: Vec<(Candidate, String)> = vec![(
                 Candidate {

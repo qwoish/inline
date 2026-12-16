@@ -360,13 +360,13 @@ const LINKED_CAP: usize = 8;
 impl Vault {
     /// Every rule, reference and memory in every profile.
     pub(crate) fn item_holders(&self) -> Vec<Holder> {
-        let mut out = Vec::new();
-        for name in self.profile_names().unwrap_or_default() {
-            if let Ok(p) = self.load(&name) {
-                out.extend(p.items().cloned().map(Holder::Item));
-            }
-        }
-        out
+        let names = self.profile_names().unwrap_or_default();
+        self.load_many(&names)
+            .into_iter()
+            .flatten()
+            .flat_map(|p| p.items().cloned().collect::<Vec<_>>())
+            .map(Holder::Item)
+            .collect()
     }
 
     /// Every profile, as something that carries links.

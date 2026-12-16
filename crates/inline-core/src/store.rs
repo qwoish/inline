@@ -38,6 +38,7 @@ pub(crate) struct WriteLock {
 
 impl Drop for WriteLock {
     fn drop(&mut self) {
+        crate::notes::clear_read_batch();
         let _ = self.file.unlock();
     }
 }
@@ -364,6 +365,7 @@ impl Vault {
     /// interrupted prior write before the new operation reads or modifies vault state.
     pub(crate) fn write_lock(&self) -> Result<WriteLock> {
         let lock = self.lock_with_timeout(LOCK)?;
+        crate::notes::clear_read_batch();
         if self.journal_active()? {
             require_clean_recovery(self.recover_interrupted_locked(&lock)?)?;
         }

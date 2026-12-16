@@ -33,7 +33,7 @@ pub use gitconfig::GitEnv;
 pub use links::{Backlink, Holder, Link, LinkList, LinkView, Target};
 pub use notes::{
     HomeNotes, LETTER_CHARS, NewNote, NewSaved, Note, NoteFilter, NotePart, NotePartEdit,
-    NotePartKey, NoteSummary, NoteView, START_CHARS, SavedKind,
+    NotePartKey, NoteSummary, NoteView, ReadBatchGuard, START_CHARS, SavedKind,
 };
 pub use ops::{
     AddRule, GetResult, ImageInput, ProfileSummary, Saved, StartResult, UndoResult, hook_text,

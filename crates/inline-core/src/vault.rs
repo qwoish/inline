@@ -397,6 +397,86 @@ impl Vault {
 
     /// Loads a profile whatever its lock says. Use [`Vault::load_visible`] for agents.
     pub fn load(&self, name: &str) -> Result<Profile> {
+        self.load_many(&[name])
+            .pop()
+            .unwrap_or_else(|| Err(Error::NotFound(format!("No profile named \"{name}\"."))))
+    }
+
+    /// Loads several profiles, as [`Vault::load`] does each, reading all their item
+    /// files in one parallel pass. Results keep the order of `names`.
+    pub fn load_many<S: AsRef<str>>(&self, names: &[S]) -> Vec<Result<Profile>> {
+        let mut shells = Vec::with_capacity(names.len());
+        let mut raw_entries: Vec<(usize, Kind, PathBuf, String)> = Vec::new();
+        for (index, name) in names.iter().enumerate() {
+            shells.push(self.profile_shell(name.as_ref(), index, &mut raw_entries));
+        }
+        let results = crate::util::par_map(raw_entries, |(index, kind, path, item_rel)| {
+            let parsed = fs::read_to_string(&path)
+                .map_err(|e| format!("{item_rel}: {e}"))
+                .and_then(|text| Doc::parse(&text).map_err(|e| format!("{item_rel}: {e}")))
+                .map(|doc| {
+                    let id = doc.get_str("id").unwrap_or_else(|| item_rel.clone());
+                    (kind, id, item_rel, doc)
+                });
+            (index, parsed)
+        });
+        for (index, parsed) in results {
+            let Some(Ok((profile, _))) = shells.get_mut(index) else {
+                continue;
+            };
+            match parsed {
+                Ok((kind, id, rel, doc)) => {
+                    let item = Item {
+                        kind,
+                        id,
+                        profile: profile.name.clone(),
+                        rel,
+                        doc,
+                    };
+                    match kind {
+                        Kind::Rule => profile.rules.push(item),
+                        Kind::Reference => profile.references.push(item),
+                        Kind::Memory => profile.memory.push(item),
+                    }
+                }
+                Err(prob) => profile.problems.push(prob),
+            }
+        }
+        shells
+            .into_iter()
+            .map(|shell| {
+                let (mut profile, dir) = shell?;
+                for items in [
+                    &mut profile.rules,
+                    &mut profile.references,
+                    &mut profile.memory,
+                ] {
+                    items.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.rel.cmp(&b.rel)));
+                }
+                if let Ok(entries) = fs::read_dir(&dir) {
+                    for entry in entries.flatten() {
+                        let fname = entry.file_name().to_string_lossy().into_owned();
+                        if ITEM_DIRS.contains(&fname.as_str()) || fname.starts_with('.') {
+                            continue;
+                        }
+                        if entry.path().join(PROFILE_FILE).is_file() {
+                            profile.children.push(format!("{}/{fname}", profile.name));
+                        }
+                    }
+                }
+                profile.children.sort();
+                Ok(profile)
+            })
+            .collect()
+    }
+
+    /// Reads `profile.md` and lists the profile's item files into `raw_entries`.
+    fn profile_shell(
+        &self,
+        name: &str,
+        index: usize,
+        raw_entries: &mut Vec<(usize, Kind, PathBuf, String)>,
+    ) -> Result<(Profile, PathBuf)> {
         let name = check_profile_name(name)?;
         let rel = Self::profile_rel(&name);
         let dir = self.path(&rel);
@@ -410,7 +490,7 @@ impl Vault {
         };
         let doc =
             Doc::parse(&text).map_err(|e| Error::Invalid(format!("{}: {e}", file.display())))?;
-        let mut profile = Profile {
+        let profile = Profile {
             name: name.clone(),
             doc,
             rules: Vec::new(),
@@ -419,7 +499,6 @@ impl Vault {
             children: Vec::new(),
             problems: Vec::new(),
         };
-        let mut raw_entries: Vec<(Kind, PathBuf, String)> = Vec::new();
         for kind in [Kind::Rule, Kind::Reference, Kind::Memory] {
             let kdir = dir.join(kind.dir());
             match fs::read_dir(&kdir) {
@@ -430,64 +509,14 @@ impl Vault {
                             continue;
                         }
                         let item_rel = format!("{rel}/{}/{fname}", kind.dir());
-                        raw_entries.push((kind, entry.path(), item_rel));
+                        raw_entries.push((index, kind, entry.path(), item_rel));
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(Error::io(kdir.display(), e)),
             }
         }
-        let name_owned = name.clone();
-        let results = crate::util::par_map(raw_entries, |(kind, path, item_rel)| {
-            let text = match fs::read_to_string(&path) {
-                Ok(t) => t,
-                Err(e) => return Err(format!("{item_rel}: {e}")),
-            };
-            let doc = match Doc::parse(&text) {
-                Ok(d) => d,
-                Err(e) => return Err(format!("{item_rel}: {e}")),
-            };
-            let id = doc.get_str("id").unwrap_or_else(|| item_rel.clone());
-            Ok(Item {
-                kind,
-                id,
-                profile: name_owned.clone(),
-                rel: item_rel,
-                doc,
-            })
-        });
-        for r in results {
-            match r {
-                Ok(item) => match item.kind {
-                    Kind::Rule => profile.rules.push(item),
-                    Kind::Reference => profile.references.push(item),
-                    Kind::Memory => profile.memory.push(item),
-                },
-                Err(prob) => profile.problems.push(prob),
-            }
-        }
-        profile
-            .rules
-            .sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.rel.cmp(&b.rel)));
-        profile
-            .references
-            .sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.rel.cmp(&b.rel)));
-        profile
-            .memory
-            .sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.rel.cmp(&b.rel)));
-        if let Ok(entries) = fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                let fname = entry.file_name().to_string_lossy().into_owned();
-                if ITEM_DIRS.contains(&fname.as_str()) || fname.starts_with('.') {
-                    continue;
-                }
-                if entry.path().join(PROFILE_FILE).is_file() {
-                    profile.children.push(format!("{name}/{fname}"));
-                }
-            }
-        }
-        profile.children.sort();
-        Ok(profile)
+        Ok((profile, dir))
     }
 
     /// True when agents working in this vault's cwd may see the profile.
@@ -576,6 +605,14 @@ impl Vault {
         private: bool,
         keep: impl Fn(&str, &Doc) -> bool + Sync,
     ) -> Result<Vec<Item>> {
+        if let Some(items) = crate::notes::read_batch_items() {
+            return Ok(items
+                .iter()
+                .filter(|item| private || self.visible(&item.profile))
+                .filter(|item| keep(&item.id, &item.doc))
+                .cloned()
+                .collect());
+        }
         let mut files = Vec::new();
         for profile in self.profile_names()? {
             if !private && !self.visible(&profile) {

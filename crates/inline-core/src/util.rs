@@ -263,7 +263,7 @@ where
     let workers = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4)
-        .clamp(2, 8)
+        .clamp(2, 12)
         .min(items.len());
     let chunk_size = items.len().div_ceil(workers);
     let mut iter = items.into_iter();

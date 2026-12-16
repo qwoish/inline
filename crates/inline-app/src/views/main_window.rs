@@ -390,6 +390,8 @@ impl MainWindow {
 
         let thumbs = ThumbCache::default();
         let load_t0 = std::time::Instant::now();
+        // Startup builds Home, the page and its lists from one read of the notes folder.
+        let startup_batch = vault.read_batch();
         let vault_stamp = VaultStamp::capture(&vault);
         let reminder_date = crate::notes_model::local_date_in(0);
         let (home, loaded_profiles, projects_cache) =
@@ -664,6 +666,7 @@ impl MainWindow {
         if !matches!(this.active_page, ActivePage::Note(_) | ActivePage::Notes) {
             this.load_about(cx);
         }
+        drop(startup_batch);
 
         if opts.start_review && this.active_page == ActivePage::Profile {
             this.review_mode = this.page.review_count() > 0;
@@ -846,15 +849,28 @@ impl MainWindow {
         let cold_init = initial_load.as_secs_f64() * 1000.0;
         let mut warm_init = Vec::new();
         for _ in 0..5 {
+            // The same reads as the window constructor: one batch, page built from Home's data.
             let t = std::time::Instant::now();
-            let (_h, profs, _projs) = HomeModel::load_with_data(
+            let _batch = self.vault.read_batch();
+            let (h, profs, _projs) = HomeModel::load_with_data(
                 &self.vault,
                 &self.thumbs,
                 self.sample_plugins,
                 &self.accepted_plugin_ids,
             );
-            let _p = PageModel::from_loaded_profiles(&self.vault, "main", &self.thumbs, &profs);
+            let _p = PageModel::from_loaded_profiles_with_saved(
+                &self.vault,
+                "main",
+                &self.thumbs,
+                &profs,
+                Some(&h.saved),
+            );
             let _s = Vault::search_snapshot_from_profiles(&profs);
+            let _items = self.vault.read_batch_with_profiles(&profs);
+            let _a = crate::notes_model::AboutLists::load(
+                &self.vault,
+                &inline_core::Target::Profile("main".into()),
+            );
             warm_init.push(t.elapsed().as_secs_f64() * 1000.0);
         }
         print_row("initial_load", cold_init, &warm_init);
@@ -918,13 +934,18 @@ impl MainWindow {
             .first()
             .map(|n| n.id.clone());
         if let Some(id) = sample_note_id {
+            // As `open_note` does: one batch with the profiles the window already holds.
+            let note_open = |this: &Self| {
+                let _batch = this.vault.read_batch_with_profiles(&this.profiles_cache);
+                let _ = crate::notes_model::NotePage::load(&this.vault, &id);
+            };
             let t = std::time::Instant::now();
-            let _ = crate::notes_model::NotePage::load(&self.vault, &id);
+            note_open(self);
             let cold_note = t.elapsed().as_secs_f64() * 1000.0;
             let mut warm_note = Vec::new();
             for _ in 0..7 {
                 let t = std::time::Instant::now();
-                let _ = crate::notes_model::NotePage::load(&self.vault, &id);
+                note_open(self);
                 warm_note.push(t.elapsed().as_secs_f64() * 1000.0);
             }
             print_row("note_open", cold_note, &warm_note);
@@ -1140,6 +1161,8 @@ impl MainWindow {
             return;
         }
         let name = self.page.profile_name.clone();
+        let vault = self.vault.clone();
+        let _batch = vault.read_batch();
         let (home, loaded_profiles, projects) = HomeModel::load_with_data(
             &self.vault,
             &self.thumbs,
@@ -1751,6 +1774,8 @@ impl MainWindow {
         if push_history && profile_name != self.page.profile_name {
             self.history.push(self.page.profile_name.clone());
         }
+        let vault = self.vault.clone();
+        let _batch = vault.read_batch_with_profiles(&self.profiles_cache);
         self.page = PageModel::from_loaded_profiles_with_saved(
             &self.vault,
             profile_name,

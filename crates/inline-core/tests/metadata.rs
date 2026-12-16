@@ -316,3 +316,108 @@ fn warmed_metadata_reads_same_size_edits_with_restored_mtime() {
         );
     }
 }
+
+#[test]
+fn read_batches_share_one_read_and_drop_it_on_writes() {
+    for fillers in [0, 64] {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = Vault::open(tmp.path()).unwrap();
+        let root = vault.root().to_path_buf();
+        fs::create_dir_all(root.join("notes")).unwrap();
+        populate(&root);
+        for n in 0..fillers {
+            fs::write(
+                root.join(format!("notes/filler-{n}.md")),
+                "Private filler.\n",
+            )
+            .unwrap();
+        }
+        {
+            // Every lookup in a batch agrees with full YAML parsing.
+            let _batch = vault.read_batch();
+            check_parity(&vault);
+            let nested = vault.read_batch();
+            check_parity(&vault);
+            drop(nested);
+            assert!(vault.load_profile("main").unwrap().contains("Flow letter"));
+
+            // A write inside the batch drops its snapshot, so the next lookup sees it.
+            let saved = vault
+                .add_note(inline_core::NewNote {
+                    title: Some("Batch letter".into()),
+                    body: "marmotproof written during a batch.".into(),
+                    about: Some("profile:main".into()),
+                    letter: true,
+                    share: true,
+                    remind: None,
+                    image: None,
+                })
+                .unwrap();
+            assert_eq!(vault.find_note(&saved.id).unwrap().id, saved.id);
+            assert!(vault.load_profile("main").unwrap().contains("Batch letter"));
+            check_parity(&vault);
+        }
+
+        // After the batch, an in-place edit with the same size and restored time is seen.
+        let path = root.join("notes/flow.md");
+        let before = fs::read_to_string(&path).unwrap();
+        let stamp = fs::metadata(&path).unwrap().modified().unwrap();
+        {
+            let _batch = vault.read_batch();
+            assert!(vault.load_profile("main").unwrap().contains("Flow letter"));
+        }
+        let edited = before.replace("Flow letter", "Flow lettex");
+        assert_eq!(edited.len(), before.len());
+        fs::write(&path, &edited).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap();
+        let _batch = vault.read_batch();
+        let text = vault.load_profile("main").unwrap();
+        assert!(text.contains("Flow lettex") && !text.contains("Flow letter"));
+        check_parity(&vault);
+    }
+}
+
+#[test]
+fn batches_seeded_with_loaded_profiles_match_item_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let vault = Vault::open(tmp.path()).unwrap();
+    let root = vault.root().to_path_buf();
+    fs::create_dir_all(root.join("profiles/main/references")).unwrap();
+    let plain = "profiles/main/references/handwritten.md";
+    fs::write(root.join(plain), "Handwritten reference.\n").unwrap();
+    fs::write(
+        root.join("profiles/main/references/flow.md"),
+        format!("---\n{{id: FLOW-REF, title: Flow backlink, links: ['id:{plain}']}}\n---\nBody.\n"),
+    )
+    .unwrap();
+    let listed = |v: &Vault| {
+        let list = v.link_list(plain).unwrap();
+        list.backlinks
+            .iter()
+            .map(|b| b.from.to_string())
+            .collect::<Vec<_>>()
+    };
+    let unbatched = listed(&vault);
+    assert_eq!(unbatched, ["id:FLOW-REF"]);
+    let profiles: Vec<_> = vault
+        .profile_names()
+        .unwrap()
+        .iter()
+        .map(|name| vault.load(name).unwrap())
+        .collect();
+    {
+        let _batch = vault.read_batch_with_profiles(&profiles);
+        assert_eq!(listed(&vault), unbatched);
+        assert_eq!(vault.get("FLOW-REF").unwrap().id, "FLOW-REF");
+        // A write inside the batch drops the seeded items, so new links are seen.
+        vault.add_link("FLOW-REF", "profile:main", None).unwrap();
+        let linked = vault.link_list("profile:main").unwrap();
+        assert_eq!(linked.backlinks.len(), 1, "{linked:?}");
+    }
+    assert_eq!(vault.link_list("profile:main").unwrap().backlinks.len(), 1);
+}

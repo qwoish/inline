@@ -366,6 +366,7 @@ pub struct NotePage {
 
 impl NotePage {
     pub fn load(vault: &Vault, id: &str) -> Result<Self, String> {
+        let _batch = vault.read_batch();
         let note = vault
             .find_note(&format!("id:{id}"))
             .map_err(|e| e.to_string())?;
@@ -586,6 +587,7 @@ pub struct AboutLists {
 impl AboutLists {
     /// `target` is a project or a profile.
     pub fn load(vault: &Vault, target: &Target) -> Self {
+        let _batch = vault.read_batch();
         let mut about = vault.summaries(&vault.notes_about(target));
         about.reverse();
         let (letters, notes): (Vec<_>, Vec<_>) = about.into_iter().partition(|s| s.letter);

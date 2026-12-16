@@ -121,11 +121,12 @@ impl HomeModel {
         include_sample_plugins: bool,
         accepted_plugin_ids: &[String],
     ) -> (Self, Vec<Profile>, Vec<inline_core::Project>) {
+        let _batch = vault.read_batch();
         let all_names = vault.profile_names().unwrap_or_default();
         let mut titles: HashMap<String, String> = HashMap::new();
         let mut loaded = Vec::with_capacity(all_names.len());
-        for name in &all_names {
-            if let Ok(p) = vault.load(name) {
+        for (name, p) in all_names.iter().zip(vault.load_many(&all_names)) {
+            if let Ok(p) = p {
                 titles.insert(name.clone(), p.title());
                 loaded.push(p);
             }
@@ -351,15 +352,6 @@ impl PageModel {
     }
 
     /// Builds a `PageModel` reusing already-loaded profiles and saved items.
-    pub fn from_loaded_profiles(
-        vault: &Vault,
-        profile_name: &str,
-        thumbs: &ThumbCache,
-        profiles: &[Profile],
-    ) -> Self {
-        Self::from_loaded_profiles_with_saved(vault, profile_name, thumbs, profiles, None)
-    }
-
     pub fn from_loaded_profiles_with_saved(
         vault: &Vault,
         profile_name: &str,

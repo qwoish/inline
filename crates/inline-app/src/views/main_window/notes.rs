@@ -131,7 +131,11 @@ impl MainWindow {
 
     /// Opens a note or letter, remembering the page it was opened from.
     pub(super) fn open_note(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        match NotePage::load(&self.vault, id) {
+        let loaded = {
+            let _batch = self.vault.read_batch_with_profiles(&self.profiles_cache);
+            NotePage::load(&self.vault, id)
+        };
+        match loaded {
             Ok(page) => {
                 if !matches!(self.active_page, ActivePage::Note(_)) {
                     self.notes.back = match &self.active_page {
@@ -205,10 +209,10 @@ impl MainWindow {
         *self.notes.item_notes.borrow_mut() = None;
         match self.active_page.clone() {
             ActivePage::Notes => self.notes.model = NotesModel::load(&self.vault),
-            ActivePage::Note(id) => match NotePage::load(&self.vault, &id) {
-                Ok(p) => self.notes.page = Some(p),
-                Err(_) => self.notes.page = None,
-            },
+            ActivePage::Note(id) => {
+                let _batch = self.vault.read_batch_with_profiles(&self.profiles_cache);
+                self.notes.page = NotePage::load(&self.vault, &id).ok();
+            }
             ActivePage::Project(_) | ActivePage::Profile | ActivePage::Gallery => {
                 self.load_about(cx)
             }
@@ -224,6 +228,7 @@ impl MainWindow {
             _ => Some(Target::Profile(self.page.profile_name.clone())),
         };
         if let Some(t) = target {
+            let _batch = self.vault.read_batch_with_profiles(&self.profiles_cache);
             self.notes.about = AboutLists::load(&self.vault, &t);
             self.notes.about_of = Some(t);
         }
@@ -233,6 +238,7 @@ impl MainWindow {
         if self.notes.about_of.as_ref() == Some(target) {
             self.notes.about.clone()
         } else {
+            let _batch = self.vault.read_batch_with_profiles(&self.profiles_cache);
             AboutLists::load(&self.vault, target)
         }
     }
