@@ -34,11 +34,15 @@ pub(crate) const DEFAULT_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 /// Released automatically on drop or if the holding process exits unexpectedly.
 pub(crate) struct WriteLock {
     file: fs::File,
+    /// The vault write lock, not the log's: vault files may change while it is held.
+    vault: bool,
 }
 
 impl Drop for WriteLock {
     fn drop(&mut self) {
-        crate::notes::clear_read_batch();
+        if self.vault {
+            crate::notes::clear_read_batch();
+        }
         let _ = self.file.unlock();
     }
 }
@@ -289,7 +293,13 @@ impl Vault {
         let mut backoff = Duration::from_millis(2);
         loop {
             match file.try_lock() {
-                Ok(()) => return Ok(WriteLock { file }),
+                Ok(()) => {
+                    let vault = rel == LOCK;
+                    if vault {
+                        crate::notes::clear_read_batch();
+                    }
+                    return Ok(WriteLock { file, vault });
+                }
                 Err(fs::TryLockError::WouldBlock) => {
                     let now = Instant::now();
                     if now >= deadline {
@@ -365,7 +375,6 @@ impl Vault {
     /// interrupted prior write before the new operation reads or modifies vault state.
     pub(crate) fn write_lock(&self) -> Result<WriteLock> {
         let lock = self.lock_with_timeout(LOCK)?;
-        crate::notes::clear_read_batch();
         if self.journal_active()? {
             require_clean_recovery(self.recover_interrupted_locked(&lock)?)?;
         }

@@ -2,11 +2,12 @@
 //! projects and requests for review added by agents or `inl` appear in the open window.
 //! Inline's own bookkeeping under `.inline/` is ignored.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use notify::event::ModifyKind;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::hotkey_tray::AppEvent;
@@ -45,9 +46,15 @@ impl VaultWatcher {
                 if stop_rx.try_recv().is_ok() {
                     break;
                 }
-                match raw_rx.recv_timeout(Duration::from_millis(50)) {
+                // Wake often only while a change waits for its debounce.
+                let wait = if pending.is_some() {
+                    Duration::from_millis(50)
+                } else {
+                    Duration::from_secs(1)
+                };
+                match raw_rx.recv_timeout(wait) {
                     Ok(Ok(ev)) => {
-                        if is_relevant(&ev.kind) && ev.paths.iter().any(|p| !p.starts_with(&own)) {
+                        if is_relevant(&ev, &own) {
                             pending = Some(Instant::now());
                         }
                     }
@@ -68,9 +75,68 @@ impl VaultWatcher {
     }
 }
 
-fn is_relevant(kind: &EventKind) -> bool {
-    matches!(
-        kind,
-        EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
-    )
+/// A change to vault content outside `.inline/`. Reading a folder can update its access
+/// time, which Windows reports as a plain modify of the folder: that is not a change. Real
+/// changes inside a folder also arrive for the files themselves, and renames of a folder
+/// keep their own kind.
+fn is_relevant(ev: &Event, own: &Path) -> bool {
+    let content = match ev.kind {
+        EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_)) => {
+            true
+        }
+        EventKind::Modify(_) => ev.paths.iter().any(|p| !p.is_dir()),
+        _ => false,
+    };
+    content && ev.paths.iter().any(|p| !p.starts_with(own))
+}
+
+#[cfg(test)]
+mod tests {
+    use notify::event::{CreateKind, DataChange, RenameMode};
+
+    use super::*;
+
+    #[test]
+    fn folder_reads_are_not_vault_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let own = root.join(".inline");
+        let rules = root.join("profiles/ui/rules");
+        std::fs::create_dir_all(&rules).unwrap();
+        std::fs::create_dir_all(&own).unwrap();
+        let rule = rules.join("calm.md");
+        std::fs::write(&rule, "Keep it calm.\n").unwrap();
+        let event = |kind, path: &Path| Event::new(kind).add_path(path.to_path_buf());
+
+        // Windows reports a folder's access-time update as a plain modify of the folder.
+        assert!(!is_relevant(
+            &event(EventKind::Modify(ModifyKind::Any), &rules),
+            &own
+        ));
+        assert!(is_relevant(
+            &event(EventKind::Modify(ModifyKind::Any), &rule),
+            &own
+        ));
+        assert!(is_relevant(
+            &event(EventKind::Modify(ModifyKind::Data(DataChange::Any)), &rule),
+            &own
+        ));
+        assert!(is_relevant(
+            &event(EventKind::Modify(ModifyKind::Name(RenameMode::To)), &rules),
+            &own
+        ));
+        assert!(is_relevant(
+            &event(EventKind::Create(CreateKind::Any), &rules),
+            &own
+        ));
+        // A deleted file no longer exists, so it can't be mistaken for a folder.
+        assert!(is_relevant(
+            &event(EventKind::Modify(ModifyKind::Any), &rules.join("gone.md")),
+            &own
+        ));
+        assert!(!is_relevant(
+            &event(EventKind::Modify(ModifyKind::Any), &own.join("log.jsonl")),
+            &own
+        ));
+    }
 }
