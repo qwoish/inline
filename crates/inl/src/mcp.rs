@@ -282,6 +282,7 @@ impl Server {
                     action: need(args, "action")?,
                     fields,
                     by_agent: true,
+                    preview: false,
                 })?;
                 let mut blocks = Vec::new();
                 let mut said = out.text.clone();

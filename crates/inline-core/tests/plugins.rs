@@ -38,6 +38,7 @@ fn run(
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect::<BTreeMap<_, _>>(),
         by_agent,
+        preview: false,
     })
 }
 
@@ -351,4 +352,75 @@ fn choices_match_in_any_case_and_numbers_keep_to_their_range() {
         run(&v, "range", "go", &[("n", "2.5")], false).unwrap().text,
         "2.5"
     );
+}
+
+#[test]
+fn ranges_colours_sentences_and_previews() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = vault(tmp.path());
+    write_plugin(
+        &v,
+        "clip",
+        "---\nname: Clip\nabout: Cuts a part.\nactions:\n  - id: cut\n    sentence: Keep {trim} as {kind}\n    preview: [show.ps1, \"{trim.length}\", \"{tint}\"]\n    fields:\n      - id: video\n        type: file\n      - id: trim\n        type: range\n        of: video\n        default: 0:04-0:10\n      - id: kind\n        type: choice\n        options: [GIF, MP4]\n        default: GIF\n      - id: tint\n        type: colour\n        default: \"#3b4fd8\"\n    run: [show.ps1, \"{trim.from}\", \"{trim.to}\", \"{trim}\"]\n---\n",
+        &[(
+            "show.ps1",
+            "Write-Output (($args -join ' ') + ' ' + $env:INLINE_FIELD_TRIM_LENGTH)\n",
+        )],
+    );
+    let p = v.plugin("clip").unwrap();
+    assert!(p.problems.is_empty(), "{:?}", p.problems);
+    let a = p.action("cut").unwrap();
+    assert_eq!(a.sentence.as_deref(), Some("Keep {trim} as {kind}"));
+    assert_eq!(a.fields[1].default.as_deref(), Some("4-10"));
+    assert_eq!(a.fields[1].of.as_deref(), Some("video"));
+
+    let video = tmp.path().join("v.mp4");
+    fs::write(&video, b"x").unwrap();
+    let path = video.to_string_lossy().to_string();
+    let out = run(
+        &v,
+        "clip",
+        "cut",
+        &[("video", &path), ("trim", "1.5-3")],
+        false,
+    )
+    .unwrap();
+    assert_eq!(out.text, "1.5 3 1.5-3 1.5");
+    let mut req = inline_core::RunPlugin {
+        plugin: "clip".into(),
+        action: "cut".into(),
+        by_agent: false,
+        preview: true,
+        ..Default::default()
+    };
+    req.fields.insert("video".into(), path.clone());
+    assert_eq!(v.run_plugin(req).unwrap().text, "6 #3b4fd8 6");
+    let bad = run(
+        &v,
+        "clip",
+        "cut",
+        &[("video", &path), ("trim", "10-4")],
+        false,
+    );
+    assert!(
+        bad.unwrap_err()
+            .to_string()
+            .contains("isn't a part of a video")
+    );
+
+    // Mistakes are said plainly.
+    write_plugin(
+        &v,
+        "broken",
+        "---\nname: Broken\nabout: x\nactions:\n  - id: go\n    sentence: Use {nothing}\n    live: maybe\n    fields:\n      - id: part\n        type: range\n    run: [show.ps1, \"{part.middle}\"]\n---\n",
+        &[("show.ps1", "Write-Output hi\n")],
+    );
+    let problems = v.plugin("broken").unwrap().problems.join("\n");
+    assert!(
+        problems.contains("the sentence uses {nothing}"),
+        "{problems}"
+    );
+    assert!(problems.contains("`live` is true or false"), "{problems}");
+    assert!(problems.contains("a range needs `of`"), "{problems}");
+    assert!(problems.contains("run uses {part.middle}"), "{problems}");
 }

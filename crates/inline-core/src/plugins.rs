@@ -49,6 +49,10 @@ pub enum FieldKind {
     File,
     Folder,
     Toggle,
+    /// A colour such as `#3b4fd8`. Inline shows the colour itself.
+    Colour,
+    /// A part of the video or sound in another field, in seconds: `4-10`.
+    Range,
 }
 
 impl FieldKind {
@@ -61,6 +65,8 @@ impl FieldKind {
             "file" => FieldKind::File,
             "folder" => FieldKind::Folder,
             "toggle" => FieldKind::Toggle,
+            "colour" | "color" => FieldKind::Colour,
+            "range" => FieldKind::Range,
             _ => return None,
         })
     }
@@ -73,6 +79,8 @@ impl FieldKind {
             FieldKind::File => "file",
             FieldKind::Folder => "folder",
             FieldKind::Toggle => "toggle",
+            FieldKind::Colour => "colour",
+            FieldKind::Range => "range",
         }
     }
 }
@@ -127,7 +135,14 @@ pub struct Field {
     pub min: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max: Option<f64>,
+    /// For a range: the file field whose video or sound it's part of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub of: Option<String>,
 }
+
+/// The values a range field adds for the program: `{trim.from}`, `{trim.to}`,
+/// `{trim.length}`, in seconds.
+pub const RANGE_PARTS: [&str; 3] = ["from", "to", "length"];
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Action {
@@ -142,6 +157,17 @@ pub struct Action {
     pub result: ResultKind,
     #[serde(serialize_with = "secs")]
     pub timeout: Duration,
+    /// How the screen reads, such as `Make a {kind} of {trim}`: fields named here appear
+    /// inside the sentence.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sentence: Option<String>,
+    /// Runs by itself as values change, with no button.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub live: bool,
+    /// A quick program whose first line Inline shows large as values change, before the
+    /// action runs, such as `1280 × 800 → 2560 × 1600`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub preview: Vec<String>,
 }
 
 fn secs<S: serde::Serializer>(d: &Duration, s: S) -> std::result::Result<S::Ok, S::Error> {
@@ -266,6 +292,12 @@ impl Plugin {
                 let mut line = format!("- {} ({}", f.id, f.kind.word());
                 if !f.options.is_empty() {
                     line.push_str(&format!(": {}", f.options.join(", ")));
+                }
+                if f.kind == FieldKind::Range {
+                    line.push_str(&format!(
+                        ": seconds as from-to, such as 4-10, of {}",
+                        f.of.as_deref().unwrap_or("the file")
+                    ));
                 }
                 match (f.min, f.max) {
                     (Some(lo), Some(hi)) => line.push_str(&format!(", {lo} to {hi}")),
@@ -838,7 +870,8 @@ fn parse_action(p: &mut Plugin, m: &Mapping, index: usize) -> Option<Action> {
     unknown_keys(
         m,
         &[
-            "id", "label", "about", "for", "fields", "run", "result", "timeout",
+            "id", "label", "about", "for", "fields", "run", "result", "timeout", "sentence",
+            "live", "preview",
         ],
         &place,
         &mut p.warnings,
@@ -933,17 +966,77 @@ fn parse_action(p: &mut Plugin, m: &Mapping, index: usize) -> Option<Action> {
             }
         },
     };
-    if !run.is_empty() {
-        let names: HashSet<&str> = fields.iter().map(|f| f.id.as_str()).collect();
-        for arg in &run {
+    let live = match m.get("live") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            p.problems
+                .push(format!("{place}: `live` is true or false."));
+            false
+        }
+    };
+    let preview = match m.get("preview") {
+        None => Vec::new(),
+        Some(v) => match list_of(v) {
+            Some(r) if !r.is_empty() => r,
+            _ => {
+                p.problems.push(format!(
+                    "{place}: `preview` is a program and its arguments, like `run`."
+                ));
+                Vec::new()
+            }
+        },
+    };
+    let sentence = m.get("sentence").and_then(text_of);
+    if let Some(sn) = &sentence {
+        match crate::plugin_run::placeholders(sn) {
+            Ok(found) => {
+                for name in found {
+                    if !fields.iter().any(|f| f.id == name) {
+                        p.problems.push(format!(
+                            "{place}: the sentence uses {{{name}}}, but there's no field called {name}."
+                        ));
+                    }
+                }
+            }
+            Err(e) => p.problems.push(format!("{place}: the sentence {e}")),
+        }
+    }
+    for f in fields.iter().filter(|f| f.kind == FieldKind::Range) {
+        match &f.of {
+            Some(of)
+                if fields
+                    .iter()
+                    .any(|g| &g.id == of && g.kind == FieldKind::File) => {}
+            Some(of) => p.problems.push(format!(
+                "{place}, field {}: `of` names {of}, which isn't a file field of this action.",
+                f.id
+            )),
+            None => p.problems.push(format!(
+                "{place}, field {}: a range needs `of`, the file field it's part of.",
+                f.id
+            )),
+        }
+    }
+    let known = |name: &str| {
+        if fields.iter().any(|f| f.id == name) || BUILT_IN_PLACEHOLDERS.contains(&name) {
+            return true;
+        }
+        name.split_once('.').is_some_and(|(id, part)| {
+            RANGE_PARTS.contains(&part)
+                && fields
+                    .iter()
+                    .any(|f| f.id == id && f.kind == FieldKind::Range)
+        })
+    };
+    for (what, line) in [("run", &run), ("preview", &preview)] {
+        for arg in line {
             match crate::plugin_run::placeholders(arg) {
                 Ok(found) => {
                     for name in found {
-                        if !names.contains(name.as_str())
-                            && !BUILT_IN_PLACEHOLDERS.contains(&name.as_str())
-                        {
+                        if !known(&name) {
                             p.problems.push(format!(
-                                "{place}: run uses {{{name}}}, but there's no field called {name}."
+                                "{place}: {what} uses {{{name}}}, but there's no field called {name}."
                             ));
                         }
                     }
@@ -951,6 +1044,8 @@ fn parse_action(p: &mut Plugin, m: &Mapping, index: usize) -> Option<Action> {
                 Err(e) => p.problems.push(format!("{place}: {e}")),
             }
         }
+    }
+    if !run.is_empty() {
         match crate::plugin_run::locate_program(&p.dir, &run) {
             crate::plugin_run::Located::Found(path) => {
                 if path.starts_with(p.dir.join(PLUGIN_DATA_DIR)) {
@@ -976,6 +1071,9 @@ fn parse_action(p: &mut Plugin, m: &Mapping, index: usize) -> Option<Action> {
         run,
         result,
         timeout: Duration::from_secs(timeout),
+        sentence,
+        live,
+        preview,
     })
 }
 
@@ -1001,7 +1099,7 @@ fn parse_field(p: &mut Plugin, m: &Mapping, place: &str, index: usize) -> Option
     unknown_keys(
         m,
         &[
-            "id", "label", "type", "help", "default", "optional", "options", "min", "max",
+            "id", "label", "type", "help", "default", "optional", "options", "min", "max", "of",
         ],
         &fplace,
         &mut p.warnings,
@@ -1012,7 +1110,7 @@ fn parse_field(p: &mut Plugin, m: &Mapping, place: &str, index: usize) -> Option
             Some(k) => k,
             None => {
                 p.problems.push(format!(
-                    "{fplace}: `type` is text, long-text, number, choice, file, folder or toggle."
+                    "{fplace}: `type` is text, long-text, number, choice, file, folder, toggle, colour or range."
                 ));
                 FieldKind::Text
             }
@@ -1079,6 +1177,7 @@ fn parse_field(p: &mut Plugin, m: &Mapping, place: &str, index: usize) -> Option
         options,
         min,
         max,
+        of: m.get("of").and_then(text_of),
     })
 }
 

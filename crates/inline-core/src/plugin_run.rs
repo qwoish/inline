@@ -243,8 +243,36 @@ pub(crate) fn normalize_value(
             "false" | "no" | "off" => Ok("false".into()),
             _ => Err(format!("\"{value}\" isn't true or false.")),
         },
+        FieldKind::Range => parse_range(value)
+            .map(|(a, b)| format!("{}-{}", secs_text(a), secs_text(b)))
+            .ok_or_else(|| {
+                format!("\"{value}\" isn't a part of a video, such as 4-10 or 0:04-0:10.")
+            }),
+        FieldKind::Colour if value.trim().is_empty() => Err("is empty.".into()),
+        FieldKind::Colour => Ok(value.trim().to_string()),
         _ => Ok(value.to_string()),
     }
+}
+
+/// `4-10`, `4.5-10` or `0:04-0:10` as seconds.
+pub fn parse_range(value: &str) -> Option<(f64, f64)> {
+    let (a, b) = value.trim().split_once('-')?;
+    let secs = |t: &str| -> Option<f64> {
+        let t = t.trim();
+        let n = match t.split_once(':') {
+            Some((m, s)) => m.trim().parse::<f64>().ok()? * 60.0 + s.trim().parse::<f64>().ok()?,
+            None => t.parse::<f64>().ok()?,
+        };
+        (n.is_finite() && n >= 0.0).then_some(n)
+    };
+    let (a, b) = (secs(a)?, secs(b)?);
+    (b > a).then_some((a, b))
+}
+
+/// Seconds without trailing zeros: `4`, `4.5`.
+fn secs_text(n: f64) -> String {
+    let s = format!("{n:.3}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 /// `INLINE_CACHE`, else `%LOCALAPPDATA%\Inline`. Caches only: safe to delete.
@@ -266,7 +294,12 @@ pub struct RunPlugin {
     pub fields: BTreeMap<String, String>,
     /// Asked by an agent through MCP: only live plugins and actions for agents.
     pub by_agent: bool,
+    /// Runs the action's `preview` line instead, with a short time limit.
+    pub preview: bool,
 }
+
+/// The longest a preview may take.
+const PREVIEW_LIMIT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PluginOutput {
@@ -317,7 +350,19 @@ impl Vault {
                 other.words()
             )),
         };
-        let action = p.action(&req.action)?;
+        let mut action = p.action(&req.action)?.clone();
+        if req.preview {
+            if action.preview.is_empty() {
+                return Err(Error::Invalid(format!(
+                    "{}'s {} has no preview.",
+                    p.id, action.id
+                )));
+            }
+            action.run = action.preview.clone();
+            action.result = ResultKind::Text;
+            action.timeout = action.timeout.min(PREVIEW_LIMIT);
+        }
+        let action = &action;
         if req.by_agent && !action.for_agents() {
             return Err(Error::Invalid(format!(
                 "{}'s {} is only for the user, in Inline.",
@@ -398,6 +443,16 @@ impl Vault {
         fs::create_dir_all(&data).map_err(|e| Error::io(data.display(), e))?;
         fs::create_dir_all(&out_dir).map_err(|e| Error::io(out_dir.display(), e))?;
         let mut builtins = values.clone();
+        // A range also gives its start, end and length on their own.
+        let mut extra = BTreeMap::new();
+        for f in action.fields.iter().filter(|f| f.kind == FieldKind::Range) {
+            if let Some((a, b)) = values.get(&f.id).and_then(|v| parse_range(v)) {
+                for (part, n) in [("from", a), ("to", b), ("length", b - a)] {
+                    extra.insert(format!("{}.{part}", f.id), secs_text(n));
+                }
+            }
+        }
+        builtins.extend(extra.clone());
         builtins.insert("output".into(), out_dir.to_string_lossy().into_owned());
         builtins.insert("data".into(), data.to_string_lossy().into_owned());
         builtins.insert("cache".into(), cache.to_string_lossy().into_owned());
@@ -453,15 +508,17 @@ impl Vault {
             .env("PYTHONUTF8", "1");
         // Every value is in a JSON file too: Windows caps one variable near 32,000 characters.
         let fields_file = run_dir.join("fields.json");
-        let json = serde_json::to_vec_pretty(&values)
+        let mut all = values.clone();
+        all.extend(extra.clone());
+        let json = serde_json::to_vec_pretty(&all)
             .map_err(|e| Error::Invalid(format!("can't write the fields: {e}")))?;
         fs::write(&fields_file, json).map_err(|e| Error::io(fields_file.display(), e))?;
         cmd.env("INLINE_FIELDS", &fields_file);
-        for (k, v) in &values {
+        for (k, v) in values.iter().chain(&extra) {
             if v.chars().count() > MAX_ENV_CHARS {
                 continue;
             }
-            cmd.env(env_name(k), v);
+            cmd.env(env_name(&k.replace('.', "_")), v);
         }
         let started = Instant::now();
         let ran = run_with_limit(cmd, action.timeout).map_err(|e| match e {
@@ -615,13 +672,13 @@ fn prune_runs(runs: &Path) {
     }
 }
 
-struct Finished {
-    success: bool,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
+pub(crate) struct Finished {
+    pub(crate) success: bool,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: Vec<u8>,
 }
 
-enum Ran {
+pub(crate) enum Ran {
     Spawn(std::io::Error),
     TimedOut,
 }
@@ -645,7 +702,10 @@ fn read_capped<R: Read + Send + 'static>(mut r: R, cap: usize) -> thread::JoinHa
     })
 }
 
-fn run_with_limit(mut cmd: Command, limit: Duration) -> std::result::Result<Finished, Ran> {
+pub(crate) fn run_with_limit(
+    mut cmd: Command,
+    limit: Duration,
+) -> std::result::Result<Finished, Ran> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

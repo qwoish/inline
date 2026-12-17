@@ -16,6 +16,7 @@ mod item_cache;
 mod knock;
 mod links;
 mod markup;
+mod media;
 mod notes;
 mod notes_index;
 mod ops;
@@ -48,6 +49,7 @@ pub use knock::{
 };
 pub use links::{Backlink, Holder, Link, LinkList, LinkView, Target};
 pub use markup::{MARK_RED, Mark, MarkKind, Markup, MarkupVersion};
+pub use media::{VideoPreview, video_preview};
 pub use notes::{
     HomeNotes, LETTER_CHARS, NewNote, NewSaved, Note, NoteFilter, NotePart, NotePartEdit,
     NotePartKey, NoteSound, NoteSummary, NoteView, ReadBatchGuard, START_CHARS, SavedKind,
@@ -56,13 +58,13 @@ pub use ops::{
     AddRule, GetResult, ImageInput, ProfileSummary, Saved, StartResult, UndoResult, hook_text,
 };
 pub use plancheck::{Flag, check_plan};
-pub use plugin_run::{PluginOutput, RunPlugin, cache_root, env_name};
+pub use plugin_run::{PluginOutput, RunPlugin, cache_root, env_name, parse_range};
 pub use plugin_tier2::{
     BuildMode, BuildReport, BuiltPlugin, built_plugins, crate_name, source_dir,
 };
 pub use plugins::{
     Action as PluginAction, Audience, Field as PluginField, FieldKind, PLUGIN_FILE, PLUGINS_DIR,
-    Plugin, PluginState, ResultKind, check_plugin_id,
+    Plugin, PluginState, RANGE_PARTS, ResultKind, check_plugin_id,
 };
 pub use profile_text::{ProfileText, ProfileTextKind};
 pub use project::{

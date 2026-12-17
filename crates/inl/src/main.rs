@@ -376,6 +376,9 @@ enum PluginCmd {
         action: String,
         /// Field values as field=value.
         fields: Vec<String>,
+        /// Run the action's preview line instead, as the tool screen does while you choose.
+        #[arg(long)]
+        preview: bool,
     },
     /// Keep a waiting plugin so it goes live. Asks you first, in your own terminal.
     Keep { id: String },
@@ -1552,7 +1555,12 @@ fn plugin_cmd(v: Vault, cmd: PluginCmd, json: bool) -> Result<i32, Error> {
                 }
             }
         }
-        PluginCmd::Run { id, action, fields } => {
+        PluginCmd::Run {
+            id,
+            action,
+            fields,
+            preview,
+        } => {
             let mut map = std::collections::BTreeMap::new();
             for f in fields {
                 let Some((k, val)) = f.split_once('=') else {
@@ -1567,6 +1575,7 @@ fn plugin_cmd(v: Vault, cmd: PluginCmd, json: bool) -> Result<i32, Error> {
                 action,
                 fields: map,
                 by_agent: false,
+                preview,
             })?;
             // A "not kept yet" note is in the JSON; plain output is only the result.
             if json {
