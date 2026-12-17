@@ -296,23 +296,13 @@ impl Vault {
             BuildMode::Check => &[
                 "test",
                 "-q",
-                "--message-format",
-                "short",
                 "-p",
                 "inline-app",
                 "--bin",
                 "inline-app",
                 "tier2::",
             ],
-            BuildMode::Release => &[
-                "build",
-                "-q",
-                "--message-format",
-                "short",
-                "--release",
-                "-p",
-                "inline-app",
-            ],
+            BuildMode::Release => &["build", "-q", "--release", "-p", "inline-app"],
         };
         let result = run_cargo(source, args);
         if mode == BuildMode::Check || result.is_err() {
@@ -379,7 +369,7 @@ fn build_errors(text: &str) -> String {
                 && !t.starts_with("note: to see what the problems were")
         })
         .collect();
-    let start = keep.len().saturating_sub(40);
+    let start = keep.len().saturating_sub(120);
     keep[start..].join("\n")
 }
 

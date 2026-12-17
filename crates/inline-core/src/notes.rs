@@ -441,6 +441,33 @@ impl Labels {
     }
 }
 
+/// A sound file in a note, written as `[Voice memo 0:42](slug/file.wav)`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct NoteSound {
+    pub label: String,
+    pub path: PathBuf,
+}
+
+/// The sound files a note can hold.
+const SOUND_EXTS: [&str; 4] = ["wav", "mp3", "m4a", "ogg"];
+
+/// `[Voice memo 0:42](slug/file.wav)` as its label and path.
+fn sound_rel(line: &str) -> Option<(&str, &str)> {
+    let t = line.trim();
+    let rest = t.strip_prefix('[')?;
+    let (label, path) = rest.split_once("](")?;
+    let path = path.strip_suffix(')')?;
+    let ext = path.rsplit_once('.')?.1;
+    let ok = !label.contains(']')
+        && !path.contains([')', '(', ' ', '\n', '\r'])
+        && SOUND_EXTS.iter().any(|e| e.eq_ignore_ascii_case(ext));
+    ok.then_some((label, path))
+}
+
+fn safe_rel(rel: &str) -> bool {
+    !rel.contains("..") && !rel.contains(':') && !rel.starts_with(['/', '\\'])
+}
+
 /// One part of a note: the text at the top, or a dated quick-add entry.
 #[derive(Debug, Clone, Serialize)]
 pub struct NotePart {
@@ -450,6 +477,8 @@ pub struct NotePart {
     pub text: String,
     /// The images that are there, as full paths.
     pub images: Vec<PathBuf>,
+    /// The voice memos that are there.
+    pub sounds: Vec<NoteSound>,
     /// What the part holds in the body, after its heading.
     #[serde(skip)]
     range: Range<usize>,
@@ -541,19 +570,27 @@ fn part(
 ) -> NotePart {
     let mut text = Vec::new();
     let mut images = Vec::new();
+    let mut sounds = Vec::new();
     let mut image_lines = Vec::new();
     for line in body[range.clone()].lines() {
-        match image_rel(line) {
-            Some(rel) => {
-                image_lines.push(line.trim().to_string());
-                let safe =
-                    !rel.contains("..") && !rel.contains(':') && !rel.starts_with(['/', '\\']);
-                let path = dir.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
-                if safe && path.is_file() {
-                    images.push(path);
-                }
+        if let Some(rel) = image_rel(line) {
+            image_lines.push(line.trim().to_string());
+            let path = dir.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+            if safe_rel(rel) && path.is_file() {
+                images.push(path);
             }
-            None => text.push(line),
+        } else if let Some((label, rel)) = sound_rel(line) {
+            // Kept like image lines when the words are edited.
+            image_lines.push(line.trim().to_string());
+            let path = dir.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+            if safe_rel(rel) && path.is_file() {
+                sounds.push(NoteSound {
+                    label: label.to_string(),
+                    path,
+                });
+            }
+        } else {
+            text.push(line);
         }
     }
     let text = text.join("\n").trim_matches('\n').trim_end().to_string();
@@ -561,6 +598,7 @@ fn part(
         at,
         text,
         images,
+        sounds,
         range,
         whole,
         image_lines,
@@ -1266,6 +1304,62 @@ impl Vault {
             screenshot: None,
             op: Some(op),
             message: format!("Added to {}.", note.title()),
+        })
+    }
+
+    /// Adds a voice memo to the end of a note, as a dated entry with the sound file beside
+    /// the note. `wav` is a whole WAV file; `seconds` is how long it plays.
+    pub fn add_voice_memo(&self, spec: &str, wav: Vec<u8>, seconds: u32) -> Result<Saved> {
+        let is_wav = wav.len() > 44 && &wav[..4] == b"RIFF" && &wav[8..12] == b"WAVE";
+        if !is_wav {
+            return Err(Error::Invalid("That recording isn't a WAV file.".into()));
+        }
+        let lock = self.write_lock()?;
+        let note = self.find_note(spec)?;
+        let path = self.path(&note.rel);
+        let raw = self.current_doc_bytes(&note.rel, &note.doc)?;
+        let mut names = Names::new(self);
+        let now = now_rfc3339();
+        let base = format!("{}-{}{}", &now[..10], &now[11..13], &now[14..16]);
+        let stem = names.free(&format!("{NOTES_DIR}/{}", note.name), &base, &["wav"]);
+        let file = format!("{}.wav", stem.rsplit('/').next().unwrap_or(&stem));
+        let mut entry = String::new();
+        if !raw.ends_with('\n') {
+            entry.push('\n');
+        }
+        if !note.body().trim().is_empty() {
+            entry.push('\n');
+        }
+        entry.push_str(&entry_heading());
+        entry.push('\n');
+        entry.push_str(&format!(
+            "[Voice memo {}:{:02}]({}/{file})\n",
+            seconds / 60,
+            seconds % 60,
+            note.name
+        ));
+        let original = sha256_hex(raw.as_bytes());
+        let changes = vec![
+            Change::write(format!("{stem}.wav"), wav),
+            Change::write(note.rel.clone(), format!("{raw}{entry}")).if_unchanged(Some(original)),
+        ];
+        let op = self.commit_locked(
+            &lock,
+            "add_voice_memo",
+            Vec::new(),
+            vec![note.id.clone()],
+            changes,
+            None,
+        )?;
+        Ok(Saved {
+            kind: if note.is_letter() { "letter" } else { "note" }.into(),
+            id: note.id.clone(),
+            profile: String::new(),
+            path: path.to_string_lossy().into_owned(),
+            status: None,
+            screenshot: None,
+            op: Some(op),
+            message: format!("Added a voice memo to {}.", note.title()),
         })
     }
 

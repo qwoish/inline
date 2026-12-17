@@ -398,9 +398,14 @@ like. Change `src/lib.rs`, then run the check again until it says `Checked`.
 
 `--check` compiles Inline with the plugin, starts it and draws its page once with no window
 on screen, then puts Inline's source back exactly as it was. The first check compiles all
-of Inline and takes a few minutes; later ones take about a minute. Errors come back with
-the file and line: a compile error from cargo, or the panic message if the plugin crashed
-while starting or drawing.
+of Inline and takes several minutes; later ones take two or three. Run it with a long
+time limit. Errors come back as cargo prints them, with the file and line, or as the panic
+message if the plugin crashed while starting or drawing.
+
+For quick rounds while you write, run `cargo check` in the plugin's folder: it checks only
+your crate, and its build goes to Inline's cache. It leaves a `Cargo.lock` in the folder,
+which is fine. Finish with `--check`, which is the one that proves the plugin starts and
+draws.
 
 When it's done, `inl plugin build pixel-ruler` (no `--check`) writes it into Inline's
 build list and builds a release. The person installs that in their own terminal with the
@@ -426,6 +431,7 @@ Inline bigger for everyone: ask the person first.
 ### The plugin
 
 ```rust
+use gpui::{AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, Window, div};
 use inline_ui::plugin::{self, Plugin, PluginContext, PluginInfo, Registration};
 
 pub fn registration() -> Registration {
@@ -446,13 +452,16 @@ impl Plugin for Ruler {
 ```
 
 - `info().id` is the folder's name. `name` is the tab's label.
-- `new` runs when Inline starts. Keep it quick and free of anything that can fail; load
-  files later with `plugin::background`.
+- `new` runs when Inline starts. Keep it quick and free of anything that can fail. To load
+  files, call `plugin::background` from `new`: the work runs on another thread and its
+  result reaches the plugin when it's ready.
 - `page` draws the plugin's page, below Inline's top bar, every time it changes. Call
   `cx.notify()` after changing your state so Inline draws it again.
 - `live` (optional) returns a small control for while something runs, such as
   "Recording 0:42 · Stop". Return `None` the rest of the time.
-- `ctx.data` is `<vault>/plugins/<id>/data/` for durable files; `ctx.cache` is
+- `ctx.data` is `<vault>/plugins/<id>/data/` for durable files (it may not exist yet:
+  create it before the first write, and write to a temporary file then rename it, so a
+  crash never leaves half a file); `ctx.cache` is
   `%LOCALAPPDATA%\Inline\plugins\<id>\` for anything that can be rebuilt; `ctx.vault` is
   the vault folder. Never write anywhere else unless the person picked the place.
 
@@ -495,9 +504,22 @@ div().flex().flex_col().gap(theme::block_gap())
   `_STRONG` weights.
 - Space: `theme::s4()` up to `theme::s64()`, `theme::block_gap()`; corners `theme::r_ctl()`,
   `theme::r_card()`.
-- Components: `PageHeader`, `Sheet` with `SheetGroup`s, `Button` (`ButtonKind::Main` for
-  the page's one main button, `Quiet` for small actions), `Link`, `Segmented`,
-  `ProfileSection`, `empty_state(sentence, pal)`.
+- Components, all from `inline_ui::components`:
+
+| Component | Make it | Events |
+|---|---|---|
+| Page title | `PageHeader::new(pal, "Title").when("One sentence.")`, `.trailing(element)` for one control on the right | |
+| Grouped rows | `Sheet::new(pal).group(SheetGroup::new("Heading", vec![row.into_any_element()]))` | |
+| A section with a heading | `ProfileSection::new(pal, "Heading", rows)` | |
+| Button | `Button::new("id", "Label", pal)`, `.kind(ButtonKind::Main)` for the page's one main button, `ButtonKind::Quiet` for small actions | `.on_click(plugin::listener(cx, \|this: &mut Self, _, _, cx\| { ... }))` |
+| Link | `Link::new("id", "Label", LinkTone::Muted, pal)` (`Accent` only for the one thing waiting for the person) | `.on_click(...)` like a button |
+| Choice of a few | `Segmented::new("id", vec![SharedString::from("Water"), "Walks".into()], selected, pal)` | `.on_select(plugin::listener(cx, \|this: &mut Self, i: &usize, _, cx\| { ... }))` |
+| Nothing here yet | `empty_state("A plain sentence.", pal)` | |
+| Text field | Make the state once, in `page` (it needs the window): `cx.new(\|cx\| InputState::new(window, cx).placeholder("…"))`, from `inline_ui::gpui_component::input::InputState`; draw it with `plain_input(&state, theme::BODY)`; read it with `state.read(cx).value()` | |
+
+  Every event handler goes through `plugin::listener`.
+- Times: there's no local-date helper; work in UTC (`std::time::SystemTime`) unless the
+  person needs local days, and say which in the page.
 - One column, plain sentences, no counters or status bars. Say what happened in words:
   "Saved to …", not codes.
 
