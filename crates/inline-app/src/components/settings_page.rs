@@ -61,6 +61,8 @@ pub struct PluginSetting {
     pub sentence: String,
     /// `None` while it waits in the inbox: there's nothing to turn on yet.
     pub on: Option<bool>,
+    /// A button beside the switch, such as "Change…" for where knock.exe is.
+    pub action: Option<String>,
 }
 
 type SlotHandler = Rc<dyn Fn(&HotkeySlot, &mut Window, &mut App) + 'static>;
@@ -68,6 +70,7 @@ type AppearanceHandler = Rc<dyn Fn(&Appearance, &mut Window, &mut App) + 'static
 type ScaleHandler = Rc<dyn Fn(&f32, &mut Window, &mut App) + 'static>;
 type BoolHandler = Rc<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
 type PluginHandler = Rc<dyn Fn(&(String, bool), &mut Window, &mut App) + 'static>;
+type PluginActionHandler = Rc<dyn Fn(&str, &mut Window, &mut App) + 'static>;
 
 const THEMES: [Appearance; 3] = [
     Appearance::FollowWindows,
@@ -98,6 +101,7 @@ pub struct SettingsPage {
     on_copy_mcp: Option<ClickHandler>,
     on_copy_agents: Option<ClickHandler>,
     on_plugin: Option<PluginHandler>,
+    on_plugin_action: Option<PluginActionHandler>,
 }
 
 macro_rules! click_setter {
@@ -123,6 +127,7 @@ impl SettingsPage {
             on_open_vault: None,
             on_claude_preview: None,
             on_plugin: None,
+            on_plugin_action: None,
             on_claude_apply: None,
             on_claude_cancel: None,
             on_copy_mcp: None,
@@ -151,6 +156,11 @@ impl SettingsPage {
 
     pub fn on_scale(mut self, f: impl Fn(&f32, &mut Window, &mut App) + 'static) -> Self {
         self.on_scale = Some(Rc::new(f));
+        self
+    }
+
+    pub fn on_plugin_action(mut self, f: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
+        self.on_plugin_action = Some(Rc::new(f));
         self
     }
 
@@ -424,6 +434,26 @@ impl RenderOnce for SettingsPage {
                     div().flex().child(seg).into_any_element()
                 }
                 None => div().into_any_element(),
+            };
+            let control = match (&p.action, self.on_plugin_action.clone()) {
+                (Some(label), Some(f)) => {
+                    let id = p.id.clone();
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(theme::s8())
+                        .child(control)
+                        .child(
+                            Button::new(
+                                SharedString::from(format!("set-plugin-action-{i}")),
+                                label.clone(),
+                                pal,
+                            )
+                            .on_click(move |_, w, cx| f(&id, w, cx)),
+                        )
+                        .into_any_element()
+                }
+                _ => control,
             };
             plugin_rows.push(setting(pal, &p.name, &p.sentence, false, control));
         }

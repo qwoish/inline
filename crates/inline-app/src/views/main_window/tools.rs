@@ -48,6 +48,8 @@ pub(super) struct ToolsUi {
     dragging: Option<Edge>,
     /// The waiting plugin whose plugin.md shows in the inbox.
     pub inside: Option<String>,
+    /// Knock's inbox line while requests wait, read from its plugin each frame.
+    pub knock_waiting: Option<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -789,11 +791,21 @@ impl MainWindow {
         let mut out = Vec::new();
         for info in crate::tier2::registrations().iter().map(|r| r.info) {
             let on = !self.settings.plugins_off.iter().any(|o| o == info.id);
+            let (extra, action) = if info.id == crate::first_party::knock_tab::ID {
+                match inline_core::knock_exe(self.settings.knock_exe.as_deref()) {
+                    Some(p) => (format!(" Knock is at {}.", p.display()), "Change…"),
+                    None => (" Inline can't find knock.exe yet.".to_string(), "Choose…"),
+                }
+            } else {
+                (" Built into Inline.".to_string(), "")
+            };
             out.push(PluginSetting {
                 id: info.id.to_string(),
                 name: info.name.to_string(),
-                sentence: format!("{} Built into Inline.", info.about),
+                sentence: format!("{}{extra}", info.about),
                 on: Some(on),
+                action: (!action.is_empty() && self.file_picker_allowed)
+                    .then(|| action.to_string()),
             });
         }
         let mut tier1: Vec<&Plugin> = self
@@ -821,9 +833,64 @@ impl MainWindow {
                 name: p.name.clone(),
                 sentence: format!("{}{runs}{state}", p.about.trim()),
                 on,
+                action: None,
             });
         }
         out
+    }
+
+    /// Settings › Plugins: where knock.exe is.
+    pub(super) fn plugin_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if id != crate::first_party::knock_tab::ID || !self.file_picker_allowed {
+            return;
+        }
+        let reply = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Use this knock.exe".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = reply.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update(cx, |view, cx| {
+                view.settings.knock_exe = Some(path.to_string_lossy().into_owned());
+                view.persist_settings();
+                cx.set_global(crate::first_party::knock_tab::KnockPath(
+                    inline_core::knock_exe(view.settings.knock_exe.as_deref()),
+                ));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The inbox line while Knock has requests waiting.
+    pub(super) fn knock_inbox_row(&self, cx: &mut Context<Self>) -> Option<InboxRow> {
+        let line = self.tools.knock_waiting.clone()?;
+        Some(InboxRow {
+            label: "Knock".into(),
+            text: line,
+            buttons: vec![(
+                "Answer in Knock".into(),
+                Box::new(cx.listener(|this, _, _, cx| {
+                    this.inbox_open = false;
+                    if let Some(exe) = cx
+                        .try_global::<crate::first_party::knock_tab::KnockPath>()
+                        .and_then(|p| p.0.clone())
+                        && let Err(e) = inline_core::knock_open(&exe)
+                    {
+                        this.push_toast(e.to_string(), None, None, cx);
+                    }
+                    cx.notify();
+                })),
+            )],
+            extra: None,
+        })
     }
 
     pub(super) fn set_plugin_on(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {

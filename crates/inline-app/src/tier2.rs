@@ -17,6 +17,7 @@ pub fn registrations() -> Vec<Registration> {
     let mut list: Vec<Registration> = vec![
         inline_ui::plugin::registration::<crate::first_party::markup::MarkupPlugin>(),
         inline_ui::plugin::registration::<crate::first_party::clipboard_view::ClipboardPlugin>(),
+        inline_ui::plugin::registration::<crate::first_party::knock_tab::KnockPlugin>(),
     ];
     // >>> plugins built by `inl plugin build` (don't edit by hand)
     // <<< plugins built by `inl plugin build`

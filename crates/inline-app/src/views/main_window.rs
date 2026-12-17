@@ -409,6 +409,9 @@ impl MainWindow {
         theme::apply_ui_scale(window, settings.ui_scale);
         sync_component_theme(theme_mode.palette(), settings.ui_scale, cx);
 
+        cx.set_global(crate::first_party::knock_tab::KnockPath(
+            inline_core::knock_exe(settings.knock_exe.as_deref()),
+        ));
         cx.set_global(crate::first_party::Allowed {
             clipboard: init.clipboard_allowed,
             file_picker: init.file_picker_allowed,
@@ -1399,7 +1402,9 @@ impl MainWindow {
     }
 
     fn inbox_count(&self) -> usize {
-        inbox_row_count(&self.home.needs, &self.inbox_rules) + self.tools.waiting().len()
+        inbox_row_count(&self.home.needs, &self.inbox_rules)
+            + self.tools.waiting().len()
+            + usize::from(self.tools.knock_waiting.is_some())
     }
 
     fn render_inbox(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -1533,6 +1538,7 @@ impl MainWindow {
                 extra,
             });
         }
+        rows.extend(self.knock_inbox_row(cx));
         rows.extend(self.plugin_inbox_rows(cx));
         let pane = inbox_panel(pal, rows, window, cx);
         let placed = float_at(
@@ -3890,6 +3896,9 @@ impl Focusable for MainWindow {
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.note_stopped_plugins(cx);
+        self.tools.knock_waiting = cx
+            .try_global::<crate::first_party::knock_tab::KnockWaiting>()
+            .and_then(|w| w.0.clone());
         if let Some(page) = crate::first_party::take_page(cx)
             && self.tier2.iter().any(|r| r.info().id == page)
         {
@@ -3981,7 +3990,12 @@ impl Render for MainWindow {
                 focused: false,
             });
         }
+        // The old sample prototype (`--sample-plugins`) steps aside for a real plugin.
+        let real: Vec<&str> = self.tier2.iter().map(|r| r.info().id).collect();
         tabs.extend(self.home.plugins.iter().filter_map(|p| {
+            if real.contains(&p.id.as_str()) {
+                return None;
+            }
             let t = p.tab.as_ref()?;
             Some(TopBarTab {
                 id: p.id.clone(),
@@ -4243,6 +4257,9 @@ impl Render for MainWindow {
                     SettingsPage::new(pal, data)
                         .on_plugin(cx.listener(|this, p: &(String, bool), _, cx| {
                             this.set_plugin_on(&p.0, p.1, cx);
+                        }))
+                        .on_plugin_action(cx.listener(|this, id: &str, window, cx| {
+                            this.plugin_action(id, window, cx);
                         }))
                         .on_record(cx.listener(|this, slot: &HotkeySlot, _, cx| {
                             this.start_recording(*slot, cx);

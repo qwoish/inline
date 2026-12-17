@@ -55,6 +55,8 @@ pub struct AppSettings {
     pub vault: Option<String>,
     /// Tier 2 plugins turned off, by id: by you, or by Inline after one crashed.
     pub plugins_off: Vec<String>,
+    /// Where knock.exe is, for the Knock tab. Unset: `knock` on PATH.
+    pub knock_exe: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -67,6 +69,7 @@ impl Default for AppSettings {
             start_at_login: false,
             vault: None,
             plugins_off: Vec::new(),
+            knock_exe: None,
         }
     }
 }
@@ -126,6 +129,7 @@ mod tests {
             start_at_login: true,
             vault: Some(r"C:\vault".into()),
             plugins_off: vec!["snip".into()],
+            knock_exe: None,
         };
         s.save(&path).unwrap();
         let loaded = AppSettings::load(&path);

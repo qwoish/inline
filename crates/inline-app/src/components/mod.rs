@@ -9,6 +9,7 @@ pub mod clip_grid;
 pub mod gallery;
 pub mod home_page;
 pub mod inline_editor;
+pub mod knock_page;
 pub mod markup_stage;
 pub mod markup_tools;
 pub mod needs_you;
