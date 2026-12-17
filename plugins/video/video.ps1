@@ -1,4 +1,4 @@
-# Video: runs ffmpeg for the action named in the first argument (gif, mp4 or audio) and
+# Video: runs ffmpeg for the action named in the first argument (make or audio) and
 # saves the result next to the video. Prints a sentence, then the new file's path.
 param([string]$what)
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -27,12 +27,6 @@ function FreeName($base, $ext) {
     $target
 }
 
-function Seconds($text, $label) {
-    $t = "$text".Trim()
-    if ($t -notmatch '^\d+(:\d{1,2}){0,2}(\.\d+)?$') { Fail "$label is seconds, or m:ss such as 1:05." }
-    $t
-}
-
 function Number($text, $label, $min, $max) {
     $n = 0.0
     if (-not [double]::TryParse("$text", [Globalization.NumberStyles]::Float, $inv, [ref]$n) -or $n -lt $min -or $n -gt $max) {
@@ -43,20 +37,19 @@ function Number($text, $label, $min, $max) {
 
 $common = @('-hide_banner', '-loglevel', 'error', '-nostdin', '-n')
 switch ($what) {
-    'gif' {
-        $from = Seconds $env:INLINE_FIELD_FROM 'From'
-        $length = Number $env:INLINE_FIELD_LENGTH 'Length' 0.1 60
-        $width = [int](Number $env:INLINE_FIELD_WIDTH 'Width' 16 1920)
-        $target = FreeName "$name-gif" '.gif'
-        $filter = "fps=15,scale=${width}:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4"
-        & $ffmpeg.Source @common -ss $from -t $length -i $video -filter_complex $filter -an $target
-    }
-    'mp4' {
-        $from = Seconds $env:INLINE_FIELD_FROM 'From'
-        $length = Number $env:INLINE_FIELD_LENGTH 'Length' 0.1 3600
-        $width = [int](Number $env:INLINE_FIELD_WIDTH 'Largest width' 16 7680)
-        $target = FreeName "$name-part" '.mp4'
-        & $ffmpeg.Source @common -ss $from -t $length -i $video -vf "scale='min($width,iw)':-2" -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart $target
+    'make' {
+        $from = Number $env:INLINE_FIELD_TRIM_FROM 'The start' 0 360000
+        $length = Number $env:INLINE_FIELD_TRIM_LENGTH 'The length' 0.1 3600
+        if ($env:INLINE_FIELD_KIND -eq 'MP4') {
+            $target = FreeName "$name-part" '.mp4'
+            & $ffmpeg.Source @common -ss $from -t $length -i $video -vf "scale='min(1280,iw)':-2" -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart $target
+        }
+        else {
+            if ([double]$length -gt 60) { Fail 'A GIF is at most 60 seconds. Pick a shorter part, or make an MP4.' }
+            $target = FreeName "$name-gif" '.gif'
+            $filter = "fps=15,scale=480:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4"
+            & $ffmpeg.Source @common -ss $from -t $length -i $video -filter_complex $filter -an $target
+        }
     }
     'audio' {
         $target = FreeName $name '.mp3'

@@ -4,54 +4,30 @@ about: Makes a GIF or MP4 from part of a video, or takes its sound out as MP3.
 when: Turning part of a video into a GIF or a small MP4, or saving a video's sound.
 needs: [ffmpeg]
 actions:
-  - id: gif
-    label: Make a GIF
+  - id: make
+    label: Make it
+    sentence: Make a {kind} of {trim}
     fields:
       - id: video
         label: Video
         type: file
-      - id: from
-        label: From
-        default: "0"
-        help: Where to start, in seconds or as m:ss.
-      - id: length
-        label: Length
-        type: number
-        default: 5
-        help: Seconds.
-      - id: width
-        label: Width
-        type: number
-        default: 480
-        help: In pixels. The height follows.
-    run: [video.ps1, gif]
-    result: image
-    timeout: 600
-  - id: mp4
-    label: Make an MP4
-    fields:
-      - id: video
-        label: Video
-        type: file
-      - id: from
-        label: From
-        default: "0"
-        help: Where to start, in seconds or as m:ss.
-      - id: length
-        label: Length
-        type: number
-        default: 10
-        help: Seconds.
-      - id: width
-        label: Largest width
-        type: number
-        default: 1280
-        help: In pixels. A narrower video keeps its size.
-    run: [video.ps1, mp4]
+      - id: trim
+        label: Part
+        type: range
+        of: video
+        default: 0-5
+        help: Seconds as from-to, such as 4-10 or 0:04-0:10.
+      - id: kind
+        label: Make
+        type: choice
+        options: [GIF, MP4]
+        default: GIF
+    run: [video.ps1, make]
     result: file
     timeout: 900
   - id: audio
     label: Take the sound out
+    sentence: Take the sound out of the whole video as MP3
     fields:
       - id: video
         label: Video
@@ -62,4 +38,5 @@ actions:
 ---
 Everything runs through ffmpeg on this PC; nothing is uploaded. Results are saved next to
 the video (`clip-gif.gif`, `clip-part.mp4`, `clip.mp3`) and never over a file that's there.
+A GIF is 15 frames a second and 480 pixels wide; an MP4 keeps its size up to 1280 wide.
 If ffmpeg isn't installed: `winget install Gyan.FFmpeg`.

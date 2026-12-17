@@ -1,28 +1,30 @@
 ---
 name: Image size
-about: Makes a picture smaller or changes its format.
-when: Resizing a picture, or turning it into a PNG or JPEG.
+about: Makes a copy of a picture at half, twice, three or four times its size.
+when: Making a picture bigger or smaller, or turning it into a PNG or JPEG.
 actions:
   - id: resize
-    label: Convert
+    label: Save copy
     fields:
       - id: picture
         label: Picture
         type: file
         help: PNG, JPEG, GIF, BMP or TIFF.
-      - id: side
-        label: Longest side
-        type: number
-        default: 1280
-        help: In pixels. A smaller picture keeps its size.
+      - id: scale
+        label: Size
+        type: choice
+        options: [½×, 2×, 3×, 4×]
+        default: 2×
       - id: format
         label: Format
         type: choice
-        options: [Same, PNG, JPEG]
-        default: Same
-    run: [resize.ps1]
+        options: [PNG, JPEG]
+        default: PNG
+    preview: [resize.ps1, size]
+    run: [resize.ps1, save]
     result: image
 ---
-Saves the new picture next to the original, as `name-1280.png`, and never over a file
-that's there. Photos are turned the right way up first. JPEG is saved at quality 90 on a
-white background.
+Saves the copy next to the original, as `name@2x.png`, and never over a file that's there.
+Photos are turned the right way up first. JPEG is saved at quality 90 on a white
+background. The preview line says the size before and after, such as `1280 × 800 → 2560 ×
+1600`.

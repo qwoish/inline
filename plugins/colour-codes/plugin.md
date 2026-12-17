@@ -5,9 +5,12 @@ when: Converting a colour between hex, rgb() and hsl().
 actions:
   - id: convert
     label: Convert
+    live: true
     fields:
       - id: colour
         label: Colour
+        type: colour
+        default: "#3b4fd8"
         help: Hex such as #3b4fd8, rgb(59, 79, 216) or hsl(232, 67%, 54%).
     run: [convert.ps1]
     result: text

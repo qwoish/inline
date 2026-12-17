@@ -104,17 +104,50 @@ fn shipped_plugins_pass_the_check_and_convert() {
         .output()
         .unwrap();
     assert!(drawn.status.success() && png.is_file());
-    let out = run(&[
-        "image-size",
-        "resize",
-        &format!("picture={}", png.display()),
-        "side=2",
-    ]);
+    let pic = format!("picture={}", png.display());
+    let mut size = inl(
+        t,
+        &[
+            "plugin",
+            "run",
+            "image-size",
+            "resize",
+            &pic,
+            "scale=3×",
+            "--preview",
+        ],
+    );
+    assert!(
+        size.status.success(),
+        "{}",
+        String::from_utf8_lossy(&size.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&size.stdout).trim(),
+        "3 × 2 → 9 × 6"
+    );
+    size = inl(
+        t,
+        &[
+            "plugin",
+            "run",
+            "image-size",
+            "resize",
+            &pic,
+            "scale=½×",
+            "--preview",
+        ],
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&size.stdout).trim(),
+        "3 × 2 → 2 × 1"
+    );
+    let out = run(&["image-size", "resize", &pic]);
     let made = out.lines().last().unwrap();
-    assert!(made.ends_with("dot-2.png"), "{out}");
+    assert!(made.ends_with("dot@2x.png"), "{out}");
     assert!(Path::new(made).is_file());
     assert!(
-        out.starts_with("Saved next to the original. 2 × 1"),
+        out.starts_with("Saved next to the original. 6 × 4"),
         "{out}"
     );
 
@@ -163,14 +196,14 @@ fn video_converts_when_ffmpeg_is_installed() {
         .unwrap();
     assert!(made.status.success());
     let video = format!("video={}", clip.display());
-    for (action, ext) in [("gif", "gif"), ("mp4", "mp4"), ("audio", "mp3")] {
-        let out = ok(inl(
-            t,
-            &["plugin", "run", "video", action, &video, "length=1"]
-                .into_iter()
-                .filter(|a| action != "audio" || *a != "length=1")
-                .collect::<Vec<_>>(),
-        ));
+    for (args, ext) in [
+        (vec!["make", "trim=0.5-1.5"], "gif"),
+        (vec!["make", "trim=0:00-0:01", "kind=mp4"], "mp4"),
+        (vec!["audio"], "mp3"),
+    ] {
+        let mut all = vec!["plugin", "run", "video", args[0], &video];
+        all.extend(&args[1..]);
+        let out = ok(inl(t, &all));
         let file = out.lines().last().unwrap();
         assert!(file.ends_with(ext), "{out}");
         assert!(Path::new(file).is_file(), "{out}");

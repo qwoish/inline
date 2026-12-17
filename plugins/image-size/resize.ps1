@@ -1,5 +1,7 @@
-# Image size: resizes INLINE_FIELD_PICTURE with Windows' own System.Drawing and saves the
-# result next to it. Prints a sentence, then the new file's path as the last line.
+# Image size: scales INLINE_FIELD_PICTURE with Windows' own System.Drawing.
+# `resize.ps1 size` prints the size before and after; `resize.ps1 save` saves the copy next
+# to the original and prints a sentence, then the new file's path as the last line.
+param([string]$what = 'save')
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
@@ -11,8 +13,9 @@ function Fail($message) {
 }
 
 $source = $env:INLINE_FIELD_PICTURE
-$side = [int][Math]::Round([double]::Parse($env:INLINE_FIELD_SIDE, $inv))
-if ($side -lt 1 -or $side -gt 20000) { Fail 'Longest side is a number of pixels from 1 to 20000.' }
+# The size arrives as 2x, 3x or 4x with a times sign, or a half sign for half: read the digit.
+$times = 0.5
+if ("$env:INLINE_FIELD_SCALE" -match '^\s*([234])') { $times = [double]$Matches[1] }
 
 try { $image = [System.Drawing.Image]::FromFile($source) }
 catch { Fail "Windows can't read that as a picture. Use PNG, JPEG, GIF, BMP or TIFF." }
@@ -26,17 +29,21 @@ try {
     }
     $w = $image.Width
     $h = $image.Height
-    $scale = [Math]::Min(1.0, $side / [double][Math]::Max($w, $h))
-    $nw = [Math]::Max(1, [int][Math]::Round($w * $scale))
-    $nh = [Math]::Max(1, [int][Math]::Round($h * $scale))
+    $nw = [Math]::Max(1, [int][Math]::Round($w * $times))
+    $nh = [Math]::Max(1, [int][Math]::Round($h * $times))
+    $x = [char]0xD7
+    if ($what -eq 'size') {
+        "$w $x $h $([char]0x2192) $nw $x $nh"
+        exit 0
+    }
+    if ($nw -gt 30000 -or $nh -gt 30000) { Fail "That would be $nw $x $nh, too big for Windows to save. Pick a smaller size." }
 
-    $ext = [IO.Path]::GetExtension($source).ToLowerInvariant()
-    $format = $env:INLINE_FIELD_FORMAT
-    if ($format -eq 'Same') { $format = if ($ext -in '.jpg', '.jpeg') { 'JPEG' } else { 'PNG' } }
+    $format = if ("$env:INLINE_FIELD_FORMAT" -eq 'JPEG') { 'JPEG' } else { 'PNG' }
     $newExt = if ($format -eq 'JPEG') { '.jpg' } else { '.png' }
 
     $folder = [IO.Path]::GetDirectoryName($source)
-    $base = [IO.Path]::GetFileNameWithoutExtension($source) + '-' + [Math]::Max($nw, $nh)
+    $label = if ($times -eq 0.5) { '0.5x' } else { "$([int]$times)x" }
+    $base = [IO.Path]::GetFileNameWithoutExtension($source) + '@' + $label
     $target = Join-Path $folder ($base + $newExt)
     $n = 2
     while (Test-Path -LiteralPath $target) {
