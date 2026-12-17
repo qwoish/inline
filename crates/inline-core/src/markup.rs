@@ -44,6 +44,12 @@ pub struct Mark {
 /// Red, the colour every mark starts in.
 pub const MARK_RED: &str = "#E5484D";
 
+/// The colours a mark can be, red first.
+pub const MARK_COLOURS: [&str; 4] = [MARK_RED, "#F5B400", "#3B6FE8", "#111418"];
+
+/// How opaque a highlight is, from 0 to 1 (the flattened file uses the same).
+pub const HIGHLIGHT_OPACITY: f32 = 0x66 as f32 / 255.0;
+
 /// A saved version of a marked-up image.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MarkupVersion {
@@ -77,6 +83,18 @@ impl Vault {
             versions: Vec::new(),
             other: Default::default(),
         }))
+    }
+
+    /// Flattens `marks` over the image at `rel` and returns the PNG, saving nothing (for Copy).
+    pub fn markup_png(&self, rel: &str, marks: &[Mark]) -> Result<Vec<u8>> {
+        check_marks(marks)?;
+        let (original, _, _) = self.markup_paths(rel)?;
+        let work = self.markup_work_dir()?;
+        let out = work.join(format!("{}.png", crate::util::new_id()));
+        let png = flatten(&original, marks, &out)
+            .and_then(|_| fs::read(&out).map_err(|e| Error::io(out.display(), e)));
+        let _ = fs::remove_file(&out);
+        png
     }
 
     /// Flattens `marks` over the image at `rel` and saves it as the next version beside it.
@@ -275,7 +293,8 @@ fn parse_colour(s: &str) -> Option<u32> {
 }
 
 /// The arrowhead's three corners for an arrow ending at `(x2, y2)`.
-fn arrow_head(m: &Mark) -> [(f32, f32); 3] {
+/// An arrow's head: its tip and the two back corners, so an editor draws what gets saved.
+pub fn arrow_head(m: &Mark) -> [(f32, f32); 3] {
     let (dx, dy) = (m.x2 - m.x1, m.y2 - m.y1);
     let len = (dx * dx + dy * dy).sqrt().max(1.0);
     let (ux, uy) = (dx / len, dy / len);
@@ -290,7 +309,7 @@ fn arrow_head(m: &Mark) -> [(f32, f32); 3] {
 }
 
 /// Where an arrow's line stops, so its end hides under the head instead of poking out.
-fn arrow_shaft_end(m: &Mark) -> (f32, f32) {
+pub fn arrow_shaft_end(m: &Mark) -> (f32, f32) {
     let [tip, a, b] = arrow_head(m);
     let base = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
     ((tip.0 + base.0) / 2.0, (tip.1 + base.1) / 2.0)
@@ -299,6 +318,17 @@ fn arrow_shaft_end(m: &Mark) -> (f32, f32) {
 #[cfg(windows)]
 fn flatten(original: &Path, marks: &[Mark], out: &Path) -> Result<()> {
     gdip::flatten(original, marks, out)
+}
+
+/// An image's width and height in pixels, read by Windows' own image library.
+#[cfg(windows)]
+pub fn image_size(path: &Path) -> Result<(u32, u32)> {
+    gdip::size(path)
+}
+
+#[cfg(not(windows))]
+pub fn image_size(_path: &Path) -> Result<(u32, u32)> {
+    Err(Error::Invalid("Reading image sizes needs Windows.".into()))
 }
 
 #[cfg(not(windows))]
@@ -376,6 +406,39 @@ mod gdip {
                     GdiplusShutdown(self.token);
                 }
             }
+        }
+    }
+
+    pub(super) fn size(path: &Path) -> Result<(u32, u32)> {
+        let mut o = Owned::default();
+        let input = GdiplusStartupInput {
+            GdiplusVersion: 1,
+            DebugEventCallback: 0,
+            SuppressBackgroundThread: 0,
+            SuppressExternalCodecs: 0,
+        };
+        let src_w = wide(path.as_os_str());
+        // SAFETY: as in `flatten`: valid local out-pointers, a NUL-terminated path that
+        // outlives the calls, and `Owned` frees the image and shuts GDI+ down once.
+        unsafe {
+            let mut startup_out = std::mem::zeroed::<GdiplusStartupOutput>();
+            ok(
+                GdiplusStartup(&mut o.token, &input, &mut startup_out),
+                "start its image library",
+            )?;
+            let mut img: *mut GpImage = std::ptr::null_mut();
+            ok(
+                GdipLoadImageFromFile(src_w.as_ptr(), &mut img),
+                "read the image",
+            )?;
+            o.images.push(img);
+            let (mut w, mut h) = (0u32, 0u32);
+            GdipGetImageWidth(img, &mut w);
+            GdipGetImageHeight(img, &mut h);
+            if w == 0 || h == 0 {
+                return Err(Error::Invalid("That image is empty.".into()));
+            }
+            Result::Ok((w, h))
         }
     }
 

@@ -12,12 +12,18 @@ use crate::settings::AppSettings;
 
 /// Every Tier 2 plugin compiled in.
 pub fn registrations() -> Vec<Registration> {
+    // Inline's own, above the built ones.
     #[allow(unused_mut)]
-    let mut list: Vec<Registration> = Vec::new();
+    let mut list: Vec<Registration> = vec![inline_ui::plugin::registration::<
+        crate::first_party::markup::MarkupPlugin,
+    >()];
     // >>> plugins built by `inl plugin build` (don't edit by hand)
     // <<< plugins built by `inl plugin build`
     list
 }
+
+/// Built-in plugins that live in the Plugins menu instead of a tab of their own.
+pub const IN_THE_MENU: [&str; 2] = [crate::first_party::markup::ID, "clipboard"];
 
 pub struct Started {
     pub running: Vec<Box<dyn Running>>,

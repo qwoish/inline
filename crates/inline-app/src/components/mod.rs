@@ -8,6 +8,8 @@ pub mod card_strip;
 pub mod gallery;
 pub mod home_page;
 pub mod inline_editor;
+pub mod markup_stage;
+pub mod markup_tools;
 pub mod needs_you;
 pub mod notes;
 pub mod opened_rule;

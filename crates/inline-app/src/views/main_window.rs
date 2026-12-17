@@ -58,6 +58,8 @@ pub struct LaunchOptions {
     /// Opens this Tier 1 tool (`--tool`), with this file in it (`--tool-file`).
     pub start_tool: Option<String>,
     pub start_tool_file: Option<String>,
+    /// Opens Snip & mark up on this picture (`--markup`).
+    pub start_markup: Option<String>,
     pub appearance_override: Option<Appearance>,
     pub scale_override: Option<f32>,
     pub open_index: Option<usize>,
@@ -143,6 +145,7 @@ impl Default for LaunchOptions {
             start_plugin_tab: None,
             start_tool: None,
             start_tool_file: None,
+            start_markup: None,
             appearance_override: None,
             scale_override: None,
             open_index: None,
@@ -406,6 +409,10 @@ impl MainWindow {
         theme::apply_ui_scale(window, settings.ui_scale);
         sync_component_theme(theme_mode.palette(), settings.ui_scale, cx);
 
+        cx.set_global(crate::first_party::Allowed {
+            clipboard: init.clipboard_allowed,
+            file_picker: init.file_picker_allowed,
+        });
         let tier2 = crate::tier2::start(&vault, &mut settings, &settings_path, opts.no_plugins, cx);
         let weak = cx.weak_entity();
         let tier2_subscriptions = tier2
@@ -651,6 +658,10 @@ impl MainWindow {
         this.rebuild_saved_entries();
         if opts.start_gallery && this.page.has_photos() {
             this.active_page = ActivePage::Gallery;
+        }
+        if let Some(pic) = opts.start_markup.clone() {
+            crate::first_party::open_in_markup(&pic, cx);
+            this.tools.last = Some(format!("t2:{}", crate::first_party::markup::ID));
         }
         if let Some(id) = opts.start_tool.clone() {
             this.tools.plugins = this.vault.plugins();
@@ -1805,7 +1816,7 @@ impl MainWindow {
         }
     }
 
-    fn open_plugin(&mut self, plugin_id: &str, cx: &mut Context<Self>) {
+    pub(super) fn open_plugin(&mut self, plugin_id: &str, cx: &mut Context<Self>) {
         if self.active_page != ActivePage::Plugin(plugin_id.to_string()) {
             self.return_page = self.active_page.clone();
         }
@@ -3871,6 +3882,11 @@ impl Focusable for MainWindow {
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.note_stopped_plugins(cx);
+        if let Some(page) = crate::first_party::take_page(cx)
+            && self.tier2.iter().any(|r| r.info().id == page)
+        {
+            self.open_plugin(&page, cx);
+        }
         // Leaving Settings while recording a hotkey cancels it.
         if self.active_page != ActivePage::Settings {
             self.cancel_recording(cx);
@@ -3919,7 +3935,10 @@ impl Render for MainWindow {
         tabs.extend(
             self.tier2
                 .iter()
-                .filter(|r| !off.iter().any(|o| o == r.info().id))
+                .filter(|r| {
+                    let id = r.info().id;
+                    !off.iter().any(|o| o == id) && !crate::tier2::IN_THE_MENU.contains(&id)
+                })
                 .map(|r| {
                     let info = r.info();
                     TopBarTab {
@@ -3931,11 +3950,25 @@ impl Render for MainWindow {
                     }
                 }),
         );
-        if !self.tools.tools().is_empty() {
+        let menu_plugins = self.menu_plugins();
+        if !self.tools.tools().is_empty() || !menu_plugins.is_empty() {
+            let label = match self.tools.last.as_deref() {
+                Some(id) if id.starts_with("t2:") => menu_plugins
+                    .iter()
+                    .find(|(i, _)| Some(*i) == id.strip_prefix("t2:"))
+                    .map(|(_, n)| n.to_string()),
+                Some(_) => self.tools.open_name(),
+                None => None,
+            };
+            let on_menu_page = match &self.active_page {
+                ActivePage::Tool => true,
+                ActivePage::Plugin(id) => menu_plugins.iter().any(|(i, _)| i == id),
+                _ => false,
+            };
             tabs.push(TopBarTab {
                 id: "tools".to_string(),
-                label: self.tools.open_name().unwrap_or_else(|| "Plugins".into()),
-                active: self.active_page == ActivePage::Tool,
+                label: label.unwrap_or_else(|| "Plugins".into()),
+                active: on_menu_page,
                 menu: true,
                 focused: false,
             });
@@ -3983,8 +4016,8 @@ impl Render for MainWindow {
                             this.navigate_to(&name, false, cx);
                         }
                     }
-                    "tools" => match this.tools.open.clone() {
-                        Some(id) => this.open_tool(&id, window, cx),
+                    "tools" => match this.tools.last.clone() {
+                        Some(id) => this.open_menu_pick(&id, window, cx),
                         None => this.toggle_tools_menu(cx),
                     },
                     id => this.open_plugin(id, cx),
@@ -4388,18 +4421,26 @@ impl Render for MainWindow {
         });
 
         let tools_menu = self.tools.menu_open.then(|| {
-            let open = self.tools.open.clone();
+            let last = self.tools.last.clone();
             let mut entries: Vec<SwitcherEntry> = self
-                .tools
-                .tools()
+                .menu_plugins()
                 .into_iter()
-                .map(|p| SwitcherEntry {
-                    name: p.id.clone(),
-                    title: p.name.clone(),
-                    depth: 0,
-                    is_current: open.as_deref() == Some(p.id.as_str()),
+                .map(|(id, name)| {
+                    let key = format!("t2:{id}");
+                    SwitcherEntry {
+                        is_current: last.as_deref() == Some(key.as_str()),
+                        name: key,
+                        title: name.to_string(),
+                        depth: 0,
+                    }
                 })
                 .collect();
+            entries.extend(self.tools.tools().into_iter().map(|p| SwitcherEntry {
+                name: p.id.clone(),
+                title: p.name.clone(),
+                depth: 0,
+                is_current: last.as_deref() == Some(p.id.as_str()),
+            }));
             entries.push(SwitcherEntry {
                 name: String::new(),
                 title: "Manage plugins…".into(),
@@ -4413,7 +4454,7 @@ impl Render for MainWindow {
                         this.tools.menu_open = false;
                         this.open_settings(cx);
                     } else {
-                        this.open_tool(id, window, cx);
+                        this.open_menu_pick(id, window, cx);
                     }
                 }))
                 .into_any_element();

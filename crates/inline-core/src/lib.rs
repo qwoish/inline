@@ -48,7 +48,10 @@ pub use knock::{
     knock_open, knock_status,
 };
 pub use links::{Backlink, Holder, Link, LinkList, LinkView, Target};
-pub use markup::{MARK_RED, Mark, MarkKind, Markup, MarkupVersion};
+pub use markup::{
+    HIGHLIGHT_OPACITY, MARK_COLOURS, MARK_RED, Mark, MarkKind, Markup, MarkupVersion, arrow_head,
+    arrow_shaft_end, image_size,
+};
 pub use media::{VideoPreview, video_preview};
 pub use notes::{
     HomeNotes, LETTER_CHARS, NewNote, NewSaved, Note, NoteFilter, NotePart, NotePartEdit,

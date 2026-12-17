@@ -4,6 +4,7 @@
 mod clipboard;
 mod components;
 mod design_rules;
+mod first_party;
 mod hotkey_tray;
 mod keys;
 mod model;
@@ -104,6 +105,7 @@ fn parse_args() -> CliArgs {
             }
             "--tool" => launch.start_tool = args.next(),
             "--tool-file" => launch.start_tool_file = args.next(),
+            "--markup" => launch.start_markup = args.next(),
             "--plugin-tab" => {
                 if let Some(id) = args.next() {
                     launch.start_plugin_tab = Some(id);
