@@ -1192,7 +1192,7 @@ impl Vault {
                 ),
                 ("run.ps1".to_string(), TIER1_RUN_PS1.as_bytes().to_vec()),
             ],
-            2 => crate::plugin_tier2::starter_files(id, &name)?,
+            2 => crate::plugin_tier2::starter_files(self, id, &name)?,
             _ => return Err(Error::Invalid("A plugin is tier 1 or 2.".into())),
         };
         self.write_plugin_files(id, files)?;
@@ -1201,7 +1201,7 @@ impl Vault {
 }
 
 /// A name safe as a plain YAML scalar: quoted when YAML would read it as something else.
-fn yaml_line(s: &str) -> String {
+pub(crate) fn yaml_line(s: &str) -> String {
     let plain = s
         .chars()
         .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '.' | ',' | '(' | ')' | '\''))

@@ -48,6 +48,9 @@ pub use ops::{
 };
 pub use plancheck::{Flag, check_plan};
 pub use plugin_run::{PluginOutput, RunPlugin, cache_root, env_name};
+pub use plugin_tier2::{
+    BuildMode, BuildReport, BuiltPlugin, built_plugins, crate_name, source_dir,
+};
 pub use plugins::{
     Action as PluginAction, Audience, Field as PluginField, FieldKind, PLUGIN_FILE, PLUGINS_DIR,
     Plugin, PluginState, ResultKind, check_plugin_id,

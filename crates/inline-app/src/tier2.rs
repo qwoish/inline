@@ -70,3 +70,71 @@ pub fn start(
     }
     Started { running, notes }
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Context, IntoElement, ParentElement, Render, TestAppContext, Window, div};
+    use inline_ui::plugin::{PluginContext, Running, why_stopped};
+
+    struct Host {
+        plugins: Vec<Box<dyn Running>>,
+        said: Vec<String>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let mut root = div();
+            self.said.clear();
+            for p in &self.plugins {
+                match p.page(window, cx) {
+                    Ok(el) => root = root.child(el),
+                    Err(why) => self.said.push(format!("{}: {why}", p.info().name)),
+                }
+                if let Err(why) = p.live(window, cx) {
+                    self.said.push(format!("{}: {why}", p.info().name));
+                }
+            }
+            root
+        }
+    }
+
+    /// `inl plugin build --check` runs this: every built Tier 2 plugin starts and draws its
+    /// page without panicking, headless.
+    #[test]
+    fn every_built_plugin_starts_and_draws() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cx = TestAppContext::single();
+        let mut plugins = Vec::new();
+        for r in super::registrations() {
+            let id = r.info.id;
+            let ctx = PluginContext {
+                vault: tmp.path().to_path_buf(),
+                data: tmp.path().join(id).join("data"),
+                cache: tmp.path().join(id).join("cache"),
+            };
+            let started = cx.update(|cx| inline_ui::plugin::contain(id, || r.start(ctx, cx)));
+            match started {
+                Ok(p) => plugins.push(p),
+                Err(why) => panic!("{} failed while starting: {why}", r.info.name),
+            }
+        }
+        let names: Vec<&str> = plugins.iter().map(|p| p.info().name).collect();
+        let (host, vcx) = cx.add_window_view(|_, _| Host {
+            plugins,
+            said: Vec::new(),
+        });
+        vcx.run_until_parked();
+        let said = host.read_with(vcx, |h, _| h.said.clone());
+        assert!(said.is_empty(), "{}", said.join("\n"));
+        for p in host.read_with(vcx, |h, _| {
+            h.plugins.iter().map(|p| p.info().id).collect::<Vec<_>>()
+        }) {
+            assert!(why_stopped(p).is_none());
+        }
+        println!(
+            "Drew {} Tier 2 plugin(s): {}",
+            names.len(),
+            names.join(", ")
+        );
+    }
+}

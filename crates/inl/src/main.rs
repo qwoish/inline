@@ -385,6 +385,17 @@ enum PluginCmd {
     On { id: String },
     /// Turn a kept plugin off.
     Off { id: String },
+    /// Build Tier 2 plugins into Inline: the ones built in now, plus these.
+    Build {
+        /// Tier 2 plugins in the vault to add or update.
+        ids: Vec<String>,
+        /// Take a built plugin out. Repeat for more.
+        #[arg(long)]
+        remove: Vec<String>,
+        /// Compile and draw each plugin once, headless, then put Inline's source back.
+        #[arg(long)]
+        check: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1410,8 +1421,55 @@ fn plugin_cmd(v: Vault, cmd: PluginCmd, json: bool) -> Result<i32, Error> {
                 println!("Wrote a starter plugin in {}.", dir.display());
                 if tier == 1 {
                     println!("Try it: inl plugin run {id} change-case text=\"hello there\"");
+                    println!("Check it: inl plugin check {id}. The guide: inl plugin guide.");
+                } else {
+                    println!(
+                        "Check it: inl plugin build {id} --check. The guide: inl plugin guide."
+                    );
                 }
-                println!("Check it: inl plugin check {id}. The guide: inl plugin guide.");
+            }
+        }
+        PluginCmd::Build { ids, remove, check } => {
+            let source = inline_core::source_dir()?;
+            let mode = if check {
+                inline_core::BuildMode::Check
+            } else {
+                inline_core::BuildMode::Release
+            };
+            if !json {
+                eprintln!(
+                    "Building Inline from {} with cargo. The first build takes a while.",
+                    source.display()
+                );
+            }
+            let report = v.build_tier2(&source, &ids, &remove, mode)?;
+            if json {
+                print_json(&report)?;
+            } else {
+                let names: Vec<&str> = report.plugins.iter().map(|b| b.id.as_str()).collect();
+                let list = if names.is_empty() {
+                    "no Tier 2 plugins".to_string()
+                } else {
+                    names.join(", ")
+                };
+                if check {
+                    println!(
+                        "Checked: Inline builds with {list}, and each starts and draws its page. Inline's source is as it was."
+                    );
+                } else {
+                    println!("Built Inline with {list}.");
+                    println!(
+                        "To use it, the user installs it in their own terminal (it asks them to quit Inline first):"
+                    );
+                    println!(
+                        "powershell -ExecutionPolicy Bypass -File \"{}\"",
+                        report
+                            .source
+                            .join("scripts")
+                            .join("install-local.ps1")
+                            .display()
+                    );
+                }
             }
         }
         PluginCmd::Add {

@@ -20,6 +20,11 @@ notify.workspace = true
 async-channel.workspace = true
 raw-window-handle.workspace = true
 windows.workspace = true
+# Tier 2 plugins, one line each.
+# >>> plugins built by `inl plugin build` (don't edit by hand)
+# <<< plugins built by `inl plugin build`
 
 [dev-dependencies]
 tempfile.workspace = true
+# GPUI's headless test platform: `inl plugin build --check` draws each Tier 2 plugin once.
+gpui = { workspace = true, features = ["test-support"] }
