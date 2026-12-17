@@ -23,6 +23,8 @@ use crate::platform;
 use crate::theme::{self, ThemeMode};
 
 pub type SavedCallback = Rc<dyn Fn(Saved, &mut App) + 'static>;
+/// Opens Snip & mark up in the main window on a picture kept in the vault.
+pub type MarkUpCallback = Rc<dyn Fn(String, &mut App) + 'static>;
 
 /// Where Quick capture opens from, so its choices start there.
 #[derive(Debug, Clone, Default)]
@@ -152,6 +154,7 @@ pub struct CaptureWindow {
     snip: Option<SnipWait>,
     snip_gen: u64,
     on_saved: Option<SavedCallback>,
+    on_mark_up: Option<MarkUpCallback>,
     focus_handle: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -298,6 +301,7 @@ impl CaptureWindow {
             snip: None,
             snip_gen: 0,
             on_saved,
+            on_mark_up: None,
             focus_handle,
             _subs: vec![sub_title, sub_why, sub_note_search],
         }
@@ -866,6 +870,32 @@ impl CaptureWindow {
     }
 
     /// Hides the panel and keeps the current draft.
+    pub fn set_on_mark_up(&mut self, f: MarkUpCallback) {
+        self.on_mark_up = Some(f);
+    }
+
+    /// Keeps the attached snip with the copied pictures and opens it in Snip & mark up.
+    fn mark_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(shot), Some(open)) = (self.screenshot.as_ref(), self.on_mark_up.clone()) else {
+            return;
+        };
+        match self.vault.keep_clip(&shot.to_vec()) {
+            Ok(clip) => {
+                let rel = clip
+                    .path
+                    .strip_prefix(self.vault.root())
+                    .map(|r| r.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|_| clip.path.to_string_lossy().into_owned());
+                self.hide(window, cx);
+                open(rel, cx);
+            }
+            Err(e) => {
+                self.error = Some(e.to_string());
+                cx.notify();
+            }
+        }
+    }
+
     pub fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.standalone {
             window.remove_window();
@@ -1137,6 +1167,10 @@ impl Render for CaptureWindow {
                     cx.notify();
                 }))
                 .on_snip(cx.listener(|this, _, window, cx| this.start_snip(true, window, cx)))
+                .on_mark_up_if(
+                    self.on_mark_up.is_some(),
+                    cx.listener(|this, _, window, cx| this.mark_up(window, cx)),
+                )
                 .on_save(cx.listener(|this, _, window, cx| this.save(window, cx))),
             )
     }

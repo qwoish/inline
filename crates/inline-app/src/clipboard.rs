@@ -139,6 +139,9 @@ impl TrackerState {
     }
 }
 
+/// Hears each newly copied picture, on the tracker's own thread.
+pub type OnImage = Box<dyn Fn(&CapturedImage) + Send>;
+
 #[derive(Clone)]
 pub struct ClipboardTracker {
     state: Arc<Mutex<TrackerState>>,
@@ -155,11 +158,13 @@ impl Default for ClipboardTracker {
 }
 
 impl ClipboardTracker {
-    /// Starts a background observer checking the clipboard every 400 ms.
-    pub fn start() -> Self {
+    /// Starts a background observer checking the clipboard every 400 ms. `on_image` hears
+    /// each newly copied picture once, on that thread (the Clipboard view keeps them).
+    pub fn start(on_image: Option<OnImage>) -> Self {
         let tracker = Self::with_source(Arc::new(WinClipboardSource));
         let worker = tracker.clone();
         thread::spawn(move || {
+            let mut heard: Option<u32> = None;
             loop {
                 thread::sleep(Duration::from_millis(400));
                 if worker.state.lock().map_or(true, |state| state.stopped) {
@@ -168,9 +173,26 @@ impl ClipboardTracker {
                 if let Some(source) = worker.source.as_deref() {
                     poll_once(&worker.state, source, Instant::now(), Instant::now);
                 }
+                if let Some(f) = &on_image
+                    && let Some(img) = worker.fresh_image(&mut heard)
+                {
+                    f(&img);
+                }
             }
         });
         tracker
+    }
+
+    /// The latest encoded picture, if it's one `heard` hasn't seen yet.
+    fn fresh_image(&self, heard: &mut Option<u32>) -> Option<CapturedImage> {
+        let state = self.state.lock().ok()?;
+        let img = state.latest.as_ref()?;
+        let seq = img.sequence?;
+        if *heard == Some(seq) {
+            return None;
+        }
+        *heard = Some(seq);
+        Some(img.clone())
     }
 
     fn with_source(source: Arc<dyn ClipboardSource>) -> Self {

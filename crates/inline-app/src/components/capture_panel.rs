@@ -125,6 +125,7 @@ pub struct CapturePanelView {
     on_dismiss: Option<ClickHandler>,
     on_clear_screenshot: Option<ClickHandler>,
     on_snip: Option<ClickHandler>,
+    on_mark_up: Option<ClickHandler>,
     on_save: Option<ClickHandler>,
 }
 
@@ -152,6 +153,7 @@ impl CapturePanelView {
             on_dismiss: None,
             on_clear_screenshot: None,
             on_snip: None,
+            on_mark_up: None,
             on_save: None,
         }
     }
@@ -206,6 +208,19 @@ impl CapturePanelView {
         f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_clear_screenshot = Some(Box::new(f));
+        self
+    }
+
+    /// Mark up the attached picture in Snip & mark up (shown while one is attached, and
+    /// only where `on` says the editor is there to open).
+    pub fn on_mark_up_if(
+        mut self,
+        on: bool,
+        f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        if on {
+            self.on_mark_up = Some(Box::new(f));
+        }
         self
     }
 
@@ -402,6 +417,7 @@ impl RenderOnce for CapturePanelView {
         let pal = self.palette;
         let line = theme::hairline(window);
 
+        let shot_attached = self.screenshot.is_some();
         let body = div()
             .flex_1()
             .min_h_0()
@@ -456,6 +472,7 @@ impl RenderOnce for CapturePanelView {
                     }),
             );
 
+        let has_shot = shot_attached;
         let kind_open = self.menu.as_ref().is_some_and(|m| !m.second);
         let second_open = self.menu.as_ref().is_some_and(|m| m.second);
         let menu = self.menu.map(|m| {
@@ -484,6 +501,14 @@ impl RenderOnce for CapturePanelView {
                     .tooltip("Snip part of the screen and attach it", None)
                     .on_click_opt(self.on_snip),
             )
+            .when(has_shot && self.on_mark_up.is_some(), |el| {
+                el.child(
+                    Button::new("capture-mark-up", "Mark up", pal)
+                        .kind(ButtonKind::Quiet)
+                        .tooltip("Draw on the snip; the original stays as it is", None)
+                        .on_click_opt(self.on_mark_up),
+                )
+            })
             // The kind keeps its whole label; only the note or place beside it shortens.
             .child(div().flex_none().child(choice(
                 "capture-save-as",

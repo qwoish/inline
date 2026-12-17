@@ -5,6 +5,7 @@
 pub mod agent_view;
 pub mod capture_panel;
 pub mod card_strip;
+pub mod clip_grid;
 pub mod gallery;
 pub mod home_page;
 pub mod inline_editor;

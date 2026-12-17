@@ -421,7 +421,13 @@ fn main() {
     let clipboard = if cli.standalone_capture || cli.no_clipboard {
         ClipboardTracker::default()
     } else {
-        ClipboardTracker::start()
+        // Every picture copied is kept for the Clipboard view while that plugin is on.
+        let keep = vault.clone();
+        ClipboardTracker::start(Some(Box::new(move |img: &clipboard::CapturedImage| {
+            if first_party::clipboard_view::keeping() {
+                let _ = keep.keep_clip(&img.to_vec());
+            }
+        })))
     };
     let clipboard_for_shutdown = clipboard.clone();
 
@@ -532,6 +538,8 @@ fn main() {
         let main_entity_slot: Rc<std::cell::RefCell<MainSlot>> =
             Rc::new(std::cell::RefCell::new(None));
         let main_for_cap = Rc::clone(&main_entity_slot);
+        let main_for_markup = Rc::clone(&main_entity_slot);
+        let open_tx = event_tx.clone();
 
         let hk_for_capture = hotkey_handle.clone();
         let launch_screenclip = cli.capture_init.launch_screenclip;
@@ -548,8 +556,16 @@ fn main() {
                             });
                         }
                     });
+                    let on_mark_up: views::capture_window::MarkUpCallback =
+                        Rc::new(move |rel: String, cx: &mut App| {
+                            first_party::open_in_markup(&rel, cx);
+                            if let Some((_, handle)) = main_for_markup.borrow().clone() {
+                                let _ = handle.update(cx, |_, window, _| window.activate_window());
+                            }
+                            let _ = open_tx.try_send(AppEvent::TrayOpen);
+                        });
                     let cap_view = cx.new(|cx| {
-                        CaptureWindow::new(
+                        let mut c = CaptureWindow::new(
                             vault,
                             clipboard,
                             CaptureInit {
@@ -562,7 +578,9 @@ fn main() {
                             Some(on_saved),
                             window,
                             cx,
-                        )
+                        );
+                        c.set_on_mark_up(on_mark_up);
+                        c
                     });
                     cx.new(|cx| Root::new(cap_view, window, cx))
                 }

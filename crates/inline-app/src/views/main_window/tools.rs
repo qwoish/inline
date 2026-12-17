@@ -832,6 +832,9 @@ impl MainWindow {
             .any(|r| r.info.id == id);
         if tier2 {
             self.settings.plugins_off.retain(|o| o != id);
+            if id == crate::first_party::clipboard_view::ID {
+                crate::first_party::clipboard_view::set_keeping(on);
+            }
             if !on {
                 self.settings.plugins_off.push(id.to_string());
                 if self.active_page == ActivePage::Plugin(id.to_string()) {

@@ -1169,6 +1169,11 @@ impl MainWindow {
 
     /// Reloads Home and the current profile from disk (called by live vault watcher or after Capture saves).
     pub fn reload_from_vault(&mut self, cx: &mut Context<Self>) {
+        let g = cx
+            .try_global::<crate::first_party::clipboard_view::VaultGeneration>()
+            .copied()
+            .unwrap_or_default();
+        cx.set_global(crate::first_party::clipboard_view::VaultGeneration(g.0 + 1));
         self.refresh_tools(cx);
         self.reload_with_stamp(VaultStamp::capture(&self.vault), cx);
     }
@@ -1824,6 +1829,9 @@ impl MainWindow {
             self.plugin_view = 0;
         }
         self.active_page = ActivePage::Plugin(plugin_id.to_string());
+        if crate::tier2::IN_THE_MENU.contains(&plugin_id) {
+            self.tools.last = Some(format!("t2:{plugin_id}"));
+        }
         self.menu_open = false;
         self.search_open = false;
         self.scroll_handle.set_offset(gpui::Point::default());
