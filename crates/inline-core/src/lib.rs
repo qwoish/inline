@@ -12,6 +12,7 @@ mod frontmatter;
 mod gallery;
 pub mod gitconfig;
 mod item_cache;
+mod knock;
 mod links;
 mod markup;
 mod notes;
@@ -39,6 +40,10 @@ pub use error::{Error, Result};
 pub use frontmatter::Doc;
 pub use gallery::{Photo, PhotoKind};
 pub use gitconfig::GitEnv;
+pub use knock::{
+    KnockAgent, KnockLease, KnockPresence, KnockQueued, KnockQuiet, KnockStatus, knock_exe,
+    knock_open, knock_status,
+};
 pub use links::{Backlink, Holder, Link, LinkList, LinkView, Target};
 pub use markup::{MARK_RED, Mark, MarkKind, Markup, MarkupVersion};
 pub use notes::{
