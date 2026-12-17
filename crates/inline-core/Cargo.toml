@@ -17,7 +17,7 @@ base64.workspace = true
 [target.'cfg(windows)'.dependencies]
 # The NTFS change journal for the notes index, and job
 # objects so a plugin run can't leave programs behind.
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_JobObjects", "Win32_System_Threading"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_GdiPlus", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]
 insta.workspace = true

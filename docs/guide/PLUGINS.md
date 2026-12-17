@@ -380,5 +380,147 @@ Inline sets `PYTHONUTF8=1`, so printing any text works.
 
 ## Tier 2
 
-Tier 2 plugins are Rust crates with their own screens, built into Inline. Their starter
-and this section are still being written; build a Tier 1 plugin for now.
+A Tier 2 plugin is a Rust crate with its own page inside Inline: an image editor, a
+recorder, a live view of another program. It's compiled into Inline, so it needs Rust's
+`cargo` on the PC and Inline's source folder. `inl` finds the source by itself; if it
+says it can't, set `INLINE_SOURCE` to the folder. Use Tier 1 for anything a form can do.
+
+### Quick start (Tier 2)
+
+```powershell
+inl plugin new pixel-ruler --tier 2      # writes plugins/pixel-ruler/ in the vault
+inl plugin build pixel-ruler --check     # compiles it into Inline and draws its page once
+```
+
+The starter runs as it is: a page with a counter, a button that saves to the plugin's data
+folder on a background thread, and a "Make it crash" button that shows what a crash looks
+like. Change `src/lib.rs`, then run the check again until it says `Checked`.
+
+`--check` compiles Inline with the plugin, starts it and draws its page once with no window
+on screen, then puts Inline's source back exactly as it was. The first check compiles all
+of Inline and takes a few minutes; later ones take about a minute. Errors come back with
+the file and line: a compile error from cargo, or the panic message if the plugin crashed
+while starting or drawing.
+
+When it's done, `inl plugin build pixel-ruler` (no `--check`) writes it into Inline's
+build list and builds a release. The person installs that in their own terminal with the
+command it prints; the install asks them to quit Inline first. Never install it yourself.
+
+### The folder
+
+```
+plugins/pixel-ruler/
+  plugin.md            # name, about and tier: 2
+  Cargo.toml           # the crate: keep its name and the two dependencies
+  src/lib.rs           # your code; it must have pub fn registration()
+  .cargo/config.toml   # sends standalone builds to Inline's cache, not the vault
+  data/                # your durable files, made when you first save
+```
+
+`plugin.md` needs `name`, `about` and `tier: 2`; Tier 2 plugins have no `actions`. The
+crate must be called `inline-plugin-<id>`. It depends on `inline-ui` (Inline's theme,
+components and the plugin trait, by path into Inline's source) and on `gpui = "=0.2.2"`,
+the UI framework Inline is built on. Keep that exact version. Adding other crates makes
+Inline bigger for everyone: ask the person first.
+
+### The plugin
+
+```rust
+use inline_ui::plugin::{self, Plugin, PluginContext, PluginInfo, Registration};
+
+pub fn registration() -> Registration {
+    plugin::registration::<Ruler>()
+}
+
+pub struct Ruler { ctx: PluginContext }
+
+impl Plugin for Ruler {
+    fn info() -> PluginInfo {
+        PluginInfo { id: "pixel-ruler", name: "Pixel ruler", about: "Measures things." }
+    }
+    fn new(ctx: PluginContext, _cx: &mut Context<Self>) -> Self { Ruler { ctx } }
+    fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        /* build the page here */
+    }
+}
+```
+
+- `info().id` is the folder's name. `name` is the tab's label.
+- `new` runs when Inline starts. Keep it quick and free of anything that can fail; load
+  files later with `plugin::background`.
+- `page` draws the plugin's page, below Inline's top bar, every time it changes. Call
+  `cx.notify()` after changing your state so Inline draws it again.
+- `live` (optional) returns a small control for while something runs, such as
+  "Recording 0:42 · Stop". Return `None` the rest of the time.
+- `ctx.data` is `<vault>/plugins/<id>/data/` for durable files; `ctx.cache` is
+  `%LOCALAPPDATA%\Inline\plugins\<id>\` for anything that can be rebuilt; `ctx.vault` is
+  the vault folder. Never write anywhere else unless the person picked the place.
+
+### Crashes
+
+Inline is always running, so a plugin must never take it down. Inline contains a panic in
+your plugin when it happens in code Inline calls through `inline_ui::plugin`:
+
+| Where | Use |
+|---|---|
+| Drawing | `page` and `live`: contained already. |
+| Clicks and other events | `plugin::listener(cx, \|this: &mut Self, event, window, cx\| { ... })`, never GPUI's own `cx.listener`. |
+| Slow work: files, decoding, programs | `plugin::background(cx, move \|\| work(), \|this: &mut Self, result, cx\| { ... })`. The first closure runs on another thread; the second gets its result on the plugin. |
+
+After a panic the plugin's page becomes one sentence, the person sees "… stopped working,
+so Inline turned it off", and it stays off until they turn it back on. If a plugin takes Inline down while starting, Inline turns it off at the next
+launch. `Inline.exe --no-plugins` starts with every Tier 2 plugin off.
+
+Never block the page: no `sleep`, no waiting for a program or a download inside `page` or
+a listener. Inline must stay light while it sits in the tray, so do no work while nothing
+is on screen, and no timers that run forever.
+
+### Drawing in Inline's style
+
+Draw with Inline's theme and components, so the page looks like the rest of Inline in Day
+and Night. Never write a colour, a font or a pixel size by hand.
+
+```rust
+use inline_ui::components::{Button, ButtonKind, PageHeader, Sheet, SheetGroup};
+use inline_ui::theme::{self, TextStyled};
+
+let pal = theme::palette(cx);                 // the colours Inline is drawn in now
+div().flex().flex_col().gap(theme::block_gap())
+    .child(PageHeader::new(pal, "Pixel ruler").when("Measures things."))
+    .child(Sheet::new(pal).group(SheetGroup::new("Size", vec![/* rows */])))
+```
+
+- Colours: `pal.text`, `pal.muted`, `pal.accent`, `pal.surface`, `pal.line`, `pal.danger`.
+- Text: `.text_token(theme::BODY)`; also `SMALL`, `LARGE`, `CODE` and their `_MEDIUM` and
+  `_STRONG` weights.
+- Space: `theme::s4()` up to `theme::s64()`, `theme::block_gap()`; corners `theme::r_ctl()`,
+  `theme::r_card()`.
+- Components: `PageHeader`, `Sheet` with `SheetGroup`s, `Button` (`ButtonKind::Main` for
+  the page's one main button, `Quiet` for small actions), `Link`, `Segmented`,
+  `ProfileSection`, `empty_state(sentence, pal)`.
+- One column, plain sentences, no counters or status bars. Say what happened in words:
+  "Saved to …", not codes.
+
+### Notes and saved things
+
+To save into the person's notes or saved things, add Inline's core to `Cargo.toml` the same
+way as `inline-ui` (`inline-core = { path = "<source>/crates/inline-core" }`), open it with
+`inline_core::Vault::open(&self.ctx.vault)` inside `plugin::background`, and write only
+through it. It keeps history and refuses secrets, so never write vault files directly.
+
+### Taking it out
+
+`inl plugin build --remove pixel-ruler` builds Inline without it. `inl plugin build` alone
+rebuilds with the plugins already in. Both leave the plugin's folder in the vault.
+
+### When the build complains
+
+| It says | Do this |
+|---|---|
+| can't find Inline's source | Set `INLINE_SOURCE` to the folder with Inline's `Cargo.toml`. |
+| cargo isn't on this PC | Install Rust from https://rustup.rs. |
+| crate must be called inline-plugin-x | Fix `name` in `Cargo.toml`. |
+| needs pub fn registration() | Add it to `src/lib.rs`, as in the starter. |
+| is a Tier 1 plugin: it needs no build | Add `tier: 2` to `plugin.md`, or keep it as Tier 1. |
+| a `file.rs:line:col: error[…]` line | A compile error in your crate: fix that line. |
+| failed while starting / stopped working (…) | Your plugin panicked in `new` or while drawing: the words in brackets say why. |

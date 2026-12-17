@@ -276,7 +276,12 @@ impl Vault {
         mode: BuildMode,
     ) -> Result<BuildReport> {
         let list = self.tier2_build_list(source, add, remove)?;
-        let files = [source.join(APP_CARGO), source.join(APP_LIST)];
+        // Cargo.lock changes with the list; a check or a failed build puts it back too.
+        let files = [
+            source.join(APP_CARGO),
+            source.join(APP_LIST),
+            source.join("Cargo.lock"),
+        ];
         let before: Vec<Vec<u8>> = files
             .iter()
             .map(|f| fs::read(f).map_err(|e| Error::io(f.display(), e)))

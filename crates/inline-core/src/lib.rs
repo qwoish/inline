@@ -13,6 +13,7 @@ mod gallery;
 pub mod gitconfig;
 mod item_cache;
 mod links;
+mod markup;
 mod notes;
 mod notes_index;
 mod ops;
@@ -39,6 +40,7 @@ pub use frontmatter::Doc;
 pub use gallery::{Photo, PhotoKind};
 pub use gitconfig::GitEnv;
 pub use links::{Backlink, Holder, Link, LinkList, LinkView, Target};
+pub use markup::{MARK_RED, Mark, MarkKind, Markup, MarkupVersion};
 pub use notes::{
     HomeNotes, LETTER_CHARS, NewNote, NewSaved, Note, NoteFilter, NotePart, NotePartEdit,
     NotePartKey, NoteSummary, NoteView, ReadBatchGuard, START_CHARS, SavedKind,
