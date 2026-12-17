@@ -102,6 +102,8 @@ fn parse_args() -> CliArgs {
                     launch.start_hover_profile = Some(idx);
                 }
             }
+            "--tool" => launch.start_tool = args.next(),
+            "--tool-file" => launch.start_tool_file = args.next(),
             "--plugin-tab" => {
                 if let Some(id) = args.next() {
                     launch.start_plugin_tab = Some(id);

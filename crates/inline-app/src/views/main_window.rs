@@ -24,8 +24,8 @@ use crate::components::{
     IndexHandler, InlineEditor, LineAnchors, MotionPrefs, NOTES_PLACEHOLDER, OpenedRule, PageFrame,
     PageHeader, PluginPage, ProfileMenu, ProfileSection, ProjectList, ProjectOverview, RequestPage,
     RuleRow, SearchPanel, SearchRow, Segmented, SettingsPage, SettingsViewData, StrHandler,
-    ToastItem, ToastStack, TopBar, TopBarAnchors, TopBarTab, WaitingLine, count_word,
-    dismiss_layer, empty_state, float_at, sentence_case, sync_component_theme,
+    SwitcherEntry, ToastItem, ToastStack, TopBar, TopBarAnchors, TopBarTab, WaitingLine,
+    count_word, dismiss_layer, empty_state, float_at, sentence_case, sync_component_theme,
 };
 use crate::hotkey_tray::{AppEvent, HotkeySlot, HotkeyTrayHandle};
 use crate::keys::{self, Hotkey, Mods};
@@ -41,6 +41,7 @@ mod gallery;
 mod notes;
 mod projects;
 mod saved;
+mod tools;
 mod workflows;
 
 const SCALE_STEPS: [f32; 4] = [0.90, 1.0, 1.25, 1.5];
@@ -54,6 +55,9 @@ pub struct LaunchOptions {
     pub no_plugins: bool,
     pub start_hover_profile: Option<usize>,
     pub start_plugin_tab: Option<String>,
+    /// Opens this Tier 1 tool (`--tool`), with this file in it (`--tool-file`).
+    pub start_tool: Option<String>,
+    pub start_tool_file: Option<String>,
     pub appearance_override: Option<Appearance>,
     pub scale_override: Option<f32>,
     pub open_index: Option<usize>,
@@ -137,6 +141,8 @@ impl Default for LaunchOptions {
             no_plugins: false,
             start_hover_profile: None,
             start_plugin_tab: None,
+            start_tool: None,
+            start_tool_file: None,
             appearance_override: None,
             scale_override: None,
             open_index: None,
@@ -206,6 +212,8 @@ enum ActivePage {
     Saved,
     /// A note or letter, by id.
     Note(String),
+    /// The open Tier 1 tool (`tools.open`).
+    Tool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -273,6 +281,8 @@ pub struct MainWindow {
     accepted_plugin_ids: Vec<String>,
     /// Started Tier 2 plugins, each with a tab.
     tier2: Vec<Box<dyn inline_ui::plugin::Running>>,
+    /// Tier 1 plugins: the tool screens, the inbox rows and Settings › Plugins.
+    tools: tools::ToolsUi,
     _tier2_subscriptions: Vec<gpui::Subscription>,
     /// Said once the window is up, such as a plugin turned off at launch.
     startup_notes: Vec<String>,
@@ -529,6 +539,7 @@ impl MainWindow {
             sample_plugins: opts.sample_plugins,
             accepted_plugin_ids: Vec::new(),
             tier2: tier2.running,
+            tools: tools::ToolsUi::default(),
             _tier2_subscriptions: tier2_subscriptions,
             startup_notes: tier2.notes,
             home,
@@ -640,6 +651,15 @@ impl MainWindow {
         this.rebuild_saved_entries();
         if opts.start_gallery && this.page.has_photos() {
             this.active_page = ActivePage::Gallery;
+        }
+        if let Some(id) = opts.start_tool.clone() {
+            this.tools.plugins = this.vault.plugins();
+            this.open_tool(&id, window, cx);
+            if let Some(f) = opts.start_tool_file.clone() {
+                this.drop_tool_file(std::path::Path::new(&f), cx);
+            }
+        } else {
+            this.refresh_tools(cx);
         }
         if !this.file_picker_allowed && !opts.start_project_folders.is_empty() {
             this.receive_project_folders(opts.start_project_folders.clone(), window, cx);
@@ -1138,6 +1158,7 @@ impl MainWindow {
 
     /// Reloads Home and the current profile from disk (called by live vault watcher or after Capture saves).
     pub fn reload_from_vault(&mut self, cx: &mut Context<Self>) {
+        self.refresh_tools(cx);
         self.reload_with_stamp(VaultStamp::capture(&self.vault), cx);
     }
 
@@ -1362,7 +1383,7 @@ impl MainWindow {
     }
 
     fn inbox_count(&self) -> usize {
-        inbox_row_count(&self.home.needs, &self.inbox_rules)
+        inbox_row_count(&self.home.needs, &self.inbox_rules) + self.tools.waiting().len()
     }
 
     fn render_inbox(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -1496,6 +1517,7 @@ impl MainWindow {
                 extra,
             });
         }
+        rows.extend(self.plugin_inbox_rows(cx));
         let pane = inbox_panel(pal, rows, window, cx);
         let placed = float_at(
             "inbox-float",
@@ -1881,7 +1903,7 @@ impl MainWindow {
             return;
         }
         match self.active_page {
-            ActivePage::Settings | ActivePage::Plugin(_) => {
+            ActivePage::Settings | ActivePage::Plugin(_) | ActivePage::Tool => {
                 let target = match &self.return_page {
                     ActivePage::Home => ActivePage::Home,
                     ActivePage::Gallery if self.page.has_photos() => ActivePage::Gallery,
@@ -3893,16 +3915,31 @@ impl Render for MainWindow {
                 focused: false,
             },
         ];
-        tabs.extend(self.tier2.iter().map(|r| {
-            let info = r.info();
-            TopBarTab {
-                id: info.id.to_string(),
-                label: info.name.to_string(),
-                active: self.active_page == ActivePage::Plugin(info.id.to_string()),
-                menu: false,
+        let off = self.settings.plugins_off.clone();
+        tabs.extend(
+            self.tier2
+                .iter()
+                .filter(|r| !off.iter().any(|o| o == r.info().id))
+                .map(|r| {
+                    let info = r.info();
+                    TopBarTab {
+                        id: info.id.to_string(),
+                        label: info.name.to_string(),
+                        active: self.active_page == ActivePage::Plugin(info.id.to_string()),
+                        menu: false,
+                        focused: false,
+                    }
+                }),
+        );
+        if !self.tools.tools().is_empty() {
+            tabs.push(TopBarTab {
+                id: "tools".to_string(),
+                label: self.tools.open_name().unwrap_or_else(|| "Plugins".into()),
+                active: self.active_page == ActivePage::Tool,
+                menu: true,
                 focused: false,
-            }
-        }));
+            });
+        }
         tabs.extend(self.home.plugins.iter().filter_map(|p| {
             let t = p.tab.as_ref()?;
             Some(TopBarTab {
@@ -3919,7 +3956,7 @@ impl Render for MainWindow {
             .settings_open(self.active_page == ActivePage::Settings)
             .menu_open(self.menu_open)
             .inbox_open(self.inbox_open)
-            .on_select_tab(cx.listener(|this, tab_id: &str, _, cx| {
+            .on_select_tab(cx.listener(|this, tab_id: &str, window, cx| {
                 this.keyboard_focus = false;
                 if this.block_for_project_editor(cx) {
                     return;
@@ -3946,9 +3983,18 @@ impl Render for MainWindow {
                             this.navigate_to(&name, false, cx);
                         }
                     }
+                    "tools" => match this.tools.open.clone() {
+                        Some(id) => this.open_tool(&id, window, cx),
+                        None => this.toggle_tools_menu(cx),
+                    },
                     id => this.open_plugin(id, cx),
                 }
             }))
+            .on_tools_menu(cx.listener(|this, _, _, cx| {
+                this.keyboard_focus = false;
+                this.toggle_tools_menu(cx);
+            }))
+            .tools_menu_open(self.tools.menu_open)
             .on_profile_menu(cx.listener(|this, _, _, cx| {
                 this.keyboard_focus = false;
                 this.toggle_menu(cx);
@@ -4094,6 +4140,8 @@ impl Render for MainWindow {
                 None => frame.child(empty_state("This request isn't there any more.", pal)),
             },
 
+            ActivePage::Tool => frame.child(self.render_tool(cx)),
+
             ActivePage::Plugin(plugin_id)
                 if self.tier2.iter().any(|r| r.info().id == plugin_id.as_str()) =>
             {
@@ -4148,9 +4196,13 @@ impl Render for MainWindow {
                     claude_connected: self.claude_connected,
                     claude_preview: self.claude_preview.clone(),
                     claude_error: self.claude_error.clone(),
+                    plugins: self.plugin_settings(),
                 };
                 frame.child(
                     SettingsPage::new(pal, data)
+                        .on_plugin(cx.listener(|this, p: &(String, bool), _, cx| {
+                            this.set_plugin_on(&p.0, p.1, cx);
+                        }))
                         .on_record(cx.listener(|this, slot: &HotkeySlot, _, cx| {
                             this.start_recording(*slot, cx);
                         }))
@@ -4279,8 +4331,23 @@ impl Render for MainWindow {
             // Images dropped on a profile page open the add photo card; everything else links.
             .on_drop(
                 cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+                    if this.active_page == ActivePage::Tool
+                        && let Some(p) = paths.paths().first()
+                        && this.drop_tool_file(p, cx)
+                    {
+                        return;
+                    }
                     this.handle_drop_paths(paths, window, cx);
                 }),
+            )
+            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
+                if this.active_page == ActivePage::Tool && ev.dragging() {
+                    this.strip_move(&ev.position, cx);
+                }
+            }))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, _| this.strip_up()),
             )
             .child(
                 div()
@@ -4315,6 +4382,54 @@ impl Render for MainWindow {
                 placed,
                 cx.listener(|this, _, _, cx| {
                     this.menu_open = false;
+                    cx.notify();
+                }),
+            )
+        });
+
+        let tools_menu = self.tools.menu_open.then(|| {
+            let open = self.tools.open.clone();
+            let mut entries: Vec<SwitcherEntry> = self
+                .tools
+                .tools()
+                .into_iter()
+                .map(|p| SwitcherEntry {
+                    name: p.id.clone(),
+                    title: p.name.clone(),
+                    depth: 0,
+                    is_current: open.as_deref() == Some(p.id.as_str()),
+                })
+                .collect();
+            entries.push(SwitcherEntry {
+                name: String::new(),
+                title: "Manage plugins…".into(),
+                depth: 0,
+                is_current: false,
+            });
+            let menu = ProfileMenu::new(pal, entries, None)
+                .on_select(cx.listener(|this, id: &str, window, cx| {
+                    this.keyboard_focus = false;
+                    if id.is_empty() {
+                        this.tools.menu_open = false;
+                        this.open_settings(cx);
+                    } else {
+                        this.open_tool(id, window, cx);
+                    }
+                }))
+                .into_any_element();
+            let placed = float_at(
+                "tools-menu-float",
+                self.anchors.tools_tab.get(),
+                FloatAlign::Left,
+                menu,
+                window,
+                cx,
+            );
+            dismiss_layer(
+                "tools-menu-layer",
+                placed,
+                cx.listener(|this, _, _, cx| {
+                    this.tools.menu_open = false;
                     cx.notify();
                 }),
             )
@@ -4404,6 +4519,7 @@ impl Render for MainWindow {
             .child(top_bar)
             .child(body)
             .when_some(menu, |el, m| el.child(m))
+            .when_some(tools_menu, |el, m| el.child(m))
             .when_some(profile_add, |el, m| el.child(m))
             .when_some(inbox, |el, inbox| el.child(inbox))
             .when_some(note_float, |el, m| el.child(m))

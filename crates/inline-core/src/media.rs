@@ -14,7 +14,7 @@ use crate::plugin_run::{Ran, find_on_path, run_with_limit};
 use crate::{Error, Result};
 
 const FRAMES: usize = 12;
-const FRAME_WIDTH: u32 = 640;
+const FRAME_WIDTH: u32 = 960;
 const LIMIT: Duration = Duration::from_secs(20);
 
 /// A video's length and frames spread evenly through it.
@@ -29,7 +29,7 @@ pub struct VideoPreview {
 pub fn video_preview(video: &Path) -> Result<VideoPreview> {
     let meta = fs::metadata(video).map_err(|e| Error::io(video.display(), e))?;
     let stamp = format!(
-        "{}|{}|{:?}",
+        "{}|{}|{:?}|{FRAME_WIDTH}",
         crate::util::absolute(video).display(),
         meta.len(),
         meta.modified().ok()

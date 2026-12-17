@@ -23,6 +23,7 @@ pub struct TopBarAnchors {
     pub profile_tab: Cell<Option<Bounds<Pixels>>>,
     pub search: Cell<Option<Bounds<Pixels>>>,
     pub inbox: Cell<Option<Bounds<Pixels>>>,
+    pub tools_tab: Cell<Option<Bounds<Pixels>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -45,6 +46,8 @@ pub struct TopBar {
     anchors: Rc<TopBarAnchors>,
     on_select_tab: Option<StrHandler>,
     on_profile_menu: Option<ClickHandler>,
+    on_tools_menu: Option<ClickHandler>,
+    tools_menu_open: bool,
     on_search: Option<ClickHandler>,
     on_settings: Option<ClickHandler>,
     inbox: Option<(usize, ClickHandler)>,
@@ -61,6 +64,8 @@ impl TopBar {
             anchors,
             on_select_tab: None,
             on_profile_menu: None,
+            on_tools_menu: None,
+            tools_menu_open: false,
             on_search: None,
             on_settings: None,
             inbox: None,
@@ -89,6 +94,20 @@ impl TopBar {
 
     pub fn on_select_tab(mut self, f: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
         self.on_select_tab = Some(Rc::new(f));
+        self
+    }
+
+    /// The Plugins tab's chevron, which opens the menu of tools.
+    pub fn on_tools_menu(
+        mut self,
+        f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_tools_menu = Some(Box::new(f));
+        self
+    }
+
+    pub fn tools_menu_open(mut self, open: bool) -> Self {
+        self.tools_menu_open = open;
         self
     }
 
@@ -192,14 +211,39 @@ impl RenderOnce for TopBar {
                 })
                 .child(label);
             if tab.menu {
+                let profile = tab.id == "profile";
                 let anchors = self.anchors.clone();
-                el = el.child(recorder(move |b| anchors.profile_tab.set(Some(b))));
-                let on_menu = self.on_profile_menu.take();
-                let (ch, on_ch_hover) = motion::hover("top-bar-profile-chevron", window, cx);
-                let open = self.menu_open;
+                el = el.child(recorder(move |b| {
+                    if profile {
+                        anchors.profile_tab.set(Some(b))
+                    } else {
+                        anchors.tools_tab.set(Some(b))
+                    }
+                }));
+                let on_menu = if profile {
+                    self.on_profile_menu.take()
+                } else {
+                    self.on_tools_menu.take()
+                };
+                let chevron_id = if profile {
+                    "top-bar-profile-chevron"
+                } else {
+                    "top-bar-tools-chevron"
+                };
+                let (tip, keys) = if profile {
+                    ("Switch profile", Some("Ctrl+P"))
+                } else {
+                    ("Open a tool", None)
+                };
+                let (ch, on_ch_hover) = motion::hover(chevron_id, window, cx);
+                let open = if profile {
+                    self.menu_open
+                } else {
+                    self.tools_menu_open
+                };
                 el = el.pr(theme::s4()).child(
                     div()
-                        .id("top-bar-profile-chevron")
+                        .id(chevron_id)
                         .ml(theme::s4())
                         .size(theme::tab_chevron_box())
                         .flex_shrink_0()
@@ -213,9 +257,7 @@ impl RenderOnce for TopBar {
                             if open { 1.0 } else { ch },
                         ))
                         .on_hover(on_ch_hover)
-                        .tooltip(move |_, cx| {
-                            tooltip_view("Switch profile", Some("Ctrl+P"), pal, cx)
-                        })
+                        .tooltip(move |_, cx| tooltip_view(tip, keys, pal, cx))
                         .when_some(on_menu, |el, f| {
                             el.on_click(move |ev, window, cx| {
                                 cx.stop_propagation();

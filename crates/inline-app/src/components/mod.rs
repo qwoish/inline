@@ -18,6 +18,7 @@ pub mod request_page;
 pub mod rule_row;
 pub mod search_panel;
 pub mod settings_page;
+pub mod tool_page;
 pub mod top_bar;
 
 pub(crate) mod inbox;
@@ -45,4 +46,5 @@ pub use request_page::{LineAnchors, NOTES_PLACEHOLDER, RequestPage};
 pub use rule_row::{RuleLead, RuleRow};
 pub use search_panel::{SearchPanel, SearchRow};
 pub use settings_page::{HotkeyNote, SettingsPage, SettingsViewData};
+pub use tool_page::{ToolMedia, ToolPage, ToolPart, ToolResult};
 pub use top_bar::{TopBar, TopBarAnchors, TopBarTab};

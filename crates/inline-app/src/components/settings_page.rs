@@ -49,12 +49,25 @@ pub struct SettingsViewData {
     pub claude_connected: bool,
     pub claude_preview: Option<String>,
     pub claude_error: Option<String>,
+    /// Settings › Plugins, in the order shown.
+    pub plugins: Vec<PluginSetting>,
+}
+
+/// One plugin's row: what it does, what it runs, and whether it's on.
+#[derive(Debug, Clone)]
+pub struct PluginSetting {
+    pub id: String,
+    pub name: String,
+    pub sentence: String,
+    /// `None` while it waits in the inbox: there's nothing to turn on yet.
+    pub on: Option<bool>,
 }
 
 type SlotHandler = Rc<dyn Fn(&HotkeySlot, &mut Window, &mut App) + 'static>;
 type AppearanceHandler = Rc<dyn Fn(&Appearance, &mut Window, &mut App) + 'static>;
 type ScaleHandler = Rc<dyn Fn(&f32, &mut Window, &mut App) + 'static>;
 type BoolHandler = Rc<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
+type PluginHandler = Rc<dyn Fn(&(String, bool), &mut Window, &mut App) + 'static>;
 
 const THEMES: [Appearance; 3] = [
     Appearance::FollowWindows,
@@ -84,6 +97,7 @@ pub struct SettingsPage {
     on_claude_cancel: Option<ClickHandler>,
     on_copy_mcp: Option<ClickHandler>,
     on_copy_agents: Option<ClickHandler>,
+    on_plugin: Option<PluginHandler>,
 }
 
 macro_rules! click_setter {
@@ -108,6 +122,7 @@ impl SettingsPage {
             on_scale: None,
             on_open_vault: None,
             on_claude_preview: None,
+            on_plugin: None,
             on_claude_apply: None,
             on_claude_cancel: None,
             on_copy_mcp: None,
@@ -136,6 +151,14 @@ impl SettingsPage {
 
     pub fn on_scale(mut self, f: impl Fn(&f32, &mut Window, &mut App) + 'static) -> Self {
         self.on_scale = Some(Rc::new(f));
+        self
+    }
+
+    pub fn on_plugin(
+        mut self,
+        f: impl Fn(&(String, bool), &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_plugin = Some(Rc::new(f));
         self
     }
 
@@ -384,6 +407,40 @@ impl RenderOnce for SettingsPage {
                 .into_any_element(),
         ));
         let ai = SheetGroup::new("AI tools", ai_rows);
+        let mut plugin_rows: Vec<AnyElement> = Vec::new();
+        for (i, p) in d.plugins.iter().enumerate() {
+            let control = match p.on {
+                Some(on) => {
+                    let mut seg = Segmented::new(
+                        SharedString::from(format!("set-plugin-{i}")),
+                        vec!["Off".into(), "On".into()],
+                        usize::from(on),
+                        pal,
+                    );
+                    if let Some(f) = self.on_plugin.clone() {
+                        let id = p.id.clone();
+                        seg = seg.on_select(move |k, w, cx| f(&(id.clone(), *k == 1), w, cx));
+                    }
+                    div().flex().child(seg).into_any_element()
+                }
+                None => div().into_any_element(),
+            };
+            plugin_rows.push(setting(pal, &p.name, &p.sentence, false, control));
+        }
+        if !plugin_rows.is_empty() {
+            plugin_rows.push(
+                div()
+                    .pb(theme::s12())
+                    .text_token(theme::SMALL)
+                    .text_color(pal.muted)
+                    .child(
+                        "If a plugin misbehaves, start Inline with --no-plugins and turn it off here.",
+                    )
+                    .into_any_element(),
+            );
+        }
+        let has_plugins = !plugin_rows.is_empty();
+        let plugins = SheetGroup::new("Plugins", plugin_rows);
 
         div()
             .w_full()
@@ -391,7 +448,11 @@ impl RenderOnce for SettingsPage {
             .flex_col()
             .gap(theme::block_gap())
             .child(PageHeader::new(pal, "Settings").when("Saved to settings.toml."))
-            .child(Sheet::new(pal).groups([general, appearance, vault_group, ai]))
+            .child(Sheet::new(pal).groups(if has_plugins {
+                vec![general, appearance, vault_group, ai, plugins]
+            } else {
+                vec![general, appearance, vault_group, ai]
+            }))
     }
 }
 
