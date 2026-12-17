@@ -5,6 +5,7 @@
 
 pub mod account;
 mod changes;
+mod clips;
 mod content_mark;
 mod error;
 mod folder_links;
@@ -35,6 +36,7 @@ mod util;
 mod vault;
 
 pub use account::{AccountCheck, AccountFacts, CheckState, Expected, PushSignIn};
+pub use clips::Clip;
 pub use content_mark::{ContentChange, ContentMark};
 pub use error::{Error, Result};
 pub use frontmatter::Doc;
