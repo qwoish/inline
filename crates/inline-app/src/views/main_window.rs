@@ -3896,6 +3896,9 @@ impl Focusable for MainWindow {
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.note_stopped_plugins(cx);
+        if let Some(said) = crate::first_party::voice::take_said(cx) {
+            self.push_toast(said, None, None, cx);
+        }
         self.tools.knock_waiting = cx
             .try_global::<crate::first_party::knock_tab::KnockWaiting>()
             .and_then(|w| w.0.clone());
@@ -3948,13 +3951,22 @@ impl Render for MainWindow {
                 focused: false,
             },
         ];
-        let off = self.settings.plugins_off.clone();
+        let mut off = self.settings.plugins_off.clone();
+        // Knock's tab shows once Inline knows where knock.exe is.
+        if cx
+            .try_global::<crate::first_party::knock_tab::KnockPath>()
+            .is_none_or(|p| p.0.is_none())
+        {
+            off.push(crate::first_party::knock_tab::ID.to_string());
+        }
         tabs.extend(
             self.tier2
                 .iter()
                 .filter(|r| {
                     let id = r.info().id;
-                    !off.iter().any(|o| o == id) && !crate::tier2::IN_THE_MENU.contains(&id)
+                    !off.iter().any(|o| o == id)
+                        && !crate::tier2::IN_THE_MENU.contains(&id)
+                        && !crate::tier2::NO_PAGE.contains(&id)
                 })
                 .map(|r| {
                     let info = r.info();
@@ -4045,6 +4057,7 @@ impl Render for MainWindow {
                     id => this.open_plugin(id, cx),
                 }
             }))
+            .live(self.live_controls(window, cx))
             .on_tools_menu(cx.listener(|this, _, _, cx| {
                 this.keyboard_focus = false;
                 this.toggle_tools_menu(cx);

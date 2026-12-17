@@ -340,6 +340,8 @@ pub struct PartView {
     pub edit_key: inline_core::NotePartKey,
     pub text: String,
     pub images: Vec<PathBuf>,
+    /// Voice memos: their label, such as `Voice memo 1:15`, and file.
+    pub sounds: Vec<(String, PathBuf)>,
 }
 
 /// A note or letter page.
@@ -388,6 +390,7 @@ impl NotePage {
                 edit_key: p.edit_key(),
                 text: p.text,
                 images: p.images,
+                sounds: p.sounds.into_iter().map(|s| (s.label, s.path)).collect(),
             })
             .collect();
         let linked = vault

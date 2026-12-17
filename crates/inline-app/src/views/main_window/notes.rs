@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use gpui::{
     AppContext, Context, Entity, ExternalPaths, IntoElement, KeyDownEvent, Subscription, Window,
+    prelude::FluentBuilder,
 };
 use gpui_component::input::{InputEvent, InputState};
 use inline_core::{ImageInput, Target};
@@ -57,6 +58,8 @@ pub(super) struct NotesUi {
     pub(super) letter_view: usize,
     add_input: Entity<InputState>,
     add_image: Option<CapturedImage>,
+    /// The voice memo playing now.
+    playing: Option<PathBuf>,
     menu_open: bool,
     menu_anchor: Anchor,
     pub(super) link_open: bool,
@@ -96,6 +99,7 @@ impl NotesUi {
             letter_view: 0,
             add_input,
             add_image: None,
+            playing: None,
             menu_open: false,
             menu_anchor: Anchor::default(),
             link_open: false,
@@ -967,6 +971,7 @@ impl MainWindow {
             }),
             _ => None,
         };
+        let note_id = p.id.clone();
         let add_box = (!p.letter).then(|| {
             let input = self.notes.add_input.clone();
             let on_key: KeyHandler = Rc::new(move |ev: &KeyDownEvent, window, cx| {
@@ -1016,6 +1021,15 @@ impl MainWindow {
                 this.notes.add_image = None;
                 cx.notify();
             })))
+            .when(self.voice_on(), |b| {
+                let here =
+                    crate::first_party::voice::recording(cx).is_some_and(|r| r.note == note_id);
+                let id = note_id.clone();
+                b.record(
+                    if here { "Stop" } else { "Record" },
+                    Box::new(cx.listener(move |this, _, _, cx| this.toggle_recording(&id, cx))),
+                )
+            })
             .into_any_element()
         });
         let parts: Vec<PartLook> = p
@@ -1025,6 +1039,7 @@ impl MainWindow {
                 date: x.date.clone(),
                 text: x.text.clone(),
                 images: x.images.clone(),
+                sounds: x.sounds.clone(),
             })
             .collect();
         let displayed_id = p.id.clone();
@@ -1062,6 +1077,10 @@ impl MainWindow {
                 .on_open_image(Rc::new(cx.listener(|this, path: &str, _, cx| {
                     this.open_external(Path::new(path), cx);
                 })))
+                .on_play(
+                    self.notes.playing.clone(),
+                    Rc::new(cx.listener(|this, path: &str, _, cx| this.toggle_memo(path, cx))),
+                )
                 .into_any_element(),
         );
         if !p.linked.is_empty() {
@@ -1222,6 +1241,45 @@ pub(super) fn url_of_shortcut(path: &Path) -> Option<String> {
             let low = u.to_ascii_lowercase();
             low.starts_with("https://") || low.starts_with("http://")
         })
+}
+
+impl MainWindow {
+    /// Record starts a voice memo for this note; Stop saves it next to the note.
+    fn toggle_recording(&mut self, note: &str, cx: &mut Context<Self>) {
+        match crate::first_party::voice::recording(cx) {
+            Some(r) if r.note == note => {
+                let cache = self.vault.plugin_cache_dir(crate::first_party::voice::ID);
+                crate::first_party::voice::stop(self.vault.clone(), cache, cx);
+            }
+            Some(_) => self.push_toast(
+                "A memo is already recording for another note. Stop it first.".into(),
+                None,
+                None,
+                cx,
+            ),
+            None => {
+                if let Err(e) = crate::first_party::voice::start(note, cx) {
+                    self.push_toast(e, None, None, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Plays a memo in place, or stops it.
+    fn toggle_memo(&mut self, path: &str, cx: &mut Context<Self>) {
+        let path = PathBuf::from(path);
+        if self.notes.playing.as_ref() == Some(&path) {
+            crate::platform::sound::stop();
+            self.notes.playing = None;
+        } else {
+            match crate::platform::sound::play(&path) {
+                Ok(()) => self.notes.playing = Some(path),
+                Err(e) => self.push_toast(e, None, None, cx),
+            }
+        }
+        cx.notify();
+    }
 }
 
 #[cfg(test)]

@@ -48,6 +48,8 @@ pub struct TopBar {
     on_profile_menu: Option<ClickHandler>,
     on_tools_menu: Option<ClickHandler>,
     tools_menu_open: bool,
+    /// Plugins' live controls, right of the tabs, such as "Recording 0:42 · Stop".
+    live: Vec<gpui::AnyElement>,
     on_search: Option<ClickHandler>,
     on_settings: Option<ClickHandler>,
     inbox: Option<(usize, ClickHandler)>,
@@ -66,6 +68,7 @@ impl TopBar {
             on_profile_menu: None,
             on_tools_menu: None,
             tools_menu_open: false,
+            live: Vec::new(),
             on_search: None,
             on_settings: None,
             inbox: None,
@@ -103,6 +106,11 @@ impl TopBar {
         f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_tools_menu = Some(Box::new(f));
+        self
+    }
+
+    pub fn live(mut self, live: Vec<gpui::AnyElement>) -> Self {
+        self.live = live;
         self
     }
 
@@ -470,6 +478,11 @@ impl RenderOnce for TopBar {
             .child(drag_backdrop)
             .children(brand)
             .child(tabs)
+            .children(
+                std::mem::take(&mut self.live)
+                    .into_iter()
+                    .map(|el| div().ml(theme::s12()).occlude().child(el)),
+            )
             .child(div().flex_1().h_full())
             .child(
                 div()

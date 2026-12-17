@@ -17,7 +17,8 @@ use gpui_component::input::{Enter, Input, InputState, Paste};
 use crate::components::needs_you::block_heading;
 use crate::components::profile_menu::float_panel;
 use crate::components::{
-    ClickHandler, IndexHandler, Link, LinkTone, StrHandler, motion, tooltip_view,
+    Button, ButtonKind, ClickHandler, IndexHandler, Link, LinkTone, StrHandler, motion,
+    tooltip_view,
 };
 use crate::theme::{self, Palette, TextStyled};
 
@@ -247,6 +248,8 @@ pub struct PartLook {
     pub date: Option<String>,
     pub text: String,
     pub images: Vec<PathBuf>,
+    /// Voice memos: label and file.
+    pub sounds: Vec<(String, PathBuf)>,
 }
 
 /// A note's text in dated parts on a sheet, the add box last.
@@ -258,6 +261,9 @@ pub struct DatedParts {
     last: Option<AnyElement>,
     on_edit: Option<IndexHandler>,
     on_open_image: Option<StrHandler>,
+    /// The memo playing now, and Play or Stop for one.
+    playing: Option<PathBuf>,
+    on_play: Option<StrHandler>,
 }
 
 impl DatedParts {
@@ -269,7 +275,16 @@ impl DatedParts {
             last: None,
             on_edit: None,
             on_open_image: None,
+            playing: None,
+            on_play: None,
         }
+    }
+
+    /// Plays a memo in place, or stops the one playing (its path).
+    pub fn on_play(mut self, playing: Option<PathBuf>, f: StrHandler) -> Self {
+        self.playing = playing;
+        self.on_play = Some(f);
+        self
     }
 
     /// The part being edited, and its editor in place of its text.
@@ -321,7 +336,12 @@ impl RenderOnce for DatedParts {
                 }
             };
             // An empty text at the top, with nothing attached, takes no room.
-            if i == 0 && editor.is_none() && part.text.trim().is_empty() && part.images.is_empty() {
+            if i == 0
+                && editor.is_none()
+                && part.text.trim().is_empty()
+                && part.images.is_empty()
+                && part.sounds.is_empty()
+            {
                 continue;
             }
             let tid = ElementId::NamedInteger("note-part".into(), i as u64);
@@ -347,6 +367,33 @@ impl RenderOnce for DatedParts {
                     }))
                     .into_any_element(),
             };
+            let has_sounds = !part.sounds.is_empty();
+            let mut sounds = div().flex().flex_col().gap(theme::s8());
+            for (k, (label, path)) in part.sounds.into_iter().enumerate() {
+                let on = self.playing.as_ref() == Some(&path);
+                let cb = self.on_play.clone();
+                let p = path.to_string_lossy().into_owned();
+                sounds = sounds.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(theme::s12())
+                        .child(
+                            Button::new(
+                                ElementId::Name(format!("note-memo-{i}-{k}").into()),
+                                if on { "Stop" } else { "Play" },
+                                pal,
+                            )
+                            .when_some(cb, |b, cb| b.on_click(move |_, w, cx| cb(&p, w, cx))),
+                        )
+                        .child(
+                            div()
+                                .text_token(theme::BODY)
+                                .text_color(pal.text)
+                                .child(SharedString::from(label)),
+                        ),
+                );
+            }
             let has_images = !part.images.is_empty();
             let mut images = div().flex().flex_wrap().gap(theme::s12());
             for (k, path) in part.images.into_iter().enumerate() {
@@ -395,6 +442,7 @@ impl RenderOnce for DatedParts {
                                 )
                             })
                             .child(text)
+                            .when(has_sounds, |el| el.child(sounds.mt(theme::s12())))
                             .when(has_images, |el| el.child(images.mt(theme::s12()))),
                     ),
             );
@@ -441,6 +489,8 @@ pub struct AddBox {
     on_key: Option<KeyHandler>,
     on_paste: Option<PasteHandler>,
     on_drop_image: Option<ClickHandler>,
+    /// Record or Stop for a voice memo, while the Voice memos plugin is on.
+    record: Option<(&'static str, ClickHandler)>,
 }
 
 impl AddBox {
@@ -453,6 +503,7 @@ impl AddBox {
             on_key: None,
             on_paste: None,
             on_drop_image: None,
+            record: None,
         }
     }
 
@@ -473,6 +524,11 @@ impl AddBox {
 
     pub fn on_drop_image(mut self, f: ClickHandler) -> Self {
         self.on_drop_image = Some(f);
+        self
+    }
+
+    pub fn record(mut self, label: &'static str, f: ClickHandler) -> Self {
+        self.record = Some((label, f));
         self
     }
 }
@@ -506,6 +562,14 @@ impl RenderOnce for AddBox {
         let submit = self.on_submit.map(Rc::new);
         let on_key = self.on_key;
         let on_paste = self.on_paste;
+        let record = self.record.map(|(label, f)| {
+            div().flex().justify_end().mt(theme::s8()).child(
+                Button::new("add-box-record", label, pal)
+                    .kind(ButtonKind::Quiet)
+                    .tooltip("Record a voice memo into this note", None)
+                    .on_click(move |e, w, cx| f(e, w, cx)),
+            )
+        });
         div()
             .w_full()
             .flex()
@@ -555,6 +619,7 @@ impl RenderOnce for AddBox {
                             .text_token(theme::BODY),
                     ),
             )
+            .when_some(record, |el, r| el.child(r))
     }
 }
 

@@ -9,6 +9,7 @@ use gpui::{App, Global};
 pub mod clipboard_view;
 pub mod knock_tab;
 pub mod markup;
+pub mod voice;
 
 /// What the app lets its plugins do in this run (`--no-clipboard`, `--offscreen`).
 #[derive(Clone, Copy)]

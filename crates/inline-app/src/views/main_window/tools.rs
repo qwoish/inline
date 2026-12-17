@@ -839,6 +839,26 @@ impl MainWindow {
         out
     }
 
+    /// Each running plugin's live control, contained like its page.
+    pub(super) fn live_controls(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        self.tier2
+            .iter()
+            .filter(|r| !self.settings.plugins_off.iter().any(|o| o == r.info().id))
+            .filter_map(|r| r.live(window, cx).ok().flatten())
+            .collect()
+    }
+
+    /// Whether voice memos are on, so a note's add box offers Record.
+    pub(super) fn voice_on(&self) -> bool {
+        let id = crate::first_party::voice::ID;
+        self.tier2.iter().any(|r| r.info().id == id)
+            && !self.settings.plugins_off.iter().any(|o| o == id)
+    }
+
     /// Settings › Plugins: where knock.exe is.
     pub(super) fn plugin_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if id != crate::first_party::knock_tab::ID || !self.file_picker_allowed {

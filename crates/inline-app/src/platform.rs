@@ -679,3 +679,63 @@ pub fn local_time(unix_secs: u64) -> Option<LocalTime> {
         minute: local.wMinute,
     })
 }
+
+/// Voice memos: Windows' own sound APIs, so no audio crate.
+pub mod sound {
+    use std::path::Path;
+
+    use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_FILENAME, SND_NODEFAULT};
+    use windows::Win32::Media::Multimedia::mciSendStringW;
+    use windows::core::HSTRING;
+
+    /// Plays a WAV file in the background; a new call or [`stop`] ends the one before.
+    pub fn play(path: &Path) -> Result<(), String> {
+        let wide = HSTRING::from(path.as_os_str());
+        // SAFETY: a NUL-terminated wide path that lives through the call; SND_ASYNC copies
+        // what it needs before returning.
+        let ok = unsafe { PlaySoundW(&wide, None, SND_FILENAME | SND_ASYNC | SND_NODEFAULT) };
+        if ok.as_bool() {
+            Ok(())
+        } else {
+            Err("Windows couldn't play that memo. Only WAV memos play in Inline.".into())
+        }
+    }
+
+    pub fn stop() {
+        // SAFETY: a null sound stops whatever PlaySound is playing.
+        unsafe {
+            let _ = PlaySoundW(windows::core::PCWSTR::null(), None, SND_ASYNC);
+        }
+    }
+
+    fn mci(command: &str) -> Result<(), String> {
+        let wide = HSTRING::from(command);
+        // SAFETY: a NUL-terminated wide command string; no return buffer or window.
+        let err = unsafe { mciSendStringW(&wide, None, None) };
+        if err == 0 {
+            Ok(())
+        } else {
+            Err(format!("Windows couldn't record (MCI error {err})."))
+        }
+    }
+
+    /// Starts recording from the default microphone.
+    pub fn record_start() -> Result<(), String> {
+        let _ = mci("close inline_memo");
+        mci("open new type waveaudio alias inline_memo")?;
+        let _ = mci("set inline_memo bitspersample 16 channels 1 samplespersec 22050");
+        if let Err(e) = mci("record inline_memo") {
+            let _ = mci("close inline_memo");
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Stops recording and saves it as a WAV file at `to`.
+    pub fn record_stop(to: &Path) -> Result<(), String> {
+        let _ = mci("stop inline_memo");
+        let saved = mci(&format!("save inline_memo \"{}\"", to.display()));
+        let _ = mci("close inline_memo");
+        saved
+    }
+}

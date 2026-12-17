@@ -18,6 +18,7 @@ pub fn registrations() -> Vec<Registration> {
         inline_ui::plugin::registration::<crate::first_party::markup::MarkupPlugin>(),
         inline_ui::plugin::registration::<crate::first_party::clipboard_view::ClipboardPlugin>(),
         inline_ui::plugin::registration::<crate::first_party::knock_tab::KnockPlugin>(),
+        inline_ui::plugin::registration::<crate::first_party::voice::VoicePlugin>(),
     ];
     // >>> plugins built by `inl plugin build` (don't edit by hand)
     // <<< plugins built by `inl plugin build`
@@ -29,6 +30,9 @@ pub const IN_THE_MENU: [&str; 2] = [
     crate::first_party::markup::ID,
     crate::first_party::clipboard_view::ID,
 ];
+
+/// Built-in plugins with no page of their own: they live where they're used.
+pub const NO_PAGE: [&str; 1] = [crate::first_party::voice::ID];
 
 pub struct Started {
     pub running: Vec<Box<dyn Running>>,

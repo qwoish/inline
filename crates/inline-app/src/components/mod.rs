@@ -24,6 +24,7 @@ pub mod search_panel;
 pub mod settings_page;
 pub mod tool_page;
 pub mod top_bar;
+pub mod voice_live;
 
 pub(crate) mod inbox;
 pub(crate) mod saved;
