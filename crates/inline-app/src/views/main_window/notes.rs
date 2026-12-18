@@ -60,6 +60,8 @@ pub(super) struct NotesUi {
     add_image: Option<CapturedImage>,
     /// The voice memo playing now.
     playing: Option<PathBuf>,
+    /// Counts plays, so an earlier memo's end doesn't stop a later one's button.
+    plays: u64,
     menu_open: bool,
     menu_anchor: Anchor,
     pub(super) link_open: bool,
@@ -100,6 +102,7 @@ impl NotesUi {
             add_input,
             add_image: None,
             playing: None,
+            plays: 0,
             menu_open: false,
             menu_anchor: Anchor::default(),
             link_open: false,
@@ -1266,6 +1269,25 @@ impl MainWindow {
         cx.notify();
     }
 
+    /// Turns Stop back into Play when the memo has played to its end.
+    fn end_memo_after(&mut self, seconds: Option<f64>, cx: &mut Context<Self>) {
+        let Some(length) = seconds.and_then(|s| std::time::Duration::try_from_secs_f64(s).ok())
+        else {
+            return;
+        };
+        let play = self.notes.plays;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(length).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.notes.plays == play {
+                    this.notes.playing = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Plays a memo in place, or stops it.
     fn toggle_memo(&mut self, path: &str, cx: &mut Context<Self>) {
         let path = PathBuf::from(path);
@@ -1274,7 +1296,12 @@ impl MainWindow {
             self.notes.playing = None;
         } else {
             match crate::platform::sound::play(&path) {
-                Ok(()) => self.notes.playing = Some(path),
+                Ok(()) => {
+                    let length = inline_core::wav_seconds(&path);
+                    self.notes.playing = Some(path);
+                    self.notes.plays += 1;
+                    self.end_memo_after(length, cx);
+                }
                 Err(e) => self.push_toast(e, None, None, cx),
             }
         }

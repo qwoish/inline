@@ -15,7 +15,7 @@ use gpui_component::input::{InputEvent, InputState};
 use inline_core::{
     ImageInput, MARK_COLOURS, Mark, MarkKind, MarkupVersion, NewSaved, Vault, image_size,
 };
-use inline_ui::plugin::{Plugin, PluginContext, PluginInfo};
+use inline_ui::plugin::{Plugin, PluginContext, PluginInfo, listener};
 
 use super::{allowed, take_picture};
 use crate::components::markup_stage::MarkupStage;
@@ -134,7 +134,7 @@ impl Plugin for MarkupPlugin {
                 col = col.child(
                     div().flex().child(
                         Button::new("markup-choose", "Choose a picture…", pal)
-                            .on_click(cx.listener(|this, _, w, cx| this.choose(w, cx))),
+                            .on_click(listener(cx, |this, _, w, cx| this.choose(w, cx))),
                     ),
                 );
             }
@@ -158,26 +158,27 @@ impl Plugin for MarkupPlugin {
             self.menu_open,
             self.busy,
         )
-        .on_tool(cx.listener(|this, i: &usize, _, cx| {
+        .on_tool(listener(cx, |this, i: &usize, _, cx| {
+            // Words being typed become a mark rather than vanish.
+            this.commit_text(cx);
             this.tool = *i;
-            this.text = None;
             cx.notify();
         }))
-        .on_colour(cx.listener(|this, i: &usize, _, cx| {
+        .on_colour(listener(cx, |this, i: &usize, _, cx| {
             this.colour = *i;
             cx.notify();
         }))
-        .on_undo(cx.listener(|this, _, _, cx| {
+        .on_undo(listener(cx, |this, _, _, cx| {
             this.marks.pop();
             this.said = None;
             cx.notify();
         }))
-        .on_copy(cx.listener(|this, _, _, cx| this.copy(cx)))
-        .on_menu(cx.listener(|this, _, _, cx| {
+        .on_copy(listener(cx, |this, _, _, cx| this.copy(cx)))
+        .on_menu(listener(cx, |this, _, _, cx| {
             this.menu_open = !this.menu_open;
             cx.notify();
         }))
-        .on_save(cx.listener(|this, choice: &SaveChoice, window, cx| {
+        .on_save(listener(cx, |this, choice: &SaveChoice, window, cx| {
             this.menu_open = false;
             this.choose_save(*choice, window, cx);
         }));
@@ -188,9 +189,13 @@ impl Plugin for MarkupPlugin {
             .map(|(at, input)| (*at, mark_text_field(input, pal)));
         let stage = MarkupStage::new(pal, pic.path.clone(), pic.size, shown, self.bounds.clone())
             .text_overlay(text_overlay)
-            .on_down(cx.listener(|this, p: &(f32, f32), window, cx| this.down(*p, window, cx)))
-            .on_drag(cx.listener(|this, p: &(f32, f32), _, cx| this.drag(*p, cx)))
-            .on_up(cx.listener(|this, p: &(f32, f32), _, cx| this.up(*p, cx)));
+            .on_down(listener(cx, |this, p: &(f32, f32), window, cx| {
+                this.down(*p, window, cx)
+            }))
+            .on_drag(listener(cx, |this, p: &(f32, f32), _, cx| {
+                this.drag(*p, cx)
+            }))
+            .on_up(listener(cx, |this, p: &(f32, f32), _, cx| this.up(*p, cx)));
 
         let mut col = div()
             .w_full()
@@ -225,8 +230,10 @@ impl Plugin for MarkupPlugin {
             });
         }
         if thumbs.len() > 1 {
-            col = col.child(Versions::new(pal, thumbs).on_pick(cx.listener(
+            col = col.child(Versions::new(pal, thumbs).on_pick(listener(
+                cx,
                 |this, i: &usize, _, cx| {
+                    this.text = None;
                     this.viewing = i.checked_sub(1);
                     this.marks = match this.viewing {
                         Some(v) => this
@@ -475,7 +482,7 @@ impl MarkupPlugin {
             .gap(theme::s8());
         let cancel = Button::new("markup-cancel", "Cancel", pal)
             .kind(ButtonKind::Quiet)
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(listener(cx, |this, _, _, cx| {
                 this.saving = None;
                 cx.notify();
             }));
@@ -497,7 +504,7 @@ impl MarkupPlugin {
                             title.clone(),
                             pal,
                         )
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(listener(cx, move |this, _, _, cx| {
                             this.saving = None;
                             this.save(Some(Then::Note(id.clone())), cx);
                         })),
@@ -519,7 +526,7 @@ impl MarkupPlugin {
                     *choice,
                     pal,
                 )
-                .on_select(cx.listener(|this, i: &usize, _, cx| {
+                .on_select(listener(cx, |this, i: &usize, _, cx| {
                     if let Some(Saving::Dislike { choice, .. }) = this.saving.as_mut() {
                         *choice = *i;
                     }
@@ -535,7 +542,7 @@ impl MarkupPlugin {
                     .child(
                         Button::new("markup-dislike-save", "Save dislike", pal)
                             .kind(ButtonKind::Main)
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(listener(cx, |this, _, _, cx| {
                                 let Some(Saving::Dislike {
                                     profiles,
                                     choice,
@@ -544,7 +551,12 @@ impl MarkupPlugin {
                                 else {
                                     return;
                                 };
-                                let words = input.read(cx).value().to_string();
+                                let words = input.read(cx).value().trim().to_string();
+                                if words.is_empty() {
+                                    this.error = Some("Say what you don't like about it.".into());
+                                    cx.notify();
+                                    return;
+                                }
                                 let Some((profile, _)) = profiles.get(*choice).cloned() else {
                                     return;
                                 };
@@ -570,58 +582,73 @@ impl MarkupPlugin {
         self.busy = true;
         self.error = None;
         let rel = pic.rel.clone();
+        let saved_for = rel.clone();
         let marks = self.marks.clone();
         let task = cx.background_spawn(async move {
-            let path = vault.save_markup(&rel, &marks).map_err(|e| e.to_string())?;
-            let said = match then {
-                None => "Saved as a new version beside the original.".to_string(),
-                Some(Then::Liked) => {
-                    vault
-                        .save_item(NewSaved {
-                            image: Some(ImageInput::Path(path.clone())),
-                            ..Default::default()
-                        })
-                        .map_err(|e| e.to_string())?;
-                    "Saved as a thing you like, and kept as a version.".to_string()
-                }
-                Some(Then::Note(id)) => {
-                    let saved = vault
-                        .append_note(
-                            &format!("id:{id}"),
-                            "",
-                            Some(ImageInput::Path(path.clone())),
-                        )
-                        .map_err(|e| e.to_string())?;
-                    let _ = saved;
-                    "Added to the note, and kept as a version.".to_string()
-                }
-                Some(Then::Dislike(profile, words)) => {
-                    vault
-                        .add_photo(&profile, false, ImageInput::Path(path.clone()), &words)
-                        .map_err(|e| e.to_string())?;
-                    "Saved as a dislike with your marks, and kept as a version.".to_string()
-                }
-            };
+            let said = save_and(&vault, &rel, &marks, then);
             let versions = vault.markup(&rel).map(|m| m.versions).unwrap_or_default();
-            Ok::<_, String>((said, versions))
+            (said, versions)
         });
         cx.spawn(async move |this, cx| {
-            let out = task.await;
+            let (said, versions) = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
-                match out {
-                    Ok((said, versions)) => {
+                // Another picture may be open by now.
+                if this.picture.as_ref().is_some_and(|p| p.rel == saved_for) {
+                    // The version is kept even when the next step failed.
+                    if versions.len() > this.versions.len() {
                         this.viewing = versions.len().checked_sub(1);
-                        this.versions = versions;
-                        this.said = Some(said);
                     }
-                    Err(e) => this.error = Some(e),
+                    this.versions = versions;
+                    match said {
+                        Ok(said) => this.said = Some(said),
+                        Err(e) => this.error = Some(e),
+                    }
                 }
                 cx.notify();
             });
         })
         .detach();
     }
+}
+
+/// Saves the marks as a version, then puts it where it was asked to go. Says what it did.
+fn save_and(
+    vault: &Vault,
+    rel: &str,
+    marks: &[Mark],
+    then: Option<Then>,
+) -> Result<String, String> {
+    let path = vault.save_markup(rel, marks).map_err(|e| e.to_string())?;
+    Ok(match then {
+        None => "Saved as a new version beside the original.".to_string(),
+        Some(Then::Liked) => {
+            vault
+                .save_item(NewSaved {
+                    image: Some(ImageInput::Path(path.clone())),
+                    ..Default::default()
+                })
+                .map_err(|e| e.to_string())?;
+            "Saved as a thing you like, and kept as a version.".to_string()
+        }
+        Some(Then::Note(id)) => {
+            let saved = vault
+                .append_note(
+                    &format!("id:{id}"),
+                    "",
+                    Some(ImageInput::Path(path.clone())),
+                )
+                .map_err(|e| e.to_string())?;
+            let _ = saved;
+            "Added to the note, and kept as a version.".to_string()
+        }
+        Some(Then::Dislike(profile, words)) => {
+            vault
+                .add_photo(&profile, false, ImageInput::Path(path.clone()), &words)
+                .map_err(|e| e.to_string())?;
+            "Saved as a dislike with your marks, and kept as a version.".to_string()
+        }
+    })
 }
 
 enum Then {

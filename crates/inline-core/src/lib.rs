@@ -56,6 +56,7 @@ pub use media::{VideoPreview, video_preview};
 pub use notes::{
     HomeNotes, LETTER_CHARS, NewNote, NewSaved, Note, NoteFilter, NotePart, NotePartEdit,
     NotePartKey, NoteSound, NoteSummary, NoteView, ReadBatchGuard, START_CHARS, SavedKind,
+    wav_seconds,
 };
 pub use ops::{
     AddRule, GetResult, ImageInput, ProfileSummary, Saved, StartResult, UndoResult, hook_text,

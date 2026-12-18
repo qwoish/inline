@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{AnyElement, App, AppContext, Context, Global, IntoElement, Window};
 use inline_core::Vault;
-use inline_ui::plugin::{Plugin, PluginContext, PluginInfo};
+use inline_ui::plugin::{Plugin, PluginContext, PluginInfo, listener};
 
 use crate::components::empty_state;
 use crate::components::voice_live::RecordingPill;
@@ -98,7 +98,7 @@ impl Plugin for VoicePlugin {
                 theme::palette(cx),
                 format!("{}:{:02}", secs / 60, secs % 60),
             )
-            .on_stop(cx.listener(|this, _, _, cx| this.stop(cx)))
+            .on_stop(listener(cx, |this, _, _, cx| this.stop(cx)))
             .into_any_element(),
         )
     }
@@ -122,17 +122,21 @@ pub fn stop(vault: Vault, cache: PathBuf, cx: &mut App) {
         };
         let seconds = u32::try_from(r.started.elapsed().as_secs().max(1)).unwrap_or(u32::MAX);
         let _ = std::fs::create_dir_all(&cache);
-        let wav = cache.join(format!("memo-{}.wav", std::process::id()));
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let wav = cache.join(format!("memo-{at}.wav"));
         let saved = sound::record_stop(&wav);
         cx.set_global(st);
         cx.refresh_windows();
         let task = cx.background_spawn(async move {
             saved?;
             let bytes = std::fs::read(&wav).map_err(|e| format!("Couldn't read the memo: {e}"))?;
-            let _ = std::fs::remove_file(&wav);
             vault
                 .add_voice_memo(&format!("id:{}", r.note), bytes, seconds)
-                .map_err(|e| e.to_string())
+                .map_err(|e| format!("{e} The recording is kept at {}.", wav.display()))?;
+            let _ = std::fs::remove_file(&wav);
+            Ok::<_, String>(())
         });
         cx.spawn(async move |cx| {
             if let Err(e) = task.await {

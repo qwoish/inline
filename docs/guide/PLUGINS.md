@@ -104,7 +104,7 @@ fields there: `load_plugin` and `inl plugin show` list them for you.
 | `timeout` | no | Seconds before Inline stops it: 1 to 3600, default 60. |
 | `sentence` | no | How the choices read on the tool's screen: `Make a {kind} of {trim}`. Each `{field-id}` becomes that field's control. |
 | `live` | no | `true` runs the action shortly after each change and shows no button. Only for quick programs that save nothing. |
-| `preview` | no | A second `run` line whose first printed line shows large while the person chooses, such as `1920 × 1280`. It must be quick (15 seconds at most) and save nothing. |
+| `preview` | no | A second `run` line whose first printed line shows large while the person chooses, such as `1920 × 1280`. It must be quick (15 seconds at most) and save nothing. Its program is checked and named to the person like `run`'s. |
 
 ### Fields
 
@@ -294,6 +294,9 @@ keeps or discards it. Nothing runs for agents or appears in Inline until they ke
 Keeping is the person's call: `inl plugin keep` only works in their own terminal, so don't
 try to run it yourself. If any file of a kept plugin changes (other than in `data/`), it
 goes back to waiting until they keep it again.
+
+Put real files in the folder: a shortcut or link to somewhere else can't be checked, so a
+plugin with one can't be kept. Programs can't run from `data/` or `.git/` for the same reason.
 
 ## How agents use a live plugin
 

@@ -464,6 +464,48 @@ fn sound_rel(line: &str) -> Option<(&str, &str)> {
     ok.then_some((label, path))
 }
 
+/// The sound file a line names, if it's there beside the note. A link to a sound online, or
+/// to a file that's gone, stays in the text.
+fn sound_here(dir: &std::path::Path, line: &str) -> Option<NoteSound> {
+    let (label, rel) = sound_rel(line)?;
+    let path = dir.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+    (safe_rel(rel) && path.is_file()).then(|| NoteSound {
+        label: label.to_string(),
+        path,
+    })
+}
+
+/// How long a WAV file plays, from its header.
+pub fn wav_seconds(path: &std::path::Path) -> Option<f64> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(4096)
+        .read_to_end(&mut head)
+        .ok()?;
+    if head.get(..4)? != b"RIFF" || head.get(8..12)? != b"WAVE" {
+        return None;
+    }
+    let word = |at: usize| {
+        let b = head.get(at..at + 4)?;
+        Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    let (mut at, mut rate) = (12usize, None);
+    loop {
+        let size = word(at + 4)?;
+        match head.get(at..at + 4)? {
+            b"fmt " => rate = word(at + 16),
+            b"data" => {
+                let rate = rate.filter(|r| *r > 0)?;
+                return Some(f64::from(size) / f64::from(rate));
+            }
+            _ => {}
+        }
+        at = at.checked_add(8 + size as usize + (size as usize & 1))?;
+    }
+}
+
 fn safe_rel(rel: &str) -> bool {
     !rel.contains("..") && !rel.contains(':') && !rel.starts_with(['/', '\\'])
 }
@@ -579,16 +621,10 @@ fn part(
             if safe_rel(rel) && path.is_file() {
                 images.push(path);
             }
-        } else if let Some((label, rel)) = sound_rel(line) {
+        } else if let Some(sound) = sound_here(dir, line) {
             // Kept like image lines when the words are edited.
             image_lines.push(line.trim().to_string());
-            let path = dir.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
-            if safe_rel(rel) && path.is_file() {
-                sounds.push(NoteSound {
-                    label: label.to_string(),
-                    path,
-                });
-            }
+            sounds.push(sound);
         } else {
             text.push(line);
         }

@@ -1814,6 +1814,7 @@ impl MainWindow {
                 self.settings.plugins_off.push(id.to_string());
                 self.persist_settings();
             }
+            self.stop_plugin_work(id, cx);
             let name = self
                 .tier2
                 .iter()
@@ -3902,10 +3903,19 @@ impl Render for MainWindow {
         self.tools.knock_waiting = cx
             .try_global::<crate::first_party::knock_tab::KnockWaiting>()
             .and_then(|w| w.0.clone());
-        if let Some(page) = crate::first_party::take_page(cx)
-            && self.tier2.iter().any(|r| r.info().id == page)
-        {
-            self.open_plugin(&page, cx);
+        if let Some(page) = crate::first_party::take_page(cx) {
+            if self.tier2.iter().any(|r| r.info().id == page) {
+                self.open_plugin(&page, cx);
+            } else {
+                crate::first_party::take_picture(cx);
+                self.push_toast(
+                    "Snip & mark up is off. Turn it on in Settings › Plugins, then open Inline again."
+                        .into(),
+                    None,
+                    None,
+                    cx,
+                );
+            }
         }
         // Leaving Settings while recording a hotkey cancels it.
         if self.active_page != ActivePage::Settings {

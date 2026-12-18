@@ -258,10 +258,12 @@ impl Plugin {
     pub fn programs(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for a in &self.actions {
-            if let Some(p) = crate::plugin_run::describe_program(&self.dir, &a.run)
-                && !out.contains(&p)
-            {
-                out.push(p);
+            for line in [&a.run, &a.preview] {
+                if let Some(p) = crate::plugin_run::describe_program(&self.dir, line)
+                    && !out.contains(&p)
+                {
+                    out.push(p);
+                }
             }
         }
         for n in &self.needs {
@@ -358,6 +360,12 @@ fn yes() -> bool {
     true
 }
 
+fn changed_meanwhile(id: &str) -> Error {
+    Error::Conflict(format!(
+        "{id}'s files changed while you were deciding. Look at it again."
+    ))
+}
+
 pub fn check_plugin_id(id: &str) -> Result<()> {
     let ok = !id.is_empty()
         && id.len() <= 40
@@ -450,6 +458,21 @@ impl Vault {
     /// Keep a plugin: it goes live, recorded against its current files.
     pub fn keep_plugin(&self, id: &str) -> Result<Plugin> {
         let p = self.plugin(id)?;
+        self.keep_checked(p)
+    }
+
+    /// Keep a plugin only if its files are still the ones the person was shown (`seen` is the
+    /// hash it was listed with), so nothing can be swapped in while they read.
+    pub fn keep_plugin_seen(&self, id: &str, seen: &str) -> Result<Plugin> {
+        let p = self.plugin(id)?;
+        if p.hash != seen {
+            return Err(changed_meanwhile(id));
+        }
+        self.keep_checked(p)
+    }
+
+    fn keep_checked(&self, p: Plugin) -> Result<Plugin> {
+        let id = p.id.as_str();
         if p.tier != 1 {
             return Err(Error::Invalid(format!(
                 "{id} is a Tier 2 crate: it goes live when it's built into Inline with `inl plugin build {id}`."
@@ -511,10 +534,7 @@ impl Vault {
         // Hash again under the lock so the decision is about the files as they are now.
         let hash = folder_hash(&p.dir).map_err(Error::Invalid)?;
         if hash != p.hash {
-            return Err(Error::Conflict(format!(
-                "{}'s files changed while you were deciding. Look at it again.",
-                p.id
-            )));
+            return Err(changed_meanwhile(&p.id));
         }
         state.plugins.insert(
             p.id.clone(),
@@ -1045,12 +1065,15 @@ fn parse_action(p: &mut Plugin, m: &Mapping, index: usize) -> Option<Action> {
             }
         }
     }
-    if !run.is_empty() {
-        match crate::plugin_run::locate_program(&p.dir, &run) {
+    for line in [&run, &preview] {
+        if line.is_empty() {
+            continue;
+        }
+        match crate::plugin_run::locate_program(&p.dir, line) {
             crate::plugin_run::Located::Found(path) => {
-                if path.starts_with(p.dir.join(PLUGIN_DATA_DIR)) {
+                if let Some(folder) = unchecked_folder(&p.dir, &path) {
                     p.problems.push(format!(
-                        "{place}: the program can't live in data/, which isn't checked when you keep a plugin."
+                        "{place}: the program can't live in {folder}/, which isn't checked when you keep a plugin."
                     ));
                 }
             }
@@ -1201,6 +1224,18 @@ fn check_powershell_encoding(p: &mut Plugin) {
     }
 }
 
+/// Folders inside a plugin that its hash leaves out.
+const UNHASHED: [&str; 2] = [PLUGIN_DATA_DIR, ".git"];
+
+/// The unhashed folder a program lives in, if it does. Real paths are compared, so another
+/// spelling of the same folder doesn't get past.
+fn unchecked_folder(dir: &Path, program: &Path) -> Option<&'static str> {
+    let program = fs::canonicalize(program).ok()?;
+    UNHASHED
+        .into_iter()
+        .find(|f| fs::canonicalize(dir.join(f)).is_ok_and(|d| program.starts_with(d)))
+}
+
 /// SHA-256 over every file in the folder except `data/` and `.git/`, by relative path.
 pub(crate) fn folder_hash(dir: &Path) -> std::result::Result<String, String> {
     let mut files = Vec::new();
@@ -1239,12 +1274,17 @@ fn collect_files(
         let rel = rel.to_string_lossy().replace('\\', "/");
         let Ok(t) = e.file_type() else { continue };
         if t.is_dir() {
-            if rel == PLUGIN_DATA_DIR || rel == ".git" {
+            if UNHASHED.iter().any(|f| rel.eq_ignore_ascii_case(f)) {
                 continue;
             }
             collect_files(root, &path, out)?;
         } else if t.is_file() {
             out.push((rel, path));
+        } else {
+            // What a link points at could change without the hash noticing.
+            return Err(format!(
+                "{rel} is a link to somewhere else, so it can't be checked. Put the file itself in the folder."
+            ));
         }
         if out.len() > MAX_FOLDER_FILES {
             return Err(format!(

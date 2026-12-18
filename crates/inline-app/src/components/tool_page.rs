@@ -217,6 +217,10 @@ fn swatch_height() -> gpui::Rems {
 /// `#3b4fd8`, `#38f`, `rgb(59, 79, 216)` as a colour to fill the swatch with.
 pub fn read_colour(text: &str) -> Option<Hsla> {
     let t = text.trim().to_ascii_lowercase();
+    // The slices below cut by byte, so anything else can't be a colour here.
+    if !t.is_ascii() {
+        return None;
+    }
     if let Some(hex) = t.strip_prefix('#') {
         let full: String = match hex.len() {
             3 | 4 => hex.chars().take(3).flat_map(|c| [c, c]).collect(),
@@ -734,5 +738,6 @@ mod tests {
         assert_eq!(read_colour("#fff"), Some(gpui::rgb(0xffffff).into()));
         assert_eq!(read_colour("blue"), None);
         assert_eq!(read_colour("#12345"), None);
+        assert_eq!(read_colour("#12345€"), None);
     }
 }

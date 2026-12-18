@@ -424,3 +424,84 @@ fn ranges_colours_sentences_and_previews() {
     assert!(problems.contains("a range needs `of`"), "{problems}");
     assert!(problems.contains("run uses {part.middle}"), "{problems}");
 }
+
+/// A preview runs a program too, so it's named before you keep the plugin and checked the
+/// same way, and nothing can run from a folder the kept hash leaves out.
+#[test]
+fn nothing_unchecked_can_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = vault(tmp.path());
+    let manifest = |run: &str, preview: &str| {
+        format!(
+            "---\nname: P\nabout: Does a thing.\nactions:\n  - id: go\n    for: you\n    run: [{run}]\n    preview: [{preview}]\n---\n"
+        )
+    };
+    write_plugin(
+        &v,
+        "p",
+        &manifest("a.ps1", "curl.exe, x"),
+        &[("a.ps1", "1")],
+    );
+    let p = v.plugin("p").unwrap();
+    assert!(p.problems.is_empty(), "{:?}", p.problems);
+    assert_eq!(p.programs(), ["powershell.exe (a.ps1)", "curl.exe"]);
+
+    for folder in ["data", ".git"] {
+        let dir = v.plugins_dir().join("p").join(folder);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("b.ps1"), "1").unwrap();
+        let shout = folder.to_uppercase();
+        for (run, preview) in [
+            ("a.ps1".to_string(), format!("{folder}/b.ps1")),
+            (format!("{shout}/b.ps1"), "a.ps1".to_string()),
+        ] {
+            write_plugin(&v, "p", &manifest(&run, &preview), &[]);
+            let problems = v.plugin("p").unwrap().problems.join(" ");
+            assert!(
+                problems.contains(&format!("can't live in {folder}/")),
+                "{run} {preview}: {problems}"
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_link_in_the_folder_cant_be_kept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = vault(tmp.path());
+    v.new_plugin("linked", None, 1).unwrap();
+    let outside = tmp.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let made = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(v.plugins_dir().join("linked").join("lib"))
+        .arg(&outside)
+        .output()
+        .unwrap();
+    assert!(made.status.success());
+    let p = v.plugin("linked").unwrap();
+    assert!(
+        p.problems.join(" ").contains("is a link"),
+        "{:?}",
+        p.problems
+    );
+    assert!(v.keep_plugin("linked").is_err());
+}
+
+#[test]
+fn keeping_keeps_only_what_was_shown() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = vault(tmp.path());
+    v.new_plugin("seen", None, 1).unwrap();
+    let shown = v.plugin("seen").unwrap().hash;
+    let script = v.plugins_dir().join("seen").join("run.ps1");
+    let before = fs::read(&script).unwrap();
+    fs::write(&script, "Write-Output 'something else'").unwrap();
+    let e = v.keep_plugin_seen("seen", &shown).unwrap_err().to_string();
+    assert!(e.contains("changed while you were deciding"), "{e}");
+    assert_eq!(v.plugin("seen").unwrap().state, PluginState::Waiting);
+    fs::write(&script, before).unwrap();
+    let p = v.keep_plugin_seen("seen", &shown).unwrap();
+    assert_eq!(p.state, PluginState::Live);
+}

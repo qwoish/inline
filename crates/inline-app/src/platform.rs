@@ -723,7 +723,9 @@ pub mod sound {
     pub fn record_start() -> Result<(), String> {
         let _ = mci("close inline_memo");
         mci("open new type waveaudio alias inline_memo")?;
-        let _ = mci("set inline_memo bitspersample 16 channels 1 samplespersec 22050");
+        let _ = mci(
+            "set inline_memo bitspersample 16 channels 1 samplespersec 22050 bytespersec 44100 alignment 2",
+        );
         if let Err(e) = mci("record inline_memo") {
             let _ = mci("close inline_memo");
             return Err(e);

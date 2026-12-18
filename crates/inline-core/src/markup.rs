@@ -152,7 +152,7 @@ impl Vault {
             vec![format!("image:{rel}")],
             vec![
                 Change::write(join(&name), png).if_unchanged(None),
-                Change::write(join(&marks_name(&stem)), json)
+                Change::write(join(&marks_file(&dir, &file)), json)
                     .if_unchanged(raw.map(|b| crate::store::sha256_hex(&b))),
             ],
             None,
@@ -194,10 +194,10 @@ impl Vault {
 
     fn read_markup(&self, rel: &str) -> Result<(Option<Markup>, Option<Vec<u8>>)> {
         let (original, file, _) = self.markup_paths(rel)?;
-        let path = original
-            .parent()
-            .unwrap_or(Path::new(""))
-            .join(marks_name(&stem_of(&file)));
+        let path = original.parent().unwrap_or(Path::new("")).join(marks_file(
+            original.parent().unwrap_or(Path::new("")),
+            &file,
+        ));
         match fs::read(&path) {
             Ok(bytes) => {
                 let m: Markup = serde_json::from_slice(&bytes).map_err(|e| {
@@ -230,6 +230,17 @@ fn version_name(stem: &str, n: u32) -> String {
 
 fn marks_name(stem: &str) -> String {
     format!("{stem}.marks.json")
+}
+
+/// Where a picture's marks are kept: `shot.marks.json`, or `shot.jpg.marks.json` when
+/// another picture beside it, such as `shot.png`, already has the short name.
+fn marks_file(dir: &Path, file: &str) -> String {
+    let short = marks_name(&stem_of(file));
+    let taken = fs::read(dir.join(&short))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Markup>(&b).ok())
+        .is_some_and(|m| m.original != file);
+    if taken { marks_name(file) } else { short }
 }
 
 /// `shot.v3.png` → 3, for the stem `shot`.
@@ -292,7 +303,6 @@ fn parse_colour(s: &str) -> Option<u32> {
         .map(|rgb| 0xFF00_0000 | rgb)
 }
 
-/// The arrowhead's three corners for an arrow ending at `(x2, y2)`.
 /// An arrow's head: its tip and the two back corners, so an editor draws what gets saved.
 pub fn arrow_head(m: &Mark) -> [(f32, f32); 3] {
     let (dx, dy) = (m.x2 - m.x1, m.y2 - m.y1);

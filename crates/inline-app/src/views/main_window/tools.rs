@@ -42,12 +42,14 @@ pub(super) struct ToolsUi {
     result: Option<Result<PluginOutput, String>>,
     running: bool,
     generation: u64,
+    /// Which opening of a tool's action this is, so a slow run can't answer on another one.
+    opening: u64,
     /// The media video and its preview, once read.
     video: Option<(String, Option<Result<VideoPreview, String>>)>,
     strip: Rc<Cell<Option<Bounds<Pixels>>>>,
     dragging: Option<Edge>,
-    /// The waiting plugin whose plugin.md shows in the inbox.
-    pub inside: Option<String>,
+    /// The waiting plugin whose plugin.md shows in the inbox, and that text.
+    pub inside: Option<(String, String)>,
     /// Knock's inbox line while requests wait, read from its plugin each frame.
     pub knock_waiting: Option<String>,
     _subs: Vec<Subscription>,
@@ -173,6 +175,14 @@ impl MainWindow {
         cx.spawn(async move |this, cx| {
             let plugins = task.await;
             let _ = this.update(cx, |view, cx| {
+                // What "Look inside" shows must be what Keep keeps.
+                if let Some((id, _)) = &view.tools.inside {
+                    let hash =
+                        |list: &[Plugin]| list.iter().find(|p| &p.id == id).map(|p| p.hash.clone());
+                    if hash(&view.tools.plugins) != hash(&plugins) {
+                        view.tools.inside = None;
+                    }
+                }
                 view.tools.plugins = plugins;
                 // A tool that stopped being live closes.
                 if view.tools.open.is_some()
@@ -247,6 +257,8 @@ impl MainWindow {
 
     fn setup_tool_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let t = &mut self.tools;
+        t.opening += 1;
+        t.generation += 1;
         t.values.clear();
         t.inputs.clear();
         t._subs.clear();
@@ -302,7 +314,11 @@ impl MainWindow {
             let media = self
                 .tools
                 .current()
-                .and_then(|a| ToolsUi::media_field(&a).map(|f| f.id.clone()))
+                .and_then(|a| {
+                    ToolsUi::media_field(&a)
+                        .filter(|f| f.kind == FieldKind::File)
+                        .map(|f| f.id.clone())
+                })
                 .and_then(|id| self.tools.values.get(&id).cloned());
             self.tools.action = i;
             self.setup_tool_action(window, cx);
@@ -408,6 +424,7 @@ impl MainWindow {
                         && *p == path
                     {
                         *slot = Some(preview);
+                        view.fit_range(cx);
                         cx.notify();
                     }
                 });
@@ -439,6 +456,9 @@ impl MainWindow {
                 };
                 if !view.tools.ready(&a) {
                     view.tools.preview = None;
+                    if a.live {
+                        view.tools.result = None;
+                    }
                     cx.notify();
                     return;
                 }
@@ -470,12 +490,16 @@ impl MainWindow {
             self.tools.running = true;
         }
         let generation = self.tools.generation;
+        let opening = self.tools.opening;
         let vault = self.vault.clone();
         let task =
             cx.background_spawn(async move { vault.run_plugin(req).map_err(|e| e.to_string()) });
         cx.spawn(async move |this, cx| {
             let out = task.await;
             let _ = this.update(cx, |view, cx| {
+                if view.tools.opening != opening {
+                    return;
+                }
                 if preview {
                     // A late preview for values since changed is dropped.
                     if view.tools.generation == generation {
@@ -558,6 +582,26 @@ impl MainWindow {
             .and_then(|v| inline_core::parse_range(v))
             .unwrap_or((0.0, secs.min(5.0)));
         Some(((a / secs).min(1.0) as f32, (b / secs).min(1.0) as f32))
+    }
+
+    /// Once the video's length is known, the part kept fits inside it and is what runs.
+    fn fit_range(&mut self, cx: &mut Context<Self>) {
+        let (Some(secs), Some(id)) = (self.video_seconds(), self.range_field()) else {
+            return;
+        };
+        let (a, b) = self
+            .tools
+            .values
+            .get(&id)
+            .and_then(|v| inline_core::parse_range(v))
+            .unwrap_or((0.0, 5.0));
+        let b = b.min(secs);
+        let a = if a < b { a } else { 0.0 };
+        let fitted = format!("{a:.1}-{b:.1}");
+        if inline_core::parse_range(&fitted).is_some() {
+            self.tools.values.insert(id, fitted);
+            self.settle_tool(cx);
+        }
     }
 
     fn move_edge(&mut self, edge: Edge, frac: f32, cx: &mut Context<Self>) {
@@ -880,9 +924,16 @@ impl MainWindow {
             let _ = this.update(cx, |view, cx| {
                 view.settings.knock_exe = Some(path.to_string_lossy().into_owned());
                 view.persist_settings();
-                cx.set_global(crate::first_party::knock_tab::KnockPath(
-                    inline_core::knock_exe(view.settings.knock_exe.as_deref()),
-                ));
+                let off = view
+                    .settings
+                    .plugins_off
+                    .iter()
+                    .any(|o| o == crate::first_party::knock_tab::ID);
+                if !off {
+                    cx.set_global(crate::first_party::knock_tab::KnockPath(
+                        inline_core::knock_exe(view.settings.knock_exe.as_deref()),
+                    ));
+                }
                 cx.notify();
             });
         })
@@ -899,18 +950,45 @@ impl MainWindow {
                 "Answer in Knock".into(),
                 Box::new(cx.listener(|this, _, _, cx| {
                     this.inbox_open = false;
-                    if let Some(exe) = cx
-                        .try_global::<crate::first_party::knock_tab::KnockPath>()
-                        .and_then(|p| p.0.clone())
-                        && let Err(e) = inline_core::knock_open(&exe)
-                    {
-                        this.push_toast(e.to_string(), None, None, cx);
-                    }
+                    this.open_knock(cx);
                     cx.notify();
                 })),
             )],
             extra: None,
         })
+    }
+
+    /// Opens Knock's tray, off the UI thread.
+    fn open_knock(&mut self, cx: &mut Context<Self>) {
+        let Some(exe) = cx
+            .try_global::<crate::first_party::knock_tab::KnockPath>()
+            .and_then(|p| p.0.clone())
+        else {
+            return;
+        };
+        let task = cx.background_spawn(async move { inline_core::knock_open(&exe) });
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = task.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.push_toast(e.to_string(), None, None, cx);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// What stops with a plugin that's turned off, by the person or after a crash: a memo
+    /// being recorded is saved, so the microphone is never left on with no Stop, and Knock
+    /// isn't asked any more.
+    pub(super) fn stop_plugin_work(&mut self, id: &str, cx: &mut Context<Self>) {
+        if id == crate::first_party::voice::ID {
+            let cache = self.vault.plugin_cache_dir(id);
+            crate::first_party::voice::stop(self.vault.clone(), cache, cx);
+        } else if id == crate::first_party::knock_tab::ID {
+            cx.set_global(crate::first_party::knock_tab::KnockPath(None));
+            cx.set_global(crate::first_party::knock_tab::KnockWaiting(None));
+        }
     }
 
     pub(super) fn set_plugin_on(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
@@ -924,9 +1002,15 @@ impl MainWindow {
             }
             if !on {
                 self.settings.plugins_off.push(id.to_string());
+                self.stop_plugin_work(id, cx);
                 if self.active_page == ActivePage::Plugin(id.to_string()) {
                     self.go_home(cx);
                 }
+            }
+            if on && id == crate::first_party::knock_tab::ID {
+                cx.set_global(crate::first_party::knock_tab::KnockPath(
+                    inline_core::knock_exe(self.settings.knock_exe.as_deref()),
+                ));
             }
             self.persist_settings();
             let running = self.tier2.iter().any(|r| r.info().id == id);
@@ -961,38 +1045,45 @@ impl MainWindow {
             let changed = p.state == PluginState::Changed;
             let id = p.id.clone();
             let keep = id.clone();
+            let seen = p.hash.clone();
+            let file = p.dir.join(inline_core::PLUGIN_FILE);
+            let inside = self
+                .tools
+                .inside
+                .as_ref()
+                .filter(|(i, _)| *i == id)
+                .map(|(_, text)| text.clone());
             let look = id.clone();
             let discard = id.clone();
             let mut buttons: Vec<(String, crate::components::ClickHandler)> = Vec::new();
             if p.problems.is_empty() {
                 buttons.push((
                     if changed { "Keep again" } else { "Keep" }.into(),
-                    Box::new(
-                        cx.listener(move |this, _, _, cx| this.decide_plugin(&keep, true, cx)),
-                    ),
+                    Box::new(cx.listener(move |this, _, _, cx| {
+                        this.decide_plugin(&keep, Some(&seen), cx)
+                    })),
                 ));
             }
             buttons.push((
-                if self.tools.inside.as_deref() == Some(id.as_str()) {
+                if inside.is_some() {
                     "Hide"
                 } else {
                     "Look inside"
                 }
                 .into(),
                 Box::new(cx.listener(move |this, _, _, cx| {
-                    this.tools.inside = if this.tools.inside.as_deref() == Some(look.as_str()) {
-                        None
-                    } else {
-                        Some(look.clone())
-                    };
+                    let shown = this.tools.inside.as_ref().is_some_and(|(i, _)| *i == look);
+                    this.tools.inside = (!shown).then(|| {
+                        let text = std::fs::read_to_string(&file)
+                            .unwrap_or_else(|e| format!("Couldn't read plugin.md: {e}"));
+                        (look.clone(), text)
+                    });
                     cx.notify();
                 })),
             ));
             buttons.push((
                 "Discard".into(),
-                Box::new(
-                    cx.listener(move |this, _, _, cx| this.decide_plugin(&discard, false, cx)),
-                ),
+                Box::new(cx.listener(move |this, _, _, cx| this.decide_plugin(&discard, None, cx))),
             ));
             let mut lines: Vec<String> = Vec::new();
             if let Some(r) = runs_sentence(p) {
@@ -1014,9 +1105,7 @@ impl MainWindow {
                         .child(SharedString::from(lines.join(" "))),
                 );
             }
-            if self.tools.inside.as_deref() == Some(id.as_str()) {
-                let text = std::fs::read_to_string(p.dir.join(inline_core::PLUGIN_FILE))
-                    .unwrap_or_else(|e| format!("Couldn't read plugin.md: {e}"));
+            if let Some(text) = inside {
                 extra = extra.child(crate::components::saved::saved_text(text, pal));
             }
             rows.push(InboxRow {
@@ -1037,16 +1126,16 @@ impl MainWindow {
         rows
     }
 
-    fn decide_plugin(&mut self, id: &str, keep: bool, cx: &mut Context<Self>) {
-        let result = if keep {
-            self.vault.keep_plugin(id)
-        } else {
-            self.vault.discard_plugin(id)
+    /// Keeps a plugin whose files are still the ones listed (`seen`), or discards it.
+    fn decide_plugin(&mut self, id: &str, seen: Option<&str>, cx: &mut Context<Self>) {
+        let result = match seen {
+            Some(hash) => self.vault.keep_plugin_seen(id, hash),
+            None => self.vault.discard_plugin(id),
         };
         match result {
             Ok(p) => {
                 self.tools.inside = None;
-                let said = if keep {
+                let said = if seen.is_some() {
                     format!("Kept {}. It's in the Plugins menu.", p.name)
                 } else {
                     format!("Discarded {}.", p.name)
@@ -1054,7 +1143,10 @@ impl MainWindow {
                 self.push_toast(said, None, None, cx);
                 self.refresh_tools(cx);
             }
-            Err(e) => self.push_toast(e.to_string(), None, None, cx),
+            Err(e) => {
+                self.push_toast(e.to_string(), None, None, cx);
+                self.refresh_tools(cx);
+            }
         }
         cx.notify();
     }

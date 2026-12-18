@@ -67,3 +67,30 @@ fn a_memo_sits_beside_the_note_and_survives_edits() {
         .unwrap_err();
     assert!(err.to_string().contains("isn't a WAV file"));
 }
+
+#[test]
+fn a_link_to_a_sound_online_stays_in_the_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = Vault::open(tmp.path()).unwrap().with_agent("app");
+    let note = v
+        .add_note(NewNote {
+            title: Some("Songs".into()),
+            body: "[A demo](https://example.com/demo.mp3)\n[Gone](songs/gone.wav)".into(),
+            ..NewNote::default()
+        })
+        .unwrap();
+    let parts = v.note_parts(&v.find_note(&note.id).unwrap());
+    assert!(parts[0].sounds.is_empty());
+    assert!(parts[0].text.contains("https://example.com/demo.mp3"));
+    assert!(parts[0].text.contains("songs/gone.wav"));
+}
+
+#[test]
+fn a_wav_says_how_long_it_plays() {
+    let tmp = tempfile::tempdir().unwrap();
+    let f = tmp.path().join("a.wav");
+    std::fs::write(&f, wav()).unwrap();
+    assert_eq!(inline_core::wav_seconds(&f), Some(0.1));
+    std::fs::write(&f, &wav()[..30]).unwrap();
+    assert_eq!(inline_core::wav_seconds(&f), None);
+}

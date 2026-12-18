@@ -132,7 +132,8 @@ pub(crate) fn describe_program(dir: &Path, run: &[String]) -> Option<String> {
     if let Some((host, _)) = interpreter(first) {
         return Some(format!("{host} ({first})"));
     }
-    if !has_separator(first) && !dir.join(first).is_file() {
+    let elsewhere = Path::new(first).is_absolute();
+    if elsewhere || (!has_separator(first) && !dir.join(first).is_file()) {
         return Some(first.clone());
     }
     Some(format!("{first} from its folder"))

@@ -10,7 +10,7 @@ use gpui::{
     Window,
 };
 use inline_core::{Clip, Vault};
-use inline_ui::plugin::{Plugin, PluginContext, PluginInfo};
+use inline_ui::plugin::{Plugin, PluginContext, PluginInfo, listener};
 
 use super::{allowed, open_in_markup, vault_rel};
 use crate::components::clip_grid::{ClipAction, ClipGrid, ClipTile};
@@ -119,7 +119,7 @@ impl Plugin for ClipboardPlugin {
             .selected(selected_when)
             .said(self.said.clone())
             .can_undo(self.removed.is_some())
-            .on_pick(cx.listener(|this, name: &str, _, cx| {
+            .on_pick(listener(cx, |this, name: &str, _, cx| {
                 this.selected = if this.selected.as_deref() == Some(name) {
                     None
                 } else {
@@ -128,7 +128,7 @@ impl Plugin for ClipboardPlugin {
                 this.said = None;
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, a: &ClipAction, _, cx| this.act(*a, cx)))
+            .on_action(listener(cx, |this, a: &ClipAction, _, cx| this.act(*a, cx)))
             .into_any_element()
     }
 }
@@ -188,10 +188,11 @@ impl ClipboardPlugin {
             ClipAction::Copy => match std::fs::read(&clip.path) {
                 Ok(bytes) => {
                     if allowed(cx).clipboard {
-                        let format = if clip.name.ends_with(".png") {
-                            ImageFormat::Png
-                        } else {
-                            ImageFormat::Jpeg
+                        let format = match clip.name.rsplit_once('.') {
+                            Some((_, "jpg")) => ImageFormat::Jpeg,
+                            Some((_, "gif")) => ImageFormat::Gif,
+                            Some((_, "webp")) => ImageFormat::Webp,
+                            _ => ImageFormat::Png,
                         };
                         cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(
                             format, bytes,

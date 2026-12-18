@@ -291,7 +291,10 @@ impl Vault {
                 let _ = crate::util::atomic_write(f, b);
             }
         };
-        write_build_list(source, &list)?;
+        if let Err(e) = write_build_list(source, &list) {
+            restore();
+            return Err(e);
+        }
         let args: &[&str] = match mode {
             BuildMode::Check => &[
                 "test",

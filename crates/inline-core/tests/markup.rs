@@ -143,3 +143,21 @@ fn bad_requests_are_said_plainly() {
     assert!(err(v.save_markup("not.png", &line)).contains("couldn't read the image"));
     assert!(!v.root().join("not.v1.png").exists());
 }
+
+#[test]
+fn two_pictures_with_one_name_keep_their_own_marks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = vault(tmp.path());
+    white_image(&v.root().join("a.jpg"));
+    fs::copy(v.root().join("a.jpg"), v.root().join("a.jpeg")).unwrap();
+    let line = [mark(MarkKind::Line, 0.0, 0.0, 10.0, 10.0)];
+    let both = [line[0].clone(), line[0].clone()];
+    v.save_markup("a.jpg", &line).unwrap();
+    assert!(v.markup("a.jpeg").unwrap().versions.is_empty());
+    v.save_markup("a.jpeg", &both).unwrap();
+    assert_eq!(v.markup("a.jpg").unwrap().versions[0].marks.len(), 1);
+    let second = v.markup("a.jpeg").unwrap();
+    assert_eq!(second.versions.len(), 1);
+    assert_eq!(second.versions[0].marks.len(), 2);
+    assert_eq!(second.versions[0].file, "a.v2.png");
+}

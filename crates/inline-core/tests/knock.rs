@@ -43,6 +43,13 @@ fn status_is_read_only_while_the_tray_runs() {
         ["status", "open"]
     );
 
+    // The tray it starts keeps running and holds the output open; opening doesn't wait for it.
+    let tray = tmp.path().join("tray.bat");
+    fs::write(&tray, "@echo off\r\nstart \"\" /b ping -n 9 127.0.0.1\r\n").unwrap();
+    let started = std::time::Instant::now();
+    inline_core::knock_open(&tray).unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(4));
+
     let missing = tmp.path().join("nope.exe");
     assert!(
         inline_core::knock_status(&missing)

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use gpui::{AnyElement, AppContext, Context, Global, IntoElement, Window};
 use inline_core::{KnockStatus, knock_open, knock_status};
-use inline_ui::plugin::{Plugin, PluginContext, PluginInfo};
+use inline_ui::plugin::{Plugin, PluginContext, PluginInfo, listener};
 
 use crate::components::empty_state;
 use crate::components::knock_page::{KnockPage, KnockRow};
@@ -101,7 +101,7 @@ impl Plugin for KnockPlugin {
                 return KnockPage::new(pal, Vec::new(), Vec::new(), 0)
                     .not_running(true)
                     .said(self.said.clone())
-                    .on_open(cx.listener(|this, _, _, cx| this.open(cx)))
+                    .on_open(listener(cx, |this, _, _, cx| this.open(cx)))
                     .into_any_element();
             }
             Some(Ok(Some(s))) => s.clone(),
@@ -164,11 +164,11 @@ impl Plugin for KnockPlugin {
             .collect();
         KnockPage::new(pal, requests, agents, self.view)
             .said(self.said.clone())
-            .on_view(cx.listener(|this, i: &usize, _, cx| {
+            .on_view(listener(cx, |this, i: &usize, _, cx| {
                 this.view = *i;
                 cx.notify();
             }))
-            .on_open(cx.listener(|this, _, _, cx| this.open(cx)))
+            .on_open(listener(cx, |this, _, _, cx| this.open(cx)))
             .into_any_element()
     }
 }

@@ -107,8 +107,47 @@ pub fn knock_status(exe: &Path) -> Result<Option<KnockStatus>> {
 }
 
 /// Opens Knock's tray so the person can answer there.
+///
+/// Nothing is read back: the tray it starts may keep the output open for as long as it runs.
 pub fn knock_open(exe: &Path) -> Result<()> {
-    run(exe, &["open"]).map(|_| ())
+    let mut child = command(exe, &["open"])
+        .stdout(Stdio::null())
+        .spawn()
+        .map_err(|e| spawn_error(exe, e))?;
+    let start = Instant::now();
+    while start.elapsed() < TIMEOUT {
+        match child.try_wait() {
+            Ok(Some(s)) if s.success() => return Ok(()),
+            Ok(Some(_)) => return Err(Error::Invalid("Knock couldn't open its tray.".into())),
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => return Err(Error::io("knock", e)),
+        }
+    }
+    // Still running: it's the tray itself, or on its way.
+    Ok(())
+}
+
+fn command(exe: &Path, args: &[&str]) -> Command {
+    let mut cmd = Command::new(exe);
+    cmd.args(args).stdin(Stdio::null()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW: no console flashes when the app asks Knock.
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd
+}
+
+fn spawn_error(exe: &Path, e: std::io::Error) -> Error {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        Error::NotFound(format!(
+            "Knock isn't at {}. Set where knock.exe is in Settings.",
+            exe.display()
+        ))
+    } else {
+        Error::io(exe.display(), e)
+    }
 }
 
 pub(crate) fn parse_status(json: &str) -> Result<KnockStatus> {
@@ -134,27 +173,10 @@ pub(crate) fn parse_status(json: &str) -> Result<KnockStatus> {
 }
 
 fn run(exe: &Path, args: &[&str]) -> Result<String> {
-    let mut cmd = Command::new(exe);
-    cmd.args(args)
-        .stdin(Stdio::null())
+    let mut child = command(exe, args)
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW: no console flashes when the app asks Knock.
-        cmd.creation_flags(0x0800_0000);
-    }
-    let mut child = cmd.spawn().map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            Error::NotFound(format!(
-                "Knock isn't at {}. Set where knock.exe is in Settings.",
-                exe.display()
-            ))
-        } else {
-            Error::io(exe.display(), e)
-        }
-    })?;
+        .spawn()
+        .map_err(|e| spawn_error(exe, e))?;
     let mut stdout = child.stdout.take();
     let reader = std::thread::spawn(move || {
         use std::io::Read;
