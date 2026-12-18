@@ -1,6 +1,5 @@
 //! Profile gallery components:
-//! - `GalleryGrid`: Disliked, Liked and References headings above 16:10 image grids (whole images, never cropped).
-//! - `PhotoPanel`: the app's one side panel (440 px wide on the right, or an in-place view below 900 px).
+//! - `PhotoPanel`: what a picture says, beside it in the viewer, or in place with the picture below 900 px.
 //! - `AddPhotoCard`: in-place card at the top of a profile page after pasting or dropping an image.
 
 use std::rc::Rc;
@@ -15,7 +14,6 @@ use gpui_component::input::InputState;
 use inline_core::PhotoKind;
 
 use crate::assets;
-use crate::components::needs_you::block_heading;
 use crate::components::{
     Button, ButtonKind, ClickHandler, IndexHandler, Link, LinkTone, Segmented, StrHandler, motion,
     plain_input, tooltip_view,
@@ -86,149 +84,8 @@ impl RenderOnce for IconButton {
     }
 }
 
-/// Disliked, Liked and References headings above grids of 16:10 photo tiles.
-/// Images only, fitted whole (`ObjectFit::Contain`), never cropped; the selected tile gets
-/// the 2 px `accent` ring.
-#[derive(IntoElement)]
-pub struct GalleryGrid {
-    palette: Palette,
-    photos: Vec<PhotoEntry>,
-    selected_id: Option<String>,
-    panel_open: bool,
-    headings: bool,
-    on_select: Option<StrHandler>,
-}
-
-impl GalleryGrid {
-    pub fn new(
-        palette: Palette,
-        photos: Vec<PhotoEntry>,
-        selected_id: Option<String>,
-        panel_open: bool,
-    ) -> Self {
-        Self {
-            palette,
-            photos,
-            selected_id,
-            panel_open,
-            headings: true,
-            on_select: None,
-        }
-    }
-
-    pub fn without_headings(mut self) -> Self {
-        self.headings = false;
-        self
-    }
-
-    pub fn on_select(mut self, f: StrHandler) -> Self {
-        self.on_select = Some(f);
-        self
-    }
-}
-
-impl RenderOnce for GalleryGrid {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let pal = self.palette;
-        let line = theme::hairline(window);
-        let avail_w = theme::gallery_avail_width(theme::layout_width(window), self.panel_open);
-        let cols = theme::gallery_cols(avail_w);
-        let tile_h = theme::gallery_tile_height(avail_w, cols);
-
-        let mut sections = div().w_full().flex().flex_col().gap(theme::block_gap());
-        for kind in PhotoKind::ORDER {
-            let group: Vec<&PhotoEntry> = self.photos.iter().filter(|p| p.kind == kind).collect();
-            if group.is_empty() {
-                continue;
-            }
-            let mut rows = div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(theme::gallery_grid_gap());
-            for chunk in group.chunks(cols) {
-                let mut row = div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .gap(theme::gallery_grid_gap());
-                for photo in chunk {
-                    let selected = self.selected_id.as_deref() == Some(photo.id.as_str());
-                    let tid = ElementId::Name(SharedString::from(format!("gal-{}", photo.id)));
-                    let (h, on_hover) = motion::hover(tid.clone(), window, cx);
-                    let pid = photo.id.clone();
-                    let cb = self.on_select.clone();
-                    let ring = if selected {
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .rounded(theme::r_panel())
-                            .border(theme::gallery_ring_width())
-                            .border_color(pal.accent)
-                    } else {
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .rounded(theme::r_panel())
-                            .border(line)
-                            .border_color(theme::mix(pal.line_strong, pal.muted, h * 0.6))
-                    };
-                    row = row.child(
-                        div()
-                            .id(tid)
-                            .relative()
-                            .flex_1()
-                            .w_0()
-                            .min_w_0()
-                            .h(tile_h)
-                            .rounded(theme::r_panel())
-                            .bg(pal.surface_hi)
-                            .overflow_hidden()
-                            .cursor_pointer()
-                            .when(!self.headings && cb.is_some(), |el| {
-                                super::keyboard_target(el, pal, window)
-                            })
-                            .on_hover(on_hover)
-                            .when_some(cb, |el, cb| el.on_click(move |_, w, cx| cb(&pid, w, cx)))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .rounded(theme::r_panel())
-                                    .overflow_hidden()
-                                    .child(
-                                        img(photo.thumb_path.clone())
-                                            .size_full()
-                                            .rounded(theme::r_panel())
-                                            .object_fit(ObjectFit::Contain),
-                                    ),
-                            )
-                            .child(ring),
-                    );
-                }
-                // Empty spacers keep partial last-row tiles the same width as tiles above.
-                for _ in chunk.len()..cols {
-                    row = row.child(div().flex_1().w_0().min_w_0());
-                }
-                rows = rows.child(row);
-            }
-            sections = sections.child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .when(self.headings, |section| {
-                        section.child(block_heading(kind.heading(), pal))
-                    })
-                    .child(rows),
-            );
-        }
-        sections
-    }
-}
-
 /// The photo detail view:
-/// - Wide (`>= 900 px`): a 440 px right-side panel on `surface`, separated by a left hairline.
+/// - Wide (`>= 900 px`): the words beside the picture in the viewer.
 /// - Narrow (`< 900 px`): an in-place card replacing the gallery grid inside the page column.
 #[derive(IntoElement)]
 pub struct PhotoPanel {
@@ -318,12 +175,6 @@ impl RenderOnce for PhotoPanel {
         let pal = self.palette;
         let line = theme::hairline(window);
         let photo = self.photo;
-        let img_max_h = if self.narrow {
-            theme::gallery_narrow_image_max_h()
-        } else {
-            theme::gallery_panel_image_max_h()
-        };
-
         // Top controls: ← Gallery on left in narrow mode; ← → × on right.
         let mut nav = div().flex().items_center().gap(theme::s4());
         if self.can_step {
@@ -377,7 +228,7 @@ impl RenderOnce for PhotoPanel {
             .id("photo-panel-image")
             .relative()
             .w_full()
-            .h(img_max_h)
+            .h(theme::gallery_narrow_image_max_h())
             .flex_shrink_0()
             .rounded(theme::r_row())
             .bg(pal.well)
@@ -494,7 +345,7 @@ impl RenderOnce for PhotoPanel {
             .flex_col()
             .gap(theme::gallery_panel_gap())
             .child(top)
-            .child(big)
+            .when(self.narrow, |el| el.child(big))
             .child(
                 div()
                     .w_full()
@@ -531,23 +382,11 @@ impl RenderOnce for PhotoPanel {
                 .into_any_element()
         } else {
             div()
-                .id("photo-side-panel")
-                .w(theme::gallery_panel_width())
-                .h_full()
-                .flex_shrink_0()
-                .bg(pal.surface)
-                .border_l(line)
-                .border_color(pal.line)
-                .overflow_y_scroll()
+                .size_full()
                 .pt(theme::gallery_panel_pad_top())
                 .px(theme::gallery_panel_pad_x())
                 .pb(theme::gallery_panel_pad_bottom())
                 .child(inner)
-                .with_animation(
-                    "photo-panel-aside",
-                    motion::animation(theme::T_PAGE_MS, cx),
-                    |el, d| el.opacity(d),
-                )
                 .into_any_element()
         }
     }

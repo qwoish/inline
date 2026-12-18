@@ -269,6 +269,7 @@ pub struct Link {
     style: TextStyleToken,
     palette: Palette,
     focused: bool,
+    wraps: bool,
     on_click: Option<ClickHandler>,
 }
 
@@ -286,8 +287,15 @@ impl Link {
             style: theme::SMALL_MEDIUM,
             palette,
             focused: false,
+            wraps: false,
             on_click: None,
         }
+    }
+
+    /// A long one, such as a path, goes over several lines.
+    pub fn wraps(mut self) -> Self {
+        self.wraps = true;
+        self
     }
 
     pub fn style(mut self, style: TextStyleToken) -> Self {
@@ -324,9 +332,8 @@ impl RenderOnce for Link {
         div()
             .id(self.id)
             .relative()
-            .flex_shrink_0()
             .cursor_pointer()
-            .whitespace_nowrap()
+            .when(!self.wraps, |el| el.flex_shrink_0().whitespace_nowrap())
             .text_token(self.style)
             .text_color(theme::mix(base, hover, h))
             .when(underline, |el| el.underline())

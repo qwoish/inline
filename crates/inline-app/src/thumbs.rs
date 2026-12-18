@@ -7,6 +7,7 @@ use std::fs;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
 use std::time::UNIX_EPOCH;
 
 use image::codecs::jpeg::JpegEncoder;
@@ -137,6 +138,22 @@ impl ThumbCache {
         }
         out
     }
+}
+
+/// How tall a picture is for a width of 1, read from the file once. One that can't be read
+/// counts as 3:2.
+pub fn shape(path: &Path) -> f32 {
+    static SHAPES: LazyLock<Mutex<HashMap<PathBuf, f32>>> = LazyLock::new(Mutex::default);
+    let mut shapes = SHAPES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = shapes.get(path) {
+        return *s;
+    }
+    let s = match image::image_dimensions(path) {
+        Ok((w, h)) if w > 0 && h > 0 => h as f32 / w as f32,
+        _ => 2.0 / 3.0,
+    };
+    shapes.insert(path.to_path_buf(), s);
+    s
 }
 
 fn build_thumb(dir: &Path, src: &Path, key: &str) -> Option<PathBuf> {

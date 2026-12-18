@@ -1,4 +1,4 @@
-//! The main window's profile gallery: grid, photo side panel (in-place below 900 px),
+//! The main window's profile gallery: walls, the viewer (in place below 900 px),
 //! paste/drop add card, and background thumbnail building.
 
 use std::path::{Path, PathBuf};
@@ -11,7 +11,9 @@ use inline_core::{ImageInput, secrets};
 
 use super::{ActivePage, MainWindow};
 use crate::clipboard::{CapturedImage, ClipboardTracker};
-use crate::components::{AddPhotoCard, GalleryGrid, PhotoPanel, StrHandler};
+use crate::components::{
+    AddPhotoCard, PhotoPanel, StrHandler, TileFace, Viewer, Wall, WallTile, guide_heading,
+};
 use crate::model::PhotoEntry;
 use crate::platform;
 use crate::theme;
@@ -493,24 +495,78 @@ impl MainWindow {
         )
     }
 
-    pub(super) fn render_gallery_grid(
-        &self,
-        panel_open: bool,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
+    /// The pictures this profile was told about: liked, disliked, then references.
+    pub(super) fn render_gallery_walls(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let pal = self.theme_mode.palette();
         let on_select: StrHandler = Rc::new(cx.listener(|this, id: &str, _, cx| {
             this.keyboard_focus = false;
             this.select_photo(id, cx);
         }));
-        GalleryGrid::new(
-            pal,
-            self.page.photos.clone(),
-            self.gallery.selected_id.clone(),
-            panel_open,
+        let mut out = Vec::new();
+        for kind in inline_core::PhotoKind::ORDER {
+            let tiles: Vec<WallTile> = self
+                .page
+                .photos
+                .iter()
+                .filter(|p| p.kind == kind)
+                .map(|p| WallTile {
+                    id: p.id.clone(),
+                    face: TileFace::Picture {
+                        path: p.thumb_path.clone(),
+                        shape: crate::thumbs::shape(&p.thumb_path),
+                        said: p.user_said.is_some(),
+                        words: p.user_said.clone().unwrap_or_else(|| p.text.clone()),
+                        under: match &p.user_said {
+                            Some(said) if !said.trim().eq_ignore_ascii_case(p.text.trim()) => {
+                                p.text.clone()
+                            }
+                            Some(_) => String::new(),
+                            None => p.detail.clone().unwrap_or_default(),
+                        },
+                        disliked: kind == inline_core::PhotoKind::Disliked,
+                    },
+                })
+                .collect();
+            if !tiles.is_empty() {
+                out.push(guide_heading(kind.heading(), pal).into_any_element());
+                out.push(
+                    Wall::new(pal, tiles)
+                        .inset()
+                        .on_select(on_select.clone())
+                        .into_any_element(),
+                );
+            }
+        }
+        out
+    }
+
+    /// The open picture over the page, with what it says beside it.
+    pub(super) fn render_viewer(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let on_gallery = self.active_page == ActivePage::Gallery;
+        let panel = if on_gallery {
+            self.render_photo_panel(false, cx)?
+        } else {
+            self.render_saved_detail(true, cx)?
+        };
+        let picture = if on_gallery {
+            self.selected_photo().map(|p| p.image_path)
+        } else {
+            self.open_saved_image()
+        };
+        Some(
+            Viewer::new(
+                self.theme_mode.palette(),
+                picture,
+                panel,
+                Box::new(cx.listener(|this, _, _, cx| {
+                    this.keyboard_focus = false;
+                    this.close_saved();
+                    this.close_photo_panel(cx);
+                    cx.notify();
+                })),
+            )
+            .into_any_element(),
         )
-        .on_select(on_select)
-        .into_any_element()
     }
 
     pub(super) fn render_photo_panel(

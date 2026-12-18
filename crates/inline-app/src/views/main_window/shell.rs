@@ -173,6 +173,13 @@ impl MainWindow {
         self.address().map_or(Kind::Projects, |a| a.kind())
     }
 
+    /// What the page showing is called.
+    pub(super) fn page_name(&self) -> String {
+        self.address()
+            .map(|a| self.title_of(&a))
+            .unwrap_or_default()
+    }
+
     /// What a tab at this address is called.
     fn title_of(&self, address: &Address) -> String {
         let found = match address {

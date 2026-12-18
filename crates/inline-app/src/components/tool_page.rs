@@ -1,4 +1,4 @@
-//! A Tier 1 plugin's tool screen: no title and no card.
+//! A Tier 1 plugin's tool screen: no card.
 //! The thing being worked on comes first and big (the picture, the video with its trim
 //! strip, the colour itself), then the choices as one line or one sentence, then the result.
 
@@ -38,6 +38,12 @@ pub enum ToolMedia {
     },
     /// A colour field: the colour fills the block and is typed on.
     Colour {
+        input: Entity<InputState>,
+    },
+    /// The one thing to type, large, with how to write it underneath.
+    Line {
+        label: String,
+        help: String,
         input: Entity<InputState>,
     },
     /// A long text field.
@@ -245,6 +251,26 @@ pub fn read_colour(text: &str) -> Option<Hsla> {
     (n.len() == 3).then(|| gpui::rgb((n[0] << 16) | (n[1] << 8) | n[2]).into())
 }
 
+/// A result this short is the answer itself, so it shows large.
+const SHORT_RESULT: usize = 40;
+
+/// A result's lines as rows of a name and its value (`Hex #3b4fd8`), when that's what they
+/// are. One line on its own is only a row when its name is a code, such as `SHA-256`;
+/// otherwise it's a sentence, such as `5 ft = 152.4 cm`.
+fn result_rows<'a>(lines: &[&'a str]) -> Option<Vec<(&'a str, &'a str)>> {
+    let code = |k: &str| {
+        k.len() > 1
+            && k.starts_with(|c: char| c.is_ascii_uppercase())
+            && k.chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '-')
+    };
+    lines
+        .iter()
+        .map(|l| l.trim().split_once(char::is_whitespace))
+        .map(|p| p.filter(|(k, _)| k.chars().count() <= 12 && (lines.len() > 1 || code(k))))
+        .collect()
+}
+
 fn ink_on(colour: Hsla) -> Hsla {
     if colour.l > 0.62 {
         gpui::black()
@@ -448,6 +474,39 @@ impl RenderOnce for ToolPage {
                         .into_any_element(),
                 )
             }
+            ToolMedia::Line { label, help, input } => Some(
+                div()
+                    .w_full()
+                    .px(theme::s24())
+                    .py(theme::s20())
+                    .flex()
+                    .flex_col()
+                    .gap(theme::s12())
+                    .rounded(theme::r_card())
+                    .bg(pal.well)
+                    .border(line)
+                    .border_color(pal.line_strong)
+                    .child(
+                        div()
+                            .text_token(theme::SMALL_MEDIUM)
+                            .text_color(pal.muted)
+                            .child(SharedString::from(label)),
+                    )
+                    .child(
+                        div()
+                            .text_color(pal.text)
+                            .child(plain_input(&input, theme::DISPLAY)),
+                    )
+                    .when(!help.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .text_token(theme::BODY)
+                                .text_color(pal.muted)
+                                .child(SharedString::from(help)),
+                        )
+                    })
+                    .into_any_element(),
+            ),
             ToolMedia::LongText { input } => Some(
                 div()
                     .w_full()
@@ -626,11 +685,7 @@ impl RenderOnce for ToolPage {
             }
             ToolResult::Text(text) => {
                 let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-                let pairs: Option<Vec<(&str, &str)>> = lines
-                    .iter()
-                    .map(|l| l.trim().split_once(char::is_whitespace))
-                    .map(|p| p.filter(|(k, _)| k.chars().count() <= 12))
-                    .collect();
+                let pairs = result_rows(&lines);
                 let mut list = div().mt(theme::s16()).w_full().flex().flex_col();
                 match pairs {
                     Some(pairs) if !pairs.is_empty() => {
@@ -681,7 +736,11 @@ impl RenderOnce for ToolPage {
                             .child(
                                 div()
                                     .w_full()
-                                    .text_token(theme::BODY)
+                                    .text_token(if all.chars().count() <= SHORT_RESULT {
+                                        theme::DISPLAY
+                                    } else {
+                                        theme::BODY
+                                    })
                                     .text_color(pal.text)
                                     .child(SharedString::from(all.clone())),
                             )
@@ -728,6 +787,20 @@ impl RenderOnce for ToolPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_result_is_rows_or_a_sentence() {
+        assert_eq!(result_rows(&["5 ft = 152.4 cm"]), None);
+        assert_eq!(result_rows(&["Hello world"]), None);
+        assert_eq!(
+            result_rows(&["SHA-256 ab12"]),
+            Some(vec![("SHA-256", "ab12")])
+        );
+        assert_eq!(
+            result_rows(&["Hex #fff", "RGB 255, 255, 255"]),
+            Some(vec![("Hex", "#fff"), ("RGB", "255, 255, 255")])
+        );
+    }
 
     #[test]
     fn colours_read_from_hex_and_rgb() {

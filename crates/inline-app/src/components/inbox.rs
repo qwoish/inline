@@ -16,7 +16,7 @@ pub struct InboxRow {
 pub fn inbox_panel(pal: Palette, rows: Vec<InboxRow>, window: &Window, _: &App) -> AnyElement {
     let mut panel = float_panel(pal, window)
         .id("inbox-panel")
-        .w(theme::gallery_panel_width())
+        .w(theme::inbox_width())
         .max_w_full()
         .max_h(theme::inbox_max_height())
         .overflow_y_scroll()

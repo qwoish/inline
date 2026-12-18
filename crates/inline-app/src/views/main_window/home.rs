@@ -11,32 +11,9 @@ use crate::components::things::{Thing, ThingCard, ToolFace, at_the_edges, grid};
 use crate::components::{
     Button, ButtonKind, GoHandler, HomePage, How, PageTop, ProjectList, StrHandler,
 };
+use crate::notes_model::first_words;
 use crate::tabs::{Address, Kind, ProfileView};
 use crate::theme;
-
-/// The start of a note as plain words, for its sheet of paper.
-pub(super) fn first_words(body: &str) -> String {
-    let mut out = String::new();
-    for line in body.lines() {
-        let line = line.trim();
-        if line.starts_with("![") || line.starts_with("```") || line == "---" {
-            continue;
-        }
-        let line = line
-            .trim_start_matches(['#', '>', ' '])
-            .replace("**", "")
-            .replace('`', "");
-        if line.is_empty() && out.ends_with("\n\n") {
-            continue;
-        }
-        out.push_str(&line);
-        out.push('\n');
-        if out.len() > 420 {
-            break;
-        }
-    }
-    out.trim().to_string()
-}
 
 /// What Home shows of the things touched last: the newest four, but no more than two of a
 /// kind while there's something else to show.
@@ -134,6 +111,29 @@ impl MainWindow {
         )
         .tall()
         .on_go(open)
+        .into_any_element()
+    }
+
+    /// A note as a sheet of paper.
+    pub(super) fn paper_card(
+        &self,
+        key: &str,
+        id: &str,
+        title: &str,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        ThingCard::new(
+            self.theme_mode.palette(),
+            format!("{key}-{id}"),
+            Address::Note(id.to_string()),
+            Thing::Note {
+                title: title.to_string(),
+                text: text.to_string(),
+            },
+        )
+        .on_go(self.go_handler(cx))
+        .on_menu(self.go_menu_handler(cx))
         .into_any_element()
     }
 
@@ -357,6 +357,22 @@ impl MainWindow {
             } else {
                 grid(tools, 250.0, width, 20.0, false)
             }))
+            .into_any_element()
+    }
+
+    /// The line over a tool: back to the shelf, and its name.
+    pub(super) fn tool_top(&self, name: String, cx: &mut Context<Self>) -> AnyElement {
+        let pal = self.theme_mode.palette();
+        PageTop::new(pal, name)
+            .before(
+                Button::new("tool-shelf", "Tools", pal)
+                    .kind(ButtonKind::Quiet)
+                    .keyboard()
+                    .tooltip("Back to all tools", None)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.go_to(&Address::Tools, How::Here, window, cx);
+                    })),
+            )
             .into_any_element()
     }
 

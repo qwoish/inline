@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -16,15 +15,18 @@ use crate::components::saved::{
     saved_text, saved_url_link,
 };
 use crate::components::{
-    Button, ButtonKind, GalleryGrid, PageHeader, Segmented, StrHandler, TitleList, TitleListRow,
-    empty_state,
+    Button, ButtonKind, Hero, PageTop, Segmented, StrHandler, TileFace, Wall, WallTile,
+    at_the_edges, empty_state, page_stack,
 };
-use crate::model::{PhotoEntry, display_author};
+use crate::model::display_author;
 use crate::theme;
 
 #[derive(Default)]
 pub(super) struct SavedUi {
+    /// 0 everything, 1 pictures, 2 websites.
     pub index: usize,
+    /// Only what's about this profile or project, by its name on the page.
+    about: Option<String>,
     selected: Option<String>,
     editor: Option<SavedEditor>,
     entries: Vec<SavedEntryView>,
@@ -146,8 +148,12 @@ impl MainWindow {
                     return;
                 }
                 view.open_saved_tab(None, cx);
-                view.saved.index = usize::from(image.is_some());
-                view.begin_saved_editor(None, url, window, cx);
+                let kind = if image.is_some() {
+                    SavedKind::Picture
+                } else {
+                    SavedKind::Website
+                };
+                view.begin_saved_editor(kind, None, url, window, cx);
                 view.set_saved_draft_about(about, window, cx);
                 if let Some(editor) = &mut view.saved.editor {
                     editor.pasted = image;
@@ -170,8 +176,7 @@ impl MainWindow {
         let about = self.capture_about();
         if let Some(url) = super::notes::url_of_shortcut(path) {
             self.open_saved_tab(None, cx);
-            self.saved.index = 0;
-            self.begin_saved_editor(None, Some(url), window, cx);
+            self.begin_saved_editor(SavedKind::Website, None, Some(url), window, cx);
             self.set_saved_draft_about(about, window, cx);
             return true;
         }
@@ -179,8 +184,13 @@ impl MainWindow {
             return false;
         }
         self.open_saved_tab(None, cx);
-        self.saved.index = 1;
-        self.begin_saved_editor(None, Some(path.to_string_lossy().into_owned()), window, cx);
+        self.begin_saved_editor(
+            SavedKind::Picture,
+            None,
+            Some(path.to_string_lossy().into_owned()),
+            window,
+            cx,
+        );
         self.set_saved_draft_about(about, window, cx);
         true
     }
@@ -190,12 +200,9 @@ impl MainWindow {
         self.rebuild_saved_entries();
         if let Some(id) = id {
             self.saved.selected = Some(id.to_owned());
-            self.saved.index = usize::from(
-                self.home
-                    .saved
-                    .iter()
-                    .any(|n| n.id == id && n.saved_kind() == Some(SavedKind::Picture)),
-            );
+            // Something picked by name shows whatever was filtered before.
+            self.saved.index = 0;
+            self.saved.about = None;
         }
         self.saved.confirm_remove = None;
         self.active_page = ActivePage::Saved;
@@ -345,28 +352,62 @@ impl MainWindow {
             .find(|entry| entry.note.id == selected)
     }
 
-    fn visible_saved_ids(&self) -> Vec<String> {
-        let kind = if self.saved.index == 0 {
-            SavedKind::Website
-        } else {
-            SavedKind::Picture
-        };
-        let mut groups: BTreeMap<(bool, String), Vec<&str>> = Default::default();
-        for entry in self
+    /// What the wall shows, newest first.
+    fn shown_saved(&self) -> Vec<&SavedEntryView> {
+        let about = self.saved.about.as_ref();
+        let mut shown: Vec<&SavedEntryView> = self
             .saved
             .entries
             .iter()
-            .filter(|e| e.note.saved_kind() == Some(kind))
-        {
-            groups
-                .entry(entry.about_heading.clone())
-                .or_default()
-                .push(&entry.note.id);
-        }
-        groups
-            .into_values()
-            .flat_map(|ids| ids.into_iter().map(str::to_owned))
+            .filter(|e| match self.saved.index {
+                1 => e.note.saved_kind() == Some(SavedKind::Picture),
+                2 => e.note.saved_kind() == Some(SavedKind::Website),
+                _ => true,
+            })
+            .filter(|e| about.is_none_or(|a| &e.about_heading.1 == a))
+            .collect();
+        shown.sort_by(|a, b| b.note.id.cmp(&a.note.id));
+        shown
+    }
+
+    fn visible_saved_ids(&self) -> Vec<String> {
+        self.shown_saved()
+            .iter()
+            .map(|e| e.note.id.clone())
             .collect()
+    }
+
+    /// The newest picture kept about a place, and everything else kept about it.
+    pub(super) fn saved_about(&self, target: &Target) -> (Option<Hero>, Vec<WallTile>) {
+        let mut about: Vec<&SavedEntryView> = self
+            .saved
+            .entries
+            .iter()
+            .filter(|e| e.note.about().as_ref() == Some(target))
+            .collect();
+        about.sort_by(|a, b| b.note.id.cmp(&a.note.id));
+        let first = about
+            .iter()
+            .position(|e| e.note.saved_kind() == Some(SavedKind::Picture));
+        let hero = first.map(|i| about.remove(i)).and_then(|e| {
+            let path = e.first_image.clone()?;
+            Some(Hero {
+                id: e.note.id.clone(),
+                name: e.note.title(),
+                shape: crate::thumbs::shape(e.thumb_path.as_ref().unwrap_or(&path)),
+                path,
+            })
+        });
+        (hero, about.into_iter().map(saved_tile).collect())
+    }
+
+    pub(super) fn open_saved_image(&self) -> Option<PathBuf> {
+        self.selected_saved()?.first_image.clone()
+    }
+
+    pub(super) fn close_saved(&mut self) {
+        self.saved.selected = None;
+        self.saved.confirm_remove = None;
     }
 
     pub(super) fn step_saved(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -391,6 +432,7 @@ impl MainWindow {
 
     pub(super) fn begin_saved_editor(
         &mut self,
+        kind: SavedKind,
         original: Option<Note>,
         input: Option<String>,
         window: &mut Window,
@@ -413,15 +455,7 @@ impl MainWindow {
             .map(|target| target.to_string())
             .unwrap_or_default();
         let body = original.as_ref().map(Note::saved_note).unwrap_or_default();
-        let kind =
-            original
-                .as_ref()
-                .and_then(Note::saved_kind)
-                .unwrap_or(if self.saved.index == 0 {
-                    SavedKind::Website
-                } else {
-                    SavedKind::Picture
-                });
+        let kind = original.as_ref().and_then(Note::saved_kind).unwrap_or(kind);
         let address = input
             .or_else(|| original.as_ref().and_then(Note::saved_url))
             .unwrap_or_default();
@@ -582,7 +616,8 @@ impl MainWindow {
         };
         match result {
             Ok(saved) => {
-                self.saved.index = usize::from(kind == SavedKind::Picture);
+                self.saved.index = 0;
+                self.saved.about = None;
                 self.saved.editor = None;
                 self.saved.selected = Some(saved.id.clone());
                 self.saved_write(Ok(saved), cx);
@@ -658,11 +693,11 @@ impl MainWindow {
         }
     }
 
-    pub(super) fn render_saved(&self, wide: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn render_saved(&self, wide: bool, cx: &mut Context<Self>) -> AnyElement {
         let pal = self.theme_mode.palette();
         let switch = Segmented::new(
             "saved-modes",
-            vec!["Websites".into(), "Things I like".into()],
+            vec!["Everything".into(), "Pictures".into(), "Websites".into()],
             self.saved.index,
             pal,
         )
@@ -670,25 +705,52 @@ impl MainWindow {
         .on_select(cx.listener(|this, index: &usize, _, cx| {
             if this.saved.editor.is_none() {
                 this.saved.index = *index;
-                this.saved.selected = None;
-                this.saved.confirm_remove = None;
+                this.close_saved();
                 cx.notify();
             }
         }));
-        let mut out = vec![
-            PageHeader::new(pal, "Saved")
-                .when("Websites and things you like, kept in your vault.")
-                .trailing(switch)
-                .trailing(
-                    Button::new("add-saved", "Add", pal)
-                        .keyboard()
-                        .kind(ButtonKind::Main)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.begin_saved_editor(None, None, window, cx)
-                        })),
-                )
-                .into_any_element(),
-        ];
+        let mut top = PageTop::new(pal, "Saved").beside(switch);
+        let abouts: std::collections::BTreeSet<(bool, &str)> = self
+            .saved
+            .entries
+            .iter()
+            .map(|e| (e.about_heading.0, e.about_heading.1.as_str()))
+            .collect();
+        if abouts.len() > 1 {
+            for (i, (_, name)) in abouts.into_iter().enumerate() {
+                let on = self.saved.about.as_deref() == Some(name);
+                let pick = (!on).then(|| name.to_string());
+                top = top.beside(
+                    Button::new(
+                        gpui::ElementId::NamedInteger("saved-about".into(), i as u64),
+                        name.to_string(),
+                        pal,
+                    )
+                    .kind(ButtonKind::Quiet)
+                    .selected(on)
+                    .keyboard()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.saved.about = pick.clone();
+                        this.close_saved();
+                        cx.notify();
+                    })),
+                );
+            }
+        }
+        let top = top.child(
+            Button::new("add-saved", "Add", pal)
+                .keyboard()
+                .kind(ButtonKind::Main)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let kind = if this.saved.index == 1 {
+                        SavedKind::Picture
+                    } else {
+                        SavedKind::Website
+                    };
+                    this.begin_saved_editor(kind, None, None, window, cx)
+                })),
+        );
+        let mut out = vec![top.into_any_element()];
         if let Some(editor) = &self.saved.editor {
             let mut fields = Vec::new();
             if editor.original.is_none() {
@@ -848,107 +910,32 @@ impl MainWindow {
                 );
             }
             fields.push(saved_actions(actions));
-            out.push(saved_surface(pal, fields));
+            out.push(at_the_edges(saved_surface(pal, fields)).into_any_element());
         }
         if !wide
             && self.saved.editor.is_none()
             && let Some(detail) = self.render_saved_detail(false, cx)
         {
-            out.push(detail);
-            return out;
+            out.push(at_the_edges(detail).into_any_element());
+            return page_stack(out);
         }
-        let kind = if self.saved.index == 0 {
-            SavedKind::Website
-        } else {
-            SavedKind::Picture
-        };
-        let mut groups: BTreeMap<(bool, String), Vec<&SavedEntryView>> = Default::default();
-        for entry in self
-            .saved
-            .entries
-            .iter()
-            .filter(|e| e.note.saved_kind() == Some(kind))
-        {
-            groups
-                .entry(entry.about_heading.clone())
-                .or_default()
-                .push(entry);
+        let tiles: Vec<WallTile> = self.shown_saved().into_iter().map(saved_tile).collect();
+        if tiles.is_empty() && self.saved.editor.is_none() {
+            out.push(
+                at_the_edges(empty_state(
+                    "Nothing here yet. Drop a picture, paste a picture or a link with Ctrl+V, or use Add.",
+                    pal,
+                ))
+                .into_any_element(),
+            );
         }
-        if groups.is_empty() && self.saved.editor.is_none() {
-            out.push(empty_state(
-                if self.saved.index == 0 {
-                    "No websites saved yet. Click Add, or paste a link with Ctrl+V."
-                } else {
-                    "No pictures saved yet. Click Add, drop an image here, or paste with Ctrl+V."
-                },
-                pal,
-            ));
-        }
-        for ((_, heading), entries) in groups {
-            let select: StrHandler = Rc::new(cx.listener(|this, id: &str, _, cx| {
-                this.saved.selected = Some(id.to_string());
-                this.saved.confirm_remove = None;
-                cx.notify();
-            }));
-            if kind == SavedKind::Website {
-                out.push(
-                    TitleList::new(
-                        format!("saved-{heading}"),
-                        pal,
-                        entries
-                            .iter()
-                            .map(|entry| {
-                                TitleListRow::plain(entry.note.id.clone(), entry.note.title())
-                            })
-                            .collect(),
-                    )
-                    .heading(heading)
-                    .keyboard()
-                    .selected(self.saved.selected.clone())
-                    .on_open(select)
-                    .into_any_element(),
-                );
-            } else {
-                let images: Vec<_> = entries
-                    .iter()
-                    .filter_map(|entry| {
-                        let path = entry.first_image.clone()?;
-                        let thumb = entry.thumb_path.clone().unwrap_or_else(|| path.clone());
-                        Some(PhotoEntry {
-                            id: entry.note.id.clone(),
-                            item_id: entry.note.id.clone(),
-                            kind: inline_core::PhotoKind::Liked,
-                            user_said: None,
-                            text: entry.note.title(),
-                            detail: None,
-                            image_path: path,
-                            thumb_path: thumb,
-                            is_rule: false,
-                            is_saved: true,
-                        })
-                    })
-                    .collect();
-                out.push(
-                    crate::components::ProfileSection::new(
-                        pal,
-                        heading,
-                        vec![
-                            GalleryGrid::new(
-                                pal,
-                                images,
-                                self.saved.selected.clone(),
-                                wide && self.saved.selected.is_some(),
-                            )
-                            .without_headings()
-                            .on_select(select)
-                            .into_any_element(),
-                        ],
-                    )
-                    .into_any_element(),
-                );
-            }
-        }
-        out
+        let select: StrHandler = Rc::new(cx.listener(|this, id: &str, _, cx| {
+            this.saved.selected = Some(id.to_string());
+            this.saved.confirm_remove = None;
+            cx.notify();
+        }));
+        out.push(Wall::new(pal, tiles).on_select(select).into_any_element());
+        page_stack(out)
     }
 
     pub(super) fn render_saved_detail(
@@ -970,11 +957,14 @@ impl MainWindow {
         let mut detail = Vec::new();
         for (idx, part) in view.parts.iter().enumerate() {
             for (img_idx, image) in part.images.iter().enumerate() {
+                // The viewer has the first one, large.
+                if wide && view.first_image.as_ref() == Some(image) {
+                    continue;
+                }
                 let open_path = image.clone();
                 detail.push(saved_picture(
                     format!("saved-pic-{id}-{idx}-{img_idx}"),
                     image.clone(),
-                    !wide,
                     pal,
                     Some(Box::new(cx.listener(move |this, _, _, cx| {
                         if let Err(error) = crate::platform::open_in_external_editor(&open_path) {
@@ -984,7 +974,20 @@ impl MainWindow {
                 ));
             }
         }
-        detail.push(saved_detail_title(entry.title(), pal));
+        // Your words come first, then what it's called.
+        let words: Vec<String> = view
+            .parts
+            .iter()
+            .filter(|p| !p.text.trim().is_empty())
+            .map(|p| p.text.trim().to_string())
+            .collect();
+        if words.is_empty() {
+            detail.push(saved_detail_title(entry.title(), pal));
+        } else {
+            let words = words.join("\n");
+            detail.push(saved_detail_title(format!("\u{201c}{words}\u{201d}"), pal));
+            detail.push(saved_text(entry.title(), pal));
+        }
         if let Some(url) = entry.saved_url() {
             let link_url = url.clone();
             detail.push(saved_url_link(
@@ -999,14 +1002,16 @@ impl MainWindow {
             ));
         }
         detail.push(saved_muted(
-            format!("Saved by {} · {}", view.by_label, view.about_heading.1),
+            if view.about_heading.0 {
+                format!("Saved by {}.", view.by_label)
+            } else {
+                format!(
+                    "Saved by {}, about {}.",
+                    view.by_label, view.about_heading.1
+                )
+            },
             pal,
         ));
-        for part in &view.parts {
-            if !part.text.is_empty() {
-                detail.push(saved_text(part.text.clone(), pal));
-            }
-        }
         let mut primary_actions = Vec::new();
         if let Some(url) = entry.saved_url() {
             primary_actions.push(saved_button(
@@ -1071,7 +1076,13 @@ impl MainWindow {
                 pal,
                 cx.listener(move |this, _, window, cx| {
                     this.open_saved_tab(Some(&item.id), cx);
-                    this.begin_saved_editor(Some(item.clone()), None, window, cx);
+                    this.begin_saved_editor(
+                        SavedKind::Picture,
+                        Some(item.clone()),
+                        None,
+                        window,
+                        cx,
+                    );
                 }),
             ),
             saved_button_kind(
@@ -1133,5 +1144,36 @@ impl MainWindow {
             }
             .into_any_element(),
         )
+    }
+}
+
+/// A saved thing on a wall: its picture, or a website's name.
+fn saved_tile(e: &SavedEntryView) -> WallTile {
+    let title = e.note.title();
+    let text = e.note.saved_note();
+    let site = e
+        .note
+        .saved_url()
+        .map(|u| super::home::site_name(&u))
+        .unwrap_or_default();
+    let face = match &e.thumb_path {
+        Some(path) => TileFace::Picture {
+            path: path.clone(),
+            shape: crate::thumbs::shape(path),
+            said: !text.is_empty(),
+            under: match (text.is_empty(), site.is_empty()) {
+                (false, _) => title.clone(),
+                (true, false) => site,
+                (true, true) if e.about_heading.0 => String::new(),
+                (true, true) => e.about_heading.1.clone(),
+            },
+            words: if text.is_empty() { title } else { text },
+            disliked: false,
+        },
+        None => TileFace::Site { site, title, text },
+    };
+    WallTile {
+        id: e.note.id.clone(),
+        face,
     }
 }

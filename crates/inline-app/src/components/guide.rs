@@ -1,0 +1,523 @@
+//! A profile as a guide made of your own words: its cover, how to work
+//! as numbered steps, what you like beside what you don't, and the rules that always hold.
+//! Projects use the cover too.
+
+use std::path::PathBuf;
+
+use gpui::{
+    AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement, IntoElement, ObjectFit,
+    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, StyledImage,
+    Window, div, img, prelude::FluentBuilder, svg,
+};
+
+use crate::assets;
+use crate::components::things::filled_picture;
+use crate::components::{ClickHandler, focus_ring, motion};
+use crate::theme::{self, Palette, TextStyled};
+
+/// The top of a profile or project, on its own ground: its name, when to use it, what you
+/// can do, and up to three pictures you like at the right.
+#[derive(IntoElement)]
+pub struct Cover {
+    palette: Palette,
+    place: String,
+    title: SharedString,
+    prefix: Option<String>,
+    line: SharedString,
+    editor: Option<AnyElement>,
+    on_edit: Option<ClickHandler>,
+    actions: Vec<AnyElement>,
+    pictures: Vec<PathBuf>,
+    low: bool,
+}
+
+impl Cover {
+    pub fn new(
+        palette: Palette,
+        place: impl Into<String>,
+        title: impl Into<SharedString>,
+        line: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            palette,
+            place: place.into(),
+            title: title.into(),
+            prefix: None,
+            line: line.into(),
+            editor: None,
+            on_edit: None,
+            actions: Vec::new(),
+            pictures: Vec::new(),
+            low: false,
+        }
+    }
+
+    /// `UI / ` above a profile inside another.
+    pub fn prefix(mut self, prefix: Option<String>) -> Self {
+        self.prefix = prefix.filter(|p| !p.is_empty());
+        self
+    }
+
+    pub fn editor(mut self, editor: Option<AnyElement>) -> Self {
+        self.editor = editor;
+        self
+    }
+
+    /// Clicking the line under the name edits it.
+    pub fn on_edit(mut self, f: Option<ClickHandler>) -> Self {
+        self.on_edit = f;
+        self
+    }
+
+    pub fn action(mut self, el: impl IntoElement) -> Self {
+        self.actions.push(el.into_any_element());
+        self
+    }
+
+    pub fn pictures(mut self, pictures: Vec<PathBuf>) -> Self {
+        self.pictures = pictures;
+        self
+    }
+
+    /// A project's cover is one line high, so what's happening comes first.
+    pub fn low(mut self) -> Self {
+        self.low = true;
+        self
+    }
+}
+
+impl RenderOnce for Cover {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let pal = self.palette;
+        let narrow = theme::layout_width(window) < theme::COVER_STRIP_FROM_PX;
+        let (h, on_hover) = motion::hover("cover-line", window, cx);
+        let editable = self.on_edit.is_some();
+        let name = div()
+            .flex()
+            .flex_col()
+            .when_some(self.prefix, |el, p| {
+                el.child(
+                    div()
+                        .text_token(theme::BODY_MEDIUM)
+                        .text_color(pal.ink)
+                        .child(SharedString::from(
+                            p.trim_end_matches([' ', '/']).to_string(),
+                        )),
+                )
+            })
+            .child(
+                div()
+                    .text_token(if self.low || narrow {
+                        theme::DISPLAY
+                    } else {
+                        theme::COVER
+                    })
+                    .text_color(pal.text)
+                    .child(self.title),
+            );
+        let line = match self.editor {
+            Some(editor) => Some(div().pt(theme::s8()).child(editor).into_any_element()),
+            None if self.line.is_empty() => None,
+            None => Some(
+                div()
+                    .id("cover-line")
+                    .pt(theme::s8())
+                    .text_token(theme::BODY)
+                    .text_color(theme::mix(pal.ink, pal.text, h))
+                    .when(editable, |el| el.cursor_text().on_hover(on_hover))
+                    .when_some(self.on_edit, |el, f| {
+                        el.on_click(move |ev: &ClickEvent, window, cx| f(ev, window, cx))
+                    })
+                    .child(self.line)
+                    .into_any_element(),
+            ),
+        };
+        let actions = (!self.actions.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(theme::s12())
+                .children(self.actions)
+        });
+        let cover = div()
+            .w_full()
+            .flex()
+            .flex_shrink_0()
+            .overflow_hidden()
+            .rounded_tl(theme::r_page())
+            .bg(pal.ground(&self.place));
+        if self.low {
+            return cover
+                .px(theme::r(theme::COVER_PAD_PX))
+                .py(theme::s20())
+                .flex_wrap()
+                .items_center()
+                .gap(theme::s16())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(theme::r(theme::COVER_WORDS_PX))
+                        .child(name)
+                        .children(line),
+                )
+                .children(actions);
+        }
+        let strip = !self.pictures.is_empty() && !narrow;
+        cover
+            .min_h(theme::r(theme::COVER_PX))
+            .child(
+                div()
+                    .when(strip, |el| el.max_w(gpui::relative(0.6)))
+                    .when(!strip, |el| el.flex_1())
+                    .min_w_0()
+                    .px(theme::r(theme::COVER_PAD_PX))
+                    .pt(theme::s32())
+                    .pb(theme::s24())
+                    .flex()
+                    .flex_col()
+                    .child(name)
+                    .children(line)
+                    .child(div().flex_1().min_h(theme::s24()))
+                    .children(actions),
+            )
+            .when(strip, |el| {
+                el.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .pl(theme::s20())
+                        .flex()
+                        .justify_end()
+                        .gap(theme::r(theme::WALL_GAP_PX))
+                        .children(self.pictures.into_iter().take(3).map(|path| {
+                            div()
+                                .relative()
+                                .flex_1()
+                                .max_w(theme::r(theme::COVER_PICTURE_PX))
+                                .overflow_hidden()
+                                .child(
+                                    img(path)
+                                        .absolute()
+                                        .inset_0()
+                                        .size_full()
+                                        .object_fit(ObjectFit::Cover),
+                                )
+                        })),
+                )
+            })
+    }
+}
+
+/// The column a guide sits in, under its cover.
+pub fn guide_column(parts: Vec<AnyElement>) -> AnyElement {
+    div()
+        .w_full()
+        .max_w(theme::r(theme::GUIDE_MAX_PX))
+        .mx_auto()
+        .px(theme::r(theme::COVER_PAD_PX))
+        .pt(theme::r(theme::COVER_PAD_PX))
+        .flex()
+        .flex_col()
+        .gap(theme::r(theme::GUIDE_GAP_PX))
+        .children(parts)
+        .into_any_element()
+}
+
+/// The guide column's inside width in design px, for laying cards out.
+pub fn guide_width(window: &Window) -> f32 {
+    theme::layout_width(window).min(theme::GUIDE_MAX_PX) - theme::COVER_PAD_PX * 2.0
+}
+
+/// A heading between walls of pictures, in line with the cover's words.
+pub fn guide_heading(label: impl Into<SharedString>, pal: Palette) -> impl IntoElement {
+    div()
+        .px(theme::r(theme::COVER_PAD_PX))
+        .pt(theme::s24())
+        .pb(theme::s4())
+        .text_token(theme::LEAD_STRONG)
+        .text_color(pal.text)
+        .child(label.into())
+}
+
+/// A part of a guide: its name, then what's in it.
+pub fn guide_part(
+    label: impl Into<SharedString>,
+    icon: Option<&'static str>,
+    pal: Palette,
+    body: impl IntoElement,
+) -> AnyElement {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(theme::s12())
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(theme::s8())
+                .text_token(theme::LEAD_STRONG)
+                .text_color(pal.text)
+                .when_some(icon, |el, path| {
+                    el.child(
+                        svg()
+                            .path(path)
+                            .size(theme::icon_small())
+                            .flex_shrink_0()
+                            .text_color(if path == assets::CLOSE {
+                                pal.danger
+                            } else {
+                                pal.muted
+                            }),
+                    )
+                })
+                .child(label.into()),
+        )
+        .child(body)
+        .into_any_element()
+}
+
+/// Columns side by side, or under each other when they'd each be narrower than `min_px`.
+pub fn side_by_side(columns: Vec<AnyElement>, min_px: f32, width_px: f32) -> AnyElement {
+    let gap = theme::COVER_PAD_PX;
+    let n = columns.len().max(1) as f32;
+    let fits = (width_px - gap * (n - 1.0)) / n >= min_px;
+    div()
+        .w_full()
+        .flex()
+        .when(!fits, |el| el.flex_col())
+        .gap(theme::r(gap))
+        .children(columns.into_iter().map(|c| {
+            div()
+                .when(fits, |el| el.flex_1())
+                .when(!fits, |el| el.w_full())
+                .min_w_0()
+                .child(c)
+        }))
+        .into_any_element()
+}
+
+/// Cards of what you said, one under another.
+pub fn said_stack(cards: Vec<AnyElement>) -> impl IntoElement {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(theme::s16())
+        .children(cards)
+}
+
+/// How a rule is drawn in a guide.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleShape {
+    /// A line in a list.
+    Plain,
+    /// A numbered step.
+    Step(usize),
+    /// Something you like, or don't: its picture and your words.
+    Said { liked: bool },
+    /// A rule that always holds.
+    Vow,
+}
+
+/// One rule, drawn by its shape. Clicking it opens its details in place.
+#[derive(IntoElement)]
+pub struct GuideRule {
+    pub id: SharedString,
+    pub palette: Palette,
+    pub shape: RuleShape,
+    pub text: SharedString,
+    pub said: Option<String>,
+    pub picture: Option<PathBuf>,
+    pub open: bool,
+    pub focused: bool,
+    /// The details, present while it's open or closing. A step's go under all the steps.
+    pub opened: Option<AnyElement>,
+    pub on_click: ClickHandler,
+}
+
+impl RenderOnce for GuideRule {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let pal = self.palette;
+        let id = ElementId::Name(self.id.clone());
+        let (h, on_hover) = motion::hover(id.clone(), window, cx);
+        let on = if self.open { 1.0 } else { h };
+        let on_click = self.on_click;
+        let line = theme::hairline(window);
+        let head = div()
+            .id(id.clone())
+            .w_full()
+            .min_w_0()
+            .cursor_pointer()
+            .on_hover(on_hover)
+            .on_click(move |ev: &ClickEvent, window, cx| on_click(ev, window, cx));
+        let opened = self.opened.map(|body| {
+            motion::reveal(
+                ElementId::NamedChild(Box::new(id), "reveal".into()),
+                self.open,
+                body,
+                window,
+                cx,
+            )
+        });
+        let focused = self.focused;
+        match self.shape {
+            RuleShape::Step(n) => head
+                .flex_1()
+                .relative()
+                .p(theme::s20())
+                .rounded(theme::r_row())
+                .bg(theme::mix(pal.control.opacity(0.0), pal.control, on))
+                .flex()
+                .flex_col()
+                .gap(theme::s12())
+                .when(focused, |el| el.child(focus_ring(pal, theme::r_row())))
+                .child(
+                    div()
+                        .text_token(theme::DISPLAY)
+                        .text_color(theme::mix(pal.muted, pal.text, on))
+                        .child(SharedString::from(n.to_string())),
+                )
+                .child(
+                    div()
+                        .text_token(theme::LEAD.with_weight(FontWeight::NORMAL))
+                        .text_color(pal.text)
+                        .child(self.text),
+                )
+                .into_any_element(),
+            RuleShape::Said { liked } => {
+                let pictured = self.picture.is_some();
+                let plain = !liked && !pictured;
+                let (first, then) = match self.said {
+                    Some(said) if !said.trim().eq_ignore_ascii_case(self.text.trim()) => (
+                        SharedString::from(format!("\u{201c}{said}\u{201d}")),
+                        Some(self.text),
+                    ),
+                    _ => (self.text, None),
+                };
+                div()
+                    .relative()
+                    .w_full()
+                    .overflow_hidden()
+                    .rounded(theme::r_card())
+                    .border(line)
+                    .border_color(theme::mix(
+                        if plain { pal.line_strong } else { pal.line },
+                        pal.muted,
+                        on * 0.5,
+                    ))
+                    .when(!plain, |el| el.bg(pal.surface))
+                    .when(focused, |el| el.child(focus_ring(pal, theme::r_card())))
+                    .child(
+                        head.pb(theme::s16())
+                            .when_some(self.picture, |el, path| {
+                                el.child(
+                                    div()
+                                        .relative()
+                                        .m(theme::s4())
+                                        .h(theme::r(theme::SAID_PICTURE_PX))
+                                        .child(filled_picture(
+                                            path,
+                                            pal.surface,
+                                            theme::CARD_PX - 4.0,
+                                            !liked && h < 0.5,
+                                        )),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .px(theme::s20())
+                                    .pt(if pictured { theme::s12() } else { theme::s16() })
+                                    .text_token(theme::QUOTE)
+                                    .text_color(pal.text)
+                                    .child(first),
+                            )
+                            .when_some(then, |el, t| {
+                                el.child(
+                                    div()
+                                        .px(theme::s20())
+                                        .pt(theme::s4())
+                                        .text_token(theme::BODY)
+                                        .text_color(pal.muted)
+                                        .child(t),
+                                )
+                            }),
+                    )
+                    .when_some(opened, |el, o| el.child(div().px(theme::s20()).child(o)))
+                    .into_any_element()
+            }
+            RuleShape::Vow | RuleShape::Plain => div()
+                .relative()
+                .w_full()
+                .border_t(line)
+                .border_color(theme::mix(pal.line, pal.line_strong, on))
+                .when(focused, |el| el.child(focus_ring(pal, theme::r_row())))
+                .child(
+                    head.py(theme::s12())
+                        .text_token(theme::LEAD)
+                        .text_color(theme::mix(pal.ink, pal.text, on))
+                        .child(self.text),
+                )
+                .children(opened)
+                .into_any_element(),
+        }
+    }
+}
+
+/// The numbered steps, pressed into the page, with the open one's details under them.
+#[derive(IntoElement)]
+pub struct Steps {
+    palette: Palette,
+    cards: Vec<AnyElement>,
+    under: Vec<AnyElement>,
+}
+
+impl Steps {
+    pub fn new(palette: Palette, cards: Vec<AnyElement>) -> Self {
+        Self {
+            palette,
+            cards,
+            under: Vec::new(),
+        }
+    }
+
+    pub fn under(mut self, el: Vec<AnyElement>) -> Self {
+        self.under = el;
+        self
+    }
+}
+
+impl RenderOnce for Steps {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let pal = self.palette;
+        let room = guide_width(window);
+        let most = ((room / theme::STEP_MIN_PX).floor() as usize).max(1);
+        let n = self.cards.len();
+        // Six steps read better as two rows of three than as five and one.
+        let cols = (1..=most)
+            .rev()
+            .find(|c| n <= most || n.is_multiple_of(*c) || n % c > c / 2)
+            .unwrap_or(1)
+            .min(n.max(1));
+        let mut rows = div()
+            .w_full()
+            .p(theme::s4())
+            .rounded(theme::r_card())
+            .bg(pal.well)
+            .border(theme::hairline(window))
+            .border_color(pal.line)
+            .flex()
+            .flex_col()
+            .gap(theme::s4());
+        let mut cards = self.cards.into_iter().peekable();
+        while cards.peek().is_some() {
+            let mut row = div().w_full().flex().gap(theme::s4());
+            for _ in 0..cols {
+                row = row.child(div().flex_1().w_0().flex().children(cards.next()));
+            }
+            rows = rows.child(row);
+        }
+        div().w_full().child(rows).children(self.under)
+    }
+}

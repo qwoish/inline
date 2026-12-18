@@ -19,7 +19,7 @@ use crate::components::{
     ActionMenu, AddBox, AgentSheet, Anchor, Button, ButtonKind, DatedParts, FloatAlign, KeyHandler,
     NotePaper, NoteTitle, PageHeader, PartLook, PasteHandler, PenBar, SearchPanel, SearchRow,
     Segmented, StrHandler, TitleList, TitleListRow, anchored, dismiss_layer, empty_state, float_at,
-    note_width,
+    guide_part, guide_width, note_width,
 };
 use crate::markdown::{self, Pen};
 use crate::notes_model::{
@@ -1254,28 +1254,56 @@ impl MainWindow {
             .into_any_element()
     }
 
-    /// `Letters`, `Notes` and `Linked` under a project or profile page's sheet.
+    /// Notes, letters and links about a project or profile, under its page.
     pub(super) fn render_about(
         &self,
         target: &Target,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
         let pal = self.theme_mode.palette();
         let about = self.ensure_about(target);
         let open = self.open_note_handler(cx);
         let mut out = Vec::new();
-        for (id, heading, rows) in [
-            ("about-letters", "Letters", &about.letters),
+        for (id, heading, papers) in [
             ("about-notes", "Notes", &about.notes),
+            ("about-letters", "Letters", &about.letters),
         ] {
-            if !rows.is_empty() {
-                out.push(
-                    TitleList::new(id, pal, title_rows(rows))
-                        .heading(heading)
+            if papers.is_empty() {
+                continue;
+            }
+            let (shown, rest) = papers.split_at(papers.len().min(crate::notes_model::PAPERS));
+            let cards = shown
+                .iter()
+                .map(|p| self.paper_card(id, &p.id, &p.title, &p.text, cx))
+                .collect();
+            let mut body = vec![crate::components::grid(
+                cards,
+                theme::PAPER_CARD_PX,
+                guide_width(window),
+                theme::PAPER_GAP_PX,
+                false,
+            )];
+            if !rest.is_empty() {
+                let rows: Vec<TitleRow> = rest
+                    .iter()
+                    .map(|p| TitleRow {
+                        id: p.id.clone(),
+                        title: p.title.clone(),
+                    })
+                    .collect();
+                body.push(
+                    TitleList::new(id, pal, title_rows(&rows))
                         .on_open(open.clone())
                         .into_any_element(),
                 );
             }
+            out.push(guide_part(
+                heading,
+                None,
+                pal,
+                crate::components::page_stack(body),
+            ));
         }
         if !about.linked.is_empty() {
             out.push(self.linked_list("about-linked", &about.linked, cx));

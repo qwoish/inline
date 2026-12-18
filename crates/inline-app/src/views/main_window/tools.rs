@@ -128,6 +128,13 @@ impl ToolsUi {
             .find(|f| f.kind == FieldKind::Colour)
             .or_else(|| a.fields.iter().find(|f| f.kind == FieldKind::File))
             .or_else(|| a.fields.iter().find(|f| f.kind == FieldKind::LongText))
+            .or_else(|| {
+                // One thing to type is what the tool is about.
+                let mut typed = a.fields.iter().filter(|f| f.kind == FieldKind::Text);
+                typed
+                    .next()
+                    .filter(|_| typed.next().is_none() && a.sentence.is_none())
+            })
     }
 
     /// Whether every field the action needs has a value.
@@ -238,7 +245,14 @@ impl MainWindow {
             }
             let default = f.default.clone().unwrap_or_default();
             let long = f.kind == FieldKind::LongText;
-            let help = f.help.clone().unwrap_or_default();
+            let large = Self::is_line(&a, f);
+            let help = if large {
+                // The help goes under it, where a long one fits.
+                let example = self.tools.plugin().and_then(|p| p.example.clone());
+                example.map(|(from, _)| from).unwrap_or_default()
+            } else {
+                f.help.clone().unwrap_or_default()
+            };
             let input = cx.new(|cx| {
                 InputState::new(window, cx)
                     .multi_line(long)
@@ -246,18 +260,25 @@ impl MainWindow {
                     .default_value(default)
             });
             let id = f.id.clone();
-            let sub = cx.subscribe_in(&input, window, move |this, input, ev, _, cx| {
-                if let InputEvent::Change = ev {
+            let sub = cx.subscribe_in(&input, window, move |this, input, ev, _, cx| match ev {
+                InputEvent::Change => {
                     let v = input.read(cx).value().to_string();
                     this.tools.values.insert(id.clone(), v);
                     this.settle_tool(cx);
                     cx.notify();
                 }
+                InputEvent::PressEnter { .. } if large => this.run_tool(cx),
+                _ => {}
             });
             self.tools.inputs.insert(f.id.clone(), input);
             self.tools._subs.push(sub);
         }
         self.settle_tool(cx);
+    }
+
+    /// A one-line field shown large, as what the tool is about.
+    fn is_line(a: &PluginAction, f: &inline_core::PluginField) -> bool {
+        f.kind == FieldKind::Text && ToolsUi::media_field(a).is_some_and(|m| m.id == f.id)
     }
 
     pub(super) fn select_tool_action(
@@ -612,6 +633,14 @@ impl MainWindow {
             },
             Some(f) if f.kind == FieldKind::LongText => match t.inputs.get(&f.id) {
                 Some(input) => ToolMedia::LongText {
+                    input: input.clone(),
+                },
+                None => ToolMedia::None,
+            },
+            Some(f) if f.kind == FieldKind::Text => match t.inputs.get(&f.id) {
+                Some(input) => ToolMedia::Line {
+                    label: f.label.clone(),
+                    help: f.help.clone().unwrap_or_default(),
                     input: input.clone(),
                 },
                 None => ToolMedia::None,

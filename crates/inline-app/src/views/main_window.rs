@@ -3,7 +3,7 @@
 //!
 //! Composes only `crate::components` and `crate::theme`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -16,13 +16,16 @@ use gpui_component::input::{InputEvent, InputState};
 use inline_core::setup::{self, ClaudePaths};
 use inline_core::{ContentChange, ReviewStatus, Saved, Vault};
 
+use crate::assets;
 use crate::clipboard::ClipboardTracker;
 use crate::components::{
-    AgentLine, AgentSheet, Button, ButtonKind, CaptureKind, FloatAlign, HotkeyNote, IndexHandler,
-    InlineEditor, LineAnchors, MotionPrefs, NOTES_PLACEHOLDER, OpenedRule, PageFrame, PageHeader,
-    PluginPage, ProfileSection, ProjectOverview, RequestPage, RuleRow, Segmented, SettingsPage,
-    SettingsViewData, StrHandler, TitleBarAnchors, ToastItem, ToastStack, WaitingLine, count_word,
-    dismiss_layer, empty_state, float_at, sentence_case, sync_component_theme,
+    AgentLine, AgentSheet, Button, ButtonKind, CaptureKind, Cover, FloatAlign, GuideRule,
+    HotkeyNote, IndexHandler, InlineEditor, LineAnchors, MotionPrefs, NOTES_PLACEHOLDER,
+    OpenedRule, PageFrame, PluginPage, ProfileSection, ProjectOverview, RequestPage, RuleRow,
+    RuleShape, Segmented, SettingsPage, SettingsViewData, Steps, StrHandler, TitleBarAnchors,
+    ToastItem, ToastStack, WaitingLine, Wall, count_word, dismiss_layer, empty_state, float_at,
+    guide_column, guide_part, guide_width, page_stack, said_stack, sentence_case, side_by_side,
+    sync_component_theme,
 };
 use crate::hotkey_tray::{AppEvent, HotkeySlot, HotkeyTrayHandle};
 use crate::keys::{self, Hotkey, Mods};
@@ -1687,10 +1690,10 @@ impl MainWindow {
         let start = match &self.active_page {
             ActivePage::Home => CaptureStart::default(),
             ActivePage::Saved => CaptureStart {
-                kind: Some(if self.saved.index == 0 {
-                    CaptureKind::Website
-                } else {
+                kind: Some(if self.saved.index == 1 {
                     CaptureKind::SavedPicture
+                } else {
+                    CaptureKind::Website
                 }),
                 ..Default::default()
             },
@@ -3029,31 +3032,18 @@ impl MainWindow {
         }
     }
 
-    fn render_row(
+    /// Whether a rule is open, and its details while they show. With `told`, the card already
+    /// says your words and shows the picture.
+    fn opened_rule(
         &self,
         row: &RowData,
-        flat_index: usize,
+        told: bool,
         cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
+    ) -> (bool, Option<gpui::AnyElement>) {
         let pal = self.theme_mode.palette();
-
-        // A row being edited turns into its editor, same size.
-        if let Some(EditTarget::Row { row_id, .. }) = &self.edit_target
-            && !self.edit_conflict
-            && row_id == &row.id
-            && let Some(input) = &self.edit_input
-        {
-            return self
-                .inline_editor(row.id.clone(), input, cx)
-                .into_any_element();
-        }
-
         let is_open = self.open_item_id.as_deref() == Some(row.id.as_str())
             || (self.review_mode && row.needs_review());
         let is_closing = !is_open && self.closing_item_id.as_deref() == Some(row.id.as_str());
-        let is_focused =
-            self.keyboard_focus && !self.search_open && self.focused_row == Some(flat_index);
-
         let opened = if (is_open || is_closing) && row.link_target.is_none() {
             let row_id_edit = row.id.clone();
             let row_source_edit = row.source.clone();
@@ -3079,9 +3069,9 @@ impl MainWindow {
 
             let mut el = OpenedRule::new(row.id.clone(), pal, row.who.clone())
                 .exact_time(row.exact_time.clone())
-                .said(row.user_said.clone())
+                .said(row.user_said.clone().filter(|_| !told))
                 .why(row.why.clone())
-                .screenshot(row.screenshot.clone())
+                .screenshot(row.screenshot.clone().filter(|_| !told))
                 .actions(row.review_actions(self.review_mode))
                 .can_move(row.can_move())
                 .confirming_remove(
@@ -3143,20 +3133,32 @@ impl MainWindow {
         } else {
             None
         };
+        (is_open, opened)
+    }
 
+    /// A rule in its shape on the guide.
+    fn render_row(
+        &self,
+        row: &RowData,
+        flat_index: usize,
+        shape: RuleShape,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let pal = self.theme_mode.palette();
+
+        // A row being edited turns into its editor, same size. A step is too small for one.
+        if !matches!(shape, RuleShape::Step(_))
+            && let Some(editor) = self.row_editor(row, cx)
+        {
+            return editor;
+        }
+        let is_focused =
+            self.keyboard_focus && !self.search_open && self.focused_row == Some(flat_index);
+        let told = matches!(shape, RuleShape::Said { .. });
+        let (is_open, opened) = self.opened_rule(row, told, cx);
         let link_target = row.link_target.clone();
         let row_id = row.id.clone();
-        RuleRow::new(
-            format!("rule-row-{}", row.id),
-            pal,
-            row.lead.clone(),
-            row.text.clone(),
-        )
-        .on_shell(true)
-        .open(is_open)
-        .focused(is_focused)
-        .opened(opened)
-        .on_click(cx.listener(move |this, _, _, cx| {
+        let on_click = cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
             this.keyboard_focus = false;
             this.focused_row = Some(flat_index);
             if let Some(target) = &link_target {
@@ -3164,14 +3166,58 @@ impl MainWindow {
             } else if !this.review_mode {
                 this.toggle_item(&row_id, cx);
             }
-        }))
+        });
+        let id = format!("rule-row-{}", row.id);
+        if shape == RuleShape::Plain {
+            return RuleRow::new(id, pal, row.lead.clone(), row.text.clone())
+                .on_shell(true)
+                .open(is_open)
+                .focused(is_focused)
+                .opened(opened)
+                .on_click(on_click)
+                .into_any_element();
+        }
+        GuideRule {
+            id: id.into(),
+            palette: pal,
+            shape,
+            text: row.text.clone().into(),
+            said: row.user_said.clone().filter(|s| !s.trim().is_empty()),
+            picture: row.screenshot.as_ref().map(|p| self.small_picture(p)),
+            open: is_open,
+            focused: is_focused,
+            opened: opened.filter(|_| !matches!(shape, RuleShape::Step(_))),
+            on_click: Box::new(on_click),
+        }
         .into_any_element()
     }
 
-    fn render_profile(&self, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    /// The small copy of a rule's picture, when it's made.
+    fn small_picture(&self, path: &Path) -> PathBuf {
+        self.page
+            .photos
+            .iter()
+            .find(|p| p.image_path == path)
+            .map_or_else(|| path.to_path_buf(), |p| p.thumb_path.clone())
+    }
+
+    fn row_editor(&self, row: &RowData, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        match (&self.edit_target, &self.edit_input) {
+            (Some(EditTarget::Row { row_id, .. }), Some(input))
+                if !self.edit_conflict && row_id == &row.id =>
+            {
+                Some(
+                    self.inline_editor(row.id.clone(), input, cx)
+                        .into_any_element(),
+                )
+            }
+            _ => None,
+        }
+    }
+
+    fn render_profile(&self, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let pal = self.theme_mode.palette();
         let agent_view = self.active_page == ActivePage::AgentView;
-        let gallery_view = self.active_page == ActivePage::Gallery;
         let workflows_view = self.active_page == ActivePage::Workflows;
         let has_photos = self.page.has_photos();
         let show_workflows = self.page.has_workflows || workflows_view;
@@ -3190,17 +3236,17 @@ impl MainWindow {
         });
 
         let mut mode_pages = vec![ActivePage::Profile];
-        let mut mode_labels: Vec<gpui::SharedString> = vec!["Rules".into()];
+        let mut mode_labels: Vec<gpui::SharedString> = vec!["Guide".into()];
         if has_photos {
             mode_pages.push(ActivePage::Gallery);
-            mode_labels.push("Gallery".into());
+            mode_labels.push("References".into());
         }
         if show_workflows {
             mode_pages.push(ActivePage::Workflows);
             mode_labels.push("Workflows".into());
         }
         mode_pages.push(ActivePage::AgentView);
-        mode_labels.push("Agent view".into());
+        mode_labels.push("What agents read".into());
         let selected = mode_pages
             .iter()
             .position(|p| p == &self.active_page)
@@ -3246,16 +3292,42 @@ impl MainWindow {
                 })),
         );
 
-        let mut header = PageHeader::new(pal, self.page.title.clone())
-            .parent_prefix(self.page.parent_prefix.clone())
-            .when_editor(when_editor)
-            .on_edit_when(on_edit_when)
-            .trailing(modes)
-            .trailing(add);
-        if !editing_when {
-            header = header.when(self.page.when.clone());
-        }
-        let mut out = vec![header.into_any_element()];
+        let liked = self
+            .page
+            .photos
+            .iter()
+            .filter(|p| p.kind == inline_core::PhotoKind::Liked)
+            .take(3)
+            .map(|p| p.thumb_path.clone())
+            .collect();
+        let cover = Cover::new(
+            pal,
+            self.page.profile_name.clone(),
+            self.page.title.clone(),
+            self.page.when.clone(),
+        )
+        .prefix(self.page.parent_prefix.clone())
+        .editor(when_editor)
+        .on_edit(on_edit_when)
+        .pictures(liked)
+        .action(modes)
+        .action(add);
+        let body = self.profile_body(window, cx);
+        let body = if self.active_page == ActivePage::Gallery {
+            page_stack(body)
+        } else {
+            guide_column(body)
+        };
+        page_stack(vec![cover.into_any_element(), body])
+    }
+
+    /// What's under a profile's cover.
+    fn profile_body(&self, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let pal = self.theme_mode.palette();
+        let agent_view = self.active_page == ActivePage::AgentView;
+        let gallery_view = self.active_page == ActivePage::Gallery;
+        let workflows_view = self.active_page == ActivePage::Workflows;
+        let mut out = Vec::new();
 
         if let Some(err) = &self.page.load_error {
             out.push(empty_state(
@@ -3291,16 +3363,19 @@ impl MainWindow {
         }
 
         if let Some(card) = self.render_add_photo_card(cx) {
-            out.push(card);
+            out.push(if gallery_view {
+                guide_column(vec![card])
+            } else {
+                card
+            });
         }
 
         if gallery_view {
             let narrow = theme::layout_width(window) < theme::PANEL_BREAKPOINT;
             if narrow && let Some(panel) = self.render_photo_panel(true, cx) {
-                out.push(panel);
+                out.push(guide_column(vec![panel]));
             } else {
-                let panel_open = !narrow && self.gallery.selected_id.is_some();
-                out.push(self.render_gallery_grid(panel_open, cx));
+                out.extend(self.render_gallery_walls(cx));
             }
             return out;
         }
@@ -3355,21 +3430,78 @@ impl MainWindow {
         }
 
         let mut flat_idx = 0usize;
+        let room = guide_width(window);
+        let (mut taste, mut vows, mut lists) = (Vec::new(), Vec::new(), Vec::new());
+        let mut steps = None;
         for sec in &self.page.sections {
+            let shape = match sec.label.as_str() {
+                "How to work" => RuleShape::Step(0),
+                "Likes" => RuleShape::Said { liked: true },
+                "Dislikes" => RuleShape::Said { liked: false },
+                "Always" | "Never" | "Ask me first" => RuleShape::Vow,
+                _ => RuleShape::Plain,
+            };
             let mut rows = Vec::with_capacity(sec.rows.len());
-            for row in &sec.rows {
+            let mut under = Vec::new();
+            for (i, row) in sec.rows.iter().enumerate() {
                 if !self.review_mode || row.needs_review() {
                     if !self.edit_conflict && editing_row_id == Some(row.id.as_str()) {
                         rendered_edit_row = true;
                     }
-                    rows.push(self.render_row(row, flat_idx, cx));
+                    let shape = match shape {
+                        RuleShape::Step(_) => RuleShape::Step(i + 1),
+                        other => other,
+                    };
+                    if matches!(shape, RuleShape::Step(_)) {
+                        under.extend(
+                            self.row_editor(row, cx)
+                                .or_else(|| self.opened_rule(row, false, cx).1),
+                        );
+                    }
+                    rows.push(self.render_row(row, flat_idx, shape, cx));
                 }
                 flat_idx += 1;
             }
-            if !rows.is_empty() {
-                out.push(ProfileSection::new(pal, sec.label.clone(), rows).into_any_element());
+            if rows.is_empty() {
+                continue;
+            }
+            match shape {
+                RuleShape::Step(_) => {
+                    let body = Steps::new(pal, rows).under(under);
+                    steps = Some(guide_part(sec.label.clone(), None, pal, body));
+                }
+                RuleShape::Said { liked } => taste.push(guide_part(
+                    if liked { "You like" } else { "You don't" },
+                    None,
+                    pal,
+                    said_stack(rows),
+                )),
+                RuleShape::Vow => {
+                    let icon = match sec.label.as_str() {
+                        "Always" => assets::CHECK,
+                        "Never" => assets::CLOSE,
+                        _ => assets::INBOX,
+                    };
+                    vows.push(guide_part(
+                        sec.label.clone(),
+                        Some(icon),
+                        pal,
+                        div().w_full().children(rows),
+                    ));
+                }
+                RuleShape::Plain => {
+                    lists.push(ProfileSection::new(pal, sec.label.clone(), rows).into_any_element())
+                }
             }
         }
+        out.extend(steps);
+        if !taste.is_empty() {
+            out.push(side_by_side(taste, theme::TASTE_MIN_PX, room));
+        }
+        if !vows.is_empty() {
+            out.push(side_by_side(vows, theme::VOW_MIN_PX, room));
+        }
+        out.extend(lists);
         if !rendered_edit_row
             && let (Some(row_id), Some(input)) = (editing_row_id, &self.edit_input)
         {
@@ -3383,25 +3515,25 @@ impl MainWindow {
         }
         if !self.review_mode {
             let target = inline_core::Target::Profile(self.page.profile_name.clone());
-            out.extend(self.render_about(&target, cx));
+            out.extend(self.render_about(&target, window, cx));
         }
         out
     }
 }
 
 impl MainWindow {
-    /// The project page: header with Overview | Agent view and Edit, then
-    /// the Overview or exactly what `start` adds after Main.
-    fn render_project(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    /// The project page: its cover with Overview | What agents read and Edit,
+    /// then where it stands or exactly what `start` adds after Main.
+    fn render_project(&self, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let pal = self.theme_mode.palette();
         let Some(m) = self.project.clone() else {
-            return vec![empty_state("This project isn't there any more.", pal)];
+            return guide_column(vec![empty_state("This project isn't there any more.", pal)]);
         };
         let agent = matches!(self.active_page, ActivePage::ProjectAgent(_));
         let name = m.name.clone();
         let modes = Segmented::new(
             "project-modes",
-            vec!["Overview".into(), "Agent view".into()],
+            vec!["Overview".into(), "What agents read".into()],
             usize::from(agent),
             pal,
         )
@@ -3412,11 +3544,17 @@ impl MainWindow {
                 this.toggle_project_agent(cx);
             }
         }));
-        let mut header = PageHeader::new(pal, m.title.clone());
+        let mut cover = Cover::new(
+            pal,
+            m.name.clone(),
+            m.title.clone(),
+            m.purpose.clone().unwrap_or_default(),
+        )
+        .low();
         if self.project_editor.is_none() {
-            header = header.trailing(modes);
+            cover = cover.action(modes);
             if !agent {
-                header = header.trailing(
+                cover = cover.action(
                     Button::new("project-edit", "Edit project", pal)
                         .keyboard()
                         .on_click(
@@ -3425,10 +3563,20 @@ impl MainWindow {
                 );
             }
         }
-        if let Some(p) = &m.purpose {
-            header = header.when(p.clone());
-        }
-        let mut out = vec![header.into_any_element()];
+        let body = self.project_body(m, name, agent, window, cx);
+        page_stack(vec![cover.into_any_element(), guide_column(body)])
+    }
+
+    fn project_body(
+        &self,
+        m: crate::needs::ProjectModel,
+        name: String,
+        agent: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        let pal = self.theme_mode.palette();
+        let mut out = Vec::new();
 
         if !agent && let Some(editor) = self.render_project_editor(cx) {
             out.push(editor);
@@ -3458,8 +3606,35 @@ impl MainWindow {
         }
 
         let fix_open = self.open_fix.as_deref() == Some("project");
+        let target = inline_core::Target::Project(name);
+        let (hero, saved) = self.saved_about(&target);
+        // What agents read here besides this: the project's own profiles, then Main.
+        let reads: Vec<gpui::AnyElement> = m
+            .profiles
+            .iter()
+            .filter(|p| p.exists)
+            .map(|p| (p.name.clone(), p.title.clone(), p.when.clone()))
+            .chain(
+                self.profiles_cache
+                    .iter()
+                    .filter(|p| p.name == "main" && m.profiles.iter().all(|x| x.name != "main"))
+                    .map(|p| (p.name.clone(), p.title(), p.when())),
+            )
+            .map(|(name, title, when)| {
+                let at = crate::tabs::Address::Profile(name, crate::tabs::ProfileView::Guide);
+                self.place_card("project", at, title, when, cx)
+            })
+            .collect();
+        let missing: Vec<String> = m
+            .profiles
+            .iter()
+            .filter(|p| !p.exists)
+            .map(|p| p.name.clone())
+            .collect();
+        let open_saved: StrHandler =
+            Rc::new(cx.listener(|this, id: &str, _, cx| this.open_saved_tab(Some(id), cx)));
         out.push(
-            ProjectOverview::new(pal, m, fix_open)
+            ProjectOverview::new(pal, m, hero, fix_open)
                 .on_toggle_fix(Box::new(cx.listener(|this, _, _, cx| {
                     this.keyboard_focus = false;
                     this.open_fix = if this.open_fix.as_deref() == Some("project") {
@@ -3469,7 +3644,7 @@ impl MainWindow {
                     };
                     cx.notify();
                 })))
-                .on_copy(Box::new(cx.listener(|this, _, _, cx| {
+                .on_copy_fix(Box::new(cx.listener(|this, _, _, cx| {
                     let cmds = this
                         .project
                         .as_ref()
@@ -3478,30 +3653,48 @@ impl MainWindow {
                         .unwrap_or_default();
                     this.copy_commands(&cmds, cx);
                 })))
-                .on_open_profile(Rc::new(cx.listener(|this, name: &str, _, cx| {
-                    this.keyboard_focus = false;
-                    this.navigate_to(name, cx);
+                .on_copy(Rc::new(cx.listener(|this, words: &str, _, cx| {
+                    this.copy_words(words.to_string(), "Copied the command", cx);
                 })))
+                .on_folder(Rc::new(cx.listener(|this, path: &str, _, cx| {
+                    if let Err(e) = platform::open_in_external_editor(Path::new(path)) {
+                        this.push_toast(e, None, None, cx);
+                    }
+                })))
+                .on_hero(open_saved.clone())
                 .into_any_element(),
         );
-        let target = inline_core::Target::Project(name);
-        out.extend(self.render_about(&target, cx));
-        let saved: Vec<_> = self
-            .home
-            .saved
-            .iter()
-            .filter(|note| note.about().as_ref() == Some(&target))
-            .map(|note| crate::components::TitleListRow::plain(note.id.clone(), note.title()))
-            .collect();
+        if !reads.is_empty() || !missing.is_empty() {
+            let mut body = vec![crate::components::grid(
+                reads,
+                theme::PAPER_CARD_PX,
+                guide_width(window),
+                theme::PAPER_GAP_PX,
+                false,
+            )];
+            if !missing.is_empty() {
+                body.push(empty_state(
+                    format!("There's no profile called {}.", missing.join(" or ")),
+                    pal,
+                ));
+            }
+            out.push(guide_part(
+                "Agents here also read",
+                None,
+                pal,
+                page_stack(body),
+            ));
+        }
+        out.extend(self.render_about(&target, window, cx));
         if !saved.is_empty() {
-            let open: StrHandler =
-                Rc::new(cx.listener(|this, id: &str, _, cx| this.open_saved_tab(Some(id), cx)));
-            out.push(
-                crate::components::TitleList::new("project-saved-items", pal, saved)
-                    .heading("Saved")
-                    .on_open(open)
-                    .into_any_element(),
-            );
+            out.push(guide_part(
+                "Saved",
+                None,
+                pal,
+                Wall::new(pal, saved)
+                    .within(guide_width(window))
+                    .on_select(open_saved),
+            ));
         }
         out
     }
@@ -3601,7 +3794,7 @@ impl Render for MainWindow {
             ActivePage::Tools => frame.wide().child(self.render_shelf(window, cx)),
 
             ActivePage::Project(_) | ActivePage::ProjectAgent(_) => {
-                frame.children(self.render_project(cx))
+                frame.wide().child(self.render_project(window, cx))
             }
 
             ActivePage::Request(_) => match self.request.clone() {
@@ -3807,35 +4000,34 @@ impl Render for MainWindow {
             ActivePage::Profile
             | ActivePage::Gallery
             | ActivePage::Workflows
-            | ActivePage::AgentView => frame.children(self.render_profile(window, cx)),
+            | ActivePage::AgentView => frame.wide().child(self.render_profile(window, cx)),
             ActivePage::Notes => frame.children(self.render_notes_tab(cx)),
-            ActivePage::Saved => frame.children(
+            ActivePage::Saved => frame.wide().child(
                 self.render_saved(theme::layout_width(window) >= theme::PANEL_BREAKPOINT, cx),
             ),
             ActivePage::Note(_) => frame.wide().child(self.render_note_page(cx)),
         };
         // It stays in reach while the note scrolls under it.
-        let pen_bar = matches!(self.active_page, ActivePage::Note(_))
-            .then(|| self.render_pen_bar(cx))
-            .flatten();
+        let page_bar = match &self.active_page {
+            ActivePage::Note(_) => self.render_pen_bar(cx),
+            ActivePage::Tool | ActivePage::Plugin(_) => {
+                let name = self.page_name();
+                Some(self.tool_top(name, cx))
+            }
+            _ => None,
+        };
 
-        let wide_photo_panel = (self.active_page == ActivePage::Gallery
-            && theme::layout_width(window) >= theme::PANEL_BREAKPOINT)
-            .then(|| self.render_photo_panel(false, cx))
-            .flatten()
-            .or_else(|| {
-                if self.active_page == ActivePage::Saved
-                    && theme::layout_width(window) >= theme::PANEL_BREAKPOINT
-                {
-                    self.render_saved_detail(true, cx)
-                } else {
-                    None
-                }
-            });
+        // One open picture lies over the page. A narrow window shows it in place instead.
+        let viewer = (matches!(self.active_page, ActivePage::Gallery | ActivePage::Saved)
+            && theme::layout_width(window) >= theme::PANEL_BREAKPOINT
+            && !self.saved.has_draft())
+        .then(|| self.render_viewer(cx))
+        .flatten();
 
         // `track_focus` sits on the content under the top bar, so GPUI's focus handling never
         // eats the bar's window drags and double-clicks. Keys still bubble to `on_key_down`.
         let body = div()
+            .relative()
             .flex_1()
             .min_w_0()
             .h_full()
@@ -3872,10 +4064,10 @@ impl Render for MainWindow {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    .children(pen_bar)
+                    .children(page_bar)
                     .child(content),
             )
-            .when_some(wide_photo_panel, |el, panel| el.child(panel))
+            .children(viewer)
             .bg(pal.shell)
             .rounded_tl(theme::r_page())
             .border_t(theme::hairline(window))

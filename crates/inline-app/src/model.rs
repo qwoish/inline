@@ -696,8 +696,24 @@ fn build_sections(
     };
     push_if_non_empty(&mut sections, dir_label, link_rows);
 
+    // The order a guide reads in, so the arrow keys follow it.
+    sections.sort_by_key(|s| {
+        GUIDE_ORDER
+            .iter()
+            .position(|l| *l == s.label)
+            .unwrap_or(GUIDE_ORDER.len())
+    });
     sections
 }
+
+const GUIDE_ORDER: [&str; 6] = [
+    "How to work",
+    "Likes",
+    "Dislikes",
+    "Always",
+    "Never",
+    "Ask me first",
+];
 
 fn push_if_non_empty(sections: &mut Vec<SectionData>, label: &str, rows: Vec<RowData>) {
     if !rows.is_empty() {
@@ -1107,8 +1123,8 @@ mod tests {
             labels,
             vec![
                 "How to work",
-                "Dislikes",
                 "Likes",
+                "Dislikes",
                 "Never",
                 "Ask me first",
                 "References",
@@ -1116,9 +1132,9 @@ mod tests {
             ]
         );
         // Seeded rules read as part of setting Inline up; agent rules name the agent.
-        let seeded_dislike = &ui_page.sections[1].rows[0];
+        let seeded_dislike = &ui_page.sections[2].rows[0];
         assert_eq!(seeded_dislike.who, "From when you set Inline up.");
-        let agent_rule = ui_page.sections[1]
+        let agent_rule = ui_page.sections[2]
             .rows
             .iter()
             .find(|r| r.is_new)

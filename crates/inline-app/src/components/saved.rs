@@ -427,7 +427,6 @@ pub fn prompt_sheet(pal: Palette, rows: Vec<PromptRowItem>) -> AnyElement {
 struct SavedPicture {
     id: SharedString,
     path: PathBuf,
-    narrow: bool,
     pal: Palette,
     on_open: Option<ClickHandler>,
 }
@@ -436,11 +435,7 @@ impl RenderOnce for SavedPicture {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pal = self.pal;
         let line = theme::hairline(window);
-        let max_h = if self.narrow {
-            theme::gallery_narrow_image_max_h()
-        } else {
-            theme::gallery_panel_image_max_h()
-        };
+        let max_h = theme::gallery_narrow_image_max_h();
         let (ih, on_hover) = motion::hover(ElementId::Name(self.id.clone()), window, cx);
         div()
             .id(ElementId::Name(self.id))
@@ -483,14 +478,12 @@ impl RenderOnce for SavedPicture {
 pub fn saved_picture(
     id: impl Into<SharedString>,
     path: PathBuf,
-    narrow: bool,
     pal: Palette,
     on_open: Option<ClickHandler>,
 ) -> AnyElement {
     SavedPicture {
         id: id.into(),
         path,
-        narrow,
         pal,
         on_open,
     }
@@ -571,16 +564,7 @@ impl RenderOnce for SavedDetails {
             .children(self.children);
 
         if self.wide {
-            div()
-                .id("saved-detail")
-                .w(theme::gallery_panel_width())
-                .h_full()
-                .flex_shrink_0()
-                .overflow_y_scroll()
-                .bg(pal.surface)
-                .border_l(line)
-                .border_color(pal.line)
-                .child(content)
+            div().id("saved-detail").w_full().child(content)
         } else {
             div()
                 .id("saved-detail")

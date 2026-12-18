@@ -231,7 +231,7 @@ impl RenderOnce for ThingCard {
                     .border_color(edge)
                     .bg(pal.surface)
                     .when_some(picture, |el, path| {
-                        el.child(filled_picture(path, pal.shell, theme::CARD_PX))
+                        el.child(filled_picture(path, pal.shell, theme::CARD_PX, false))
                     })
                     .when(!pictured, |el| {
                         el.justify_end().px(theme::s20()).py(theme::s16())
@@ -384,7 +384,7 @@ fn tool_face(
                     .w(at(0.66))
                     .h(at(0.68))
                     .opacity(0.45)
-                    .child(filled_picture(path.clone(), pal.well, theme::SEG_PX)),
+                    .child(filled_picture(path.clone(), pal.well, theme::SEG_PX, false)),
             )
             .child(
                 div()
@@ -440,7 +440,9 @@ fn tool_face(
                     .h(at(0.46))
             },
         )),
-        ToolFace::Picture(path) => tile.child(filled_picture(path, pal.shell, theme::CARD_PX)),
+        ToolFace::Picture(path) => {
+            tile.child(filled_picture(path, pal.shell, theme::CARD_PX, false))
+        }
         ToolFace::Words(words) => tile.px(theme::s20()).child(
             div()
                 .text_token(theme::BODY)
@@ -454,13 +456,18 @@ fn tool_face(
 
 /// A picture that fills its box, with rounded corners. GPUI rounds the whole picture, not the
 /// part that shows, so the corners are drawn over it in the colour behind it.
-pub fn filled_picture(path: PathBuf, behind: Hsla, radius_px: f32) -> impl IntoElement {
+pub fn filled_picture(path: PathBuf, behind: Hsla, radius_px: f32, grey: bool) -> impl IntoElement {
     let ring = theme::CORNER_RING_PX;
     div()
         .absolute()
         .inset_0()
         .overflow_hidden()
-        .child(img(path).size_full().object_fit(ObjectFit::Cover))
+        .child(
+            img(path)
+                .size_full()
+                .object_fit(ObjectFit::Cover)
+                .grayscale(grey),
+        )
         .child(
             div()
                 .absolute()
@@ -469,6 +476,17 @@ pub fn filled_picture(path: PathBuf, behind: Hsla, radius_px: f32) -> impl IntoE
                 .border_color(behind)
                 .rounded(theme::r(radius_px + ring)),
         )
+}
+
+/// The parts of an edge-to-edge page, one under another.
+pub fn page_stack(parts: Vec<AnyElement>) -> AnyElement {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(theme::s8())
+        .children(parts)
+        .into_any_element()
 }
 
 /// The room at the sides of a page that runs edge to edge.

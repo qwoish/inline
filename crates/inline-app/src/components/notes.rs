@@ -101,8 +101,6 @@ pub struct TitleList {
     palette: Palette,
     heading: Option<SharedString>,
     rows: Vec<TitleListRow>,
-    selected: Option<String>,
-    keyboard: bool,
     on_open: Option<StrHandler>,
     on_relink: Option<StrHandler>,
     on_remove: Option<StrHandler>,
@@ -115,22 +113,10 @@ impl TitleList {
             palette,
             heading: None,
             rows,
-            selected: None,
-            keyboard: false,
             on_open: None,
             on_relink: None,
             on_remove: None,
         }
-    }
-
-    pub fn selected(mut self, id: Option<String>) -> Self {
-        self.selected = id;
-        self
-    }
-
-    pub fn keyboard(mut self) -> Self {
-        self.keyboard = true;
-        self
     }
 
     pub fn heading(mut self, heading: impl Into<SharedString>) -> Self {
@@ -163,7 +149,6 @@ impl RenderOnce for TitleList {
             let rid = ElementId::Name(format!("{}-{i}", self.id).into());
             let (h, on_hover) = motion::hover(rid.clone(), window, cx);
             let key = row.key.clone();
-            let selected = self.selected.as_deref() == Some(key.as_str());
             let open = (!row.missing).then(|| self.on_open.clone()).flatten();
             let action =
                 |label: &'static str, tone: LinkTone, cb: Option<StrHandler>, suffix: &str| {
@@ -193,14 +178,8 @@ impl RenderOnce for TitleList {
                     .px(theme::row_pad_x())
                     .py(theme::row_pad_y())
                     .rounded(theme::r_row())
-                    .bg(if selected {
-                        pal.control
-                    } else {
-                        theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, h)
-                    })
-                    .when(self.keyboard && open.is_some(), |el| {
-                        super::keyboard_target(el, pal, window)
-                    })
+                    .bg(theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, h))
+                    .when(open.is_some(), |el| super::keyboard_target(el, pal, window))
                     .flex()
                     .items_baseline()
                     .gap(theme::s12())

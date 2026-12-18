@@ -1,36 +1,54 @@
-//! The project page's Overview: the account strip and the sheet.
+//! Where a project stands: its newest picture, how a change is proved, where
+//! it lives and who commits, then what agents are told.
 
 use gpui::{
-    App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, svg,
 };
 use inline_core::CheckState;
 
+use crate::assets;
+use crate::components::things::filled_picture;
 use crate::components::{
-    ClickHandler, FixBox, Link, LinkTone, Sheet, SheetGroup, StrHandler, motion,
+    ClickHandler, FixBox, Link, LinkTone, StrHandler, guide_part, guide_width, keyboard_target,
+    motion,
 };
 use crate::needs::ProjectModel;
 use crate::theme::{self, Palette, TextStyled};
+
+/// The newest picture kept about a project: the saved thing's id, its name and the file.
+pub struct Hero {
+    pub id: String,
+    pub name: String,
+    pub path: std::path::PathBuf,
+    pub shape: f32,
+}
 
 #[derive(IntoElement)]
 pub struct ProjectOverview {
     palette: Palette,
     model: ProjectModel,
+    hero: Option<Hero>,
     fix_open: bool,
     on_toggle_fix: Option<ClickHandler>,
-    on_copy: Option<ClickHandler>,
-    on_open_profile: Option<StrHandler>,
+    on_copy_fix: Option<ClickHandler>,
+    on_copy: Option<StrHandler>,
+    on_folder: Option<StrHandler>,
+    on_hero: Option<StrHandler>,
 }
 
 impl ProjectOverview {
-    pub fn new(palette: Palette, model: ProjectModel, fix_open: bool) -> Self {
+    pub fn new(palette: Palette, model: ProjectModel, hero: Option<Hero>, fix_open: bool) -> Self {
         Self {
             palette,
             model,
+            hero,
             fix_open,
             on_toggle_fix: None,
+            on_copy_fix: None,
             on_copy: None,
-            on_open_profile: None,
+            on_folder: None,
+            on_hero: None,
         }
     }
 
@@ -39,48 +57,61 @@ impl ProjectOverview {
         self
     }
 
-    pub fn on_copy(mut self, f: ClickHandler) -> Self {
+    pub fn on_copy_fix(mut self, f: ClickHandler) -> Self {
+        self.on_copy_fix = Some(f);
+        self
+    }
+
+    /// Copies one command.
+    pub fn on_copy(mut self, f: StrHandler) -> Self {
         self.on_copy = Some(f);
         self
     }
 
-    pub fn on_open_profile(mut self, f: StrHandler) -> Self {
-        self.on_open_profile = Some(f);
+    pub fn on_folder(mut self, f: StrHandler) -> Self {
+        self.on_folder = Some(f);
+        self
+    }
+
+    /// Opens the picture where it's saved.
+    pub fn on_hero(mut self, f: StrHandler) -> Self {
+        self.on_hero = Some(f);
         self
     }
 }
 
-fn text(s: impl Into<SharedString>, pal: Palette) -> gpui::AnyElement {
+fn line(s: impl Into<SharedString>, strong: bool, pal: Palette) -> AnyElement {
     div()
         .text_token(theme::BODY)
-        .text_color(pal.text)
+        .text_color(if strong { pal.text } else { pal.muted })
         .child(s.into())
         .into_any_element()
 }
 
-fn muted(s: impl Into<SharedString>, pal: Palette) -> gpui::AnyElement {
+fn lines(rows: Vec<AnyElement>) -> impl IntoElement {
     div()
-        .text_token(theme::BODY)
-        .text_color(pal.muted)
-        .child(s.into())
-        .into_any_element()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(theme::s4())
+        .children(rows)
 }
 
-/// Rows in a group sit 6 apart.
-fn stack(rows: Vec<gpui::AnyElement>) -> Vec<gpui::AnyElement> {
-    vec![
-        div()
-            .flex()
-            .flex_col()
-            .gap(theme::s4())
-            .children(rows)
-            .into_any_element(),
-    ]
+/// The separate commands in a project's tests line, which is how people write them:
+/// `cargo fmt --check, cargo test`. A comma inside a command has no space after it.
+pub fn commands(tests: &str) -> Vec<String> {
+    tests
+        .split('\n')
+        .flat_map(|l| l.split(", "))
+        .map(|c| c.trim().trim_matches('`').trim().to_string())
+        .filter(|c| !c.is_empty())
+        .collect()
 }
 
 impl RenderOnce for ProjectOverview {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pal = self.palette;
+        let hair = theme::hairline(window);
         let m = self.model;
 
         // The account strip: only when the check says something.
@@ -118,7 +149,7 @@ impl RenderOnce for ProjectOverview {
                         "Inline never changes git or gh itself. These make the check certain.",
                     );
                 }
-                if let Some(f) = self.on_copy {
+                if let Some(f) = self.on_copy_fix {
                     b = b.on_copy(f);
                 }
                 b
@@ -133,7 +164,7 @@ impl RenderOnce for ProjectOverview {
                     .px(theme::strip_pad_x())
                     .rounded(theme::r_panel())
                     .bg(pal.surface)
-                    .border(theme::hairline(window))
+                    .border(hair)
                     .border_color(pal.edge)
                     .child(
                         // One sentence per line, so a long one wraps inside the strip; the
@@ -154,140 +185,272 @@ impl RenderOnce for ProjectOverview {
             )
         });
 
-        let mut folders: Vec<gpui::AnyElement> =
-            m.folders.iter().map(|f| text(f.clone(), pal)).collect();
-        if m.folders.is_empty() {
-            folders.push(muted(
-                "No folders yet. Agents find this project only by its repo.",
+        // How a change is proved: each command copies with a click.
+        let proof = match &m.tests {
+            Some(t) => {
+                let mut col = div().w_full().flex().flex_col().gap(theme::s8());
+                for (i, c) in commands(t).into_iter().enumerate() {
+                    let id = ElementId::NamedInteger("project-command".into(), i as u64);
+                    let (h, on_hover) = motion::hover(id.clone(), window, cx);
+                    let copy = self.on_copy.clone();
+                    let words = c.clone();
+                    col = col.child(
+                        keyboard_target(div().id(id), pal, window)
+                            .w_full()
+                            .flex()
+                            .items_start()
+                            .gap(theme::s12())
+                            .px(theme::s16())
+                            .py(theme::s12())
+                            .rounded(theme::r_row())
+                            .bg(pal.well)
+                            .border(hair)
+                            .border_color(theme::mix(pal.line, pal.line_strong, h))
+                            .cursor_pointer()
+                            .on_hover(on_hover)
+                            .when_some(copy, |el, f| {
+                                el.on_click(move |_, window, cx| f(&words, window, cx))
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_token(theme::CODE)
+                                    .text_color(pal.text)
+                                    .child(SharedString::from(c)),
+                            )
+                            .child(
+                                svg()
+                                    .path(assets::COPY)
+                                    .size(theme::icon_small())
+                                    .mt(theme::s4())
+                                    .flex_shrink_0()
+                                    .text_color(theme::mix(pal.muted, pal.text, h)),
+                            ),
+                    );
+                }
+                col.into_any_element()
+            }
+            None => line(
+                "Not set. Agents ask you which command proves a change.",
+                false,
                 pal,
-            ));
-        }
-        for r in &m.remotes {
-            folders.push(muted(
-                format!("Also matches the repo {r}, so a worktree anywhere finds this project."),
-                pal,
-            ));
-        }
+            ),
+        };
 
+        let mut place = Vec::new();
+        for (i, f) in m.folders.iter().enumerate() {
+            let open = self.on_folder.clone();
+            let path = f.clone();
+            place.push(
+                div()
+                    .w_full()
+                    .overflow_hidden()
+                    .child(
+                        Link::new(
+                            ElementId::NamedInteger("project-folder".into(), i as u64),
+                            f.clone(),
+                            LinkTone::Strong,
+                            pal,
+                        )
+                        .style(theme::BODY)
+                        .wraps()
+                        .when_some(open, |l, open| {
+                            l.on_click(move |_, window, cx| open(&path, window, cx))
+                        }),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if m.folders.is_empty() {
+            place.push(line(
+                "No folders yet. Agents find this project only by its repo.",
+                false,
+                pal,
+            ));
+        }
         for repo in &m.repositories {
-            let branch = repo.branch.as_deref().unwrap_or("Detached HEAD");
+            let branch = repo.branch.as_deref().unwrap_or("no branch");
             let folder = repo
                 .folder
                 .file_name()
                 .unwrap_or(repo.folder.as_os_str())
                 .to_string_lossy();
-            let context = match &repo.commit {
-                Some(commit) => {
-                    format!("{folder} · {branch} · {}", &commit[..commit.len().min(12)])
-                }
-                None => format!("{folder} · {branch}"),
-            };
-            folders.push(muted(context, pal));
+            place.push(line(
+                match &repo.commit {
+                    Some(c) => {
+                        format!("{folder} is on {branch}, at {}", &c[..c.len().min(12)])
+                    }
+                    None => format!("{folder} is on {branch}"),
+                },
+                false,
+                pal,
+            ));
+        }
+        for r in &m.remotes {
+            place.push(line(format!("Any copy of {r} counts too."), false, pal));
         }
 
         let mut account = vec![match &m.account {
-            Some(a) => text(format!("Commits and pushes as {a}."), pal),
-            None => muted(
+            Some(a) => line(format!("Commits and pushes as {a}."), true, pal),
+            None => line(
                 "Not set. Inline can't check which account commits and pushes here.",
+                false,
                 pal,
             ),
         }];
         match (&m.commit_name, &m.commit_email) {
-            (Some(n), Some(e)) => {
-                account.push(muted(format!("Commits are authored as {n} <{e}>."), pal))
+            (Some(n), Some(e)) => account.push(line(
+                format!("Commits are authored as {n} <{e}>."),
+                false,
+                pal,
+            )),
+            (Some(n), None) => {
+                account.push(line(format!("Commits are authored as {n}."), false, pal))
             }
-            (Some(n), None) => account.push(muted(format!("Commits are authored as {n}."), pal)),
-            (None, Some(e)) => account.push(muted(format!("Commits are authored with {e}."), pal)),
+            (None, Some(e)) => {
+                account.push(line(format!("Commits are authored with {e}."), false, pal))
+            }
             (None, None) => {}
         }
-
-        let mut profiles = Vec::new();
-        for (i, p) in m.profiles.iter().enumerate() {
-            let id = ElementId::NamedInteger("project-profile".into(), i as u64);
-            let (h, on_hover) = motion::hover(id.clone(), window, cx);
-            let cb = self.on_open_profile.clone().filter(|_| p.exists);
-            let name = p.name.clone();
-            profiles.push(
-                div()
-                    .id(id)
-                    .mx(-theme::row_pad_x())
-                    .px(theme::row_pad_x())
-                    .py(theme::row_pad_y())
-                    .rounded(theme::r_row())
-                    .bg(theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, h))
-                    .flex()
-                    .items_start()
-                    .gap(theme::s12())
-                    .when(cb.is_some(), |el| el.cursor_pointer())
-                    .on_hover(on_hover)
-                    .when_some(cb, |el, cb| {
-                        el.on_click(move |_, window, cx| cb(&name, window, cx))
-                    })
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_token(theme::BODY_MEDIUM)
-                            .text_color(pal.text)
-                            .child(SharedString::from(p.title.clone())),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_token(theme::BODY)
-                            .text_color(pal.muted)
-                            .child(SharedString::from(p.when.clone())),
-                    )
-                    .into_any_element(),
-            );
-        }
-        if profiles.is_empty() {
-            profiles.push(muted(
-                "None listed. Agents load profiles by their own areas.",
-                pal,
-            ));
-        }
-
-        let tests = vec![match &m.tests {
-            Some(t) => text(t.clone(), pal),
-            None => muted(
-                "Not set. Agents ask you which command proves a change.",
-                pal,
-            ),
-        }];
-        let data = vec![match &m.data {
-            Some(d) => text(d.clone(), pal),
-            None => muted(
+        let data = match &m.data {
+            Some(d) => line(d.clone(), true, pal),
+            None => line(
                 "Not set. Agents ask you before writing large files or test output.",
+                false,
                 pal,
             ),
-        }];
-        let notes: Vec<gpui::AnyElement> = if m.notes.is_empty() {
-            vec![muted(
-                "Nothing yet. What you write here, agents read after the lines above.",
+        };
+        let told = if m.notes.trim().is_empty() {
+            line(
+                "Nothing yet. What you write under For agents, they read when they start here.",
+                false,
                 pal,
-            )]
+            )
         } else {
-            m.notes
-                .lines()
-                .filter(|l| !l.trim().is_empty())
-                .map(|l| text(l.to_string(), pal))
-                .collect()
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .children(m.notes.lines().filter(|l| !l.trim().is_empty()).map(|l| {
+                    div()
+                        .py(theme::s12())
+                        .border_t(hair)
+                        .border_color(pal.line)
+                        .text_token(theme::LEAD)
+                        .text_color(pal.ink)
+                        .child(SharedString::from(
+                            l.trim().trim_start_matches(['-', '*', ' ']).to_string(),
+                        ))
+                }))
+                .into_any_element()
         };
 
-        let sheet = Sheet::new(pal)
-            .group(SheetGroup::new("Folders", stack(folders)))
-            .group(SheetGroup::new("Account", stack(account)))
-            .group(SheetGroup::new("Associated profiles", profiles))
-            .group(SheetGroup::new("Tests", tests))
-            .group(SheetGroup::new("Data", data))
-            .group(SheetGroup::new("For agents", stack(notes)));
-
+        let room = guide_width(window);
+        let two = room >= theme::STATUS_TWO_FROM_PX;
+        let hero_w = if two { room * 0.6 } else { room };
+        let hero = self.hero.map(|hero| {
+            let (h, on_hover) = motion::hover("project-hero", window, cx);
+            let open = self.on_hero.clone();
+            let id = hero.id.clone();
+            let tall = (hero_w * hero.shape).clamp(theme::HERO_MIN_PX, theme::HERO_MAX_PX);
+            keyboard_target(div().id("project-hero"), pal, window)
+                .w_full()
+                .rounded(theme::r_card())
+                .border(hair)
+                .border_color(theme::mix(pal.line, pal.line_strong, h))
+                .bg(pal.surface)
+                .cursor_pointer()
+                .on_hover(on_hover)
+                .when_some(open, |el, f| {
+                    el.on_click(move |_, window, cx| f(&id, window, cx))
+                })
+                .child(
+                    div()
+                        .relative()
+                        .m(theme::s4())
+                        .h(theme::r(tall))
+                        .child(filled_picture(
+                            hero.path,
+                            pal.surface,
+                            theme::CARD_PX - 4.0,
+                            false,
+                        )),
+                )
+                .child(
+                    div()
+                        .px(theme::s16())
+                        .pt(theme::s8())
+                        .pb(theme::s12())
+                        .text_token(theme::LEAD_STRONG)
+                        .text_color(pal.text)
+                        .truncate()
+                        .child(SharedString::from(hero.name)),
+                )
+        });
+        let stack = |parts: Vec<AnyElement>| {
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(theme::s32())
+                .children(parts)
+        };
+        let told = guide_part("What agents are told here", None, pal, told);
+        let mut left = Vec::new();
+        if let Some(hero) = hero {
+            left.push(hero.into_any_element());
+        }
+        left.push(told);
+        let right = vec![
+            guide_part("Proves a change works", None, pal, proof),
+            guide_part("Where it is", None, pal, lines(place)),
+            guide_part("Account", None, pal, lines(account)),
+            guide_part("Big files and tests", None, pal, data),
+        ];
         div()
+            .w_full()
             .flex()
             .flex_col()
-            .gap(theme::s16())
+            .gap(theme::s32())
             .when_some(strip, |el, s| el.child(s))
-            .child(sheet)
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .when(!two, |el| el.flex_col())
+                    .gap(theme::r(theme::GUIDE_GAP_PX))
+                    .child(
+                        div()
+                            .when(two, |el| el.w(theme::r(hero_w)).flex_shrink_0())
+                            .when(!two, |el| el.w_full())
+                            .child(stack(left)),
+                    )
+                    .child(
+                        div()
+                            .when(two, |el| el.flex_1())
+                            .when(!two, |el| el.w_full())
+                            .min_w_0()
+                            .child(stack(right)),
+                    ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::commands;
+
+    #[test]
+    fn a_tests_line_becomes_its_commands() {
+        assert_eq!(
+            commands("cargo fmt --all -- --check, `cargo test --workspace`"),
+            ["cargo fmt --all -- --check", "cargo test --workspace"]
+        );
+        assert_eq!(
+            commands("run --only a,b\n\nnpm test"),
+            ["run --only a,b", "npm test"]
+        );
+        assert!(commands("  ").is_empty());
     }
 }

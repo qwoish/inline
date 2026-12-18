@@ -633,11 +633,22 @@ fn civil(days: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// How many notes about a place show as paper. The rest are a list of names.
+pub const PAPERS: usize = 8;
+
+/// A note about a place: its name and how it starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Paper {
+    pub id: String,
+    pub title: String,
+    pub text: String,
+}
+
 /// What's about a project or profile, for the lists under its sheet.
 #[derive(Debug, Clone, Default)]
 pub struct AboutLists {
-    pub letters: Vec<TitleRow>,
-    pub notes: Vec<TitleRow>,
+    pub letters: Vec<Paper>,
+    pub notes: Vec<Paper>,
     pub linked: Vec<LinkRow>,
 }
 
@@ -645,12 +656,20 @@ impl AboutLists {
     /// `target` is a project or a profile.
     pub fn load(vault: &Vault, target: &Target) -> Self {
         let _batch = vault.read_batch();
-        let mut about = vault.summaries(&vault.notes_about(target));
+        let found = vault.notes_about(target);
+        let mut about = vault.summaries(&found);
         about.reverse();
         let (letters, notes): (Vec<_>, Vec<_>) = about.into_iter().partition(|s| s.letter);
         let rows = |v: Vec<NoteSummary>| {
             v.into_iter()
-                .map(|s| TitleRow {
+                .enumerate()
+                .map(|(i, s)| Paper {
+                    // Only the ones shown as paper need their words.
+                    text: (i < PAPERS)
+                        .then(|| found.iter().find(|n| n.id == s.id))
+                        .flatten()
+                        .map(|n| first_words(n.body()))
+                        .unwrap_or_default(),
                     id: s.id,
                     title: s.title,
                 })
@@ -666,6 +685,30 @@ impl AboutLists {
             linked,
         }
     }
+}
+
+/// The start of a note as plain words, for its sheet of paper.
+pub fn first_words(body: &str) -> String {
+    let mut out = String::new();
+    for line in body.lines() {
+        let line = line.trim();
+        if line.starts_with("![") || line.starts_with("```") || line == "---" {
+            continue;
+        }
+        let line = line
+            .trim_start_matches(['#', '>', ' '])
+            .replace("**", "")
+            .replace('`', "");
+        if line.is_empty() && out.ends_with("\n\n") {
+            continue;
+        }
+        out.push_str(&line);
+        out.push('\n');
+        if out.len() > 420 {
+            break;
+        }
+    }
+    out.trim().to_string()
 }
 
 /// Notes about one rule, reference or memory, newest first.

@@ -158,6 +158,14 @@ pub const LEAD: TextStyleToken = TextStyleToken {
 };
 pub const LEAD_STRONG: TextStyleToken = LEAD.with_weight(FontWeight::SEMIBOLD);
 
+/// 20 / 27: your words, or the rule itself when there are none, on a guide.
+pub const QUOTE: TextStyleToken = TextStyleToken {
+    font: SANS,
+    size_px: 20.0,
+    line_px: 27.0,
+    weight: FontWeight::MEDIUM,
+};
+
 /// 24 / 32: the title of a page whose content comes first (Saved, Tools, a project).
 pub const TITLE: TextStyleToken = TextStyleToken {
     font: SANS,
@@ -554,11 +562,54 @@ pub fn card_text_gap() -> Rems {
 
 /// Below this window width the gallery's photo side panel becomes an in-place view.
 pub const PANEL_BREAKPOINT: f32 = 900.0;
-pub const GALLERY_PANEL_WIDTH_PX: f32 = 440.0;
-pub const GALLERY_GRID_GAP_PX: f32 = 16.0;
+/// Pictures on a wall: how wide each is at least and at most, the gap, the corner, and the
+/// height a website's tile starts from.
+pub const WALL_TILE_PX: f32 = 230.0;
+pub const WALL_MAX_PX: f32 = 340.0;
+pub const WALL_GAP_PX: f32 = 8.0;
+pub const WALL_CORNER_PX: f32 = 6.0;
+pub const SITE_TILE_PX: f32 = 168.0;
+/// What a picture says, beside it when it's open.
+pub const VIEWER_PANEL_PX: f32 = 360.0;
+/// Words over a picture, and the dark they sit on.
+pub fn on_picture() -> Hsla {
+    rgb(0xFFFFFF).into()
+}
+pub fn under_words() -> gpui::Background {
+    let black = Hsla::from(rgb(0x000000));
+    gpui::linear_gradient(
+        180.0,
+        gpui::linear_color_stop(black.opacity(0.15), 0.2),
+        gpui::linear_color_stop(black.opacity(0.88), 1.0),
+    )
+}
 
-pub fn gallery_panel_width() -> Rems {
-    r(GALLERY_PANEL_WIDTH_PX)
+/// A profile's or project's cover: its height, and its sides.
+pub const COVER_PX: f32 = 212.0;
+pub const COVER_PAD_PX: f32 = 34.0;
+/// Its pictures show from this page width, each at most this wide. A project's words keep
+/// at least this much room beside its buttons.
+pub const COVER_STRIP_FROM_PX: f32 = 760.0;
+pub const COVER_PICTURE_PX: f32 = 280.0;
+pub const COVER_WORDS_PX: f32 = 260.0;
+/// Under a cover: the column, the room between its parts, the narrowest step and column, and
+/// the height of a picture over your words.
+pub const GUIDE_MAX_PX: f32 = 1188.0;
+pub const GUIDE_GAP_PX: f32 = 40.0;
+pub const STEP_MIN_PX: f32 = 200.0;
+pub const TASTE_MIN_PX: f32 = 320.0;
+pub const VOW_MIN_PX: f32 = 220.0;
+pub const SAID_PICTURE_PX: f32 = 190.0;
+/// Notes side by side.
+pub const PAPER_CARD_PX: f32 = 250.0;
+pub const PAPER_GAP_PX: f32 = 16.0;
+/// A project's page has two columns from this width. Its picture stays between these heights.
+pub const STATUS_TWO_FROM_PX: f32 = 720.0;
+pub const HERO_MIN_PX: f32 = 180.0;
+pub const HERO_MAX_PX: f32 = 420.0;
+
+pub fn inbox_width() -> Rems {
+    r(440.0)
 }
 pub fn gallery_panel_pad_top() -> Rems {
     r(18.0)
@@ -572,17 +623,8 @@ pub fn gallery_panel_pad_bottom() -> Rems {
 pub fn gallery_panel_gap() -> Rems {
     r(18.0)
 }
-pub fn gallery_panel_image_max_h() -> Rems {
-    r(300.0)
-}
 pub fn gallery_narrow_image_max_h() -> Rems {
     r(260.0)
-}
-pub fn gallery_grid_gap() -> Rems {
-    r(GALLERY_GRID_GAP_PX)
-}
-pub fn gallery_ring_width() -> Rems {
-    r(2.0)
 }
 pub fn add_photo_preview_w() -> Rems {
     r(200.0)
@@ -592,37 +634,6 @@ pub fn add_photo_preview_h() -> Rems {
 }
 pub fn rules_max_width() -> Rems {
     r(820.0)
-}
-
-/// Gallery columns for the available gallery column width in design px.
-pub fn gallery_cols(avail_width: f32) -> usize {
-    ((avail_width + GALLERY_GRID_GAP_PX) / (300.0 + GALLERY_GRID_GAP_PX))
-        .floor()
-        .clamp(1.0, 3.0) as usize
-}
-
-/// 16:10 tile height for the given available gallery column width and column count.
-pub fn gallery_tile_height(avail_width: f32, cols: usize) -> Rems {
-    let c = cols.max(1) as f32;
-    let col_w =
-        ((avail_width - GALLERY_GRID_GAP_PX * (cols.saturating_sub(1) as f32)) / c).max(160.0);
-    r((col_w / 1.6).clamp(130.0, 260.0))
-}
-
-/// Available gallery column width in design px, accounting for the side panel when open.
-pub fn gallery_avail_width(window_width: f32, panel_open: bool) -> f32 {
-    let side = if panel_open && window_width >= PANEL_BREAKPOINT {
-        GALLERY_PANEL_WIDTH_PX
-    } else {
-        0.0
-    };
-    let main_w = (window_width - side).max(0.0);
-    let pad = if window_width < NARROW_WIDTH {
-        24.0
-    } else {
-        48.0
-    };
-    (main_w - 2.0 * pad).clamp(0.0, 1000.0)
 }
 
 /// Profile cards per row on Home for a column width in design px.
@@ -1157,9 +1168,6 @@ mod tests {
         assert_eq!(cards_per_row(column_width_for(800.0)), 2);
         assert_eq!(cards_per_row(column_width_for(600.0)), 1);
         assert_eq!(cards_per_row(500.0), 1);
-        assert_eq!(gallery_cols(gallery_avail_width(1280.0, false)), 3);
-        assert_eq!(gallery_cols(gallery_avail_width(1280.0, true)), 2);
-        assert_eq!(gallery_cols(gallery_avail_width(600.0, false)), 1);
     }
 
     #[test]

@@ -18,6 +18,7 @@ use crate::theme::{self, Palette, TextStyled};
 pub struct PageTop {
     palette: Palette,
     title: SharedString,
+    before: Option<AnyElement>,
     beside: Vec<AnyElement>,
     children: Vec<AnyElement>,
 }
@@ -27,9 +28,16 @@ impl PageTop {
         Self {
             palette,
             title: title.into(),
+            before: None,
             beside: Vec::new(),
             children: Vec::new(),
         }
+    }
+
+    /// Ahead of the name: the way back to the page this one came from.
+    pub fn before(mut self, el: impl IntoElement) -> Self {
+        self.before = Some(el.into_any_element());
+        self
     }
 
     /// Next to the name, such as which part of the page is showing.
@@ -55,6 +63,7 @@ impl RenderOnce for PageTop {
             .flex_wrap()
             .items_center()
             .gap(theme::s12())
+            .children(self.before)
             .child(
                 div()
                     .mr(theme::s8())
