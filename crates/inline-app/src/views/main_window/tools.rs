@@ -633,6 +633,7 @@ impl MainWindow {
             },
             Some(f) if f.kind == FieldKind::LongText => match t.inputs.get(&f.id) {
                 Some(input) => ToolMedia::LongText {
+                    label: f.label.clone(),
                     input: input.clone(),
                 },
                 None => ToolMedia::None,

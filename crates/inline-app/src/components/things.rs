@@ -517,7 +517,7 @@ pub fn grid(
         for _ in 0..cols {
             // An empty cell keeps the last row's widths the same as the ones above.
             let cell = cells.next();
-            row = row.child(div().flex_1().min_w_0().children(cell));
+            row = row.child(div().flex_1().w_0().min_w_0().children(cell));
         }
         rows = rows.child(row);
     }

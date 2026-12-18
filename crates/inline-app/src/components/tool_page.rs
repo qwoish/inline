@@ -48,6 +48,7 @@ pub enum ToolMedia {
     },
     /// A long text field.
     LongText {
+        label: String,
         input: Entity<InputState>,
     },
 }
@@ -507,18 +508,26 @@ impl RenderOnce for ToolPage {
                     })
                     .into_any_element(),
             ),
-            ToolMedia::LongText { input } => Some(
+            ToolMedia::LongText { label, input } => Some(
                 div()
                     .w_full()
-                    .px(theme::ctl_pad_x())
-                    .py(theme::input_pad_y())
-                    .rounded(theme::r_ctl())
+                    .px(theme::s24())
+                    .py(theme::s20())
+                    .flex()
+                    .flex_col()
+                    .gap(theme::s12())
+                    .rounded(theme::r_card())
                     .bg(pal.well)
                     .border(line)
                     .border_color(pal.line_strong)
-                    .text_token(theme::BODY)
                     .text_color(pal.text)
-                    .child(plain_input(&input, theme::BODY).h(theme::r(176.0)))
+                    .child(
+                        div()
+                            .text_token(theme::SMALL_MEDIUM)
+                            .text_color(pal.muted)
+                            .child(SharedString::from(label)),
+                    )
+                    .child(plain_input(&input, theme::LEAD).h(theme::r(168.0)))
                     .into_any_element(),
             ),
         };

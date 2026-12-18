@@ -422,7 +422,7 @@ pub fn go_row_height() -> Rems {
 }
 /// The widest Home gets, and the space at the sides of pages that run edge to edge.
 pub const HOME_MAX_PX: f32 = 1100.0;
-pub const PAGE_EDGE_PX: f32 = 28.0;
+pub const PAGE_EDGE_PX: f32 = 32.0;
 /// A thing's card: a sheet of paper, a saved picture, a place.
 pub fn thing_height() -> Rems {
     r(170.0)
@@ -586,7 +586,7 @@ pub fn under_words() -> gpui::Background {
 
 /// A profile's or project's cover: its height, and its sides.
 pub const COVER_PX: f32 = 212.0;
-pub const COVER_PAD_PX: f32 = 34.0;
+pub const COVER_PAD_PX: f32 = PAGE_EDGE_PX;
 /// Its pictures show from this page width, each at most this wide. A project's words keep
 /// at least this much room beside its buttons.
 pub const COVER_STRIP_FROM_PX: f32 = 760.0;

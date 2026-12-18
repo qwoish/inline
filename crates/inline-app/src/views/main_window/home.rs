@@ -365,7 +365,7 @@ impl MainWindow {
         let pal = self.theme_mode.palette();
         PageTop::new(pal, name)
             .before(
-                Button::new("tool-shelf", "Tools", pal)
+                Button::new("tool-shelf", "\u{2190} Tools", pal)
                     .kind(ButtonKind::Quiet)
                     .keyboard()
                     .tooltip("Back to all tools", None)

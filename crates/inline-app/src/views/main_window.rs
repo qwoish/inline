@@ -4001,7 +4001,9 @@ impl Render for MainWindow {
             | ActivePage::Gallery
             | ActivePage::Workflows
             | ActivePage::AgentView => frame.wide().child(self.render_profile(window, cx)),
-            ActivePage::Notes => frame.children(self.render_notes_tab(cx)),
+            ActivePage::Notes => frame
+                .wide()
+                .child(guide_column(self.render_notes_tab(window, cx))),
             ActivePage::Saved => frame.wide().child(
                 self.render_saved(theme::layout_width(window) >= theme::PANEL_BREAKPOINT, cx),
             ),

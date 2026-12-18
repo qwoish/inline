@@ -31,6 +31,8 @@ use crate::tabs::{Address, ProfileView};
 use crate::theme;
 
 const LINK_PLACEHOLDER: &str = "Search, or paste a web address or a path";
+/// How many notes show as paper at the top of All notes.
+const LATELY: usize = 6;
 const NO_NOTES: &str = "No notes yet. New note starts one, or use Quick capture.";
 const NO_LETTERS: &str = "No letters yet. A letter reaches every agent in a project or profile until one says it has read it.";
 
@@ -788,7 +790,11 @@ impl MainWindow {
     // ---- Rendering -----------------------------------------------------------------------
 
     /// The Notes tab.
-    pub(super) fn render_notes_tab(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    pub(super) fn render_notes_tab(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
         let pal = self.theme_mode.palette();
         let letters = self.notes.view == 1;
         let modes = Segmented::new(
@@ -808,10 +814,13 @@ impl MainWindow {
             pal,
         )
         .kind(ButtonKind::Main)
-        .tooltip("Quick capture", Some("Ctrl+N"))
-        .on_click(cx.listener(|this, _, _, cx| {
+        .on_click(cx.listener(move |this, _, window, cx| {
             this.keyboard_focus = false;
-            this.open_capture_here(cx);
+            if letters {
+                this.open_capture_here(cx);
+            } else {
+                this.new_note(None, window, cx);
+            }
         }));
         let mut out = vec![
             PageHeader::new(pal, "Notes")
@@ -830,6 +839,31 @@ impl MainWindow {
                 pal,
             ));
             return out;
+        }
+        // The ones you touched last, as the paper they're written on. Then every one by name.
+        let lately: Vec<_> = self
+            .recent
+            .iter()
+            .filter(|n| !letters && n.saved_kind().is_none() && !n.is_letter())
+            .take(LATELY)
+            .map(|n| {
+                let words = crate::notes_model::first_words(n.body());
+                self.paper_card("lately", &n.id, &n.title(), &words, cx)
+            })
+            .collect();
+        if !lately.is_empty() {
+            out.push(guide_part(
+                "Lately",
+                None,
+                pal,
+                crate::components::grid(
+                    lately,
+                    theme::PAPER_CARD_PX,
+                    guide_width(window),
+                    theme::PAPER_GAP_PX,
+                    false,
+                ),
+            ));
         }
         let open = self.open_note_handler(cx);
         for (i, g) in groups.iter().enumerate() {
