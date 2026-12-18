@@ -4230,7 +4230,11 @@ impl Render for MainWindow {
                 match running.map(|r| (r.info().name, r.page(window, cx))) {
                     Some((_, Ok(page))) => frame.child(page),
                     Some((name, Err(why))) => {
-                        cx.notify();
+                        // Once more, so the frame after the crash turns it off and says so.
+                        // Asking every time would redraw this page for ever.
+                        if !self.settings.plugins_off.contains(plugin_id) {
+                            cx.notify();
+                        }
                         frame.child(empty_state(format!("{name}: {why}"), pal))
                     }
                     None => frame.child(empty_state("This plugin isn't loaded.", pal)),

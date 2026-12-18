@@ -67,8 +67,9 @@ pub use plugin_tier2::{
     BuildMode, BuildReport, BuiltPlugin, built_plugins, crate_name, source_dir,
 };
 pub use plugins::{
-    Action as PluginAction, Audience, Field as PluginField, FieldKind, PLUGIN_FILE, PLUGINS_DIR,
-    Plugin, PluginState, RANGE_PARTS, ResultKind, check_plugin_id,
+    Action as PluginAction, Audience, BUILT_IN as BUILT_IN_PLUGINS, Field as PluginField,
+    FieldKind, PLUGIN_FILE, PLUGINS_DIR, Plugin, PluginState, RANGE_PARTS, ResultKind,
+    check_plugin_id,
 };
 pub use profile_text::{ProfileText, ProfileTextKind};
 pub use project::{

@@ -23,7 +23,7 @@ pub const ID: &str = "clipboard";
 /// The most pictures the view shows; the rest stay in the folder.
 const SHOWN: usize = 90;
 
-static KEEPING: AtomicBool = AtomicBool::new(true);
+static KEEPING: AtomicBool = AtomicBool::new(false);
 
 /// Whether copied pictures are kept now (the plugin is on).
 pub fn keeping() -> bool {
@@ -198,6 +198,9 @@ impl ClipboardPlugin {
                             format, bytes,
                         )));
                     }
+                    // The line above the pictures is the picked one's until it's let go.
+                    self.selected = None;
+                    self.removed = None;
                     self.said = Some("Copied again.".into());
                 }
                 Err(e) => self.said = Some(format!("Couldn't read it: {e}")),

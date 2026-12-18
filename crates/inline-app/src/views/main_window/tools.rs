@@ -271,6 +271,16 @@ impl MainWindow {
         for f in &a.fields {
             if let Some(d) = &f.default {
                 self.tools.values.insert(f.id.clone(), d.clone());
+            } else if !f.optional {
+                // The screen shows one of these as picked, so it has to be the value too.
+                let shown = match f.kind {
+                    FieldKind::Choice => f.options.first().cloned(),
+                    FieldKind::Toggle => Some("false".to_string()),
+                    _ => None,
+                };
+                if let Some(v) = shown {
+                    self.tools.values.insert(f.id.clone(), v);
+                }
             }
             let typed = matches!(
                 f.kind,
@@ -1013,7 +1023,9 @@ impl MainWindow {
                 ));
             }
             self.persist_settings();
-            let running = self.tier2.iter().any(|r| r.info().id == id);
+            // One that crashed stays stopped until Inline starts again.
+            let running = self.tier2.iter().any(|r| r.info().id == id)
+                && inline_ui::plugin::why_stopped(id).is_none();
             if on && !running {
                 self.push_toast(
                     "It starts the next time Inline opens.".to_string(),

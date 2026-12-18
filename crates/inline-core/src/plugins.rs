@@ -366,6 +366,10 @@ fn changed_meanwhile(id: &str) -> Error {
     ))
 }
 
+/// The plugins that come with the app. Another with the same name would share its data
+/// folder and its switch.
+pub const BUILT_IN: [&str; 4] = ["clipboard", "knock", "snip", "voice"];
+
 pub fn check_plugin_id(id: &str) -> Result<()> {
     let ok = !id.is_empty()
         && id.len() <= 40
@@ -374,7 +378,11 @@ pub fn check_plugin_id(id: &str) -> Result<()> {
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
         && !id.ends_with('-');
-    if ok {
+    if BUILT_IN.contains(&id) {
+        Err(Error::Invalid(format!(
+            "\"{id}\" is one of Inline's own plugins. Choose another name."
+        )))
+    } else if ok {
         Ok(())
     } else {
         Err(Error::Invalid(format!(

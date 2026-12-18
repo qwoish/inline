@@ -246,7 +246,8 @@ impl RenderOnce for MarkupStage {
                     .font_family(theme::SANS)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(colour_of(m))
-                    .whitespace_nowrap()
+                    // Wraps at the picture's edge, as the saved version does.
+                    .w(px((size.0 as f32 - m.x1).max(m.width) * scale))
                     .child(SharedString::from(m.text.clone().unwrap_or_default())),
             );
         }
@@ -256,6 +257,8 @@ impl RenderOnce for MarkupStage {
                     .absolute()
                     .left(px(x * scale))
                     .top(px(y * scale))
+                    // A click in the words moves the cursor; it doesn't start another mark.
+                    .occlude()
                     .child(el),
             );
         }

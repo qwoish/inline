@@ -869,7 +869,6 @@ impl CaptureWindow {
         .detach();
     }
 
-    /// Hides the panel and keeps the current draft.
     pub fn set_on_mark_up(&mut self, f: MarkUpCallback) {
         self.on_mark_up = Some(f);
     }
@@ -896,6 +895,7 @@ impl CaptureWindow {
         }
     }
 
+    /// Hides the panel and keeps the current draft.
     pub fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.standalone {
             window.remove_window();
