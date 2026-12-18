@@ -120,8 +120,6 @@ mod tests {
         }
     }
 
-    /// `inl plugin build --check` runs this: every built Tier 2 plugin starts and draws its
-    /// page without panicking, headless.
     #[test]
     fn built_in_names_are_reserved() {
         let first_party = [
@@ -136,6 +134,8 @@ mod tests {
         assert_eq!(inline_core::BUILT_IN_PLUGINS.len(), first_party.len());
     }
 
+    /// `inl plugin build --check` runs this: every built Tier 2 plugin starts and draws its
+    /// page without panicking, headless.
     #[test]
     fn every_built_plugin_starts_and_draws() {
         let tmp = tempfile::tempdir().unwrap();
