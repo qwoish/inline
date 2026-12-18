@@ -102,6 +102,9 @@ fields there: `load_plugin` and `inl plugin show` list them for you.
 | `run` | yes | The program and its arguments, as a list. |
 | `result` | no | `text` (the default), `image`, `file` or `saved`. |
 | `timeout` | no | Seconds before Inline stops it: 1 to 3600, default 60. |
+| `sentence` | no | How the choices read on the tool's screen: `Make a {kind} of {trim}`. Each `{field-id}` becomes that field's control. |
+| `live` | no | `true` runs the action shortly after each change and shows no button. Only for quick programs that save nothing. |
+| `preview` | no | A second `run` line whose first printed line shows large while the person chooses, such as `1920 × 1280`. It must be quick (15 seconds at most) and save nothing. |
 
 ### Fields
 
@@ -115,9 +118,10 @@ fields there: `load_plugin` and `inl plugin show` list them for you.
 | `optional` | no | `true` lets it be empty. Fields are required otherwise, unless they have a default. |
 | `options` | for `choice` | The choices, such as `[PNG, JPEG]`. |
 | `min`, `max` | no | For a `number`: the lowest and highest it may be. |
+| `of` | for `range` | The id of the `file` field in the same action that the range is part of. |
 
-Types: `text` (one line), `long-text`, `number`, `choice`, `file`, `folder` and `toggle`
-(on or off).
+Types: `text` (one line), `long-text`, `number`, `choice`, `file`, `folder`, `toggle` (on or
+off), `colour` and `range` (a part of a video or sound, in seconds).
 
 Inline checks every value before your program runs, so your program doesn't need to:
 
@@ -128,9 +132,49 @@ Inline checks every value before your program runs, so your program doesn't need
 - A `file` or `folder` exists. It arrives as an absolute path; a relative one is taken from
   the folder `inl` runs in.
 - A `toggle` arrives as `true` or `false`.
+- A `colour` isn't empty, and arrives **as the person typed it**: hex, `rgb()`, `hsl()` or
+  anything else. Read the formats you support and fail with one sentence on the rest.
+- A `range` is a start and an end, with the end later: `4-10`, `4.5-10` or `0:04-0:10`. It
+  arrives in plain seconds, `4-10`.
 
 Every field arrives, with its default filled in. An optional field left empty arrives as
 an empty value.
+
+### How Inline draws it
+
+You describe the fields and Inline draws the screen, so there's nothing to lay out. The thing
+being worked on comes first and big: a picture or video from a `file` field, the colour itself
+from a `colour` field, or a `long-text` box. Short `choice`s become buttons. A `range` `of` a
+video becomes a strip of frames to drag on.
+
+That works best when the choices are the ones people actually make. `options: [1×, 2×, 3×]`
+beats a `number` field called "Width in pixels".
+
+This action cuts a part out of a video, and reads "Make a GIF of 0:04 to 0:10" on screen:
+
+```yaml
+  - id: make
+    label: Make it
+    sentence: Make a {kind} of {trim}
+    fields:
+      - id: video
+        label: Video
+        type: file
+      - id: trim
+        label: Part
+        type: range
+        of: video
+        default: 0-5
+      - id: kind
+        label: Make
+        type: choice
+        options: [GIF, MP4]
+        default: GIF
+    run: [video.ps1, make]
+    preview: [video.ps1, length]
+    result: file
+    timeout: 900
+```
 
 ### run
 
@@ -144,7 +188,9 @@ a shell, so a value can't turn into extra arguments or commands.
 - **Placeholders:** `{field-id}` is replaced by that field's value, also inside a longer
   argument (`"scale={width}:-1"`). An argument that is only an empty optional field is left
   out. `{{` and `}}` are literal braces. Inline also fills `{output}` (this run's output
-  folder), `{data}`, `{cache}` and `{plugin}` (the plugin's folder).
+  folder), `{data}`, `{cache}` and `{plugin}` (the plugin's folder). A `range` called `trim`
+  also gives `{trim.from}`, `{trim.to}` and `{trim.length}`, in seconds:
+  `[ffmpeg, -ss, "{trim.from}", -t, "{trim.length}", -i, "{video}", "{output}/part.mp4"]`.
 
 Prefer reading values from environment variables (below) in scripts: PowerShell treats an
 argument starting with `-` as a parameter name.
@@ -166,7 +212,8 @@ resize]` and `run: [tool.ps1, rotate]`, and read it with `param([string]$what)`.
 - **No window.** It runs hidden, with nothing on stdin. Don't ask for input.
 - **Field values** as environment variables: `INLINE_FIELD_` plus the field id in capitals,
   `-` as `_`. Field `long-side` is `INLINE_FIELD_LONG_SIDE`. A value over 30,000 characters
-  is only in the fields file.
+  is only in the fields file. A `range` called `trim` also sets `INLINE_FIELD_TRIM_FROM`,
+  `INLINE_FIELD_TRIM_TO` and `INLINE_FIELD_TRIM_LENGTH`.
 - **`INLINE_FIELDS`:** the path of a JSON file with every field value, by id, as strings.
   Read it for a `long-text` that may be very long; the environment is fine for the rest.
 - **`INLINE_OUTPUT_DIR`:** an empty folder for this run's result file.
@@ -223,6 +270,7 @@ Everything can be tested from a terminal, with nothing on screen:
 inl plugin check word-count
 inl plugin run word-count count text="one two three"
 inl --json plugin run word-count count text="one two"     # the result as JSON
+inl plugin run video make video=clip.mp4 trim=4-10 --preview  # the `preview` line instead
 ```
 
 `inl plugin run` runs a plugin before it's kept, so you can develop it freely; with
