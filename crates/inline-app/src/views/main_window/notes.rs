@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
-    AppContext, Context, Entity, ExternalPaths, IntoElement, KeyDownEvent, Subscription, Window,
-    prelude::FluentBuilder,
+    AppContext, Context, Entity, EntityInputHandler, ExternalPaths, IntoElement, KeyDownEvent,
+    Subscription, Window, prelude::FluentBuilder,
 };
-use gpui_component::input::{InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState, Position};
 use inline_core::{ImageInput, Target};
 
 use super::{ActivePage, EditTarget, MainWindow};
@@ -17,15 +17,17 @@ use crate::clipboard::{self, CapturedImage};
 use crate::components::How;
 use crate::components::{
     ActionMenu, AddBox, AgentSheet, Anchor, Button, ButtonKind, DatedParts, FloatAlign, KeyHandler,
-    PageHeader, PartLook, PasteHandler, SearchPanel, SearchRow, Segmented, StrHandler, TitleList,
-    TitleListRow, anchored, dismiss_layer, empty_state, float_at,
+    NotePaper, NoteTitle, PageHeader, PartLook, PasteHandler, PenBar, SearchPanel, SearchRow,
+    Segmented, StrHandler, TitleList, TitleListRow, anchored, dismiss_layer, empty_state, float_at,
+    note_width,
 };
+use crate::markdown::{self, Pen};
 use crate::notes_model::{
     AboutLists, LinkOpen, LinkRow, NotePage, NotesModel, TitleRow, local_date_in, notes_about_item,
     remind_label,
 };
 use crate::platform;
-use crate::tabs::Address;
+use crate::tabs::{Address, ProfileView};
 use crate::theme;
 
 const LINK_PLACEHOLDER: &str = "Search, or paste a web address or a path";
@@ -849,20 +851,19 @@ impl MainWindow {
     }
 
     /// A note or letter page.
-    pub(super) fn render_note_page(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    pub(super) fn render_note_page(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let pal = self.theme_mode.palette();
         let Some(p) = self.notes.page.clone() else {
-            let mut out = vec![empty_state("This note isn't there any more.", pal)];
+            let mut gone =
+                NotePaper::new(pal).child(empty_state("This note isn't there any more.", pal));
             if let Some(input) = &self.edit_input {
-                out.push(
+                gone = gone.child(
                     self.inline_editor("missing-note-draft", input, cx)
-                        .multi_line(true)
-                        .into_any_element(),
+                        .multi_line(true),
                 );
             }
-            return out;
+            return gone.into_any_element();
         };
-        let mut out = Vec::new();
 
         let editing_title = matches!(self.edit_target, Some(EditTarget::NoteTitle { .. }));
         let title_editor = if editing_title && let Some(input) = &self.edit_input {
@@ -875,96 +876,53 @@ impl MainWindow {
         } else {
             None
         };
+        if p.letter && self.notes.letter_view == 1 {
+            return note_width(
+                AgentSheet::new(pal, p.agent_text.clone().unwrap_or_default()),
+                false,
+            )
+            .into_any_element();
+        }
         let on_edit_title = (!editing_title).then(|| {
             Box::new(cx.listener(|this, _, window, cx| {
                 this.keyboard_focus = false;
                 this.begin_edit_note_title(window, cx);
             })) as crate::components::ClickHandler
         });
-        let mut header = PageHeader::new(pal, p.title.clone())
-            .title_editor(title_editor)
-            .on_edit_title(on_edit_title)
-            .when(p.line.clone());
-
-        let more = Button::new("note-more", "\u{2026}", pal)
-            .kind(ButtonKind::Quiet)
-            .tooltip("More", None)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.keyboard_focus = false;
-                this.notes.menu_open = !this.notes.menu_open;
-                this.notes.link_open = false;
-                cx.notify();
-            }));
-        if p.letter {
-            header = header.trailing(
-                Segmented::new(
-                    "letter-modes",
-                    vec!["Letter".into(), "What agents see".into()],
-                    self.notes.letter_view,
-                    pal,
-                )
-                .on_select(cx.listener(|this, i: &usize, _, cx| {
+        let place = p.place.clone().map(|(name, target)| {
+            (
+                name,
+                Box::new(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
                     this.keyboard_focus = false;
-                    this.notes.letter_view = *i;
-                    cx.notify();
-                })),
-            );
-            if p.proposed {
-                header = header.trailing(
-                    Button::new("letter-send", "Send", pal)
-                        .kind(ButtonKind::Main)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.keyboard_focus = false;
-                            this.send_letter(cx);
-                        })),
-                );
-            }
-        } else {
-            header = header
-                .trailing(
-                    Segmented::new(
-                        "note-share",
-                        vec!["Private".into(), "Shared".into()],
-                        usize::from(p.shared),
-                        pal,
-                    )
-                    .on_select(cx.listener(|this, i: &usize, _, cx| {
-                        this.keyboard_focus = false;
-                        this.set_note_shared(*i == 1, cx);
-                    })),
-                )
-                .trailing(anchored(
-                    self.notes.link_anchor.clone(),
-                    Button::new("note-link", "Link\u{2026}", pal)
-                        .kind(ButtonKind::Quiet)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.keyboard_focus = false;
-                            this.open_link_panel(window, cx);
-                        })),
-                ));
-        }
-        header = header.trailing(anchored(self.notes.menu_anchor.clone(), more));
-        out.push(header.into_any_element());
-
-        if p.letter && self.notes.letter_view == 1 {
-            out.push(
-                AgentSheet::new(pal, p.agent_text.clone().unwrap_or_default()).into_any_element(),
-            );
-            return out;
-        }
-
+                    let to = match &target {
+                        Target::Project(n) => Address::Project(n.clone(), false),
+                        Target::Profile(n) => Address::Profile(n.clone(), ProfileView::Guide),
+                        _ => return,
+                    };
+                    this.go_to(&to, How::Here, window, cx);
+                })) as crate::components::ClickHandler,
+            )
+        });
+        let mut paper = NotePaper::new(pal).child(
+            NoteTitle::new(pal, p.title.clone(), p.line.clone())
+                .editor(title_editor)
+                .on_edit(on_edit_title)
+                .place(place),
+        );
         let editing_part = match self.edit_target {
             Some(EditTarget::NotePart { index: i, .. }) => self.edit_input.as_ref().map(|input| {
                 (
                     if self.edit_conflict { usize::MAX } else { i },
                     self.inline_editor("note-part-editor", input, cx)
                         .multi_line(true)
+                        .style(theme::read_text(self.settings.note_size))
                         .into_any_element(),
                 )
             }),
             _ => None,
         };
         let note_id = p.id.clone();
+        let drafting = !self.notes.add_input.read(cx).value().is_empty();
         let add_box = (!p.letter).then(|| {
             let input = self.notes.add_input.clone();
             let on_key: KeyHandler = Rc::new(move |ev: &KeyDownEvent, window, cx| {
@@ -1037,35 +995,58 @@ impl MainWindow {
             .collect();
         let displayed_id = p.id.clone();
         let displayed_parts: Vec<_> = p.parts.iter().map(|part| part.edit_key.clone()).collect();
-        out.push(
-            DatedParts::new(pal, parts)
+        // A note with nothing in it only needs one place to start.
+        let add_box = add_box.filter(|_| {
+            !p.is_blank() || self.voice_on() || self.notes.add_image.is_some() || drafting
+        });
+        paper = paper.child(
+            DatedParts::new(pal, parts, self.settings.note_size)
                 .editing(editing_part)
                 .last(add_box)
-                .on_edit(Rc::new(cx.listener(move |this, i: &usize, window, cx| {
-                    let displayed =
-                        inline_core::NotePartEdit::capture(displayed_parts.iter().cloned(), *i);
-                    let current = this
-                        .notes
-                        .page
-                        .as_ref()
-                        .filter(|note| note.id == displayed_id)
-                        .and_then(|note| {
-                            inline_core::NotePartEdit::capture(
-                                note.parts.iter().map(|part| part.edit_key.clone()),
-                                *i,
-                            )
-                        });
-                    if current.is_none() || current != displayed {
-                        this.push_toast(
-                            "That entry changed. Select it again to edit the current text.".into(),
-                            None,
-                            None,
-                            cx,
-                        );
-                        return;
+                .on_write(Rc::new(cx.listener(
+                    move |this, (i, line): &(usize, Option<usize>), window, cx| {
+                        let displayed =
+                            inline_core::NotePartEdit::capture(displayed_parts.iter().cloned(), *i);
+                        let current = this
+                            .notes
+                            .page
+                            .as_ref()
+                            .filter(|note| note.id == displayed_id)
+                            .and_then(|note| {
+                                inline_core::NotePartEdit::capture(
+                                    note.parts.iter().map(|part| part.edit_key.clone()),
+                                    *i,
+                                )
+                            });
+                        if current.is_none() || current != displayed {
+                            this.push_toast(
+                                "That entry changed. Select it again to edit the current text."
+                                    .into(),
+                                None,
+                                None,
+                                cx,
+                            );
+                            return;
+                        }
+                        this.keyboard_focus = false;
+                        // What's open is saved first; if it can't be, you stay on it.
+                        if !this.edit_conflict
+                            && this.edit_target.is_some()
+                            && !this.ready_to_leave(window, cx)
+                        {
+                            return;
+                        }
+                        this.begin_edit_note_part(*i, window, cx);
+                        this.cursor_to_line(*line, window, cx);
+                    },
+                )))
+                .on_link(Rc::new(cx.listener(|this, url: &str, _, cx| {
+                    if let Err(e) = platform::open_url(url) {
+                        this.push_toast(e, None, None, cx);
                     }
-                    this.keyboard_focus = false;
-                    this.begin_edit_note_part(*i, window, cx);
+                })))
+                .on_copy(Rc::new(cx.listener(|this, words: &str, _, cx| {
+                    this.copy_words(words.to_string(), "Copied the prompt", cx);
                 })))
                 .on_open_image(Rc::new(cx.listener(|this, path: &str, _, cx| {
                     this.open_external(Path::new(path), cx);
@@ -1073,13 +1054,172 @@ impl MainWindow {
                 .on_play(
                     self.notes.playing.clone(),
                     Rc::new(cx.listener(|this, path: &str, _, cx| this.toggle_memo(path, cx))),
-                )
-                .into_any_element(),
+                ),
         );
         if !p.linked.is_empty() {
-            out.push(self.linked_list("note-linked", &p.linked, cx));
+            paper = paper.child(self.linked_list("note-linked", &p.linked, cx));
         }
-        out
+        paper.into_any_element()
+    }
+
+    /// The bar over a note: how the words look, how big they read, and what you can do with
+    /// the whole note.
+    pub(super) fn render_pen_bar(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let pal = self.theme_mode.palette();
+        let p = self.notes.page.as_ref()?;
+        let plain = p.letter && self.notes.letter_view == 1;
+        let style = self.pen_input(cx).map_or(Pen::Text, |input| {
+            let s = input.read(cx);
+            markdown::style_at(&s.value(), s.cursor())
+        });
+        let mut bar = PenBar::new(pal, style);
+        if !plain {
+            bar = bar
+                .on_pen(Rc::new(cx.listener(|this, pen: &Pen, window, cx| {
+                    this.keyboard_focus = false;
+                    this.use_pen(*pen, window, cx);
+                })))
+                .on_size(cx.listener(|this, by: &f32, _, cx| {
+                    this.settings.note_size = (this.settings.note_size + by)
+                        .clamp(theme::READ_MIN_PX, theme::READ_MAX_PX);
+                    this.keep_tabs();
+                    cx.notify();
+                }));
+        }
+        let more = Button::new("note-more", "\u{2026}", pal)
+            .kind(ButtonKind::Quiet)
+            .tooltip("More", None)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.keyboard_focus = false;
+                this.notes.menu_open = !this.notes.menu_open;
+                this.notes.link_open = false;
+                cx.notify();
+            }));
+        if p.letter {
+            bar = bar.trailing(
+                Segmented::new(
+                    "letter-modes",
+                    vec!["Letter".into(), "What agents see".into()],
+                    self.notes.letter_view,
+                    pal,
+                )
+                .on_select(cx.listener(|this, i: &usize, _, cx| {
+                    this.keyboard_focus = false;
+                    this.notes.letter_view = *i;
+                    cx.notify();
+                })),
+            );
+            if p.proposed {
+                bar = bar.trailing(
+                    Button::new("letter-send", "Send", pal)
+                        .kind(ButtonKind::Main)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.keyboard_focus = false;
+                            this.send_letter(cx);
+                        })),
+                );
+            }
+        } else {
+            bar = bar
+                .trailing(
+                    Segmented::new(
+                        "note-share",
+                        vec!["Private".into(), "Shared".into()],
+                        usize::from(p.shared),
+                        pal,
+                    )
+                    .on_select(cx.listener(|this, i: &usize, _, cx| {
+                        this.keyboard_focus = false;
+                        this.set_note_shared(*i == 1, cx);
+                    })),
+                )
+                .trailing(anchored(
+                    self.notes.link_anchor.clone(),
+                    Button::new("note-link", "Link\u{2026}", pal)
+                        .kind(ButtonKind::Quiet)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.keyboard_focus = false;
+                            this.open_link_panel(window, cx);
+                        })),
+                ));
+        }
+        bar = bar.trailing(anchored(self.notes.menu_anchor.clone(), more));
+        Some(bar.into_any_element())
+    }
+
+    /// The text the writing bar works on: the part being edited, or what's being added.
+    fn pen_input(&self, cx: &gpui::App) -> Option<Entity<InputState>> {
+        if matches!(self.edit_target, Some(EditTarget::NotePart { .. })) && !self.edit_conflict {
+            return self.edit_input.clone();
+        }
+        let adding = !self.notes.add_input.read(cx).value().is_empty();
+        (self.edit_target.is_none() && adding).then(|| self.notes.add_input.clone())
+    }
+
+    /// Does what a button on the writing bar says. With nothing being written it starts on
+    /// the last part.
+    fn use_pen(&mut self, pen: Pen, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pen_input(cx).is_none() {
+            if self.edit_target.is_some() && !self.ready_to_leave(window, cx) {
+                return;
+            }
+            let last = self.notes.page.as_ref().map_or(0, |p| p.parts.len());
+            self.begin_edit_note_part(last.saturating_sub(1), window, cx);
+            self.cursor_to_line(Some(usize::MAX), window, cx);
+        }
+        let Some(input) = self.pen_input(cx) else {
+            return;
+        };
+        input.update(cx, |s, cx| {
+            let text = s.value().to_string();
+            let sel = s
+                .selected_text_range(true, window, cx)
+                .map_or(0..0, |sel| sel.range);
+            let sel = markdown::from_utf16(&text, sel.start)..markdown::from_utf16(&text, sel.end);
+            let change = markdown::pen(&text, sel, pen);
+            let range = markdown::to_utf16(&text, change.range.start)
+                ..markdown::to_utf16(&text, change.range.end);
+            s.replace_text_in_range(Some(range), &change.text, window, cx);
+            let mut after = text;
+            after.replace_range(change.range, &change.text);
+            let (line, column) = markdown::spot(&after, change.cursor);
+            s.set_cursor_position(Position::new(line, column), window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Ctrl+B and Ctrl+I while writing.
+    pub(super) fn pen_keys(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mods = ev.keystroke.modifiers;
+        let pen = match ev.keystroke.key.as_str() {
+            "b" => Pen::Bold,
+            "i" => Pen::Italic,
+            _ => return false,
+        };
+        let on_note = matches!(self.active_page, ActivePage::Note(_));
+        if !on_note || !mods.control || mods.alt || mods.shift || self.pen_input(cx).is_none() {
+            return false;
+        }
+        self.use_pen(pen, window, cx);
+        true
+    }
+
+    /// Puts the cursor at the end of a line of what's being edited.
+    fn cursor_to_line(&mut self, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(line), Some(input)) = (line, self.edit_input.clone()) else {
+            return;
+        };
+        input.update(cx, |s, cx| {
+            let text = s.value().to_string();
+            let line = line.min(text.split('\n').count().saturating_sub(1));
+            let end = text.split('\n').nth(line).map_or(0, |l| l.chars().count());
+            s.set_cursor_position(Position::new(line as u32, end as u32), window, cx);
+        });
     }
 
     fn linked_list(

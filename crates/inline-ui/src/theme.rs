@@ -695,14 +695,62 @@ pub fn screenshot_max_height() -> Rems {
 
 /// Dated parts: the sheet's tall padding, each part's, and the text's
 /// reading width.
-pub fn parts_sheet_pad_y() -> Rems {
-    r(6.0)
-}
 pub fn part_pad_y() -> Rems {
     r(18.0)
 }
 pub fn reading_width() -> Rems {
     r(760.0)
+}
+/// A note reads between these sizes, 17 to begin with.
+pub const READ_MIN_PX: f32 = 14.0;
+pub const READ_PX: f32 = 17.0;
+pub const READ_MAX_PX: f32 = 24.0;
+/// The sheet a note is written on: its width, its least height, and its corners, with the
+/// top right one turned.
+pub const PAPER_MAX_PX: f32 = 860.0;
+pub const PAPER_MIN_PX: f32 = 520.0;
+pub fn r_paper() -> Rems {
+    r(4.0)
+}
+pub fn r_paper_turned() -> Rems {
+    r(30.0)
+}
+pub fn paper_pad_x(narrow: bool) -> Rems {
+    if narrow { r(28.0) } else { r(76.0) }
+}
+pub fn paper_pad_y(narrow: bool) -> Rems {
+    if narrow { r(32.0) } else { r(56.0) }
+}
+/// The bar beside a quote, and the line under a link.
+pub fn quote_bar() -> Pixels {
+    px(2.0)
+}
+pub fn rule_px() -> Pixels {
+    px(1.0)
+}
+const fn read(font: &'static str, size: f32, line: f32, weight: FontWeight) -> TextStyleToken {
+    TextStyleToken {
+        font,
+        size_px: size,
+        line_px: size * line,
+        weight,
+    }
+}
+/// A note's own type, all from the size you chose.
+pub fn read_text(size: f32) -> TextStyleToken {
+    read(SANS, size, 1.6, FontWeight::NORMAL)
+}
+pub fn read_title(size: f32) -> TextStyleToken {
+    read(SANS, size * 1.7, 1.25, FontWeight::SEMIBOLD)
+}
+pub fn read_heading(size: f32) -> TextStyleToken {
+    read(SANS, size * 1.25, 1.3, FontWeight::SEMIBOLD)
+}
+pub fn read_quote(size: f32) -> TextStyleToken {
+    read(SANS, size * 1.2, 1.45, FontWeight::MEDIUM)
+}
+pub fn read_prompt(size: f32) -> TextStyleToken {
+    read(MONO, size * 0.9, 1.6, FontWeight::NORMAL)
 }
 /// The note page's add box: 10 × 14 padding.
 pub fn add_box_pad_y() -> Rems {

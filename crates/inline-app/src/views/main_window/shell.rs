@@ -272,7 +272,7 @@ impl MainWindow {
         }
     }
 
-    fn keep_tabs(&mut self) {
+    pub(super) fn keep_tabs(&mut self) {
         self.settings.tabs = self.shell.tabs.keep();
         self.settings.tab = self.shell.tabs.current();
         // Only the shell's own lines: what a launch flag changed stays out of the file.
@@ -285,7 +285,7 @@ impl MainWindow {
 
     /// Whether this page can be left. An open edit is saved first, and one that can't be
     /// saved, or a form with no safe default, keeps you here and says so.
-    fn ready_to_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn ready_to_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.block_for_project_editor(cx) {
             return false;
         }

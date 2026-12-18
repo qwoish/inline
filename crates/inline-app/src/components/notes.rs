@@ -17,8 +17,8 @@ use gpui_component::input::{Enter, Input, InputState, Paste};
 use crate::components::needs_you::block_heading;
 use crate::components::profile_menu::float_panel;
 use crate::components::{
-    Button, ButtonKind, ClickHandler, IndexHandler, Link, LinkTone, StrHandler, motion,
-    tooltip_view,
+    Button, ButtonKind, ClickHandler, IndexHandler, Link, LinkTone, SpotHandler, StrHandler,
+    Written, motion, tooltip_view,
 };
 use crate::theme::{self, Palette, TextStyled};
 
@@ -252,14 +252,18 @@ pub struct PartLook {
     pub sounds: Vec<(String, PathBuf)>,
 }
 
-/// A note's text in dated parts on a sheet, the add box last.
+/// A note's text in dated parts, the add box last.
 #[derive(IntoElement)]
 pub struct DatedParts {
     palette: Palette,
     parts: Vec<PartLook>,
     editing: Option<(usize, AnyElement)>,
     last: Option<AnyElement>,
-    on_edit: Option<IndexHandler>,
+    /// How big it reads.
+    size: f32,
+    on_write: Option<SpotHandler>,
+    on_link: Option<StrHandler>,
+    on_copy: Option<StrHandler>,
     on_open_image: Option<StrHandler>,
     /// The memo playing now, and Play or Stop for one.
     playing: Option<PathBuf>,
@@ -267,13 +271,16 @@ pub struct DatedParts {
 }
 
 impl DatedParts {
-    pub fn new(palette: Palette, parts: Vec<PartLook>) -> Self {
+    pub fn new(palette: Palette, parts: Vec<PartLook>, size: f32) -> Self {
         Self {
             palette,
             parts,
             editing: None,
             last: None,
-            on_edit: None,
+            size,
+            on_write: None,
+            on_link: None,
+            on_copy: None,
             on_open_image: None,
             playing: None,
             on_play: None,
@@ -299,8 +306,20 @@ impl DatedParts {
         self
     }
 
-    pub fn on_edit(mut self, f: IndexHandler) -> Self {
-        self.on_edit = Some(f);
+    /// A click on the words starts writing there.
+    pub fn on_write(mut self, f: SpotHandler) -> Self {
+        self.on_write = Some(f);
+        self
+    }
+
+    pub fn on_link(mut self, f: StrHandler) -> Self {
+        self.on_link = Some(f);
+        self
+    }
+
+    /// Copies a prompt.
+    pub fn on_copy(mut self, f: StrHandler) -> Self {
+        self.on_copy = Some(f);
         self
     }
 
@@ -314,17 +333,13 @@ impl RenderOnce for DatedParts {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pal = self.palette;
         let line = theme::hairline(window);
-        let narrow = theme::layout_width(window) < theme::NARROW_WIDTH;
-        let mut sheet = div()
-            .w_full()
-            .px(theme::sheet_pad_x(narrow))
-            .py(theme::parts_sheet_pad_y())
-            .rounded(theme::r_card())
-            .bg(pal.surface)
-            .border(line)
-            .border_color(pal.edge)
-            .flex()
-            .flex_col();
+        // A new note has nothing in it yet but a place to start.
+        let blank = self.parts.len() <= 1
+            && self
+                .parts
+                .iter()
+                .all(|p| p.text.trim().is_empty() && p.images.is_empty() && p.sounds.is_empty());
+        let mut sheet = div().w_full().flex().flex_col();
         let mut editing = self.editing;
         let mut shown = 0usize;
         for (i, part) in self.parts.into_iter().enumerate() {
@@ -337,6 +352,7 @@ impl RenderOnce for DatedParts {
             };
             // An empty text at the top, with nothing attached, takes no room.
             if i == 0
+                && !blank
                 && editor.is_none()
                 && part.text.trim().is_empty()
                 && part.images.is_empty()
@@ -346,25 +362,24 @@ impl RenderOnce for DatedParts {
             }
             let tid = ElementId::NamedInteger("note-part".into(), i as u64);
             let (h, on_hover) = motion::hover(tid.clone(), window, cx);
-            let on_edit = self.on_edit.clone();
+            let on_write = self.on_write.clone();
             let text = match editor {
                 Some(ed) => ed,
-                None => div()
+                None if part.text.trim().is_empty() => div()
                     .id(tid)
                     .cursor_text()
                     .on_hover(on_hover)
-                    .text_token(theme::BODY)
-                    .text_color(if part.text.trim().is_empty() {
-                        theme::mix(pal.muted, pal.text, h)
-                    } else {
-                        pal.text
+                    .text_token(theme::read_text(self.size))
+                    .text_color(theme::mix(pal.muted, pal.text, h))
+                    .when_some(on_write, |el, cb| {
+                        el.on_click(move |_, w, cx| cb(&(i, None), w, cx))
                     })
-                    .when_some(on_edit, |el, cb| el.on_click(move |_, w, cx| cb(&i, w, cx)))
-                    .child(SharedString::from(if part.text.trim().is_empty() {
-                        "Add words".to_string()
-                    } else {
-                        part.text
-                    }))
+                    .child(if blank { "Start writing" } else { "Add words" })
+                    .into_any_element(),
+                None => Written::new(format!("note-words-{i}"), pal, part.text, self.size)
+                    .on_write(i, on_write)
+                    .on_link(self.on_link.clone())
+                    .on_copy(self.on_copy.clone())
                     .into_any_element(),
             };
             let has_sounds = !part.sounds.is_empty();
@@ -429,7 +444,7 @@ impl RenderOnce for DatedParts {
                     .when(shown > 0, |el| el.border_t(line).border_color(pal.line))
                     .child(
                         div()
-                            .max_w(theme::reading_width())
+                            .w_full()
                             .flex()
                             .flex_col()
                             .when_some(part.date, |el, d| {
@@ -456,7 +471,7 @@ impl RenderOnce for DatedParts {
                     .w_full()
                     .py(theme::part_pad_y())
                     .when(shown > 0, |el| el.border_t(line).border_color(pal.line))
-                    .child(div().max_w(theme::reading_width()).child(orphan_editor)),
+                    .child(orphan_editor),
             );
             shown += 1;
         }
@@ -466,7 +481,7 @@ impl RenderOnce for DatedParts {
                     .w_full()
                     .py(theme::part_pad_y())
                     .when(shown > 0, |el| el.border_t(line).border_color(pal.line))
-                    .child(div().max_w(theme::reading_width()).child(last)),
+                    .child(last),
             );
         }
         sheet

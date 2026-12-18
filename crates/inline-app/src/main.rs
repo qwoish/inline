@@ -7,6 +7,7 @@ mod design_rules;
 mod first_party;
 mod hotkey_tray;
 mod keys;
+mod markdown;
 mod model;
 mod needs;
 mod notes_model;

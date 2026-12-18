@@ -357,7 +357,9 @@ pub struct NotePage {
     pub read: bool,
     /// `YYYY-MM-DD`.
     pub remind: Option<String>,
-    /// The one line under the title.
+    /// The project or profile it's about: its name, and where it is.
+    pub place: Option<(String, Target)>,
+    /// The one line under the title, after the place.
     pub line: String,
     pub parts: Vec<PartView>,
     pub linked: Vec<LinkRow>,
@@ -367,6 +369,15 @@ pub struct NotePage {
 }
 
 impl NotePage {
+    /// Nothing is written in it yet.
+    pub fn is_blank(&self) -> bool {
+        self.parts.len() <= 1
+            && self
+                .parts
+                .iter()
+                .all(|p| p.text.trim().is_empty() && p.images.is_empty() && p.sounds.is_empty())
+    }
+
     pub fn load(vault: &Vault, id: &str) -> Result<Self, String> {
         let _batch = vault.read_batch();
         let note = vault
@@ -413,6 +424,9 @@ impl NotePage {
         } else {
             note_line(vault, &summary)
         };
+        let place = (!summary.letter)
+            .then(|| about_name(vault, &summary).zip(summary.about.clone()))
+            .flatten();
         Ok(NotePage {
             id: summary.id.clone(),
             title: summary.title.clone(),
@@ -421,6 +435,7 @@ impl NotePage {
             shared: summary.shared,
             read: summary.acked_by.is_some(),
             remind: summary.remind.clone(),
+            place,
             line,
             parts,
             linked,
@@ -439,7 +454,7 @@ fn about_name(vault: &Vault, s: &NoteSummary) -> Option<String> {
     }
 }
 
-/// "About Inline. Only you can see it." / "About a rule in UI. Agents can find it." /
+/// "Only you can see it." beside its place / "About a rule in UI. Agents can find it." /
 /// "A loose note. Only you can see it."
 fn note_line(vault: &Vault, s: &NoteSummary) -> String {
     let who = if s.shared {
@@ -449,7 +464,7 @@ fn note_line(vault: &Vault, s: &NoteSummary) -> String {
     };
     let what = match (&s.about, about_name(vault, s)) {
         (None, _) => "A loose note.".to_string(),
-        (_, Some(name)) => format!("About {name}."),
+        (_, Some(_)) => return who.to_string(),
         (Some(_), None) => {
             let label = s.about_label.clone().unwrap_or_default();
             let kind = ["Rule", "Reference", "Memory", "Note", "Letter"]

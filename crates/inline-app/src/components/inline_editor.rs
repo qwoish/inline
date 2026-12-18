@@ -116,7 +116,7 @@ impl RenderOnce for InlineEditor {
                     .px(theme::ctl_pad_x())
                     .py(theme::input_pad_y())
                     .rounded(theme::r_ctl())
-                    .bg(pal.surface)
+                    .bg(pal.well)
                     .border(theme::hairline(window))
                     .border_color(if self.error.is_some() {
                         pal.danger

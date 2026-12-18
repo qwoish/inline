@@ -2137,6 +2137,7 @@ impl MainWindow {
             return;
         };
         let value = input.read(cx).value().to_string();
+        let titled = matches!(target, EditTarget::NoteTitle { .. });
         let result = match target {
             EditTarget::When { expected } => {
                 self.vault
@@ -2180,6 +2181,16 @@ impl MainWindow {
                 self.cancel_edit_silent();
                 self.reload_from_vault(cx);
                 self.focus_handle.focus(window);
+                // A new note is named first, then written.
+                if titled
+                    && self
+                        .notes
+                        .page
+                        .as_ref()
+                        .is_some_and(crate::notes_model::NotePage::is_blank)
+                {
+                    self.begin_edit_note_part(0, window, cx);
+                }
                 self.push_toast(
                     saved.message.trim_end_matches('.').to_string(),
                     saved.op.as_ref().map(|_| "Undo".to_string()),
@@ -2648,7 +2659,7 @@ impl MainWindow {
             cx.notify();
             return;
         }
-        if self.shell_key(ev, window, cx) {
+        if self.shell_key(ev, window, cx) || self.pen_keys(ev, window, cx) {
             return;
         }
         if self.project_editor.is_some()
@@ -3801,8 +3812,12 @@ impl Render for MainWindow {
             ActivePage::Saved => frame.children(
                 self.render_saved(theme::layout_width(window) >= theme::PANEL_BREAKPOINT, cx),
             ),
-            ActivePage::Note(_) => frame.children(self.render_note_page(cx)),
+            ActivePage::Note(_) => frame.wide().child(self.render_note_page(cx)),
         };
+        // It stays in reach while the note scrolls under it.
+        let pen_bar = matches!(self.active_page, ActivePage::Note(_))
+            .then(|| self.render_pen_bar(cx))
+            .flatten();
 
         let wide_photo_panel = (self.active_page == ActivePage::Gallery
             && theme::layout_width(window) >= theme::PANEL_BREAKPOINT)
@@ -3857,6 +3872,7 @@ impl Render for MainWindow {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
+                    .children(pen_bar)
                     .child(content),
             )
             .when_some(wide_photo_panel, |el, panel| el.child(panel))

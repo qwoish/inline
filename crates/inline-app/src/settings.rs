@@ -61,6 +61,8 @@ pub struct AppSettings {
     pub tools_pinned: Vec<String>,
     /// The list beside the page is hidden.
     pub list_hidden: bool,
+    /// How big a note reads, in px.
+    pub note_size: f32,
     /// The tab in front, and every open tab, so they come back when Inline opens again.
     pub tab: usize,
     pub tabs: Vec<crate::tabs::KeptTab>,
@@ -79,6 +81,7 @@ impl Default for AppSettings {
             knock_exe: None,
             tools_pinned: Vec::new(),
             list_hidden: false,
+            note_size: crate::theme::READ_PX,
             tab: 0,
             tabs: Vec::new(),
         }
@@ -103,6 +106,12 @@ impl AppSettings {
         };
         let mut s: Self = toml::from_str(&text).unwrap_or_default();
         s.ui_scale = s.ui_scale.clamp(0.90, 1.50);
+        s.note_size = if s.note_size.is_finite() {
+            s.note_size
+                .clamp(crate::theme::READ_MIN_PX, crate::theme::READ_MAX_PX)
+        } else {
+            crate::theme::READ_PX
+        };
         if s.hotkey.trim().is_empty() {
             s.hotkey = DEFAULT_HOTKEY.to_string();
         }
@@ -110,7 +119,7 @@ impl AppSettings {
         s
     }
 
-    /// Writes the open tabs and whether the list shows, and nothing else, so a page opened
+    /// Writes the open tabs, whether the list shows and a note's size, and nothing else, so a page opened
     /// from a launch flag can't keep that flag's theme or size. A settings file that can't be
     /// read is left for you to fix.
     pub fn save_shell(&self, path: &Path) -> Result<(), String> {
@@ -122,6 +131,7 @@ impl AppSettings {
         kept.tabs = self.tabs.clone();
         kept.tab = self.tab;
         kept.list_hidden = self.list_hidden;
+        kept.note_size = self.note_size;
         kept.save(path)
     }
 
@@ -158,6 +168,7 @@ mod tests {
             knock_exe: None,
             tools_pinned: vec!["tool:units".into()],
             list_hidden: true,
+            note_size: 19.0,
             tab: 1,
             tabs: crate::tabs::Tabs::default().keep(),
         };
@@ -168,6 +179,7 @@ mod tests {
         assert_eq!(loaded.plugins_off, ["snip"]);
         assert_eq!((loaded.tab, loaded.tabs.len()), (1, 1));
         assert!(loaded.list_hidden);
+        assert!((loaded.note_size - 19.0).abs() < 0.001);
         assert_eq!(loaded.appearance, Appearance::Night);
         assert!((loaded.ui_scale - 1.25).abs() < 0.001);
         assert!(loaded.start_at_login);

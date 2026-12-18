@@ -27,6 +27,7 @@ pub mod things;
 pub mod title_bar;
 pub mod tool_page;
 pub mod voice_live;
+pub mod written;
 
 pub(crate) mod inbox;
 pub(crate) mod saved;
@@ -57,3 +58,4 @@ pub use sidebar::{GoHandler, GoMenuHandler, How, ListGroup, ListRow, SideList, S
 pub use title_bar::{TitleBar, TitleBarAnchors, TitleBarTab};
 pub use tool_page::read_colour;
 pub use tool_page::{ToolMedia, ToolPage, ToolPart, ToolResult};
+pub use written::{NotePaper, NoteTitle, PenBar, SpotHandler, Written, note_width};
