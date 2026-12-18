@@ -12,7 +12,7 @@ use inline_core::{ImageInput, secrets};
 use super::{ActivePage, MainWindow};
 use crate::clipboard::{CapturedImage, ClipboardTracker};
 use crate::components::{AddPhotoCard, GalleryGrid, PhotoPanel, StrHandler};
-use crate::model::{PageModel, PhotoEntry};
+use crate::model::PhotoEntry;
 use crate::platform;
 use crate::theme;
 
@@ -73,34 +73,12 @@ impl GalleryUi {
 }
 
 impl MainWindow {
-    /// Opens a profile from Home: lands on Gallery when it has photos, else Rules.
-    pub(super) fn open_profile_from_home(&mut self, profile_name: &str, cx: &mut Context<Self>) {
-        self.page = PageModel::from_loaded_profiles_with_saved(
-            &self.vault,
-            profile_name,
-            &self.thumbs,
-            &self.profiles_cache,
-            Some(&self.home.saved),
-        );
-        self.active_page = if self.page.has_photos() {
-            ActivePage::Gallery
-        } else {
-            ActivePage::Profile
-        };
-        self.reset_profile_ui(cx);
-        if self.active_page == ActivePage::Gallery {
-            self.ensure_gallery_thumbs(cx);
-        }
-        cx.notify();
-    }
-
     pub(super) fn open_gallery(&mut self, cx: &mut Context<Self>) {
         if !self.page.has_photos() {
             return;
         }
         self.active_page = ActivePage::Gallery;
         self.review_mode = false;
-        self.menu_open = false;
         self.search_open = false;
         self.copied = false;
         self.gallery.selected_id = None;
@@ -120,7 +98,6 @@ impl MainWindow {
         self.move_picker_id = None;
         self.cancel_edit_silent();
         self.review_mode = false;
-        self.menu_open = false;
         self.search_open = false;
         self.inbox_open = false;
         self.profile_add_open = false;
@@ -132,12 +109,6 @@ impl MainWindow {
         self.gallery.add_image = None;
         self.gallery.add_queue.clear();
         self.gallery.add_error = None;
-        self.menu_focused = self
-            .page
-            .switcher
-            .iter()
-            .position(|e| e.is_current)
-            .unwrap_or(0);
         self.scroll_handle.set_offset(gpui::Point::default());
     }
 

@@ -224,6 +224,9 @@ pub struct Plugin {
     /// When agents should use it; shown in Main for live plugins with agent actions.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub when: Option<String>,
+    /// What goes in and what comes out, such as `5 ft | 152.4 cm`, for its tile in Tools.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub example: Option<(String, String)>,
     pub tier: u8,
     /// Programs its scripts run that Inline can't see in `run`, such as ffmpeg.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -700,6 +703,7 @@ fn read_plugin(id: &str, dir: &Path, state: &StateFile) -> Plugin {
         name: id.to_string(),
         about: String::new(),
         when: None,
+        example: None,
         tier: 1,
         needs: Vec::new(),
         actions: Vec::new(),
@@ -789,7 +793,9 @@ fn parse_manifest(p: &mut Plugin, doc: &Doc) {
     p.body = doc.body.clone();
     unknown_keys(
         m,
-        &["name", "about", "when", "tier", "needs", "actions"],
+        &[
+            "name", "about", "when", "example", "tier", "needs", "actions",
+        ],
         "plugin.md",
         &mut p.warnings,
     );
@@ -806,6 +812,16 @@ fn parse_manifest(p: &mut Plugin, doc: &Doc) {
             .push("plugin.md needs `about`: one sentence on what it does.".into()),
     }
     p.when = m.get("when").and_then(text_of);
+    if let Some(text) = m.get("example").and_then(text_of) {
+        match text.split_once('|') {
+            Some((from, to)) if !from.trim().is_empty() && !to.trim().is_empty() => {
+                p.example = Some((from.trim().to_string(), to.trim().to_string()));
+            }
+            _ => p.warnings.push(
+                "`example` is what goes in, a |, then what comes out: `5 ft | 152.4 cm`.".into(),
+            ),
+        }
+    }
     match m.get("needs") {
         None => {}
         Some(v) => match list_of(v) {

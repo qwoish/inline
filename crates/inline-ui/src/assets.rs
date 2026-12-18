@@ -20,6 +20,23 @@ const ICON_ARROW_LEFT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" view
 const ICON_SEARCH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.25" cy="7.25" r="4.75"/><path d="M10.8 10.8L13.75 13.75"/></svg>"##;
 const ICON_INBOX: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9.5v2A1.5 1.5 0 0 0 3.5 13h9a1.5 1.5 0 0 0 1.5-1.5v-2L12.2 4a1 1 0 0 0-1-.8H4.8a1 1 0 0 0-1 .8L2 9.5h3.5l1 1.5h3l1-1.5H14"/></svg>"##;
 const ICON_CHECK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.5l2.5 2.5 4.5-5.5"/></svg>"##;
+// The shell's own, drawn on a 20 px grid.
+const ICON_HOME: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9.5 10 4l7 5.5V16a1 1 0 0 1-1 1h-3.5v-4.5h-5V17H4a1 1 0 0 1-1-1z"/></svg>"##;
+const ICON_NOTES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h7l3.5 3.5V17H5zM8 9h5M8 12.5h5"/></svg>"##;
+const ICON_SAVED: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8v14l-4-3.2L6 17z"/></svg>"##;
+const ICON_PROFILES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3 3 6.5l7 3.5 7-3.5zM3.5 10l6.5 3.3 6.5-3.3M3.5 13.4l6.5 3.3 6.5-3.3"/></svg>"##;
+const ICON_PROJECTS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5.5a1 1 0 0 1 1-1h3.6l1.8 2H16a1 1 0 0 1 1 1V15a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/></svg>"##;
+const ICON_TOOLS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 2.5V6M12.5 2.5V6M5 6h10v3.5a5 5 0 0 1-10 0zM10 14.5v3"/></svg>"##;
+const ICON_SETTINGS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6.5h6.5M14.5 6.5H17M3 13.5h2.5M10.5 13.5H17M12 4a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM8 11a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z"/></svg>"##;
+const ICON_PLUS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4v12M4 10h12"/></svg>"##;
+const ICON_SIDE_LIST: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5h14v11H3zM8 4.5v11"/></svg>"##;
+const ICON_BACK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4 6 10l6 6"/></svg>"##;
+const ICON_COPY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7h9v9H7zM13 7V4H4v9h3"/></svg>"##;
+const ICON_STAR: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m10 3 2.1 4.5 4.9.6-3.6 3.4.9 4.9L10 14l-4.3 2.4.9-4.9L3 8.1l4.9-.6z"/></svg>"##;
+const ICON_STAR_FULL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="black" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m10 3 2.1 4.5 4.9.6-3.6 3.4.9 4.9L10 14l-4.3 2.4.9-4.9L3 8.1l4.9-.6z"/></svg>"##;
+const ICON_BULLETS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5.5h9M8 10h9M8 14.5h9M4 5.5h.01M4 10h.01M4 14.5h.01"/></svg>"##;
+const ICON_NUMBERS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 5.5H17M8.5 10H17M8.5 14.5H17M3.5 4l1-.5v4M3.2 12.2c1.800-1.200 2.600.3 1.300 1.500L3.200 15.500h2.200"/></svg>"##;
+const ICON_PLAY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l10 6-10 6z"/></svg>"##;
 const ICON_CAPTION_MIN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" fill="none" stroke="black" stroke-width="1"><path d="M0 5.5h10"/></svg>"##;
 const ICON_CAPTION_MAX: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" fill="none" stroke="black" stroke-width="1"><rect x="0.5" y="0.5" width="9" height="9"/></svg>"##;
 const ICON_CAPTION_RESTORE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" fill="none" stroke="black" stroke-width="1"><rect x="0.5" y="2.5" width="7" height="7"/><path d="M2.5 2.5V0.5h7v7H7.5"/></svg>"##;
@@ -33,6 +50,22 @@ pub const ARROW_LEFT: &str = "icons/arrow-left.svg";
 pub const SEARCH: &str = "icons/search.svg";
 pub const INBOX: &str = "icons/inbox.svg";
 pub const CHECK: &str = "icons/check.svg";
+pub const HOME: &str = "icons/home.svg";
+pub const NOTES: &str = "icons/notes.svg";
+pub const SAVED: &str = "icons/saved.svg";
+pub const PROFILES: &str = "icons/profiles.svg";
+pub const PROJECTS: &str = "icons/projects.svg";
+pub const TOOLS: &str = "icons/tools.svg";
+pub const SETTINGS: &str = "icons/settings.svg";
+pub const PLUS: &str = "icons/plus.svg";
+pub const SIDE_LIST: &str = "icons/side-list.svg";
+pub const BACK: &str = "icons/back.svg";
+pub const COPY: &str = "icons/copy.svg";
+pub const STAR: &str = "icons/star.svg";
+pub const STAR_FULL: &str = "icons/star-full.svg";
+pub const BULLETS: &str = "icons/bullets.svg";
+pub const NUMBERS: &str = "icons/numbers.svg";
+pub const PLAY: &str = "icons/play.svg";
 pub const CAPTION_MIN: &str = "icons/caption-min.svg";
 pub const CAPTION_MAX: &str = "icons/caption-max.svg";
 pub const CAPTION_RESTORE: &str = "icons/caption-restore.svg";
@@ -51,6 +84,22 @@ impl AssetSource for InlineAssets {
             SEARCH => Some(ICON_SEARCH),
             INBOX => Some(ICON_INBOX),
             CHECK => Some(ICON_CHECK),
+            HOME => Some(ICON_HOME),
+            NOTES => Some(ICON_NOTES),
+            SAVED => Some(ICON_SAVED),
+            PROFILES => Some(ICON_PROFILES),
+            PROJECTS => Some(ICON_PROJECTS),
+            TOOLS => Some(ICON_TOOLS),
+            SETTINGS => Some(ICON_SETTINGS),
+            PLUS => Some(ICON_PLUS),
+            SIDE_LIST => Some(ICON_SIDE_LIST),
+            BACK => Some(ICON_BACK),
+            COPY => Some(ICON_COPY),
+            STAR => Some(ICON_STAR),
+            STAR_FULL => Some(ICON_STAR_FULL),
+            BULLETS => Some(ICON_BULLETS),
+            NUMBERS => Some(ICON_NUMBERS),
+            PLAY => Some(ICON_PLAY),
             CAPTION_MIN => Some(ICON_CAPTION_MIN),
             CAPTION_MAX => Some(ICON_CAPTION_MAX),
             CAPTION_RESTORE => Some(ICON_CAPTION_RESTORE),
@@ -70,6 +119,22 @@ impl AssetSource for InlineAssets {
             SEARCH.into(),
             INBOX.into(),
             CHECK.into(),
+            HOME.into(),
+            NOTES.into(),
+            SAVED.into(),
+            PROFILES.into(),
+            PROJECTS.into(),
+            TOOLS.into(),
+            SETTINGS.into(),
+            PLUS.into(),
+            SIDE_LIST.into(),
+            BACK.into(),
+            COPY.into(),
+            STAR.into(),
+            STAR_FULL.into(),
+            BULLETS.into(),
+            NUMBERS.into(),
+            PLAY.into(),
             CAPTION_MIN.into(),
             CAPTION_MAX.into(),
             CAPTION_RESTORE.into(),

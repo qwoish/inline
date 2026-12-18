@@ -82,6 +82,7 @@ Plugin keys:
 | `name` | yes | What the person sees. |
 | `about` | yes | One sentence on what it does. |
 | `when` | for agents | One line telling agents when to use it. It's their only hint in their start-up guidance, so make it specific. |
+| `example` | no | What goes in, a `\|`, then what comes out, such as `5 ft \| 152.4 cm`. It's the face of the tool's tile, so you know the tool without reading its name. Without one, Inline draws the tile from the fields: a colour, a picture at two sizes, a strip of film, or your `about` sentence. |
 | `needs` | no | Programs your scripts run that `run` doesn't show, such as `[ffmpeg]`. The person sees them before keeping the plugin, and the check warns when one isn't installed. |
 | `tier` | no | `1` (the default) or `2`. |
 | `actions` | yes | A list of actions, below. |

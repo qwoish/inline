@@ -3,33 +3,95 @@
 //! waiting sentence.
 
 use gpui::{
-    AnimationExt, AnyElement, App, ElementId, FontWeight, HighlightStyle, InteractiveElement,
-    IntoElement, ParentElement, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement,
-    Styled, StyledText, Window, div, prelude::FluentBuilder,
+    AnyElement, App, FontWeight, HighlightStyle, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledText, Window,
+    div, prelude::FluentBuilder,
 };
 use gpui_component::scroll::Scrollbar;
 
 use crate::components::{ClickHandler, Link, LinkTone, motion};
 use crate::theme::{self, Palette, TextStyled};
 
-/// The centred page column (max 1000) inside a scroll area. `page_key` changes whenever the
-/// page or its mode changes, which replays the fade-and-rise.
+/// The line at the top of a page that runs edge to edge (Saved, Tools): its name, then what
+/// you can do there, at the right.
+#[derive(IntoElement)]
+pub struct PageTop {
+    palette: Palette,
+    title: SharedString,
+    beside: Vec<AnyElement>,
+    children: Vec<AnyElement>,
+}
+
+impl PageTop {
+    pub fn new(palette: Palette, title: impl Into<SharedString>) -> Self {
+        Self {
+            palette,
+            title: title.into(),
+            beside: Vec::new(),
+            children: Vec::new(),
+        }
+    }
+
+    /// Next to the name, such as which part of the page is showing.
+    pub fn beside(mut self, el: impl IntoElement) -> Self {
+        self.beside.push(el.into_any_element());
+        self
+    }
+
+    pub fn child(mut self, el: impl IntoElement) -> Self {
+        self.children.push(el.into_any_element());
+        self
+    }
+}
+
+impl RenderOnce for PageTop {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div()
+            .w_full()
+            .px(theme::r(theme::PAGE_EDGE_PX))
+            .pt(theme::s20())
+            .pb(theme::s16())
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(theme::s12())
+            .child(
+                div()
+                    .mr(theme::s8())
+                    .text_token(theme::TITLE)
+                    .text_color(self.palette.text)
+                    .child(self.title),
+            )
+            .children(self.beside)
+            .child(div().flex_1())
+            .children(self.children)
+    }
+}
+
+/// The centred page column (max 1000) inside a scroll area. It never animates, so only what
+/// you clicked changes.
 #[derive(IntoElement)]
 pub struct PageFrame {
     scroll_handle: ScrollHandle,
-    page_key: u64,
+    wide: bool,
     gap: bool,
     children: Vec<AnyElement>,
 }
 
 impl PageFrame {
-    pub fn new(scroll_handle: ScrollHandle, page_key: u64) -> Self {
+    pub fn new(scroll_handle: ScrollHandle) -> Self {
         Self {
             scroll_handle,
-            page_key,
+            wide: false,
             gap: true,
             children: Vec::new(),
         }
+    }
+
+    /// Edge to edge, with no column: covers, walls and shelves.
+    pub fn wide(mut self) -> Self {
+        self.wide = true;
+        self
     }
 
     pub fn child(mut self, child: impl IntoElement) -> Self {
@@ -44,24 +106,22 @@ impl PageFrame {
 }
 
 impl RenderOnce for PageFrame {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let narrow = theme::layout_width(window) < theme::NARROW_WIDTH;
+        let wide = self.wide;
         let column = div()
             .relative()
             .w_full()
-            .max_w(theme::column_max_width())
-            .mx_auto()
-            .pt(theme::page_pad_top())
+            .when(!wide, |el| {
+                el.max_w(theme::column_max_width())
+                    .mx_auto()
+                    .pt(theme::page_pad_top())
+            })
             .pb(theme::page_pad_bottom())
             .flex()
             .flex_col()
-            .when(self.gap, |el| el.gap(theme::block_gap()))
-            .children(self.children)
-            .with_animation(
-                ElementId::NamedInteger("page".into(), self.page_key),
-                motion::animation(theme::T_PAGE_MS, cx),
-                |el, d| el.opacity(d).top(theme::page_rise(d)),
-            );
+            .when(self.gap && !wide, |el| el.gap(theme::block_gap()))
+            .children(self.children);
 
         div()
             .relative()
@@ -74,7 +134,7 @@ impl RenderOnce for PageFrame {
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll_handle)
-                    .px(theme::page_pad_x(narrow))
+                    .when(!wide, |el| el.px(theme::page_pad_x(narrow)))
                     .child(column),
             )
             .child(Scrollbar::vertical(&self.scroll_handle))

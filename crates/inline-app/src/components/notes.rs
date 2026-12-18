@@ -582,7 +582,7 @@ impl RenderOnce for AddBox {
                     .px(theme::add_box_pad_x())
                     .py(theme::add_box_pad_y())
                     .rounded(theme::r_row())
-                    .bg(pal.shell)
+                    .bg(pal.well)
                     .border(line)
                     .border_color(pal.line)
                     .text_token(theme::BODY)

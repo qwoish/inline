@@ -3,8 +3,6 @@
 //!
 //! Composes only `crate::components` and `crate::theme`.
 
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -20,12 +18,11 @@ use inline_core::{ContentChange, ReviewStatus, Saved, Vault};
 
 use crate::clipboard::ClipboardTracker;
 use crate::components::{
-    AgentLine, AgentSheet, Button, ButtonKind, CaptureKind, FloatAlign, HomePage, HotkeyNote,
-    IndexHandler, InlineEditor, LineAnchors, MotionPrefs, NOTES_PLACEHOLDER, OpenedRule, PageFrame,
-    PageHeader, PluginPage, ProfileMenu, ProfileSection, ProjectList, ProjectOverview, RequestPage,
-    RuleRow, SearchPanel, SearchRow, Segmented, SettingsPage, SettingsViewData, StrHandler,
-    SwitcherEntry, ToastItem, ToastStack, TopBar, TopBarAnchors, TopBarTab, WaitingLine,
-    count_word, dismiss_layer, empty_state, float_at, sentence_case, sync_component_theme,
+    AgentLine, AgentSheet, Button, ButtonKind, CaptureKind, FloatAlign, HotkeyNote, IndexHandler,
+    InlineEditor, LineAnchors, MotionPrefs, NOTES_PLACEHOLDER, OpenedRule, PageFrame, PageHeader,
+    PluginPage, ProfileSection, ProjectOverview, RequestPage, RuleRow, Segmented, SettingsPage,
+    SettingsViewData, StrHandler, TitleBarAnchors, ToastItem, ToastStack, WaitingLine, count_word,
+    dismiss_layer, empty_state, float_at, sentence_case, sync_component_theme,
 };
 use crate::hotkey_tray::{AppEvent, HotkeySlot, HotkeyTrayHandle};
 use crate::keys::{self, Hotkey, Mods};
@@ -38,11 +35,16 @@ use crate::thumbs::ThumbCache;
 use crate::views::capture_window::CaptureStart;
 
 mod gallery;
+mod home;
 mod notes;
 mod projects;
 mod saved;
+mod shell;
 mod tools;
 mod workflows;
+
+/// How many notes and saved things Inline remembers as touched last.
+const RECENT: usize = 16;
 
 const SCALE_STEPS: [f32; 4] = [0.90, 1.0, 1.25, 1.5];
 
@@ -50,10 +52,11 @@ const SCALE_STEPS: [f32; 4] = [0.90, 1.0, 1.25, 1.5];
 pub struct LaunchOptions {
     pub profile: String,
     pub start_home: bool,
+    /// Opens this address (`--at`), such as `note:01J…` or `tools` (tabs.rs).
+    pub start_at: Option<String>,
     pub sample_plugins: bool,
     /// Starts with every Tier 2 plugin off (`--no-plugins`).
     pub no_plugins: bool,
-    pub start_hover_profile: Option<usize>,
     pub start_plugin_tab: Option<String>,
     /// Opens this Tier 1 tool (`--tool`), with this file in it (`--tool-file`).
     pub start_tool: Option<String>,
@@ -64,7 +67,6 @@ pub struct LaunchOptions {
     pub scale_override: Option<f32>,
     pub open_index: Option<usize>,
     pub start_edit_index: Option<usize>,
-    pub start_menu_open: bool,
     pub start_agent_view: bool,
     pub start_search_open: bool,
     pub start_search_query: Option<String>,
@@ -139,9 +141,9 @@ impl Default for LaunchOptions {
         Self {
             profile: "main".to_string(),
             start_home: true,
+            start_at: None,
             sample_plugins: false,
             no_plugins: false,
-            start_hover_profile: None,
             start_plugin_tab: None,
             start_tool: None,
             start_tool_file: None,
@@ -150,7 +152,6 @@ impl Default for LaunchOptions {
             scale_override: None,
             open_index: None,
             start_edit_index: None,
-            start_menu_open: false,
             start_agent_view: false,
             start_search_open: false,
             start_search_query: None,
@@ -203,6 +204,8 @@ enum ActivePage {
     Plugin(String),
     AgentView,
     Settings,
+    /// Every project.
+    Projects,
     /// A project's Overview, by name.
     Project(String),
     NewProject,
@@ -217,6 +220,8 @@ enum ActivePage {
     Note(String),
     /// The open Tier 1 tool (`tools.open`).
     Tool,
+    /// The shelf of every tool.
+    Tools,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -302,15 +307,16 @@ pub struct MainWindow {
     profile_add_anchor: crate::components::Anchor,
     profile_add_open: bool,
     recent: Vec<inline_core::Note>,
-    return_page: ActivePage,
-    home_focused: Option<usize>,
+    shell: shell::ShellUi,
+    /// Home's box that keeps whatever you put in it.
+    catch_input: Entity<InputState>,
+    _catch_sub: Subscription,
     /// Whether Home's Needs you list is expanded below the slim banner.
     inbox_open: bool,
     inbox_rules: std::collections::HashMap<String, Vec<InboxRuleRow>>,
     profiles_cache: Vec<inline_core::Profile>,
     plugin_view: usize,
-    anchors: Rc<TopBarAnchors>,
-    history: Vec<String>,
+    anchors: Rc<TitleBarAnchors>,
     open_item_id: Option<String>,
     closing_item_id: Option<String>,
     confirm_remove: Option<RemoveConfirmation>,
@@ -321,10 +327,8 @@ pub struct MainWindow {
     edit_conflict: bool,
     _edit_sub: Option<Subscription>,
     review_mode: bool,
-    menu_open: bool,
     search_open: bool,
     search_input: Entity<InputState>,
-    search_rows: Vec<SearchRow>,
     local_search: Option<inline_core::SearchSnapshot>,
     local_search_pending: bool,
     local_search_revision: u64,
@@ -339,7 +343,6 @@ pub struct MainWindow {
     theme_mode: ThemeMode,
     reduce_motion: bool,
     focused_row: Option<usize>,
-    menu_focused: usize,
     keyboard_focus: bool,
     copied: bool,
     toasts: Vec<ToastItem>,
@@ -439,7 +442,7 @@ impl MainWindow {
         let vault_stamp = VaultStamp::capture(&vault);
         let reminder_date = crate::notes_model::local_date_in(0);
         let (home, loaded_profiles, projects_cache) =
-            HomeModel::load_with_data(&vault, &thumbs, opts.sample_plugins, &[]);
+            HomeModel::load_with_data(&vault, opts.sample_plugins, &[]);
         let page = PageModel::from_loaded_profiles_with_saved(
             &vault,
             &opts.profile,
@@ -455,22 +458,23 @@ impl MainWindow {
                 .filter(|r| r.link_target.is_none())
                 .map(|r| r.id.clone())
         });
-        let menu_focused = page.switcher.iter().position(|e| e.is_current).unwrap_or(0);
-
-        let search_input = cx.new(|cx| {
-            let mut s = InputState::new(window, cx)
-                .placeholder("Search rules, references, profiles… (in:ui, is:dislike)");
-            if let Some(ref q) = opts.start_search_query {
-                s.set_value(q.clone(), window, cx);
-            }
-            s
-        });
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Go to anything"));
         let search_sub =
             cx.subscribe_in(&search_input, window, |this, _, ev, window, cx| match ev {
                 InputEvent::Change => this.refresh_search(cx),
-                InputEvent::PressEnter { .. } => this.pick_selected_search(window, cx),
+                InputEvent::PressEnter { .. } => {
+                    this.pick_found(this.search_selected, false, window, cx)
+                }
                 _ => {}
             });
+
+        let catch_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Write a note, or paste a link"));
+        let catch_sub = cx.subscribe_in(&catch_input, window, |this, _, ev, window, cx| {
+            if let InputEvent::PressEnter { .. } = ev {
+                this.catch(window, cx);
+            }
+        });
 
         // Switching to another app while recording a hotkey cancels it. Coming back re-reads
         // the account checks, so a fix run in a terminal shows at once.
@@ -515,14 +519,6 @@ impl MainWindow {
         } else {
             ActivePage::Profile
         };
-        let return_page = if opts.start_home || opts.start_plugin_tab.is_some() {
-            ActivePage::Home
-        } else if active_page == ActivePage::Gallery {
-            ActivePage::Gallery
-        } else {
-            ActivePage::Profile
-        };
-
         let hotkey_notes = hotkey_handle
             .as_ref()
             .map(|h| h.initial_errors.clone().map(|e| e.map(HotkeyNote::error)))
@@ -534,7 +530,8 @@ impl MainWindow {
         let gallery = gallery::GalleryUi::new(window, cx);
         let notes = notes::NotesUi::new(window, cx);
 
-        let recent = vault.recent_notes(6);
+        let recent = vault.recent_notes(RECENT);
+        let shell = shell::ShellUi::new(&settings);
         let mut this = Self {
             vault,
             settings,
@@ -565,14 +562,14 @@ impl MainWindow {
             profile_add_anchor: Rc::new(std::cell::Cell::new(None)),
             profile_add_open: false,
             recent,
-            return_page,
-            home_focused: None,
+            shell,
+            catch_input,
+            _catch_sub: catch_sub,
             inbox_open: opts.start_needs_expanded,
             inbox_rules: inbox_rules(&loaded_profiles),
             profiles_cache: loaded_profiles,
             plugin_view: 0,
-            anchors: Rc::new(TopBarAnchors::default()),
-            history: Vec::new(),
+            anchors: Rc::new(TitleBarAnchors::default()),
             open_item_id,
             closing_item_id: None,
             confirm_remove: None,
@@ -583,10 +580,8 @@ impl MainWindow {
             edit_conflict: false,
             _edit_sub: None,
             review_mode: false,
-            menu_open: opts.start_menu_open,
             search_open: opts.start_search_open,
             search_input,
-            search_rows: Vec::new(),
             local_search: None,
             local_search_pending: false,
             local_search_revision: 0,
@@ -600,7 +595,6 @@ impl MainWindow {
             theme_mode,
             reduce_motion,
             focused_row: None,
-            menu_focused,
             keyboard_focus: false,
             copied: false,
             toasts: Vec::new(),
@@ -664,7 +658,6 @@ impl MainWindow {
         }
         if let Some(pic) = opts.start_markup.clone() {
             crate::first_party::open_in_markup(&pic, cx);
-            this.tools.last = Some(format!("t2:{}", crate::first_party::markup::ID));
         }
         if let Some(id) = opts.start_tool.clone() {
             this.tools.plugins = this.vault.plugins();
@@ -727,6 +720,14 @@ impl MainWindow {
         if !matches!(this.active_page, ActivePage::Note(_) | ActivePage::Notes) {
             this.load_about(cx);
         }
+        // Launch flags open a page of their own. Otherwise the tabs from last time come back.
+        if let Some(at) = opts.start_at.as_deref() {
+            if let Some(address) = crate::tabs::Address::parse(at) {
+                this.open_address(&address, window, cx);
+            }
+        } else if this.active_page == ActivePage::Home && !opts.bench_4c {
+            this.show_tab(window, cx);
+        }
         drop(startup_batch);
 
         if opts.start_review && this.active_page == ActivePage::Profile {
@@ -734,9 +735,8 @@ impl MainWindow {
         }
 
         if opts.start_search_open {
-            this.load_local_search(cx);
-            this.refresh_search(cx);
-            this.search_input.update(cx, |s, cx| s.focus(window, cx));
+            let typed = opts.start_search_query.clone().unwrap_or_default();
+            this.open_go(&typed, false, window, cx);
         }
 
         if opts.start_recording {
@@ -929,7 +929,6 @@ impl MainWindow {
             let _batch = self.vault.read_batch();
             let (h, profs, _projs) = HomeModel::load_with_data(
                 &self.vault,
-                &self.thumbs,
                 self.sample_plugins,
                 &self.accepted_plugin_ids,
             );
@@ -952,13 +951,13 @@ impl MainWindow {
 
         // 2. Profile navigation
         let t = std::time::Instant::now();
-        self.navigate_to("ui", true, cx);
+        self.navigate_to("ui", cx);
         let cold_nav = t.elapsed().as_secs_f64() * 1000.0;
         let mut warm_nav = Vec::new();
         for i in 0..10 {
             let target = if i % 2 == 0 { "main" } else { "ui" };
             let t = std::time::Instant::now();
-            self.navigate_to(target, false, cx);
+            self.navigate_to(target, cx);
             warm_nav.push(t.elapsed().as_secs_f64() * 1000.0);
         }
         print_row("profile_nav", cold_nav, &warm_nav);
@@ -1008,7 +1007,7 @@ impl MainWindow {
         let mut capture_note_list = Vec::new();
         for _ in 0..11 {
             let t = std::time::Instant::now();
-            let _profiles = PageModel::switcher_only(&self.vault, "main");
+            let _profiles = PageModel::switcher_only(&self.vault);
             let _places = crate::notes_model::places(&self.vault);
             capture_open.push(t.elapsed().as_secs_f64() * 1000.0);
             let t = std::time::Instant::now();
@@ -1210,6 +1209,7 @@ impl MainWindow {
                 return;
             }
         }
+        self.shell.notes_changed();
         self.local_search = None;
         self.local_search_pending = false;
         self.local_search_revision += 1;
@@ -1227,8 +1227,6 @@ impl MainWindow {
                 &self.projects_cache,
                 &mut self.home.needs,
             );
-            self.home
-                .refresh_card_photos(&self.vault, &self.thumbs, &self.profiles_cache);
             if let Some(profile) = self
                 .profiles_cache
                 .iter()
@@ -1264,12 +1262,8 @@ impl MainWindow {
         let name = self.page.profile_name.clone();
         let vault = self.vault.clone();
         let _batch = vault.read_batch();
-        let (home, loaded_profiles, projects) = HomeModel::load_with_data(
-            &self.vault,
-            &self.thumbs,
-            self.sample_plugins,
-            &self.accepted_plugin_ids,
-        );
+        let (home, loaded_profiles, projects) =
+            HomeModel::load_with_data(&self.vault, self.sample_plugins, &self.accepted_plugin_ids);
         self.inbox_rules = inbox_rules(&loaded_profiles);
         self.page = PageModel::from_loaded_profiles_with_saved(
             &self.vault,
@@ -1336,7 +1330,6 @@ impl MainWindow {
                 self.load_about(cx);
                 self.open_fix = None;
                 self.copied = false;
-                self.menu_open = false;
                 self.search_open = false;
                 self.scroll_handle.set_offset(gpui::Point::default());
                 cx.notify();
@@ -1358,7 +1351,6 @@ impl MainWindow {
                 self.request = Some(m);
                 self.hot_line = None;
                 self.line_anchors.borrow_mut().clear();
-                self.menu_open = false;
                 self.search_open = false;
                 self.scroll_handle.set_offset(gpui::Point::default());
                 cx.notify();
@@ -1599,6 +1591,9 @@ impl MainWindow {
                 self.notes_input
                     .update(cx, |s, cx| s.set_value("", window, cx));
                 self.request = None;
+                self.shell
+                    .tabs
+                    .forget(&crate::tabs::Address::Request(m.id.clone()));
                 self.go_home(cx);
                 let message = match status {
                     ReviewStatus::Approved => format!("Approved. {} has your answer.", m.by),
@@ -1735,11 +1730,7 @@ impl MainWindow {
         if self.block_for_project_editor(cx) {
             return;
         }
-        if self.active_page != ActivePage::Settings {
-            self.return_page = self.active_page.clone();
-        }
         self.active_page = ActivePage::Settings;
-        self.menu_open = false;
         self.search_open = false;
         self.inbox_open = false;
         self.profile_add_open = false;
@@ -1749,20 +1740,15 @@ impl MainWindow {
     }
 
     fn go_home(&mut self, cx: &mut Context<Self>) {
-        let (home, loaded_profiles, projects) = HomeModel::load_with_data(
-            &self.vault,
-            &self.thumbs,
-            self.sample_plugins,
-            &self.accepted_plugin_ids,
-        );
+        let (home, loaded_profiles, projects) =
+            HomeModel::load_with_data(&self.vault, self.sample_plugins, &self.accepted_plugin_ids);
         self.inbox_rules = inbox_rules(&loaded_profiles);
         self.profiles_cache = loaded_profiles;
         self.projects_cache = projects;
         self.home = home;
-        self.recent = self.vault.recent_notes(6);
+        self.recent = self.vault.recent_notes(RECENT);
         self.rebuild_saved_entries();
         self.active_page = ActivePage::Home;
-        self.menu_open = false;
         self.search_open = false;
         self.inbox_open = false;
         self.profile_add_open = false;
@@ -1770,7 +1756,6 @@ impl MainWindow {
         self.open_item_id = None;
         self.closing_item_id = None;
         self.cancel_edit_silent();
-        self.home_focused = None;
         self.open_fix = None;
         self.gallery.selected_id = None;
         self.gallery.add_image = None;
@@ -1784,12 +1769,8 @@ impl MainWindow {
         if action_id == "knock-fix-4" && !self.accepted_plugin_ids.iter().any(|id| id == action_id)
         {
             self.accepted_plugin_ids.push(action_id.to_string());
-            self.home = HomeModel::load(
-                &self.vault,
-                &self.thumbs,
-                self.sample_plugins,
-                &self.accepted_plugin_ids,
-            );
+            self.home =
+                HomeModel::load(&self.vault, self.sample_plugins, &self.accepted_plugin_ids);
             self.push_toast(
                 format!("Sample only. A real Knock would run {command}."),
                 None,
@@ -1830,23 +1811,16 @@ impl MainWindow {
 
     pub(super) fn open_plugin(&mut self, plugin_id: &str, cx: &mut Context<Self>) {
         if self.active_page != ActivePage::Plugin(plugin_id.to_string()) {
-            self.return_page = self.active_page.clone();
-        }
-        if self.active_page != ActivePage::Plugin(plugin_id.to_string()) {
             self.plugin_view = 0;
         }
         self.active_page = ActivePage::Plugin(plugin_id.to_string());
-        if crate::tier2::IN_THE_MENU.contains(&plugin_id) {
-            self.tools.last = Some(format!("t2:{plugin_id}"));
-        }
-        self.menu_open = false;
         self.search_open = false;
         self.scroll_handle.set_offset(gpui::Point::default());
         cx.notify();
     }
 
     fn review_profile_from_home(&mut self, profile_name: &str, cx: &mut Context<Self>) {
-        self.navigate_to(profile_name, false, cx);
+        self.navigate_to(profile_name, cx);
         self.review_mode = true;
         cx.notify();
     }
@@ -1895,14 +1869,10 @@ impl MainWindow {
         .detach();
     }
 
-    fn navigate_to(&mut self, profile_name: &str, push_history: bool, cx: &mut Context<Self>) {
+    fn navigate_to(&mut self, profile_name: &str, cx: &mut Context<Self>) {
         if profile_name == self.page.profile_name && self.active_page == ActivePage::Profile {
-            self.menu_open = false;
             cx.notify();
             return;
-        }
-        if push_history && profile_name != self.page.profile_name {
-            self.history.push(self.page.profile_name.clone());
         }
         let vault = self.vault.clone();
         let _batch = vault.read_batch_with_profiles(&self.profiles_cache);
@@ -1916,73 +1886,6 @@ impl MainWindow {
         self.active_page = ActivePage::Profile;
         self.reset_profile_ui(cx);
         cx.notify();
-    }
-
-    fn go_back(&mut self, cx: &mut Context<Self>) {
-        if self.project_editor.is_some()
-            && matches!(
-                self.active_page,
-                ActivePage::NewProject | ActivePage::Project(_)
-            )
-        {
-            self.cancel_project_edit(cx);
-            return;
-        }
-        match self.active_page {
-            ActivePage::Settings | ActivePage::Plugin(_) | ActivePage::Tool => {
-                let target = match &self.return_page {
-                    ActivePage::Home => ActivePage::Home,
-                    ActivePage::Gallery if self.page.has_photos() => ActivePage::Gallery,
-                    p @ (ActivePage::Project(_)
-                    | ActivePage::ProjectAgent(_)
-                    | ActivePage::Request(_)
-                    | ActivePage::Notes
-                    | ActivePage::Saved
-                    | ActivePage::Note(_)) => p.clone(),
-                    _ => ActivePage::Profile,
-                };
-                self.active_page = target;
-                cx.notify();
-                return;
-            }
-            ActivePage::AgentView => {
-                self.active_page = if self.gallery.return_to_gallery && self.page.has_photos() {
-                    ActivePage::Gallery
-                } else {
-                    ActivePage::Profile
-                };
-                cx.notify();
-                return;
-            }
-            ActivePage::NewProject => {
-                self.go_home(cx);
-                return;
-            }
-            ActivePage::Home => return,
-            ActivePage::Project(_) | ActivePage::ProjectAgent(_) | ActivePage::Request(_) => {
-                self.go_home(cx);
-                return;
-            }
-            ActivePage::Notes | ActivePage::Saved => {
-                self.go_home(cx);
-                return;
-            }
-            ActivePage::Note(_) => {
-                self.note_back(cx);
-                return;
-            }
-            ActivePage::Workflows => {
-                self.active_page = ActivePage::Profile;
-                cx.notify();
-                return;
-            }
-            ActivePage::Profile | ActivePage::Gallery => {}
-        }
-        if let Some(prev) = self.history.pop() {
-            self.navigate_to(&prev, false, cx);
-        } else {
-            self.go_home(cx);
-        }
     }
 
     fn toggle_item(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -2022,25 +1925,6 @@ impl MainWindow {
         .detach();
     }
 
-    fn toggle_menu(&mut self, cx: &mut Context<Self>) {
-        if self.block_for_project_editor(cx) {
-            return;
-        }
-        self.menu_open = !self.menu_open;
-        if self.menu_open {
-            self.search_open = false;
-            self.profile_add_open = false;
-            self.inbox_open = false;
-            self.menu_focused = self
-                .page
-                .switcher
-                .iter()
-                .position(|e| e.is_current)
-                .unwrap_or(0);
-        }
-        cx.notify();
-    }
-
     fn toggle_agent_view(&mut self, cx: &mut Context<Self>) {
         if self.active_page == ActivePage::AgentView {
             self.active_page = if self.gallery.return_to_workflows
@@ -2058,7 +1942,6 @@ impl MainWindow {
             self.active_page = ActivePage::AgentView;
             self.gallery.selected_id = None;
         }
-        self.menu_open = false;
         self.search_open = false;
         self.inbox_open = false;
         self.profile_add_open = false;
@@ -2091,140 +1974,10 @@ impl MainWindow {
         .detach();
     }
 
-    fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.block_for_project_editor(cx) {
-            return;
-        }
-        self.search_open = true;
-        self.profile_add_open = false;
-        self.inbox_open = false;
-        self.load_local_search(cx);
-        self.menu_open = false;
-        self.search_selected = 0;
-        self.refresh_search(cx);
-        self.search_input.update(cx, |s, cx| s.focus(window, cx));
-        cx.notify();
-    }
-
     fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search_open = false;
         self.focus_handle.focus(window);
         cx.notify();
-    }
-
-    fn refresh_search(&mut self, cx: &mut Context<Self>) {
-        let query = self.search_input.read(cx).value().to_string();
-        let mut hits: Vec<SearchRow> = if query.trim().is_empty() {
-            // Show all profiles as starting quick-jump suggestions when query is empty.
-            self.page
-                .switcher
-                .iter()
-                .map(|e| SearchRow {
-                    profile: e.name.clone(),
-                    profile_title: e.title.clone(),
-                    section: "Profile".to_string(),
-                    item_id: None,
-                    text: e.title.clone(),
-                })
-                .collect()
-        } else {
-            let titles: std::collections::HashMap<String, String> = self
-                .page
-                .switcher
-                .iter()
-                .map(|e| (e.name.clone(), e.title.clone()))
-                .collect();
-            if self.search_snapshot.is_none() {
-                self.search_snapshot = self.vault.search_snapshot().ok();
-            }
-            let raw_hits = match &self.search_snapshot {
-                Some(snap) => snap.query(&query),
-                None => self.vault.search_filtered(&query).unwrap_or_default(),
-            };
-            raw_hits
-                .into_iter()
-                .map(|h| {
-                    let pt = titles
-                        .get(&h.profile)
-                        .cloned()
-                        .unwrap_or_else(|| h.profile.clone());
-                    SearchRow {
-                        profile: h.profile,
-                        profile_title: pt,
-                        section: h.section,
-                        item_id: h.id,
-                        text: h.text,
-                    }
-                })
-                .collect()
-        };
-        if let Some(local) = &self.local_search
-            && !query.trim().is_empty()
-        {
-            let profile_titles: std::collections::HashMap<&str, &str> = self
-                .page
-                .switcher
-                .iter()
-                .map(|e| (e.name.as_str(), e.title.as_str()))
-                .collect();
-            hits.extend(local.query(&query).into_iter().map(|hit| {
-                let page = if matches!(hit.section.as_str(), "Website" | "Saved picture") {
-                    "saved:"
-                } else {
-                    "note:"
-                };
-                let label = profile_titles
-                    .get(hit.profile.as_str())
-                    .map(|t| (*t).to_string())
-                    .or_else(|| {
-                        self.projects_cache
-                            .iter()
-                            .find(|p| p.name == hit.profile)
-                            .map(|p| p.title())
-                    })
-                    .unwrap_or(hit.profile);
-                SearchRow {
-                    profile: page.into(),
-                    profile_title: label,
-                    section: hit.section,
-                    item_id: hit.id,
-                    text: hit.text,
-                }
-            }));
-        }
-        self.search_rows = hits;
-        self.search_selected = 0;
-        cx.notify();
-    }
-
-    fn pick_search_row(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(row) = self.search_rows.get(idx).cloned() else {
-            return;
-        };
-        self.search_open = false;
-        if let Some(id) = &row.item_id {
-            match row.profile.as_str() {
-                "saved:" => {
-                    self.open_saved_tab(Some(id), cx);
-                    return;
-                }
-                "note:" => {
-                    self.open_note(id, window, cx);
-                    return;
-                }
-                _ => {}
-            }
-        }
-        self.navigate_to(&row.profile, true, cx);
-        if let Some(id) = row.item_id {
-            self.open_item_id = Some(id);
-        }
-        self.focus_handle.focus(window);
-        cx.notify();
-    }
-
-    fn pick_selected_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.pick_search_row(self.search_selected, window, cx);
     }
 
     fn begin_edit_when(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2895,6 +2648,9 @@ impl MainWindow {
             cx.notify();
             return;
         }
+        if self.shell_key(ev, window, cx) {
+            return;
+        }
         if self.project_editor.is_some()
             && matches!(
                 self.active_page,
@@ -2938,7 +2694,7 @@ impl MainWindow {
         }
         if key == "escape" && self.active_page == ActivePage::Saved {
             if !self.dismiss_saved(cx) {
-                self.go_back(cx);
+                self.go_back(window, cx);
             }
             return;
         }
@@ -2952,7 +2708,7 @@ impl MainWindow {
         }
         if key == "escape" && self.active_page == ActivePage::Workflows {
             if !self.dismiss_workflows(cx) {
-                self.go_back(cx);
+                self.go_back(window, cx);
             }
             return;
         }
@@ -2993,24 +2749,15 @@ impl MainWindow {
                     return;
                 }
                 "down" => {
-                    self.keyboard_focus = true;
-                    if !self.search_rows.is_empty() {
-                        self.search_selected = (self.search_selected + 1) % self.search_rows.len();
-                        cx.notify();
-                    }
+                    self.move_found(true, cx);
                     return;
                 }
                 "up" => {
-                    self.keyboard_focus = true;
-                    if !self.search_rows.is_empty() {
-                        self.search_selected = (self.search_selected + self.search_rows.len() - 1)
-                            % self.search_rows.len();
-                        cx.notify();
-                    }
+                    self.move_found(false, cx);
                     return;
                 }
                 "enter" => {
-                    self.pick_selected_search(window, cx);
+                    self.pick_found(self.search_selected, mods.control, window, cx);
                     return;
                 }
                 _ => return,
@@ -3061,10 +2808,6 @@ impl MainWindow {
 
         if mods.control && !mods.alt && !mods.shift {
             match key {
-                "k" | "K" => {
-                    self.open_search(window, cx);
-                    return;
-                }
                 "n" | "N" => {
                     self.open_capture_here(cx);
                     return;
@@ -3089,11 +2832,6 @@ impl MainWindow {
                         self.paste_saved(window, cx);
                         return;
                     }
-                }
-                "p" | "P" => {
-                    self.keyboard_focus = true;
-                    self.toggle_menu(cx);
-                    return;
                 }
                 "," => {
                     self.open_settings(cx);
@@ -3124,13 +2862,12 @@ impl MainWindow {
 
         if mods.alt && !mods.control && key == "left" {
             self.keyboard_focus = true;
-            self.go_back(cx);
+            self.go_back(window, cx);
             return;
         }
 
         // Single-key shortcuts on the profile page.
-        if !mods.control && !mods.alt && self.active_page == ActivePage::Profile && !self.menu_open
-        {
+        if !mods.control && !mods.alt && self.active_page == ActivePage::Profile {
             if key.eq_ignore_ascii_case("e")
                 && let Some(open_id) = self.open_item_id.clone()
                 && let Some(row) = self
@@ -3163,7 +2900,6 @@ impl MainWindow {
         if !mods.control
             && !mods.alt
             && self.active_page == ActivePage::Gallery
-            && !self.menu_open
             && key == "delete"
             && self.gallery.selected_id.is_some()
         {
@@ -3174,7 +2910,6 @@ impl MainWindow {
         if !mods.control
             && !mods.alt
             && self.active_page == ActivePage::Saved
-            && !self.menu_open
             && !self.saved.has_draft()
             && key == "delete"
             && let Some(id) = self.saved.selected_id().map(str::to_owned)
@@ -3186,19 +2921,19 @@ impl MainWindow {
         match key {
             "escape" => {
                 self.keyboard_focus = true;
-                if self.menu_open {
-                    self.menu_open = false;
-                    cx.notify();
-                } else if self.active_page == ActivePage::Gallery {
+                if self.active_page == ActivePage::Gallery {
                     if self.gallery.selected_id.is_some() {
                         self.close_photo_panel(cx);
                     } else {
-                        self.go_back(cx);
+                        self.go_back(window, cx);
                     }
                 } else if matches!(
                     self.active_page,
                     ActivePage::Settings
                         | ActivePage::Plugin(_)
+                        | ActivePage::Tool
+                        | ActivePage::Tools
+                        | ActivePage::Projects
                         | ActivePage::AgentView
                         | ActivePage::Project(_)
                         | ActivePage::ProjectAgent(_)
@@ -3206,37 +2941,27 @@ impl MainWindow {
                         | ActivePage::Notes
                         | ActivePage::Note(_)
                 ) {
-                    self.go_back(cx);
+                    self.go_back(window, cx);
                 } else if self.review_mode {
                     self.toggle_review(cx);
                 } else if self.open_item_id.is_some() {
                     self.close_open_item_animated(cx);
                 } else if self.active_page == ActivePage::Profile {
-                    self.go_back(cx);
+                    self.go_back(window, cx);
                 }
             }
             "right" | "down" => {
                 self.keyboard_focus = true;
-                if self.menu_open && key == "down" {
-                    let count = self.page.switcher.len();
-                    if count > 0 {
-                        self.menu_focused = (self.menu_focused + 1) % count;
-                        cx.notify();
-                    }
-                } else if self.active_page == ActivePage::Gallery
+                if self.active_page == ActivePage::Gallery
                     && key == "right"
-                    && !self.menu_open
                     && !self.page.photos.is_empty()
                 {
                     self.step_photo(1, cx);
                 } else if self.active_page == ActivePage::Saved
                     && key == "right"
-                    && !self.menu_open
                     && !self.saved.has_draft()
                 {
                     self.step_saved(1, cx);
-                } else if self.active_page == ActivePage::Home {
-                    self.move_home_focus(key, window, cx);
                 } else if self.active_page == ActivePage::Profile && key == "down" {
                     let count = self.page.flat_rows().len();
                     if count > 0 {
@@ -3250,26 +2975,16 @@ impl MainWindow {
             }
             "left" | "up" => {
                 self.keyboard_focus = true;
-                if self.menu_open && key == "up" {
-                    let count = self.page.switcher.len();
-                    if count > 0 {
-                        self.menu_focused = (self.menu_focused + count - 1) % count;
-                        cx.notify();
-                    }
-                } else if self.active_page == ActivePage::Gallery
+                if self.active_page == ActivePage::Gallery
                     && key == "left"
-                    && !self.menu_open
                     && !self.page.photos.is_empty()
                 {
                     self.step_photo(-1, cx);
                 } else if self.active_page == ActivePage::Saved
                     && key == "left"
-                    && !self.menu_open
                     && !self.saved.has_draft()
                 {
                     self.step_saved(-1, cx);
-                } else if self.active_page == ActivePage::Home {
-                    self.move_home_focus(key, window, cx);
                 } else if self.active_page == ActivePage::Profile && key == "up" {
                     let count = self.page.flat_rows().len();
                     if count > 0 {
@@ -3283,20 +2998,7 @@ impl MainWindow {
             }
             "enter" => {
                 self.keyboard_focus = true;
-                if self.menu_open {
-                    if let Some(entry) = self.page.switcher.get(self.menu_focused).cloned() {
-                        self.navigate_to(&entry.name, true, cx);
-                    }
-                } else if self.active_page == ActivePage::Home {
-                    if let Some(idx) = self.home_focused {
-                        let cards = self.home.cards.len();
-                        if let Some(card) = self.home.cards.get(idx).cloned() {
-                            self.open_profile_from_home(&card.name, cx);
-                        } else if let Some(p) = self.home.plugins.get(idx - cards).cloned() {
-                            self.open_plugin(&p.id, cx);
-                        }
-                    }
-                } else if self.active_page == ActivePage::AgentView {
+                if self.active_page == ActivePage::AgentView {
                     self.copy_agent_text(cx);
                 } else if let ActivePage::ProjectAgent(_) = self.active_page {
                     self.copy_project_text(cx);
@@ -3305,7 +3007,7 @@ impl MainWindow {
                     && let Some(row) = self.page.flat_rows().get(idx).copied()
                 {
                     if let Some(target) = row.link_target.clone() {
-                        self.navigate_to(&target, true, cx);
+                        self.navigate_to(&target, cx);
                     } else {
                         let id = row.id.clone();
                         self.toggle_item(&id, cx);
@@ -3314,56 +3016,6 @@ impl MainWindow {
             }
             _ => {}
         }
-    }
-
-    /// Home keyboard: ←/→ walk every card and plugin in order; ↑/↓ move between card rows
-    /// and down into the plugins.
-    fn move_home_focus(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let cards = self.home.cards.len();
-        let total = cards + self.home.plugins.len();
-        if total == 0 {
-            return;
-        }
-        let per_row = HomePage::per_row(window).max(1);
-        let Some(i) = self.home_focused else {
-            self.home_focused = Some(0);
-            cx.notify();
-            return;
-        };
-        let next = match key {
-            "right" => (i + 1).min(total - 1),
-            "left" => i.saturating_sub(1),
-            "down" if i < cards => {
-                let row = i / per_row;
-                let last_row = cards.saturating_sub(1) / per_row;
-                if row < last_row {
-                    (i + per_row).min(cards - 1)
-                } else if total > cards {
-                    cards
-                } else {
-                    i
-                }
-            }
-            "down" => (i + 1).min(total - 1),
-            "up" if i < cards => i.checked_sub(per_row).unwrap_or(i),
-            "up" if i == cards => (cards.saturating_sub(1) / per_row) * per_row,
-            "up" => i - 1,
-            _ => i,
-        };
-        self.home_focused = Some(next);
-        cx.notify();
-    }
-
-    /// A key for the page as it stands, so the page fade runs when it changes.
-    fn page_key(&self) -> u64 {
-        let mut h = DefaultHasher::new();
-        format!("{:?}", self.active_page).hash(&mut h);
-        self.page.profile_name.hash(&mut h);
-        self.review_mode.hash(&mut h);
-        self.plugin_view.hash(&mut h);
-        self.notes.view.hash(&mut h);
-        self.notes.letter_view.hash(&mut h);
-        h.finish()
     }
 
     fn render_row(
@@ -3388,10 +3040,8 @@ impl MainWindow {
         let is_open = self.open_item_id.as_deref() == Some(row.id.as_str())
             || (self.review_mode && row.needs_review());
         let is_closing = !is_open && self.closing_item_id.as_deref() == Some(row.id.as_str());
-        let is_focused = self.keyboard_focus
-            && !self.menu_open
-            && !self.search_open
-            && self.focused_row == Some(flat_index);
+        let is_focused =
+            self.keyboard_focus && !self.search_open && self.focused_row == Some(flat_index);
 
         let opened = if (is_open || is_closing) && row.link_target.is_none() {
             let row_id_edit = row.id.clone();
@@ -3499,7 +3149,7 @@ impl MainWindow {
             this.keyboard_focus = false;
             this.focused_row = Some(flat_index);
             if let Some(target) = &link_target {
-                this.navigate_to(target, true, cx);
+                this.navigate_to(target, cx);
             } else if !this.review_mode {
                 this.toggle_item(&row_id, cx);
             }
@@ -3576,7 +3226,6 @@ impl MainWindow {
                 .keyboard()
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.profile_add_open = !this.profile_add_open;
-                    this.menu_open = false;
                     this.inbox_open = false;
                     this.search_open = false;
                     if this.profile_add_open {
@@ -3619,7 +3268,7 @@ impl MainWindow {
                     self.page.budget,
                     self.copied,
                 )
-                .focused(self.keyboard_focus && !self.menu_open && !self.search_open)
+                .focused(self.keyboard_focus && !self.search_open)
                 .on_copy(cx.listener(|this, _, _, cx| {
                     this.keyboard_focus = false;
                     this.copy_agent_text(cx);
@@ -3781,7 +3430,7 @@ impl MainWindow {
                     .intro(
                         "Sent by start() after Main, in this project's folders and any clone of its repo. ",
                     )
-                    .focused(self.keyboard_focus && !self.menu_open && !self.search_open)
+                    .focused(self.keyboard_focus && !self.search_open)
                     .on_copy(cx.listener(|this, _, _, cx| {
                         this.keyboard_focus = false;
                         this.copy_project_text(cx);
@@ -3820,7 +3469,7 @@ impl MainWindow {
                 })))
                 .on_open_profile(Rc::new(cx.listener(|this, name: &str, _, cx| {
                     this.keyboard_focus = false;
-                    this.navigate_to(name, false, cx);
+                    this.navigate_to(name, cx);
                 })))
                 .into_any_element(),
         );
@@ -3922,255 +3571,23 @@ impl Render for MainWindow {
             self.cancel_recording(cx);
         }
         let pal = self.theme_mode.palette();
-        let on_profile = matches!(
-            self.active_page,
-            ActivePage::Profile
-                | ActivePage::Gallery
-                | ActivePage::Workflows
-                | ActivePage::AgentView
-        );
+        self.sync_tabs();
+        let docked = self.list_docked(window);
+        theme::set_beside_the_page(theme::SIDEBAR_PX + if docked { theme::LIST_PX } else { 0.0 });
+        let title_bar = self.render_title_bar(window, cx);
+        let sidebar = self.render_sidebar(cx);
+        let mut list = self.render_list(window, cx);
+        let list_over = (!docked).then(|| list.take()).flatten();
 
-        // Tabs: Home, the profile tab (its chevron opens the profile menu), then plugins.
-        let mut tabs = vec![
-            TopBarTab {
-                id: "home".to_string(),
-                label: "Home".to_string(),
-                active: self.active_page == ActivePage::Home,
-                menu: false,
-                focused: false,
-            },
-            TopBarTab {
-                id: "notes".to_string(),
-                label: "Notes".to_string(),
-                active: matches!(self.active_page, ActivePage::Notes | ActivePage::Note(_)),
-                menu: false,
-                focused: false,
-            },
-            TopBarTab {
-                id: "saved".into(),
-                label: "Saved".into(),
-                active: self.active_page == ActivePage::Saved,
-                menu: false,
-                focused: false,
-            },
-            TopBarTab {
-                id: "profile".to_string(),
-                label: self.page.title.clone(),
-                active: on_profile,
-                menu: true,
-                focused: false,
-            },
-        ];
-        let mut off = self.settings.plugins_off.clone();
-        // Knock's tab shows once Inline knows where knock.exe is.
-        if cx
-            .try_global::<crate::first_party::knock_tab::KnockPath>()
-            .is_none_or(|p| p.0.is_none())
-        {
-            off.push(crate::first_party::knock_tab::ID.to_string());
-        }
-        tabs.extend(
-            self.tier2
-                .iter()
-                .filter(|r| {
-                    let id = r.info().id;
-                    !off.iter().any(|o| o == id)
-                        && !crate::tier2::IN_THE_MENU.contains(&id)
-                        && !crate::tier2::NO_PAGE.contains(&id)
-                })
-                .map(|r| {
-                    let info = r.info();
-                    TopBarTab {
-                        id: info.id.to_string(),
-                        label: info.name.to_string(),
-                        active: self.active_page == ActivePage::Plugin(info.id.to_string()),
-                        menu: false,
-                        focused: false,
-                    }
-                }),
-        );
-        let menu_plugins = self.menu_plugins();
-        if !self.tools.tools().is_empty() || !menu_plugins.is_empty() {
-            let label = match self.tools.last.as_deref() {
-                Some(id) if id.starts_with("t2:") => menu_plugins
-                    .iter()
-                    .find(|(i, _)| Some(*i) == id.strip_prefix("t2:"))
-                    .map(|(_, n)| n.to_string()),
-                Some(_) => self.tools.open_name(),
-                None => None,
-            };
-            let on_menu_page = match &self.active_page {
-                ActivePage::Tool => true,
-                ActivePage::Plugin(id) => menu_plugins.iter().any(|(i, _)| i == id),
-                _ => false,
-            };
-            tabs.push(TopBarTab {
-                id: "tools".to_string(),
-                label: label.unwrap_or_else(|| "Plugins".into()),
-                active: on_menu_page,
-                menu: true,
-                focused: false,
-            });
-        }
-        // The old sample prototype (`--sample-plugins`) steps aside for a real plugin.
-        let real: Vec<&str> = self.tier2.iter().map(|r| r.info().id).collect();
-        tabs.extend(self.home.plugins.iter().filter_map(|p| {
-            if real.contains(&p.id.as_str()) {
-                return None;
-            }
-            let t = p.tab.as_ref()?;
-            Some(TopBarTab {
-                id: p.id.clone(),
-                label: t.label.clone(),
-                active: self.active_page == ActivePage::Plugin(p.id.clone()),
-                menu: false,
-                focused: false,
-            })
-        }));
-
-        let top_bar = TopBar::new(pal, self.anchors.clone())
-            .tabs(tabs)
-            .settings_open(self.active_page == ActivePage::Settings)
-            .menu_open(self.menu_open)
-            .inbox_open(self.inbox_open)
-            .on_select_tab(cx.listener(|this, tab_id: &str, window, cx| {
-                this.keyboard_focus = false;
-                if this.block_for_project_editor(cx) {
-                    return;
-                }
-                this.profile_add_open = false;
-                this.inbox_open = false;
-                match tab_id {
-                    "home" => this.go_home(cx),
-                    "notes" => this.open_notes_tab(None, cx),
-                    "saved" => this.open_saved_tab(None, cx),
-                    "profile" => {
-                        let name = this.page.profile_name.clone();
-                        let on_prof = matches!(
-                            this.active_page,
-                            ActivePage::Profile
-                                | ActivePage::Gallery
-                                | ActivePage::Workflows
-                                | ActivePage::AgentView
-                        );
-                        if !on_prof && this.page.has_photos() {
-                            this.open_profile_from_home(&name, cx);
-                        } else {
-                            this.active_page = ActivePage::AgentView;
-                            this.navigate_to(&name, false, cx);
-                        }
-                    }
-                    "tools" => match this.tools.last.clone() {
-                        Some(id) => this.open_menu_pick(&id, window, cx),
-                        None => this.toggle_tools_menu(cx),
-                    },
-                    id => this.open_plugin(id, cx),
-                }
-            }))
-            .live(self.live_controls(window, cx))
-            .on_tools_menu(cx.listener(|this, _, _, cx| {
-                this.keyboard_focus = false;
-                this.toggle_tools_menu(cx);
-            }))
-            .tools_menu_open(self.tools.menu_open)
-            .on_profile_menu(cx.listener(|this, _, _, cx| {
-                this.keyboard_focus = false;
-                this.toggle_menu(cx);
-            }))
-            .on_search(cx.listener(|this, _, window, cx| {
-                this.keyboard_focus = false;
-                this.open_search(window, cx);
-            }))
-            .inbox(
-                self.inbox_count(),
-                cx.listener(|this, _, _, cx| {
-                    if this.block_for_project_editor(cx) {
-                        return;
-                    }
-                    this.inbox_open = !this.inbox_open;
-                    this.menu_open = false;
-                    this.search_open = false;
-                    this.profile_add_open = false;
-                    cx.notify();
-                }),
-            )
-            .on_settings(cx.listener(|this, _, _, cx| {
-                this.keyboard_focus = false;
-                if this.active_page == ActivePage::Settings {
-                    this.go_back(cx);
-                } else {
-                    this.open_settings(cx);
-                }
-            }));
-
-        let frame = PageFrame::new(self.scroll_handle.clone(), self.page_key());
+        let frame = PageFrame::new(self.scroll_handle.clone());
         let content = match &self.active_page {
-            ActivePage::Home => {
-                let focused = (self.keyboard_focus && !self.menu_open && !self.search_open)
-                    .then_some(self.home_focused)
-                    .flatten();
-                let open_profile: StrHandler = Rc::new(cx.listener(|this, name: &str, _, cx| {
-                    this.keyboard_focus = false;
-                    this.open_profile_from_home(name, cx);
-                }));
-                let open_plugin: StrHandler = Rc::new(cx.listener(|this, id: &str, _, cx| {
-                    this.keyboard_focus = false;
-                    this.open_plugin(id, cx);
-                }));
-                let mut home =
-                    HomePage::new(pal, self.home.cards.clone(), self.home.plugins.clone())
-                        .focused(focused)
-                        .on_open_profile(open_profile)
-                        .on_open_plugin(open_plugin);
-                if !self.recent.is_empty() {
-                    let rows = self
-                        .recent
-                        .iter()
-                        .map(|note| {
-                            crate::components::TitleListRow::plain(
-                                format!(
-                                    "{}:{}",
-                                    if note.saved_kind().is_some() {
-                                        "saved"
-                                    } else {
-                                        "note"
-                                    },
-                                    note.id
-                                ),
-                                note.title(),
-                            )
-                        })
-                        .collect();
-                    let open: StrHandler = Rc::new(cx.listener(|this, key: &str, window, cx| {
-                        if let Some(id) = key.strip_prefix("saved:") {
-                            this.open_saved_tab(Some(id), cx);
-                        } else if let Some(id) = key.strip_prefix("note:") {
-                            this.open_note(id, window, cx);
-                        }
-                    }));
-                    home = home.after(
-                        crate::components::TitleList::new("home-recent", pal, rows)
-                            .keyboard()
-                            .heading("Recent")
-                            .on_open(open),
-                    );
-                }
-                let open_project: StrHandler = Rc::new(cx.listener(|this, name: &str, _, cx| {
-                    this.keyboard_focus = false;
-                    this.open_project(name, cx);
-                }));
-                home = home.after(
-                    ProjectList::new(pal, self.home.projects.clone())
-                        .problems(self.home.project_problems.clone())
-                        .on_open(open_project)
-                        .on_add(Box::new(cx.listener(|this, _, window, cx| {
-                            this.browse_project_folders(window, cx)
-                        }))),
-                );
-                frame.child(home)
-            }
+            ActivePage::Home => frame.wide().child(self.render_home(cx)),
 
             ActivePage::NewProject => frame.children(self.render_project_editor(cx)),
+
+            ActivePage::Projects => frame.child(self.render_projects(cx)),
+
+            ActivePage::Tools => frame.wide().child(self.render_shelf(window, cx)),
 
             ActivePage::Project(_) | ActivePage::ProjectAgent(_) => {
                 frame.children(self.render_project(cx))
@@ -4197,9 +3614,9 @@ impl Render for MainWindow {
                             self.line_anchors.clone(),
                         )
                         .hot_line(self.hot_line)
-                        .on_back(Box::new(cx.listener(|this, _, _, cx| {
+                        .on_back(Box::new(cx.listener(|this, _, window, cx| {
                             this.keyboard_focus = false;
-                            this.go_home(cx);
+                            this.go_back(window, cx);
                         })))
                         .on_show(show)
                         .on_open_file(open_file)
@@ -4401,14 +3818,12 @@ impl Render for MainWindow {
                 }
             });
 
-        let query_empty = self.search_input.read(cx).value().trim().is_empty();
-
         // `track_focus` sits on the content under the top bar, so GPUI's focus handling never
         // eats the bar's window drags and double-clicks. Keys still bubble to `on_key_down`.
         let body = div()
             .flex_1()
-            .min_h_0()
-            .w_full()
+            .min_w_0()
+            .h_full()
             .flex()
             .flex_row()
             .overflow_hidden()
@@ -4444,89 +3859,29 @@ impl Render for MainWindow {
                     .overflow_hidden()
                     .child(content),
             )
-            .when_some(wide_photo_panel, |el, panel| el.child(panel));
-
-        let menu = self.menu_open.then(|| {
-            let highlighted = self.keyboard_focus.then_some(self.menu_focused);
-            let menu = ProfileMenu::new(pal, self.page.switcher.clone(), highlighted)
-                .on_select(cx.listener(|this, name: &str, _, cx| {
-                    this.keyboard_focus = false;
-                    this.navigate_to(name, true, cx);
-                }))
-                .into_any_element();
-            let placed = float_at(
-                "profile-menu-float",
-                self.anchors.profile_tab.get(),
-                FloatAlign::Left,
-                menu,
-                window,
-                cx,
-            );
-            dismiss_layer(
-                "profile-menu-layer",
-                placed,
-                cx.listener(|this, _, _, cx| {
-                    this.menu_open = false;
-                    cx.notify();
-                }),
-            )
-        });
-
-        let tools_menu = self.tools.menu_open.then(|| {
-            let last = self.tools.last.clone();
-            let mut entries: Vec<SwitcherEntry> = self
-                .menu_plugins()
-                .into_iter()
-                .map(|(id, name)| {
-                    let key = format!("t2:{id}");
-                    SwitcherEntry {
-                        is_current: last.as_deref() == Some(key.as_str()),
-                        name: key,
-                        title: name.to_string(),
-                        depth: 0,
-                    }
-                })
-                .collect();
-            entries.extend(self.tools.tools().into_iter().map(|p| SwitcherEntry {
-                name: p.id.clone(),
-                title: p.name.clone(),
-                depth: 0,
-                is_current: last.as_deref() == Some(p.id.as_str()),
+            .when_some(wide_photo_panel, |el, panel| el.child(panel))
+            .bg(pal.shell)
+            .rounded_tl(theme::r_page())
+            .border_t(theme::hairline(window))
+            .border_l(theme::hairline(window))
+            .border_color(pal.line);
+        let under_the_bar = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .overflow_hidden()
+            .child(sidebar)
+            .children(list)
+            .child(body)
+            .children(list_over.map(|list| {
+                dismiss_layer(
+                    "side-list-layer",
+                    list.into_any_element(),
+                    cx.listener(|this, _, window, cx| this.toggle_list(window, cx)),
+                )
             }));
-            entries.push(SwitcherEntry {
-                name: String::new(),
-                title: "Manage plugins…".into(),
-                depth: 0,
-                is_current: false,
-            });
-            let menu = ProfileMenu::new(pal, entries, None)
-                .on_select(cx.listener(|this, id: &str, window, cx| {
-                    this.keyboard_focus = false;
-                    if id.is_empty() {
-                        this.tools.menu_open = false;
-                        this.open_settings(cx);
-                    } else {
-                        this.open_menu_pick(id, window, cx);
-                    }
-                }))
-                .into_any_element();
-            let placed = float_at(
-                "tools-menu-float",
-                self.anchors.tools_tab.get(),
-                FloatAlign::Left,
-                menu,
-                window,
-                cx,
-            );
-            dismiss_layer(
-                "tools-menu-layer",
-                placed,
-                cx.listener(|this, _, _, cx| {
-                    this.tools.menu_open = false;
-                    cx.notify();
-                }),
-            )
-        });
 
         let profile_add = (self.profile_add_open
             && matches!(
@@ -4599,42 +3954,24 @@ impl Render for MainWindow {
         });
         let inbox = self.inbox_open.then(|| self.render_inbox(window, cx));
         let note_float = self.render_note_floats(window, cx);
+        let shell_menu = self.render_shell_menu(window, cx);
 
         div()
             .relative()
             .size_full()
-            .bg(pal.shell)
+            .bg(pal.bar)
             .text_color(pal.text)
             .flex()
             .flex_col()
             .overflow_hidden()
             .on_key_down(cx.listener(Self::on_key_down))
-            .child(top_bar)
-            .child(body)
-            .when_some(menu, |el, m| el.child(m))
-            .when_some(tools_menu, |el, m| el.child(m))
+            .child(title_bar)
+            .child(under_the_bar)
             .when_some(profile_add, |el, m| el.child(m))
             .when_some(inbox, |el, inbox| el.child(inbox))
             .when_some(note_float, |el, m| el.child(m))
-            .when(self.search_open, |el| {
-                el.child(
-                    SearchPanel::new(
-                        pal,
-                        self.search_input.clone(),
-                        self.anchors.search.get(),
-                        query_empty,
-                        self.search_rows.clone(),
-                        self.search_selected,
-                    )
-                    .on_pick(cx.listener(|this, idx: &usize, window, cx| {
-                        this.keyboard_focus = false;
-                        this.pick_search_row(*idx, window, cx);
-                    }))
-                    .on_dismiss(cx.listener(|this, _, window, cx| {
-                        this.close_search(window, cx);
-                    })),
-                )
-            })
+            .when_some(shell_menu, |el, m| el.child(m))
+            .when(self.search_open, |el| el.child(self.render_go(cx)))
             .when(!self.toasts.is_empty(), |el| {
                 el.child(
                     ToastStack::new(pal, self.toasts.clone()).on_action(cx.listener(
@@ -5013,8 +4350,7 @@ mod tests {
                 screenshot: None,
             })
             .unwrap();
-        let (home, profiles, _) =
-            HomeModel::load_with_data(&user, &ThumbCache::default(), false, &[]);
+        let (home, profiles, _) = HomeModel::load_with_data(&user, false, &[]);
         let rules = inbox_rules(&profiles);
         let ui_rows = rules.get("ui").expect("ui inbox rows");
         assert_eq!(ui_rows.len(), 3);
@@ -5052,9 +4388,7 @@ mod tests {
             .unwrap();
         let thumb_dir = tempfile::tempdir().unwrap();
         let thumbs = ThumbCache::new(thumb_dir.path().to_path_buf());
-        let (home, profiles, _) = HomeModel::load_with_data(&vault, &thumbs, false, &[]);
-        let ui_card = home.cards.iter().find(|c| c.name == "ui").unwrap();
-        assert_eq!(ui_card.photos.len(), 1);
+        let (home, profiles, _) = HomeModel::load_with_data(&vault, false, &[]);
         let ui_page = PageModel::from_loaded_profiles_with_saved(
             &vault,
             "ui",

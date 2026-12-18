@@ -1,155 +1,121 @@
-//! Home: slim waiting banner (when anything waits), Profiles as big cards,
-//! Projects as a title list, and Plugins (when any exist).
+//! Home: the day, a box that keeps whatever you put in it, where you left
+//! off, and your tools. Every thing keeps its own shape, so you pick it out without reading.
 
 use gpui::{
-    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    AnyElement, App, Entity, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window,
+    div, prelude::FluentBuilder, svg,
 };
+use gpui_component::input::InputState;
 
-use crate::components::needs_you::block_heading;
-use crate::components::{CardEntry, CardStrip, StrHandler, focus_ring, motion};
-use crate::plugin_ui::PluginUiSpec;
+use crate::assets;
+use crate::components::things::grid;
 use crate::theme::{self, Palette, TextStyled};
 
 #[derive(IntoElement)]
 pub struct HomePage {
     palette: Palette,
-    /// Waiting banner above Profiles.
-    cards: Vec<CardEntry>,
-    /// Projects title list below Profiles.
-    after: Vec<AnyElement>,
-    plugins: Vec<PluginUiSpec>,
-    /// Keyboard focus across cards, then plugins.
-    focused: Option<usize>,
-    on_open_profile: Option<StrHandler>,
-    on_open_plugin: Option<StrHandler>,
+    day: SharedString,
+    catch: Entity<InputState>,
+    recent: Vec<AnyElement>,
+    places: Vec<AnyElement>,
+    tools: Vec<AnyElement>,
 }
 
 impl HomePage {
-    pub fn new(palette: Palette, cards: Vec<CardEntry>, plugins: Vec<PluginUiSpec>) -> Self {
+    pub fn new(palette: Palette, day: impl Into<SharedString>, catch: Entity<InputState>) -> Self {
         Self {
             palette,
-            cards,
-            after: Vec::new(),
-            plugins,
-            focused: None,
-            on_open_profile: None,
-            on_open_plugin: None,
+            day: day.into(),
+            catch,
+            recent: Vec::new(),
+            places: Vec::new(),
+            tools: Vec::new(),
         }
     }
 
-    /// A block above Profiles (the slim waiting banner).
-    pub fn after(mut self, el: impl IntoElement) -> Self {
-        self.after.push(el.into_any_element());
+    /// The notes and saved things touched last, then the project and profile you were in.
+    pub fn left_off(mut self, recent: Vec<AnyElement>, places: Vec<AnyElement>) -> Self {
+        self.recent = recent;
+        self.places = places;
         self
     }
 
-    pub fn focused(mut self, focused: Option<usize>) -> Self {
-        self.focused = focused;
+    pub fn tools(mut self, tools: Vec<AnyElement>) -> Self {
+        self.tools = tools;
         self
-    }
-
-    pub fn on_open_profile(mut self, f: StrHandler) -> Self {
-        self.on_open_profile = Some(f);
-        self
-    }
-
-    pub fn on_open_plugin(mut self, f: StrHandler) -> Self {
-        self.on_open_plugin = Some(f);
-        self
-    }
-
-    /// Cards per row at the current window width.
-    pub fn per_row(window: &Window) -> usize {
-        theme::cards_per_row(theme::column_width_for(theme::layout_width(window)))
     }
 }
 
 impl RenderOnce for HomePage {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
         let pal = self.palette;
-        let per_row = Self::per_row(window);
-        let card_count = self.cards.len();
-
-        let mut strips = div().flex().flex_col().gap(theme::card_gap());
-        for (row, chunk) in self.cards.chunks(per_row).enumerate() {
-            let base = row * per_row;
-            let focused = self
-                .focused
-                .filter(|&f| f >= base && f < base + chunk.len())
-                .map(|f| f - base);
-            strips = strips.child(
-                CardStrip::new(format!("card-strip-{row}"), pal, chunk.to_vec(), per_row)
-                    .focused(focused)
-                    .on_open(self.on_open_profile.clone()),
-            );
-        }
-        let profiles = div()
-            .flex()
-            .flex_col()
-            .child(block_heading("Profiles", pal))
-            .child(strips);
-
-        let plugins = (!self.plugins.is_empty()).then(|| {
-            let mut col = div().flex().flex_col().gap(theme::card_gap());
-            for (i, p) in self.plugins.iter().enumerate() {
-                let id = ElementId::NamedInteger("home-plugin".into(), i as u64);
-                let (h, on_hover) = motion::hover(id.clone(), window, cx);
-                let focused = self.focused == Some(card_count + i);
-                let target = p.id.clone();
-                let cb = self.on_open_plugin.clone();
-                col = col.child(
-                    div()
-                        .id(id)
-                        .relative()
-                        .w_full()
-                        .py(theme::plugin_row_pad_y())
-                        .px(theme::plugin_row_pad_x())
-                        .rounded(theme::r_card())
-                        .bg(theme::mix(pal.surface, pal.surface_hi, h))
-                        .border(theme::hairline(window))
-                        .border_color(pal.edge)
-                        .flex()
-                        .items_baseline()
-                        .gap(theme::s24())
-                        .cursor_pointer()
-                        .on_hover(on_hover)
-                        .when_some(cb, |el, cb| {
-                            el.on_click(move |_, window, cx| cb(&target, window, cx))
-                        })
-                        .when(focused, |el| el.child(focus_ring(pal, theme::r_card())))
-                        .child(
-                            div()
-                                .w(theme::plugin_name_width())
-                                .flex_shrink_0()
-                                .text_token(theme::BODY_STRONG)
-                                .text_color(pal.text)
-                                .truncate()
-                                .child(SharedString::from(p.name.clone())),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_token(theme::BODY)
-                                .text_color(pal.muted)
-                                .child(SharedString::from(p.home_line.clone())),
-                        ),
-                );
-            }
+        let width = (theme::layout_width(window) - 80.0).min(theme::HOME_MAX_PX);
+        let gap = 16.0;
+        let heading = |text: &'static str| {
             div()
-                .flex()
-                .flex_col()
-                .child(block_heading("Plugins", pal))
-                .child(col)
-        });
-
+                .pt(theme::s32())
+                .pb(theme::s12())
+                .text_token(theme::LEAD_STRONG)
+                .text_color(pal.text)
+                .child(text)
+        };
         div()
+            .w_full()
+            .max_w(theme::r(theme::HOME_MAX_PX + 80.0))
+            .mx_auto()
+            .px(theme::r(40.0))
+            .pt(theme::r(40.0))
             .flex()
             .flex_col()
-            .gap(theme::block_gap())
-            .child(profiles)
-            .children(self.after)
-            .when_some(plugins, |el, p| el.child(p))
+            .child(
+                div()
+                    .pb(theme::s20())
+                    .text_token(theme::DISPLAY)
+                    .text_color(pal.text)
+                    .child(self.day),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .h(theme::go_input_height())
+                    .px(theme::s16())
+                    .flex()
+                    .items_center()
+                    .gap(theme::s12())
+                    .rounded(theme::r_card())
+                    .bg(pal.well)
+                    .border(theme::hairline(window))
+                    .border_color(pal.line_strong)
+                    .child(
+                        svg()
+                            .path(assets::PLUS)
+                            .size(theme::icon_size())
+                            .text_color(pal.muted),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_token(theme::LEAD)
+                            .text_color(pal.text)
+                            .child(crate::components::plain_input(&self.catch, theme::LEAD)),
+                    ),
+            )
+            .when(!self.recent.is_empty() || !self.places.is_empty(), |el| {
+                el.child(heading("Where you left off"))
+            })
+            .when(!self.recent.is_empty(), |el| {
+                el.child(grid(self.recent, 240.0, width, gap, true))
+            })
+            .when(!self.places.is_empty(), |el| {
+                el.child(
+                    div()
+                        .pt(theme::r(gap))
+                        .child(grid(self.places, 320.0, width, gap, true)),
+                )
+            })
+            .when(!self.tools.is_empty(), |el| {
+                el.child(heading("Your tools"))
+                    .child(grid(self.tools, 200.0, width, gap, true))
+            })
     }
 }

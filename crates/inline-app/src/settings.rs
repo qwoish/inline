@@ -57,6 +57,13 @@ pub struct AppSettings {
     pub plugins_off: Vec<String>,
     /// Where knock.exe is, for the Knock tab. Unset: `knock` on PATH.
     pub knock_exe: Option<String>,
+    /// Tools kept at the front of the shelf, by address (tabs.rs).
+    pub tools_pinned: Vec<String>,
+    /// The list beside the page is hidden.
+    pub list_hidden: bool,
+    /// The tab in front, and every open tab, so they come back when Inline opens again.
+    pub tab: usize,
+    pub tabs: Vec<crate::tabs::KeptTab>,
 }
 
 impl Default for AppSettings {
@@ -70,6 +77,10 @@ impl Default for AppSettings {
             vault: None,
             plugins_off: Vec::new(),
             knock_exe: None,
+            tools_pinned: Vec::new(),
+            list_hidden: false,
+            tab: 0,
+            tabs: Vec::new(),
         }
     }
 }
@@ -97,6 +108,21 @@ impl AppSettings {
         }
         s.snip_hotkey = s.snip_hotkey.filter(|h| !h.trim().is_empty());
         s
+    }
+
+    /// Writes the open tabs and whether the list shows, and nothing else, so a page opened
+    /// from a launch flag can't keep that flag's theme or size. A settings file that can't be
+    /// read is left for you to fix.
+    pub fn save_shell(&self, path: &Path) -> Result<(), String> {
+        let mut kept = match fs::read_to_string(path) {
+            Ok(text) => toml::from_str::<Self>(&text)
+                .map_err(|e| format!("{} can't be read: {e}", path.display()))?,
+            Err(_) => Self::default(),
+        };
+        kept.tabs = self.tabs.clone();
+        kept.tab = self.tab;
+        kept.list_hidden = self.list_hidden;
+        kept.save(path)
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -130,12 +156,18 @@ mod tests {
             vault: Some(r"C:\vault".into()),
             plugins_off: vec!["snip".into()],
             knock_exe: None,
+            tools_pinned: vec!["tool:units".into()],
+            list_hidden: true,
+            tab: 1,
+            tabs: crate::tabs::Tabs::default().keep(),
         };
         s.save(&path).unwrap();
         let loaded = AppSettings::load(&path);
         assert_eq!(loaded.hotkey, "Ctrl+Shift+Space");
         assert_eq!(loaded.snip_hotkey.as_deref(), Some("F13"));
         assert_eq!(loaded.plugins_off, ["snip"]);
+        assert_eq!((loaded.tab, loaded.tabs.len()), (1, 1));
+        assert!(loaded.list_hidden);
         assert_eq!(loaded.appearance, Appearance::Night);
         assert!((loaded.ui_scale - 1.25).abs() < 0.001);
         assert!(loaded.start_at_login);
@@ -146,6 +178,31 @@ mod tests {
 #[cfg(test)]
 mod old_files {
     use super::*;
+
+    #[test]
+    fn keeping_tabs_changes_nothing_else_in_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        fs::write(&path, "hotkey = \"Ctrl+Alt+I\"\nappearance = \"day\"\n").unwrap();
+        // A window opened with a launch flag for Night.
+        let flagged = AppSettings {
+            appearance: Appearance::Night,
+            list_hidden: true,
+            tabs: crate::tabs::Tabs::default().keep(),
+            ..AppSettings::load(&path)
+        };
+        flagged.save_shell(&path).unwrap();
+        let kept = AppSettings::load(&path);
+        assert_eq!(kept.appearance, Appearance::Day);
+        assert_eq!(kept.hotkey, "Ctrl+Alt+I");
+        assert!(kept.list_hidden);
+        assert_eq!(kept.tabs.len(), 1);
+
+        // One you're halfway through editing by hand is never written over.
+        fs::write(&path, "hotkey = ").unwrap();
+        assert!(flagged.save_shell(&path).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "hotkey = ");
+    }
 
     #[test]
     fn a_settings_file_from_before_2e_still_loads() {

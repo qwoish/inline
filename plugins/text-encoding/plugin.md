@@ -2,6 +2,7 @@
 name: Text encoding
 about: Base64, URL and hex, both ways.
 when: Encoding or decoding text as Base64, URL encoding or hex.
+example: Hello | SGVsbG8=
 actions:
   - id: convert
     label: Convert

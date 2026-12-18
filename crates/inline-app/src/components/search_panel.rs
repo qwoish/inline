@@ -1,6 +1,5 @@
-//! Search: a `float` panel dropping from under the search field,
-//! right-aligned with it. A 15 px input, a hint line, then two-line rows: the text, and where
-//! it lives.
+//! What `Link…` drops under its button: a box to type in, then two-line
+//! rows with each thing's name and where it lives.
 
 use std::rc::Rc;
 
@@ -17,11 +16,9 @@ use crate::theme::{self, Palette, TextStyled};
 
 #[derive(Debug, Clone)]
 pub struct SearchRow {
-    pub profile: String,
-    pub profile_title: String,
-    pub section: String,
-    pub item_id: Option<String>,
     pub text: String,
+    /// Where it lives.
+    pub place: String,
 }
 
 type PickHandler = Rc<dyn Fn(&usize, &mut Window, &mut App) + 'static>;
@@ -34,7 +31,6 @@ pub struct SearchPanel {
     query_empty: bool,
     rows: Vec<SearchRow>,
     selected: usize,
-    hint: Option<SharedString>,
     empty: (SharedString, SharedString),
     on_pick: Option<PickHandler>,
     on_dismiss: Option<ClickHandler>,
@@ -56,21 +52,14 @@ impl SearchPanel {
             query_empty,
             rows,
             selected,
-            hint: Some("in:ui   is:dislike   by:codex".into()),
-            empty: (
-                "Type to search every profile.".into(),
-                "Nothing matches. Try fewer words, or drop a filter.".into(),
-            ),
+            empty: Default::default(),
             on_pick: None,
             on_dismiss: None,
         }
     }
 
-    /// The `Link…` panel: no filter hint and its own empty lines. It
-    /// hangs from its button's right edge, as Search does from the field, so it stays in
-    /// the window.
-    pub fn for_links(mut self, empty: &'static str, no_match: &'static str) -> Self {
-        self.hint = None;
+    /// Said before you type, and when nothing matches.
+    pub fn says(mut self, empty: &'static str, no_match: &'static str) -> Self {
         self.empty = (empty.into(), no_match.into());
         self
     }
@@ -106,15 +95,7 @@ impl RenderOnce for SearchPanel {
                     .text_token(theme::BODY)
                     .text_color(pal.text)
                     .child(crate::components::plain_input(&self.input, theme::BODY)),
-            )
-            .when_some(self.hint, |el, hint| {
-                el.child(
-                    div()
-                        .text_token(theme::SMALL)
-                        .text_color(pal.muted)
-                        .child(hint),
-                )
-            });
+            );
 
         let mut list = div()
             .id("search-results-list")
@@ -145,11 +126,6 @@ impl RenderOnce for SearchPanel {
                 let (h, on_hover) = motion::hover(row_id.clone(), window, cx);
                 let h = if idx == self.selected { 1.0 } else { h };
                 let on_pick = self.on_pick.clone();
-                let where_label = if row.section == "Profile" || row.section.is_empty() {
-                    row.profile_title.clone()
-                } else {
-                    format!("{} · {}", row.profile_title, row.section)
-                };
                 list = list.child(
                     div()
                         .id(row_id)
@@ -183,7 +159,7 @@ impl RenderOnce for SearchPanel {
                             div()
                                 .text_token(theme::SMALL)
                                 .text_color(pal.muted)
-                                .child(SharedString::from(where_label)),
+                                .child(SharedString::from(row.place)),
                         ),
                 );
             }

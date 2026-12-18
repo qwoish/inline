@@ -2,6 +2,7 @@
 name: Units
 about: Converts length, weight, temperature, data sizes and time.
 when: Converting a measurement from one unit to another.
+example: 5 ft | 152.4 cm
 actions:
   - id: convert
     label: Convert

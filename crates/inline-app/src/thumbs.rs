@@ -70,20 +70,6 @@ impl ThumbCache {
         None
     }
 
-    /// Returns the cached thumbnail for `src`, building it on disk if missing or stale.
-    pub fn get_or_build(&self, src: &Path) -> Option<PathBuf> {
-        let key = cache_key(src)?;
-        let jpg = self.dir.join(format!("{key}.jpg"));
-        if jpg.is_file() {
-            return Some(jpg);
-        }
-        let png = self.dir.join(format!("{key}.png"));
-        if png.is_file() {
-            return Some(png);
-        }
-        build_thumb(&self.dir, src, &key)
-    }
-
     /// Ensures thumbnails exist for every source path in `sources`, building any cache
     /// misses in parallel across CPU cores. Returns `source -> thumb` (falling back to
     /// `source` if an image can't be decoded).
@@ -260,7 +246,7 @@ mod tests {
         make_png(&src, 1280, 800, 255);
 
         assert!(cache.lookup(&src).is_none());
-        let first = cache.get_or_build(&src).expect("build thumbnail");
+        let first = cache.ensure_all(std::slice::from_ref(&src))[&src].clone();
         assert!(first.starts_with(cache.dir()));
         assert_eq!(first.extension().and_then(|e| e.to_str()), Some("jpg"));
         let thumb_img = image::open(&first).unwrap();
@@ -272,7 +258,7 @@ mod tests {
 
         // Changing the source image rebuilds a new thumbnail under a new key.
         make_png(&src, 800, 600, 120);
-        let second = cache.get_or_build(&src).expect("rebuild thumbnail");
+        let second = cache.ensure_all(std::slice::from_ref(&src))[&src].clone();
         assert_ne!(first, second);
         assert_eq!(second.extension().and_then(|e| e.to_str()), Some("png"));
         let thumb2 = image::open(&second).unwrap();

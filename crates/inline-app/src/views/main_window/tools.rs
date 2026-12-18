@@ -32,10 +32,6 @@ pub(super) struct ToolsUi {
     pub plugins: Vec<Plugin>,
     pub open: Option<String>,
     pub action: usize,
-    pub menu_open: bool,
-    /// The last thing opened from the Plugins menu: a tool's id, or `t2:<id>` for a
-    /// built-in plugin there. The tab is named after it.
-    pub last: Option<String>,
     values: HashMap<String, String>,
     inputs: HashMap<String, Entity<InputState>>,
     preview: Option<String>,
@@ -108,14 +104,6 @@ impl ToolsUi {
                 p.tier == 1 && matches!(p.state, PluginState::Waiting | PluginState::Changed)
             })
             .collect()
-    }
-
-    pub fn open_name(&self) -> Option<String> {
-        let id = self.open.as_deref()?;
-        self.plugins
-            .iter()
-            .find(|p| p.id == id)
-            .map(|p| p.name.clone())
     }
 
     fn plugin(&self) -> Option<&Plugin> {
@@ -202,49 +190,8 @@ impl MainWindow {
         .detach();
     }
 
-    /// Built-in Tier 2 plugins that live in the Plugins menu and are on, with their names.
-    pub(super) fn menu_plugins(&self) -> Vec<(&'static str, &'static str)> {
-        self.tier2
-            .iter()
-            .map(|r| r.info())
-            .filter(|i| {
-                crate::tier2::IN_THE_MENU.contains(&i.id)
-                    && !self.settings.plugins_off.iter().any(|o| o == i.id)
-            })
-            .map(|i| (i.id, i.name))
-            .collect()
-    }
-
-    /// Opens a Plugins menu entry: `t2:<id>` or a tool's id.
-    pub(super) fn open_menu_pick(
-        &mut self,
-        pick: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.tools.menu_open = false;
-        if let Some(id) = pick.strip_prefix("t2:") {
-            self.tools.last = Some(pick.to_string());
-            self.open_plugin(id, cx);
-        } else {
-            self.open_tool(pick, window, cx);
-        }
-    }
-
-    pub(super) fn toggle_tools_menu(&mut self, cx: &mut Context<Self>) {
-        self.tools.menu_open = !self.tools.menu_open;
-        self.menu_open = false;
-        cx.notify();
-    }
-
     pub(super) fn open_tool(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.tools.menu_open = false;
-        self.tools.last = Some(id.to_string());
-        if self.active_page != ActivePage::Tool {
-            self.return_page = self.active_page.clone();
-        }
         self.active_page = ActivePage::Tool;
-        self.menu_open = false;
         self.search_open = false;
         if self.tools.open.as_deref() != Some(id) {
             self.tools.open = Some(id.to_string());

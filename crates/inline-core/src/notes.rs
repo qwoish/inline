@@ -139,6 +139,13 @@ impl Note {
         !self.is_archived() && !self.is_proposed() && (self.is_letter() || self.is_shared())
     }
     /// Put away: off every list and out of agents' reach, until it's brought back.
+    /// Kept at the top of the notes list (`pinned: true`).
+    pub fn is_pinned(&self) -> bool {
+        self.doc
+            .get_str("pinned")
+            .is_some_and(|p| p.trim().eq_ignore_ascii_case("true"))
+    }
+
     pub fn is_archived(&self) -> bool {
         self.doc.get_str("archived").is_some_and(|a| {
             let a = a.trim().to_ascii_lowercase();
@@ -316,6 +323,8 @@ pub struct NoteSummary {
     pub proposed: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub archived: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1603,6 +1612,34 @@ impl Vault {
         Ok(self.note_saved(&n, Some(op), msg))
     }
 
+    /// Keeps a note at the top of the list, or lets it go.
+    pub fn pin_note(&self, spec: &str, pinned: bool) -> Result<Saved> {
+        let lock = self.write_lock()?;
+        let mut n = self.find_note(spec)?;
+        let original = self.current_doc_bytes(&n.rel, &n.doc)?;
+        if n.is_pinned() == pinned {
+            return Ok(self.note_saved(&n, None, "Nothing to change.".into()));
+        }
+        if pinned {
+            n.doc.set("pinned", true);
+        } else {
+            n.doc.remove("pinned");
+        }
+        let op = self.commit_locked(
+            &lock,
+            "pin_note",
+            Vec::new(),
+            vec![n.id.clone()],
+            vec![
+                Change::write(n.rel.clone(), n.doc.to_text()?)
+                    .if_unchanged(Some(sha256_hex(original.as_bytes()))),
+            ],
+            None,
+        )?;
+        let msg = if pinned { "Pinned." } else { "Unpinned." };
+        Ok(self.note_saved(&n, Some(op), msg.into()))
+    }
+
     /// Puts a note away, or brings it back with `archived` false. An archived note leaves
     /// every list, and agents no longer see it, letters included.
     pub fn archive_note(&self, spec: &str, archived: bool) -> Result<Saved> {
@@ -1667,6 +1704,7 @@ impl Vault {
             shared: n.is_shared(),
             proposed: n.is_letter() && n.is_proposed(),
             archived: n.is_archived(),
+            pinned: n.is_pinned(),
             remind: n.remind(),
             acked_by: n.acked_by(),
             acked_at: n.acked_at(),

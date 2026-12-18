@@ -60,6 +60,33 @@ pub fn float_at(
         .into_any_element()
 }
 
+/// Places a menu of `rows` rows where the mouse is, kept inside the window.
+pub fn menu_at(
+    id: impl Into<ElementId>,
+    at: gpui::Point<Pixels>,
+    rows: usize,
+    content: AnyElement,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    use gpui::AnimationExt;
+    let viewport = window.viewport_size();
+    let rem = window.rem_size();
+    let width = theme::menu_width().to_pixels(rem);
+    let height = theme::menu_row_height().to_pixels(rem) * rows as f32
+        + theme::menu_pad().to_pixels(rem) * 2.0;
+    let edge = theme::to_pixels(window, 8.0);
+    div()
+        .absolute()
+        .left(at.x.min(viewport.width - width - edge).max(edge))
+        .top(at.y.min(viewport.height - height - edge).max(edge))
+        .child(content)
+        .with_animation(id, motion::animation(theme::T_FLOAT_MS, cx), |el, t| {
+            el.opacity(t)
+        })
+        .into_any_element()
+}
+
 /// A clear layer over the window that closes a float when you click outside it.
 pub fn dismiss_layer(
     id: impl Into<ElementId>,

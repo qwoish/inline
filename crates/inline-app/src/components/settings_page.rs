@@ -289,7 +289,7 @@ impl RenderOnce for SettingsPage {
                         .w_full()
                         .p(theme::s12())
                         .rounded(theme::r_ctl())
-                        .bg(pal.shell)
+                        .bg(pal.well)
                         .border(theme::hairline(window))
                         .border_color(pal.line)
                         .text_token(theme::CODE)

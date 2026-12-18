@@ -1,0 +1,507 @@
+//! Each kind of thing in its own shape: a note is a sheet of paper, a profile
+//! or project is a block of its own colour, a saved thing is its picture, and a tool is what
+//! it does. Home, the shelf and the pages that point at things all draw them from here.
+
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ObjectFit,
+    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, StyledImage,
+    Window, div, img, prelude::FluentBuilder, svg,
+};
+
+use crate::assets;
+use crate::components::{GoHandler, GoMenuHandler, goes_to, keyboard_target, motion};
+use crate::tabs::Address;
+use crate::theme::{self, Palette, TextStyled};
+
+/// What a tool's tile shows, so you pick it by what it does rather than by its name.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ToolFace {
+    /// What goes in, large, and what comes out under it: `5 ft`, `152.4 cm`.
+    Example(String, String),
+    Colour(Hsla, String),
+    /// A picture, small and large.
+    Sizes(Option<PathBuf>),
+    /// A strip of film.
+    Film,
+    /// Copies on top of each other.
+    Stack,
+    Picture(PathBuf),
+    /// What it does, in words.
+    Words(String),
+}
+
+#[derive(Debug, Clone)]
+pub enum Thing {
+    Note {
+        title: String,
+        text: String,
+    },
+    Place {
+        name: String,
+        title: String,
+        when: String,
+    },
+    Saved {
+        title: String,
+        text: String,
+        picture: Option<PathBuf>,
+        site: Option<String>,
+    },
+    Tool {
+        name: String,
+        face: ToolFace,
+        pinned: bool,
+    },
+}
+
+type StarHandler = Rc<dyn Fn(&Address, &mut Window, &mut App) + 'static>;
+
+/// One thing, opened with a click.
+#[derive(IntoElement)]
+pub struct ThingCard {
+    palette: Palette,
+    address: Address,
+    thing: Thing,
+    /// Opens something other than the address, such as one saved picture.
+    open: Option<GoHandler>,
+    menu: Option<GoMenuHandler>,
+    star: Option<StarHandler>,
+    tall: bool,
+    key: SharedString,
+}
+
+impl ThingCard {
+    pub fn new(
+        palette: Palette,
+        key: impl Into<SharedString>,
+        address: Address,
+        thing: Thing,
+    ) -> Self {
+        Self {
+            palette,
+            address,
+            thing,
+            open: None,
+            menu: None,
+            star: None,
+            tall: false,
+            key: key.into(),
+        }
+    }
+
+    pub fn on_go(mut self, f: GoHandler) -> Self {
+        self.open = Some(f);
+        self
+    }
+
+    pub fn on_menu(mut self, f: GoMenuHandler) -> Self {
+        self.menu = Some(f);
+        self
+    }
+
+    /// Pins a tool to the front of the shelf, or lets it go.
+    pub fn on_star(mut self, f: StarHandler) -> Self {
+        self.star = Some(f);
+        self
+    }
+
+    pub fn tall(mut self) -> Self {
+        self.tall = true;
+        self
+    }
+}
+
+impl RenderOnce for ThingCard {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let pal = self.palette;
+        let line = theme::hairline(window);
+        let id = ElementId::Name(format!("thing-{}", self.key).into());
+        let (h, on_hover) = motion::hover(id.clone(), window, cx);
+        let edge = theme::mix(pal.line, pal.line_strong, h);
+        let shell = keyboard_target(div().id(id), pal, window)
+            .w_full()
+            .min_w_0()
+            .cursor_pointer()
+            .on_hover(on_hover);
+        let height = if self.tall {
+            theme::thing_height_tall()
+        } else {
+            theme::thing_height()
+        };
+        let el = match self.thing {
+            Thing::Note { title, text } => shell
+                .h(height)
+                .px(theme::s20())
+                .py(theme::s20())
+                .flex()
+                .flex_col()
+                .gap(theme::s8())
+                .overflow_hidden()
+                .bg(pal.paper)
+                .border(line)
+                .border_color(edge)
+                .rounded(theme::dab_radius())
+                .rounded_tr(theme::paper_corner())
+                .shadow(pal.shadow_paper(window))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_token(theme::LEAD_STRONG)
+                        .text_color(pal.text)
+                        .line_clamp(2)
+                        .child(SharedString::from(title)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .text_token(theme::BODY)
+                        .text_color(pal.muted)
+                        .child(SharedString::from(text)),
+                ),
+            Thing::Place { name, title, when } => shell
+                .h(theme::place_height())
+                .px(theme::s20())
+                .py(theme::s16())
+                .flex()
+                .flex_col()
+                .justify_end()
+                .overflow_hidden()
+                .rounded(theme::r_card())
+                .border(line)
+                .border_color(theme::mix(pal.line.opacity(0.0), pal.line_strong, h))
+                .bg(pal.ground(&name))
+                .child(
+                    div()
+                        .text_token(theme::TITLE)
+                        .text_color(pal.text)
+                        .truncate()
+                        .child(SharedString::from(title)),
+                )
+                .child(
+                    div()
+                        .text_token(theme::BODY)
+                        .text_color(pal.ink)
+                        .line_clamp(2)
+                        .child(SharedString::from(when)),
+                ),
+            Thing::Saved {
+                title,
+                text,
+                picture,
+                site,
+            } => {
+                let pictured = picture.is_some();
+                let name = div()
+                    .max_w_full()
+                    .text_color(pal.text)
+                    .truncate()
+                    .child(SharedString::from(title));
+                let words = if pictured {
+                    div()
+                        .absolute()
+                        .left(theme::s12())
+                        .right(theme::s12())
+                        .bottom(theme::s12())
+                        .flex()
+                        .child(
+                            name.px(theme::row_pad_y())
+                                .py(theme::s4())
+                                .rounded(theme::r_ctl())
+                                .bg(pal.bar)
+                                .border(line)
+                                .border_color(pal.line)
+                                .text_token(theme::SMALL_MEDIUM),
+                        )
+                } else {
+                    div().flex_shrink_0().child(name.text_token(theme::TITLE))
+                };
+                shell
+                    .h(height)
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .rounded(theme::r_card())
+                    .border(line)
+                    .border_color(edge)
+                    .bg(pal.surface)
+                    .when_some(picture, |el, path| {
+                        el.child(filled_picture(path, pal.shell, theme::CARD_PX))
+                    })
+                    .when(!pictured, |el| {
+                        el.justify_end().px(theme::s20()).py(theme::s16())
+                    })
+                    .child(words)
+                    .when(!pictured && !text.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .text_token(theme::BODY)
+                                .text_color(pal.ink)
+                                .line_clamp(3)
+                                .child(SharedString::from(text)),
+                        )
+                    })
+                    .when_some(site.filter(|_| !pictured), |el, site| {
+                        el.child(
+                            div()
+                                .pt(theme::s4())
+                                .text_token(theme::SMALL)
+                                .text_color(pal.muted)
+                                .truncate()
+                                .child(SharedString::from(site)),
+                        )
+                    })
+            }
+            Thing::Tool { name, face, pinned } => {
+                let star_id = ElementId::Name(format!("star-{}", self.key).into());
+                let (sh, on_star_hover) = motion::hover(star_id.clone(), window, cx);
+                let at = self.address.clone();
+                let star = self.star.map(|f| {
+                    div()
+                        .id(star_id)
+                        .size(theme::tab_close_box())
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .opacity(if pinned { 1.0 } else { h.max(sh) })
+                        .on_hover(on_star_hover)
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            f(&at, window, cx)
+                        })
+                        .child(
+                            svg()
+                                .path(if pinned {
+                                    assets::STAR_FULL
+                                } else {
+                                    assets::STAR
+                                })
+                                .size(theme::icon_small())
+                                .text_color(theme::mix(pal.muted, pal.text, sh)),
+                        )
+                });
+                shell
+                    .flex()
+                    .flex_col()
+                    .child(tool_face(face, self.tall, edge, pal, window))
+                    .child(
+                        div()
+                            .px(theme::s4())
+                            .pt(theme::s8())
+                            .flex()
+                            .items_center()
+                            .text_token(theme::BODY_MEDIUM)
+                            .text_color(pal.text)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(SharedString::from(name)),
+                            )
+                            .children(star),
+                    )
+            }
+        };
+        goes_to(el, self.address, self.open, self.menu)
+    }
+}
+
+fn tool_face(
+    face: ToolFace,
+    tall: bool,
+    edge: Hsla,
+    pal: Palette,
+    window: &Window,
+) -> impl IntoElement {
+    let line = theme::hairline(window);
+    let height = if tall {
+        theme::face_height()
+    } else {
+        theme::face_height_small()
+    };
+    let tile = div()
+        .relative()
+        .w_full()
+        .h(height)
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .overflow_hidden()
+        .rounded(theme::r_card())
+        .border(line)
+        .border_color(edge)
+        .bg(pal.well);
+    // A sheet with a hairline, for the faces drawn from plain shapes.
+    let sheet = |on: bool| {
+        div()
+            .absolute()
+            .rounded(theme::r_seg())
+            .border(line)
+            .border_color(pal.line_strong)
+            .bg(if on { pal.control } else { pal.surface })
+    };
+    let at = |share: f32| gpui::relative(share);
+    match face {
+        ToolFace::Example(from, to) => tile
+            .px(theme::s16())
+            .child(
+                div()
+                    .max_w_full()
+                    .text_token(theme::DISPLAY)
+                    .text_color(pal.text)
+                    .truncate()
+                    .child(SharedString::from(from)),
+            )
+            .child(
+                div()
+                    .max_w_full()
+                    .text_token(theme::BODY)
+                    .text_color(pal.muted)
+                    .truncate()
+                    .child(SharedString::from(to)),
+            ),
+        ToolFace::Colour(colour, name) => tile.bg(colour).child(
+            div()
+                .text_token(theme::TITLE)
+                .text_color(pal.ink_on(colour))
+                .child(SharedString::from(name)),
+        ),
+        ToolFace::Sizes(Some(path)) => tile
+            .child(
+                div()
+                    .absolute()
+                    .left(at(0.16))
+                    .bottom(at(0.16))
+                    .w(at(0.66))
+                    .h(at(0.68))
+                    .opacity(0.45)
+                    .child(filled_picture(path.clone(), pal.well, theme::SEG_PX)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(at(0.16))
+                    .bottom(at(0.16))
+                    .w(at(0.3))
+                    .h(at(0.31))
+                    .rounded(theme::r_seg())
+                    .border(theme::seg_gap())
+                    .border_color(pal.text)
+                    .overflow_hidden()
+                    .child(img(path).size_full().object_fit(ObjectFit::Cover)),
+            ),
+        ToolFace::Sizes(None) => tile
+            .child(
+                sheet(false)
+                    .left(at(0.16))
+                    .bottom(at(0.16))
+                    .w(at(0.66))
+                    .h(at(0.68)),
+            )
+            .child(
+                sheet(true)
+                    .left(at(0.16))
+                    .bottom(at(0.16))
+                    .w(at(0.3))
+                    .h(at(0.31)),
+            ),
+        ToolFace::Film => tile.child(
+            div()
+                .w_full()
+                .flex()
+                .gap(theme::s4())
+                .justify_center()
+                .children((0..5).map(|i| {
+                    div()
+                        .w(theme::film_frame().0)
+                        .h(theme::film_frame().1)
+                        .flex_shrink_0()
+                        .rounded(theme::dab_radius())
+                        .border(line)
+                        .border_color(pal.line_strong)
+                        .bg(theme::mix(pal.surface, pal.control_hi, i as f32 / 4.0))
+                })),
+        ),
+        ToolFace::Stack => tile.children([(0.14, 0.16), (0.23, 0.27), (0.32, 0.38)].map(
+            |(left, top)| {
+                sheet(left > 0.3)
+                    .left(at(left))
+                    .top(at(top))
+                    .w(at(0.54))
+                    .h(at(0.46))
+            },
+        )),
+        ToolFace::Picture(path) => tile.child(filled_picture(path, pal.shell, theme::CARD_PX)),
+        ToolFace::Words(words) => tile.px(theme::s20()).child(
+            div()
+                .text_token(theme::BODY)
+                .text_color(pal.muted)
+                .text_center()
+                .line_clamp(4)
+                .child(SharedString::from(words)),
+        ),
+    }
+}
+
+/// A picture that fills its box, with rounded corners. GPUI rounds the whole picture, not the
+/// part that shows, so the corners are drawn over it in the colour behind it.
+pub fn filled_picture(path: PathBuf, behind: Hsla, radius_px: f32) -> impl IntoElement {
+    let ring = theme::CORNER_RING_PX;
+    div()
+        .absolute()
+        .inset_0()
+        .overflow_hidden()
+        .child(img(path).size_full().object_fit(ObjectFit::Cover))
+        .child(
+            div()
+                .absolute()
+                .inset(theme::r(-ring))
+                .border(theme::r(ring))
+                .border_color(behind)
+                .rounded(theme::r(radius_px + ring)),
+        )
+}
+
+/// The room at the sides of a page that runs edge to edge.
+pub fn at_the_edges(child: impl IntoElement) -> impl IntoElement {
+    div()
+        .w_full()
+        .px(theme::r(theme::PAGE_EDGE_PX))
+        .child(child)
+}
+
+/// Things side by side, as many as fit at `min` design px each. With `fill`, one short row
+/// stretches across.
+pub fn grid(
+    cells: Vec<AnyElement>,
+    min_px: f32,
+    width_px: f32,
+    gap_px: f32,
+    fill: bool,
+) -> AnyElement {
+    let mut cols = (((width_px + gap_px) / (min_px + gap_px)).floor() as usize).max(1);
+    if fill {
+        cols = cols.min(cells.len().max(1));
+    }
+    let mut rows = div().w_full().flex().flex_col().gap(theme::r(gap_px));
+    let mut cells = cells.into_iter().peekable();
+    while cells.peek().is_some() {
+        let mut row = div().w_full().flex().gap(theme::r(gap_px));
+        for _ in 0..cols {
+            // An empty cell keeps the last row's widths the same as the ones above.
+            let cell = cells.next();
+            row = row.child(div().flex_1().min_w_0().children(cell));
+        }
+        rows = rows.child(row);
+    }
+    rows.into_any_element()
+}

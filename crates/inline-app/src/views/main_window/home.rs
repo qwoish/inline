@@ -1,0 +1,414 @@
+//! Home, the Tools shelf and the list of projects.
+
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use gpui::{AnyElement, Context, IntoElement, Window, div, prelude::*};
+use inline_core::{FieldKind, NewNote, NewSaved, Note};
+
+use super::{ActivePage, MainWindow};
+use crate::components::things::{Thing, ThingCard, ToolFace, at_the_edges, grid};
+use crate::components::{
+    Button, ButtonKind, GoHandler, HomePage, How, PageTop, ProjectList, StrHandler,
+};
+use crate::tabs::{Address, Kind, ProfileView};
+use crate::theme;
+
+/// The start of a note as plain words, for its sheet of paper.
+pub(super) fn first_words(body: &str) -> String {
+    let mut out = String::new();
+    for line in body.lines() {
+        let line = line.trim();
+        if line.starts_with("![") || line.starts_with("```") || line == "---" {
+            continue;
+        }
+        let line = line
+            .trim_start_matches(['#', '>', ' '])
+            .replace("**", "")
+            .replace('`', "");
+        if line.is_empty() && out.ends_with("\n\n") {
+            continue;
+        }
+        out.push_str(&line);
+        out.push('\n');
+        if out.len() > 420 {
+            break;
+        }
+    }
+    out.trim().to_string()
+}
+
+/// What Home shows of the things touched last: the newest four, but no more than two of a
+/// kind while there's something else to show.
+fn left_off(recent: &[Note]) -> Vec<&Note> {
+    let mut taken: Vec<&Note> = Vec::new();
+    for n in recent {
+        let alike = taken
+            .iter()
+            .filter(|t| t.saved_kind() == n.saved_kind())
+            .count();
+        if taken.len() < 4 && alike < 2 {
+            taken.push(n);
+        }
+    }
+    taken
+}
+
+/// A web address on its own, as you'd paste it.
+fn as_url(text: &str) -> Option<String> {
+    let t = text.trim();
+    let one = !t.is_empty() && !t.contains(char::is_whitespace);
+    (one && (t.starts_with("https://") || t.starts_with("http://"))).then(|| t.to_string())
+}
+
+/// `https://www.example.com/a` as `example.com`.
+pub(super) fn site_name(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    host.trim_start_matches("www.").to_string()
+}
+
+impl MainWindow {
+    /// Keeps what's typed on Home: a web address in Saved, anything else as a note.
+    pub(super) fn catch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.catch_input.read(cx).value().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let made = match as_url(&text) {
+            Some(url) => self.vault.save_item(NewSaved {
+                url: Some(url),
+                ..Default::default()
+            }),
+            None => self.vault.add_note(NewNote {
+                body: text,
+                ..Default::default()
+            }),
+        };
+        if made.is_ok() {
+            self.catch_input
+                .update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        self.saved(made, cx);
+        self.recent = self.vault.recent_notes(super::RECENT);
+        cx.notify();
+    }
+
+    fn recent_card(&self, note: &Note, cx: &mut Context<Self>) -> AnyElement {
+        let pal = self.theme_mode.palette();
+        if note.saved_kind().is_none() {
+            return ThingCard::new(
+                pal,
+                note.id.clone(),
+                Address::Note(note.id.clone()),
+                Thing::Note {
+                    title: note.title(),
+                    text: first_words(note.body()),
+                },
+            )
+            .tall()
+            .on_go(self.go_handler(cx))
+            .on_menu(self.go_menu_handler(cx))
+            .into_any_element();
+        }
+        let id = note.id.clone();
+        let view = cx.entity().downgrade();
+        let open: GoHandler = Rc::new(move |address, how, window, cx| {
+            let _ = view.update(cx, |this, cx| {
+                this.go_to(address, how, window, cx);
+                if how != How::Behind && this.active_page == ActivePage::Saved {
+                    this.open_saved_tab(Some(&id), cx);
+                }
+            });
+        });
+        ThingCard::new(
+            pal,
+            note.id.clone(),
+            Address::Saved,
+            Thing::Saved {
+                title: note.title(),
+                text: first_words(note.body()),
+                picture: self.saved_picture(&note.id),
+                site: note.saved_url().map(|u| site_name(&u)),
+            },
+        )
+        .tall()
+        .on_go(open)
+        .into_any_element()
+    }
+
+    pub(super) fn place_card(
+        &self,
+        key: &str,
+        address: Address,
+        title: String,
+        when: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let name = match &address {
+            Address::Profile(n, _) | Address::Project(n, _) => n.clone(),
+            _ => String::new(),
+        };
+        ThingCard::new(
+            self.theme_mode.palette(),
+            format!("{key}-{address}"),
+            address,
+            Thing::Place { name, title, when },
+        )
+        .on_go(self.go_handler(cx))
+        .on_menu(self.go_menu_handler(cx))
+        .into_any_element()
+    }
+
+    pub(super) fn render_home(&self, cx: &mut Context<Self>) -> HomePage {
+        let recent = left_off(&self.recent)
+            .into_iter()
+            .map(|n| self.recent_card(n, cx))
+            .collect();
+
+        // The project and the profile you were in last, or the first of each.
+        let mut places = Vec::new();
+        let last_project = match self.shell.last(Kind::Projects) {
+            Some(Address::Project(n, _)) => Some(n.clone()),
+            _ => None,
+        };
+        let project = last_project
+            .and_then(|n| self.projects_cache.iter().find(|p| p.name == n))
+            .or_else(|| self.projects_cache.first());
+        if let Some(p) = project {
+            places.push(self.place_card(
+                "home",
+                Address::Project(p.name.clone(), false),
+                p.title(),
+                p.purpose().unwrap_or_default(),
+                cx,
+            ));
+        }
+        let profile = self
+            .profiles_cache
+            .iter()
+            .find(|p| p.name == self.page.profile_name && p.name != "main")
+            .or_else(|| self.profiles_cache.iter().find(|p| p.name != "main"))
+            .or_else(|| self.profiles_cache.first());
+        if let Some(p) = profile {
+            places.push(self.place_card(
+                "home",
+                Address::Profile(p.name.clone(), ProfileView::Guide),
+                p.title(),
+                p.when(),
+                cx,
+            ));
+        }
+
+        let tools = self
+            .shelf()
+            .into_iter()
+            .take(4)
+            .map(|(a, name, face)| self.tool_card("home", a, name, face, false, cx))
+            .collect();
+        HomePage::new(
+            self.theme_mode.palette(),
+            crate::notes_model::long_date(),
+            self.catch_input.clone(),
+        )
+        .left_off(recent, places)
+        .tools(tools)
+    }
+
+    // ---- Tools ---------------------------------------------------------------------------
+
+    /// Every tool with what its tile shows, the pinned ones first.
+    fn shelf(&self) -> Vec<(Address, String, ToolFace)> {
+        let picture = || self.newest_saved_picture();
+        let mut out: Vec<(Address, String, ToolFace)> = self
+            .tool_places()
+            .into_iter()
+            .map(|(a, name)| {
+                let face = match &a {
+                    Address::Tool(id) => self.tool_face(id, picture()),
+                    Address::Plugin(id) => self.plugin_face(id, picture()),
+                    _ => ToolFace::Words(String::new()),
+                };
+                (a, name, face)
+            })
+            .collect();
+        out.sort_by_key(|(a, _, _)| !self.settings.tools_pinned.contains(&a.to_string()));
+        out
+    }
+
+    /// What a kept tool's tile shows, from what it takes in.
+    fn tool_face(&self, id: &str, picture: Option<PathBuf>) -> ToolFace {
+        let Some(p) = self.tools.plugins.iter().find(|p| p.id == id) else {
+            return ToolFace::Words(String::new());
+        };
+        if let Some((from, to)) = &p.example {
+            return ToolFace::Example(from.clone(), to.clone());
+        }
+        let fields = || p.actions.iter().flat_map(|a| &a.fields);
+        if let Some(f) = fields().find(|f| f.kind == FieldKind::Colour)
+            && let Some(hex) = &f.default
+            && let Some(colour) = crate::components::read_colour(hex)
+        {
+            return ToolFace::Colour(colour, hex.to_uppercase());
+        }
+        if fields().any(|f| f.kind == FieldKind::Range) {
+            return ToolFace::Film;
+        }
+        if fields().any(|f| f.kind == FieldKind::File) {
+            return ToolFace::Sizes(picture);
+        }
+        ToolFace::Words(p.about.clone())
+    }
+
+    fn plugin_face(&self, id: &str, picture: Option<PathBuf>) -> ToolFace {
+        if id == crate::first_party::markup::ID
+            && let Some(path) = picture
+        {
+            return ToolFace::Picture(path);
+        }
+        if id == crate::first_party::clipboard_view::ID {
+            return ToolFace::Stack;
+        }
+        if id == crate::first_party::knock_tab::ID {
+            return match &self.tools.knock_waiting {
+                Some(_) => ToolFace::Example("Knock".into(), "An agent wants the mouse".into()),
+                None => ToolFace::Words("No agent wants the mouse.".into()),
+            };
+        }
+        let about = self
+            .tier2
+            .iter()
+            .map(|r| r.info())
+            .find(|i| i.id == id)
+            .map_or("", |i| i.about);
+        ToolFace::Words(about.into())
+    }
+
+    fn tool_card(
+        &self,
+        key: &str,
+        address: Address,
+        name: String,
+        face: ToolFace,
+        tall: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let pinned = self.settings.tools_pinned.contains(&address.to_string());
+        let view = cx.entity().downgrade();
+        ThingCard::new(
+            self.theme_mode.palette(),
+            format!("{key}-{address}"),
+            address,
+            Thing::Tool { name, face, pinned },
+        )
+        .when(tall, |c| c.tall())
+        .on_go(self.go_handler(cx))
+        .on_menu(self.go_menu_handler(cx))
+        .on_star(Rc::new(move |address, _, cx| {
+            let key = address.to_string();
+            let _ = view.update(cx, |this, cx| {
+                let pinned = &mut this.settings.tools_pinned;
+                match pinned.iter().position(|p| *p == key) {
+                    Some(i) => {
+                        pinned.remove(i);
+                    }
+                    None => pinned.push(key),
+                }
+                this.persist_settings();
+                cx.notify();
+            });
+        }))
+        .into_any_element()
+    }
+
+    pub(super) fn render_shelf(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let pal = self.theme_mode.palette();
+        let tools: Vec<AnyElement> = self
+            .shelf()
+            .into_iter()
+            .map(|(a, name, face)| self.tool_card("shelf", a, name, face, true, cx))
+            .collect();
+        let empty = tools.is_empty();
+        let width = theme::layout_width(window) - theme::PAGE_EDGE_PX * 2.0;
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(
+                PageTop::new(pal, "Tools")
+                    .child(
+                        Button::new("tools-manage", "Turn on or off", pal)
+                            .kind(ButtonKind::Quiet)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.go_to(&Address::Settings, How::Here, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("tools-new", "Make a new one", pal)
+                            .on_click(cx.listener(|this, _, _, cx| this.copy_tool_brief(cx))),
+                    ),
+            )
+            .child(at_the_edges(if empty {
+                crate::components::empty_state(
+                    "No tools are on. Make one with an agent, or turn one on in Settings.",
+                    pal,
+                )
+                .into_any_element()
+            } else {
+                grid(tools, 250.0, width, 20.0, false)
+            }))
+            .into_any_element()
+    }
+
+    /// Copies what to tell an agent so it can build a tool for Inline.
+    fn copy_tool_brief(&mut self, cx: &mut Context<Self>) {
+        self.copy_words(
+            "Build me a tool for Inline. Run `inl plugin guide` first and follow it. \
+             The tool should: "
+                .into(),
+            "Copied. Paste it to an agent and say what the tool should do.",
+            cx,
+        );
+    }
+
+    /// Copies words and says so.
+    pub(super) fn copy_words(&mut self, words: String, said: &str, cx: &mut Context<Self>) {
+        if self.clipboard_allowed {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(words));
+        }
+        self.push_toast(said.into(), None, None, cx);
+    }
+
+    // ---- Projects ------------------------------------------------------------------------
+
+    /// Every project, for when there's no one project to show.
+    pub(super) fn render_projects(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let open: StrHandler = Rc::new(cx.listener(|this, name: &str, window, cx| {
+            this.go_to(&Address::Project(name.into(), false), How::Here, window, cx);
+        }));
+        ProjectList::new(self.theme_mode.palette(), self.home.projects.clone())
+            .problems(self.home.project_problems.clone())
+            .on_open(open)
+            .on_add(Box::new(cx.listener(|this, _, window, cx| {
+                this.browse_project_folders(window, cx)
+            })))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paper_shows_words_not_marks() {
+        let body = "# Title\n\n**Bold** start.\n\n\n![](a.png)\n> said\n";
+        assert_eq!(first_words(body), "Title\n\nBold start.\n\nsaid");
+    }
+
+    #[test]
+    fn only_an_address_on_its_own_is_a_website() {
+        assert_eq!(as_url(" https://a.dev/x "), Some("https://a.dev/x".into()));
+        assert_eq!(as_url("see https://a.dev"), None);
+        assert_eq!(site_name("https://www.a.dev/x?y"), "a.dev");
+    }
+}

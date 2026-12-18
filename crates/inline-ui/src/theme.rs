@@ -1,4 +1,4 @@
-//! Design tokens for Inline ("Type", the design).
+//! Design tokens for Inline.
 //!
 //! Every colour, type style, spacing step, radius, control size, layout size and motion
 //! duration lives here. Sizes are `Rems` (`rem = 16 px × UI scale`), so the UI scale setting
@@ -37,11 +37,26 @@ pub fn hairline(window: &Window) -> Pixels {
     px(s.floor().max(1.0) / s)
 }
 
-/// The window's width in design px (logical px at UI scale 100%), for the layout
-/// breakpoints in the design
-pub fn layout_width(window: &Window) -> f32 {
+/// The window's width in design px (logical px at UI scale 100%).
+pub fn window_width(window: &Window) -> f32 {
     let rem = f32::from(window.rem_size()).max(1.0);
     f32::from(window.viewport_size().width) / rem * BASE_REM_PX
+}
+
+thread_local! {
+    static BESIDE_THE_PAGE: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+}
+
+/// Says how many design px the sidebar and the list take from the window being drawn, so
+/// `layout_width` gives the page's own. Each window sets it as it starts to draw; windows
+/// draw one at a time, on one thread.
+pub fn set_beside_the_page(design_px: f32) {
+    BESIDE_THE_PAGE.with(|w| w.set(design_px));
+}
+
+/// The page's width in design px, for the layout's breakpoints.
+pub fn layout_width(window: &Window) -> f32 {
+    (window_width(window) - BESIDE_THE_PAGE.with(|w| w.get())).max(0.0)
 }
 
 /// Converts design px into window `Pixels` at the current rem size.
@@ -62,7 +77,7 @@ pub fn min_window_size() -> Size<Pixels> {
 }
 
 // ---------------------------------------------------------------------------
-// Type: one typeface, four sizes
+// Type: one typeface
 // ---------------------------------------------------------------------------
 
 pub const SANS: &str = "IBM Plex Sans";
@@ -106,6 +121,14 @@ pub trait TextStyled: Styled {
 
 impl<T: Styled> TextStyled for T {}
 
+/// 12 / 16: only the words under the sidebar's icons and the inbox number.
+pub const TINY: TextStyleToken = TextStyleToken {
+    font: SANS,
+    size_px: 12.0,
+    line_px: 16.0,
+    weight: FontWeight::MEDIUM,
+};
+
 /// `small` 13 / 20: tabs, buttons, side headings, descriptions, hints.
 pub const SMALL: TextStyleToken = TextStyleToken {
     font: SANS,
@@ -126,19 +149,44 @@ pub const BODY: TextStyleToken = TextStyleToken {
 pub const BODY_MEDIUM: TextStyleToken = BODY.with_weight(FontWeight::MEDIUM);
 pub const BODY_STRONG: TextStyleToken = BODY.with_weight(FontWeight::SEMIBOLD);
 
-/// `large` 22 / 28: profile card names.
-pub const LARGE: TextStyleToken = TextStyleToken {
+/// 17 / 24: a section's heading, a card's name, and lines you read rather than scan.
+pub const LEAD: TextStyleToken = TextStyleToken {
     font: SANS,
-    size_px: 22.0,
-    line_px: 28.0,
+    size_px: 17.0,
+    line_px: 24.0,
+    weight: FontWeight::MEDIUM,
+};
+pub const LEAD_STRONG: TextStyleToken = LEAD.with_weight(FontWeight::SEMIBOLD);
+
+/// 24 / 32: the title of a page whose content comes first (Saved, Tools, a project).
+pub const TITLE: TextStyleToken = TextStyleToken {
+    font: SANS,
+    size_px: 24.0,
+    line_px: 32.0,
     weight: FontWeight::SEMIBOLD,
 };
 
-/// `large` 22 / 30 at 500: your own words on an opened rule and in Quick capture.
+/// 48 / 52: a profile's name on its cover, and nothing else.
+pub const COVER: TextStyleToken = TextStyleToken {
+    font: SANS,
+    size_px: 48.0,
+    line_px: 52.0,
+    weight: FontWeight::SEMIBOLD,
+};
+
+/// `large` 24 / 30: profile card names.
+pub const LARGE: TextStyleToken = TextStyleToken {
+    font: SANS,
+    size_px: 24.0,
+    line_px: 30.0,
+    weight: FontWeight::SEMIBOLD,
+};
+
+/// 24 / 32 at 500: your own words on an opened rule and in Quick capture.
 pub const SAID: TextStyleToken = TextStyleToken {
     font: SANS,
-    size_px: 22.0,
-    line_px: 30.0,
+    size_px: 24.0,
+    line_px: 32.0,
     weight: FontWeight::MEDIUM,
 };
 
@@ -191,11 +239,12 @@ pub fn s64() -> Rems {
 // Radii
 // ---------------------------------------------------------------------------
 
+pub const SEG_PX: f32 = 7.0;
 pub fn r_seg() -> Rems {
-    r(6.0)
+    r(SEG_PX)
 }
 pub fn r_seg_track() -> Rems {
-    r(9.0)
+    r(10.0)
 }
 pub fn r_ctl() -> Rems {
     r(8.0)
@@ -204,10 +253,13 @@ pub fn r_row() -> Rems {
     r(10.0)
 }
 pub fn r_panel() -> Rems {
-    r(12.0)
+    r(13.0)
 }
+pub const CARD_PX: f32 = 14.0;
+/// Wide enough to cover a card's square corner outside its round one.
+pub const CORNER_RING_PX: f32 = 8.0;
 pub fn r_card() -> Rems {
-    r(14.0)
+    r(CARD_PX)
 }
 /// Quick capture is its own window; its panel matches the Windows 11 window corner.
 pub fn r_window() -> Rems {
@@ -273,7 +325,7 @@ pub fn float_drop(progress: f32) -> Rems {
 // ---------------------------------------------------------------------------
 
 pub fn ctl_height() -> Rems {
-    r(30.0)
+    r(32.0)
 }
 pub fn ctl_pad_x() -> Rems {
     r(12.0)
@@ -297,7 +349,7 @@ pub fn seg_gap() -> Rems {
     r(2.0)
 }
 pub fn seg_height() -> Rems {
-    r(24.0)
+    r(27.0)
 }
 pub fn input_pad_y() -> Rems {
     r(8.0)
@@ -313,36 +365,99 @@ pub fn focus_ring_offset() -> Rems {
 // Layout
 // ---------------------------------------------------------------------------
 
-pub fn top_bar_height() -> Rems {
-    r(48.0)
+pub const TITLE_BAR_PX: f32 = 46.0;
+pub const SIDEBAR_PX: f32 = 76.0;
+pub const LIST_PX: f32 = 232.0;
+/// Below this window width the list floats over the page instead of sitting beside it.
+pub const LIST_FLOATS_PX: f32 = 900.0;
+
+pub fn title_bar_height() -> Rems {
+    r(TITLE_BAR_PX)
+}
+pub fn sidebar_width() -> Rems {
+    r(SIDEBAR_PX)
+}
+/// Above a sidebar icon.
+pub fn sidebar_pad_top() -> Rems {
+    r(7.0)
+}
+pub fn list_width() -> Rems {
+    r(LIST_PX)
+}
+pub fn list_row_height() -> Rems {
+    r(34.0)
+}
+/// A list row's left padding: child profiles step in.
+pub fn list_indent(depth: usize) -> Rems {
+    r(10.0 + 16.0 * depth as f32)
+}
+/// The sidebar's icons, and the small ones in tabs and buttons.
+pub fn icon_size() -> Rems {
+    r(18.0)
+}
+pub fn icon_small() -> Rems {
+    r(14.0)
+}
+/// The square that marks a place in a list.
+pub fn dab_size() -> Rems {
+    r(10.0)
+}
+pub fn dab_radius() -> Rems {
+    r(4.0)
+}
+/// Go to anything: its box and its rows.
+pub fn go_input_height() -> Rems {
+    r(58.0)
+}
+pub fn go_row_height() -> Rems {
+    r(42.0)
+}
+/// The widest Home gets, and the space at the sides of pages that run edge to edge.
+pub const HOME_MAX_PX: f32 = 1100.0;
+pub const PAGE_EDGE_PX: f32 = 28.0;
+/// A thing's card: a sheet of paper, a saved picture, a place.
+pub fn thing_height() -> Rems {
+    r(170.0)
+}
+pub fn thing_height_tall() -> Rems {
+    r(230.0)
+}
+pub fn place_height() -> Rems {
+    r(130.0)
+}
+/// A sheet of paper's one round corner.
+pub fn paper_corner() -> Rems {
+    r(22.0)
+}
+/// A tool's tile on the shelf, and on Home.
+pub fn face_height() -> Rems {
+    r(170.0)
+}
+pub fn face_height_small() -> Rems {
+    r(120.0)
+}
+pub fn film_frame() -> (Rems, Rems) {
+    (r(72.0), r(54.0))
+}
+/// The page's rounded top-left corner.
+pub fn r_page() -> Rems {
+    r(12.0)
 }
 /// The hotkey recorder in Settings: wide enough for "Press a key or combination".
 pub fn hotkey_field_width() -> Rems {
     r(220.0)
 }
-pub fn brand_pad_left() -> Rems {
-    r(24.0)
-}
-pub fn brand_margin_right() -> Rems {
-    r(24.0)
-}
-pub fn tab_pad_x() -> Rems {
-    r(14.0)
-}
-pub fn tab_underline() -> Rems {
-    r(2.0)
-}
-pub fn tab_max_width() -> Rems {
-    r(160.0)
-}
-pub fn tab_chevron_box() -> Rems {
+/// How wide a tab is: up to 190, squeezing evenly to 56 when there are many.
+pub const TAB_MAX_PX: f32 = 190.0;
+pub const TAB_MIN_PX: f32 = 56.0;
+pub fn tab_close_box() -> Rems {
     r(20.0)
 }
 pub fn search_field_width() -> Rems {
-    r(240.0)
+    r(210.0)
 }
 pub fn caption_btn_width() -> Rems {
-    r(46.0)
+    r(42.0)
 }
 pub fn caption_icon_size() -> Rems {
     r(10.0)
@@ -702,7 +817,14 @@ pub fn palette(cx: &gpui::App) -> Palette {
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
     pub mode: ThemeMode,
+    /// The title bar, the sidebar and the list.
+    pub bar: Hsla,
+    /// The page itself.
     pub shell: Hsla,
+    /// Pressed in: what you type into, and the track a choice sits in.
+    pub well: Hsla,
+    /// The sheet a note is written on.
+    pub paper: Hsla,
     pub surface: Hsla,
     pub surface_hi: Hsla,
     pub lift: Hsla,
@@ -713,10 +835,14 @@ pub struct Palette {
     pub line: Hsla,
     pub line_strong: Hsla,
     pub text: Hsla,
+    /// Text you read at length, a step softer than `text`.
+    pub ink: Hsla,
     pub muted: Hsla,
     pub accent: Hsla,
     pub on_accent: Hsla,
     pub danger: Hsla,
+    /// The inbox number.
+    pub badge: Hsla,
     shadow_lift: Option<(Hsla, Hsla)>,
     shadow_float_color: Hsla,
 }
@@ -725,21 +851,26 @@ impl Palette {
     pub fn night() -> Self {
         Self {
             mode: ThemeMode::Night,
-            shell: rgb(0x0F1012).into(),
-            surface: rgb(0x17191C).into(),
-            surface_hi: rgb(0x1E2125).into(),
-            lift: rgb(0x1E2125).into(),
-            float: rgb(0x1A1C20).into(),
-            control: rgb(0x262A2F).into(),
-            control_hi: rgb(0x30343A).into(),
-            edge: rgba(0xFFFFFF0A).into(),
-            line: rgba(0xFFFFFF10).into(),
-            line_strong: rgba(0xFFFFFF1F).into(),
-            text: rgb(0xE8E9EC).into(),
-            muted: rgb(0x9B9FA8).into(),
-            accent: rgb(0xA3B0FF).into(),
-            on_accent: rgb(0x0F1012).into(),
-            danger: rgb(0xFF8A80).into(),
+            bar: rgb(0x181818).into(),
+            shell: rgb(0x0D0D0D).into(),
+            well: rgb(0x0A0A0A).into(),
+            paper: rgb(0x1A1A1A).into(),
+            surface: rgb(0x1C1C1C).into(),
+            surface_hi: rgb(0x262626).into(),
+            lift: rgb(0x262626).into(),
+            float: rgb(0x1A1A1A).into(),
+            control: rgb(0x2C2C2C).into(),
+            control_hi: rgb(0x383838).into(),
+            edge: rgba(0xFFFFFF12).into(),
+            line: rgba(0xFFFFFF14).into(),
+            line_strong: rgba(0xFFFFFF26).into(),
+            text: rgb(0xEDEDED).into(),
+            ink: rgb(0xD6D6D6).into(),
+            muted: rgb(0xA6A6A6).into(),
+            accent: rgb(0xF4F4F4).into(),
+            on_accent: rgb(0x121212).into(),
+            danger: rgb(0xFF6B6B).into(),
+            badge: rgb(0xE5484D).into(),
             shadow_lift: None,
             shadow_float_color: rgba(0x00000073).into(),
         }
@@ -748,23 +879,61 @@ impl Palette {
     pub fn day() -> Self {
         Self {
             mode: ThemeMode::Day,
-            shell: rgb(0xECEEF1).into(),
-            surface: rgb(0xFAFBFC).into(),
-            surface_hi: rgb(0xF0F1F4).into(),
+            bar: rgb(0xECECEC).into(),
+            shell: rgb(0xFAFAFA).into(),
+            well: rgb(0xF0F0EF).into(),
+            paper: rgb(0xFFFFFF).into(),
+            surface: rgb(0xFFFFFF).into(),
+            surface_hi: rgb(0xF3F3F3).into(),
             lift: rgb(0xFFFFFF).into(),
             float: rgb(0xFFFFFF).into(),
-            control: rgb(0xE4E6EA).into(),
-            control_hi: rgb(0xD9DCE1).into(),
-            edge: rgba(0x10141C14).into(),
-            line: rgba(0x10141C14).into(),
-            line_strong: rgba(0x10141C29).into(),
-            text: rgb(0x15171B).into(),
-            muted: rgb(0x5B606B).into(),
-            accent: rgb(0x3B4FD8).into(),
+            control: rgb(0xFFFFFF).into(),
+            control_hi: rgb(0xF3F3F3).into(),
+            edge: rgba(0x00000017).into(),
+            line: rgba(0x00000017).into(),
+            line_strong: rgba(0x0000002B).into(),
+            text: rgb(0x171717).into(),
+            ink: rgb(0x333333).into(),
+            muted: rgb(0x5E5E5E).into(),
+            accent: rgb(0x1B1B1B).into(),
             on_accent: rgb(0xFFFFFF).into(),
-            danger: rgb(0xB3302A).into(),
-            shadow_lift: Some((rgba(0x10141C14).into(), rgba(0x10141C0F).into())),
-            shadow_float_color: rgba(0x10141C24).into(),
+            danger: rgb(0xC92A2A).into(),
+            badge: rgb(0xE5484D).into(),
+            shadow_lift: Some((rgba(0x00000014).into(), rgba(0x0000000F).into())),
+            shadow_float_color: rgba(0x00000030).into(),
+        }
+    }
+
+    /// Text on a photo or on the inbox number, in both modes.
+    pub fn on_dark(&self) -> Hsla {
+        rgb(0xFFFFFF).into()
+    }
+
+    /// A place's own ground: its cover, its marker and later its board. The
+    /// same name always gets the same colour. Main has none of its own.
+    pub fn ground(&self, place: &str) -> Hsla {
+        const NIGHT: [u32; 6] = [0x1F3531, 0x223444, 0x46293C, 0x332B52, 0x1A3357, 0x40301F];
+        const DAY: [u32; 6] = [0xBFD8D2, 0xC5D6E2, 0xEBCBD9, 0xD2CAEE, 0xBCD1EE, 0xE8D6BD];
+        let (list, plain) = match self.mode {
+            ThemeMode::Night => (NIGHT, 0x2D2D2D),
+            ThemeMode::Day => (DAY, 0xDCDCDC),
+        };
+        if place == "main" {
+            return rgb(plain).into();
+        }
+        // FNV-1a, so the colour doesn't depend on the order places were made in.
+        let hash = place.bytes().fold(0x811C_9DC5_u32, |h, b| {
+            (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+        });
+        rgb(list[hash as usize % list.len()]).into()
+    }
+
+    /// The small square that marks a place in a list: its ground, bright enough to see.
+    pub fn dab(&self, place: &str) -> Hsla {
+        let g = self.ground(place);
+        match self.mode {
+            ThemeMode::Night => mix(g, rgb(0xFFFFFF).into(), 0.28),
+            ThemeMode::Day => mix(g, rgb(0x000000).into(), 0.14),
         }
     }
 
@@ -796,6 +965,34 @@ impl Palette {
                 spread_radius: px(0.0),
             },
         ]
+    }
+
+    /// Over the window while Go to anything is open.
+    pub fn shade(&self) -> Hsla {
+        Hsla::from(rgb(0x000000)).opacity(match self.mode {
+            ThemeMode::Night => 0.4,
+            ThemeMode::Day => 0.25,
+        })
+    }
+
+    /// Under a sheet of paper: `0 3 10`.
+    pub fn shadow_paper(&self, window: &Window) -> Vec<BoxShadow> {
+        vec![BoxShadow {
+            color: Hsla::from(rgb(0x000000)).opacity(match self.mode {
+                ThemeMode::Night => 0.2,
+                ThemeMode::Day => 0.06,
+            }),
+            offset: point(px(0.0), to_pixels(window, 3.0)),
+            blur_radius: to_pixels(window, 10.0),
+            spread_radius: px(0.0),
+        }]
+    }
+
+    /// Words that read on any colour: near-black on light ones, near-white on dark ones.
+    pub fn ink_on(&self, ground: Hsla) -> Hsla {
+        let c = Rgba::from(ground);
+        let light = c.r * 0.299 + c.g * 0.587 + c.b * 0.114;
+        rgb(if light > 0.55 { 0x171717 } else { 0xFFFFFF }).into()
     }
 
     /// Floating things: `0 12 32`.
@@ -848,7 +1045,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn four_sizes_three_weights_nothing_below_13px() {
+    fn sizes_come_from_the_design() {
         let styles = [
             SMALL,
             SMALL_MEDIUM,
@@ -856,23 +1053,42 @@ mod tests {
             BODY,
             BODY_MEDIUM,
             BODY_STRONG,
+            LEAD,
+            LEAD_STRONG,
+            TITLE,
             LARGE,
             SAID,
             DISPLAY,
+            COVER,
             CODE,
         ];
         for s in styles {
-            assert!(s.size_px >= 13.0, "text below 13px is banned");
             assert!(
-                [13.0, 15.0, 22.0, 34.0].contains(&s.size_px),
-                "only the four sizes of the design"
+                [13.0, 15.0, 17.0, 24.0, 34.0, 48.0].contains(&s.size_px),
+                "only the six text sizes"
             );
             assert!(matches!(
                 s.weight,
                 FontWeight::NORMAL | FontWeight::MEDIUM | FontWeight::SEMIBOLD
             ));
         }
+        assert_eq!(TINY.size_px, 12.0);
         assert_eq!(CODE.font, MONO);
+    }
+
+    #[test]
+    fn a_place_keeps_its_colour() {
+        let pal = Palette::night();
+        assert_eq!(pal.ground("ui"), pal.ground("ui"));
+        assert_ne!(pal.ground("ui"), pal.ground("main"));
+        let some = ["ui", "me", "3d", "inline", "night-market", "roblox", "web"];
+        let mut seen = Vec::new();
+        for p in some {
+            if !seen.contains(&pal.ground(p)) {
+                seen.push(pal.ground(p));
+            }
+        }
+        assert!(seen.len() >= 3, "names should spread over the colours");
     }
 
     #[test]

@@ -190,7 +190,7 @@ impl CaptureWindow {
             s
         });
 
-        let profiles = PageModel::switcher_only(&vault, "main");
+        let profiles = PageModel::switcher_only(&vault);
         let has_img = init.initial_image.is_some();
         let suggested = init.initial_profile.unwrap_or_else(|| {
             suggest_profile(
@@ -337,7 +337,7 @@ impl CaptureWindow {
         } else {
             None
         };
-        self.profiles = PageModel::switcher_only(&self.vault, "main");
+        self.profiles = PageModel::switcher_only(&self.vault);
         self.places = notes_model::places(&self.vault);
         self.all_notes = None;
         self.close_menu(window, cx);

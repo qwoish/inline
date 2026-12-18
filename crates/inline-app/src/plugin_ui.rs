@@ -46,8 +46,6 @@ pub struct PluginUiSpec {
     pub id: String,
     pub name: String,
     pub is_sample: bool,
-    /// One sentence for the plugin's row on Home.
-    pub home_line: String,
     pub tab: Option<PluginTabSpec>,
 }
 
@@ -145,17 +143,10 @@ pub fn sample_knock_plugin(accepted_ids: &[String]) -> PluginUiSpec {
     })
     .collect();
 
-    let home_line = if fix_taken {
-        "UI-2 is running visual tests. Nothing is waiting for you.".to_string()
-    } else {
-        "FIX-4 is waiting for the mouse. It needs about three minutes.".to_string()
-    };
-
     PluginUiSpec {
         id: "knock".to_string(),
         name: "Knock".to_string(),
         is_sample: true,
-        home_line,
         tab: Some(PluginTabSpec {
             label: "Knock".to_string(),
             subtitle: "Agents hand work to you, and you hand it back.".to_string(),

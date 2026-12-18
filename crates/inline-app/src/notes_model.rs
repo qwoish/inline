@@ -540,6 +540,45 @@ pub fn local_date_in(days: i64) -> String {
 }
 
 /// A reminder date for a menu: `14 Dec`, with the year when it isn't this year.
+/// Today in full, such as "Friday, 18 December".
+pub fn long_date() -> String {
+    match local_now() {
+        Some(t) => long_day(i64::from(t.year), i64::from(t.month), i64::from(t.day)),
+        None => "Today".into(),
+    }
+}
+
+fn long_day(year: i64, month: i64, day: i64) -> String {
+    const DAYS: [&str; 7] = [
+        "Thursday",
+        "Friday",
+        "Saturday",
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+    ];
+    const FULL: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    // Day 0 is 1 January 1970, a Thursday.
+    let weekday = DAYS[days_from_civil(year, month, day).rem_euclid(7) as usize];
+    let month = FULL.get((month - 1) as usize).copied().unwrap_or_default();
+    format!("{weekday}, {day} {month}")
+}
+
+/// When a reminder comes back, as people say it.
 pub fn remind_label(date: &str) -> String {
     let parse = |a: usize, b: usize| date.get(a..b).and_then(|s| s.parse::<u16>().ok());
     match (parse(0, 4), parse(5, 7), parse(8, 10)) {
@@ -650,6 +689,13 @@ mod tests {
         );
         assert_eq!(file_name("C:\\work\\app\\hotkeys.md"), "hotkeys.md");
         assert_eq!(file_name("app/docs/hotkeys.md"), "hotkeys.md");
+    }
+
+    #[test]
+    fn home_says_the_day_in_full() {
+        assert_eq!(long_day(2026, 12, 18), "Friday, 18 December");
+        assert_eq!(long_day(2024, 2, 29), "Thursday, 29 February");
+        assert_eq!(long_day(1970, 1, 1), "Thursday, 1 January");
     }
 
     #[test]

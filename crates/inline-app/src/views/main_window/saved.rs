@@ -67,8 +67,7 @@ impl SavedUi {
 
 impl MainWindow {
     pub(super) fn can_paste_saved(&self) -> bool {
-        !self.menu_open
-            && !self.search_open
+        !self.search_open
             && !self.inbox_open
             && self.edit_input.is_none()
             && self.project_editor.is_none()
@@ -200,7 +199,6 @@ impl MainWindow {
         }
         self.saved.confirm_remove = None;
         self.active_page = ActivePage::Saved;
-        self.menu_open = false;
         self.search_open = false;
         self.inbox_open = false;
         self.profile_add_open = false;
@@ -268,6 +266,22 @@ impl MainWindow {
         }
     }
 
+    /// The small copy of a saved thing's picture.
+    pub(super) fn saved_picture(&self, id: &str) -> Option<PathBuf> {
+        let entry = self.saved.entries.iter().find(|e| e.note.id == id)?;
+        entry.thumb_path.clone()
+    }
+
+    pub(super) fn newest_saved_picture(&self) -> Option<PathBuf> {
+        let newest = self
+            .saved
+            .entries
+            .iter()
+            .filter(|e| e.note.saved_kind() == Some(SavedKind::Picture))
+            .max_by(|a, b| a.note.id.cmp(&b.note.id))?;
+        newest.thumb_path.clone()
+    }
+
     pub(super) fn ensure_saved_thumbs(&mut self, cx: &mut Context<Self>) {
         let missing: Vec<PathBuf> = self
             .saved
@@ -313,7 +327,7 @@ impl MainWindow {
         } else if self.active_page == ActivePage::Saved {
             self.ensure_saved_thumbs(cx);
         }
-        self.recent = self.vault.recent_notes(6);
+        self.recent = self.vault.recent_notes(super::RECENT);
         cx.notify();
     }
 

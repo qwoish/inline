@@ -85,7 +85,7 @@ impl RenderOnce for FixBox {
                     .py(theme::cmd_box_pad_y())
                     .px(theme::cmd_box_pad_x())
                     .rounded(theme::r_panel())
-                    .bg(pal.shell)
+                    .bg(pal.well)
                     .border(theme::hairline(window))
                     .border_color(pal.line)
                     .child(lines),

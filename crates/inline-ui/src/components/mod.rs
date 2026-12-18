@@ -16,10 +16,10 @@ use gpui::{
 
 use crate::theme::{self, Palette, TextStyleToken, TextStyled, ThemeMode};
 
-pub use float::{FloatAlign, dismiss_layer, float_at, float_panel};
+pub use float::{FloatAlign, dismiss_layer, float_at, float_panel, menu_at};
 pub use motion::MotionPrefs;
 pub use page::{
-    PageFrame, PageHeader, ProfileSection, Sheet, SheetGroup, WaitingLine, empty_state,
+    PageFrame, PageHeader, PageTop, ProfileSection, Sheet, SheetGroup, WaitingLine, empty_state,
 };
 pub use toast::{ToastItem, ToastStack};
 
@@ -72,9 +72,9 @@ pub fn focus_ring(palette: Palette, radius: Rems) -> AnyElement {
 /// Button looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ButtonKind {
-    /// `control` fill, `text`.
+    /// A raised key: `control` fill, `text`.
     Default,
-    /// `accent` fill, `on-accent`: the page's one main button.
+    /// Near-white at night, near-black by day: the page's one main button.
     Main,
     /// No fill, `muted`; hover shows `surface-hi` and `text`.
     Quiet,
@@ -82,7 +82,7 @@ pub enum ButtonKind {
     Danger,
 }
 
-/// A 30 px button with an animated hover.
+/// A 32 px button with an animated hover.
 #[derive(IntoElement)]
 pub struct Button {
     id: ElementId,
@@ -195,6 +195,13 @@ impl RenderOnce for Button {
             .whitespace_nowrap()
             .cursor_pointer()
             .bg(bg)
+            // A raised key has an edge; the others are flat.
+            .border(theme::hairline(window))
+            .border_color(if self.kind == ButtonKind::Default {
+                pal.edge
+            } else {
+                pal.edge.opacity(0.0)
+            })
             .text_token(theme::SMALL_MEDIUM)
             .text_color(fg)
             .when(self.keyboard && self.on_click.is_some(), |el| {
@@ -210,6 +217,36 @@ impl RenderOnce for Button {
             })
             .child(self.label)
     }
+}
+
+/// A 32 px square with an icon: quiet until pointed at. Add its tooltip and click.
+pub fn icon_button(
+    id: impl Into<ElementId>,
+    icon: &'static str,
+    pal: Palette,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::Stateful<gpui::Div> {
+    let id = id.into();
+    let (h, on_hover) = motion::hover(id.clone(), window, cx);
+    div()
+        .id(id)
+        .occlude()
+        .flex_shrink_0()
+        .size(theme::ctl_height())
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(theme::r_ctl())
+        .bg(theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, h))
+        .cursor_pointer()
+        .on_hover(on_hover)
+        .child(
+            gpui::svg()
+                .path(icon)
+                .size(theme::icon_small())
+                .text_color(theme::mix(pal.muted, pal.text, h)),
+        )
 }
 
 /// Link colours.
@@ -302,7 +339,7 @@ impl RenderOnce for Link {
     }
 }
 
-/// Segmented control: a `surface` track with one `control` segment on.
+/// Segmented control: a pressed-in track with one raised key on.
 #[derive(IntoElement)]
 pub struct Segmented {
     id: SharedString,
@@ -351,9 +388,9 @@ impl RenderOnce for Segmented {
             .gap(theme::seg_gap())
             .p(theme::seg_pad())
             .rounded(theme::r_seg_track())
-            .bg(pal.surface)
+            .bg(pal.well)
             .border(theme::hairline(window))
-            .border_color(pal.edge);
+            .border_color(pal.line);
         for (i, label) in self.options.into_iter().enumerate() {
             let on = i == self.selected;
             let seg_id = ElementId::NamedInteger(self.id.clone(), i as u64);

@@ -13,6 +13,7 @@ mod notes_model;
 mod platform;
 mod plugin_ui;
 mod settings;
+mod tabs;
 mod thumbs;
 mod tier2;
 mod views;
@@ -95,14 +96,6 @@ fn parse_args() -> CliArgs {
             "--home" => launch.start_home = true,
             "--sample-plugins" => launch.sample_plugins = true,
             "--no-plugins" => launch.no_plugins = true,
-            "--hover-profile" => {
-                if let Some(i) = args.next()
-                    && let Ok(idx) = i.parse::<usize>()
-                {
-                    launch.start_home = true;
-                    launch.start_hover_profile = Some(idx);
-                }
-            }
             "--tool" => launch.start_tool = args.next(),
             "--tool-file" => launch.start_tool_file = args.next(),
             "--markup" => launch.start_markup = args.next(),
@@ -153,7 +146,7 @@ fn parse_args() -> CliArgs {
                     window_size = Some((w, h));
                 }
             }
-            "--menu" => launch.start_menu_open = true,
+            "--at" => launch.start_at = args.next(),
             "--agent-view" => launch.start_agent_view = true,
             "--search" => launch.start_search_open = true,
             "--search-query" => {

@@ -770,6 +770,23 @@ fn archive_puts_a_note_away_from_lists_and_agents() {
 }
 
 #[test]
+fn a_note_is_pinned_and_unpinned() {
+    let w = World::new();
+    let id = w.note(note("Desk lamp: warm, dimmable.", None));
+    let v = w.vault();
+    let before = fs::read_to_string(&v.note_show(&id).unwrap().summary.path).unwrap();
+    let pinned = v.pin_note(&id, true).unwrap();
+    assert!(v.note_list(NoteFilter::All)[0].pinned);
+    // Pinning twice changes nothing, and unpinning leaves the file as it was.
+    assert!(v.pin_note(&id, true).unwrap().op.is_none());
+    v.pin_note(&id, false).unwrap();
+    let shown = v.note_show(&id).unwrap().summary;
+    assert!(!shown.pinned);
+    assert_eq!(fs::read_to_string(&shown.path).unwrap(), before);
+    assert!(pinned.op.is_some());
+}
+
+#[test]
 fn a_reminder_is_set_and_cleared() {
     let w = World::new();
     let id = w.note(NewNote {

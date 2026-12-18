@@ -8,16 +8,13 @@ use inline_core::{
     Item, Level, Photo, PhotoKind, Profile, ProfileTextKind, Vault, estimate_tokens,
 };
 
-use crate::components::{
-    CardEntry, ReviewActions, RuleLead, SwitcherEntry, count_word, sentence_case,
-};
+use crate::components::{ReviewActions, RuleLead, SwitcherEntry, count_word, sentence_case};
 use crate::needs::{NeedItem, ProjectRow, build_needs, project_rows};
 use crate::plugin_ui::{PluginUiSpec, sample_knock_plugin};
 use crate::thumbs::ThumbCache;
 
 #[derive(Debug, Clone)]
 pub struct HomeModel {
-    pub cards: Vec<CardEntry>,
     pub plugins: Vec<PluginUiSpec>,
     /// Needs you: requests, account mismatches, then rules waiting.
     pub needs: Vec<NeedItem>,
@@ -66,50 +63,13 @@ impl PhotoEntry {
     }
 }
 
-/// Picks up to three existing photos for a profile's Home card collage: prefers one liked
-/// photo in the large left slot with disliked photos on the right when both exist, else the
-/// first three in gallery order.
-fn pick_card_photos(photos: &[Photo], thumbs: &ThumbCache) -> Vec<PathBuf> {
-    let existing: Vec<&Photo> = photos.iter().filter(|p| p.image_path.is_file()).collect();
-    if existing.is_empty() {
-        return Vec::new();
-    }
-    let mut picked: Vec<&Photo> = Vec::with_capacity(3);
-    if let Some(liked) = existing.iter().find(|p| p.kind == PhotoKind::Liked) {
-        picked.push(liked);
-        for d in existing.iter().filter(|p| p.kind == PhotoKind::Disliked) {
-            if picked.len() >= 3 {
-                break;
-            }
-            picked.push(d);
-        }
-    }
-    for p in &existing {
-        if picked.len() >= 3 {
-            break;
-        }
-        if !picked.iter().any(|x| x.id == p.id) {
-            picked.push(p);
-        }
-    }
-    picked
-        .into_iter()
-        .map(|p| {
-            thumbs
-                .get_or_build(&p.image_path)
-                .unwrap_or_else(|| p.image_path.clone())
-        })
-        .collect()
-}
-
 impl HomeModel {
     pub fn load(
         vault: &Vault,
-        thumbs: &ThumbCache,
         include_sample_plugins: bool,
         accepted_plugin_ids: &[String],
     ) -> Self {
-        Self::load_with_data(vault, thumbs, include_sample_plugins, accepted_plugin_ids).0
+        Self::load_with_data(vault, include_sample_plugins, accepted_plugin_ids).0
     }
 
     /// Loads Home along with the loaded profiles and projects so callers (`MainWindow`)
@@ -117,7 +77,6 @@ impl HomeModel {
     /// without re-reading the vault from disk.
     pub fn load_with_data(
         vault: &Vault,
-        thumbs: &ThumbCache,
         include_sample_plugins: bool,
         accepted_plugin_ids: &[String],
     ) -> (Self, Vec<Profile>, Vec<inline_core::Project>) {
@@ -144,22 +103,7 @@ impl HomeModel {
             &projects,
             &crate::notes_model::local_today(),
         );
-        let cards = loaded
-            .iter()
-            .map(|p| {
-                let raw_photos = vault.profile_photos_with_saved(p, &saved);
-                let photos = pick_card_photos(&raw_photos, thumbs);
-                CardEntry {
-                    name: p.name.clone(),
-                    title: p.title(),
-                    parent_prefix: parent_prefix(&p.name, &titles),
-                    when: p.when(),
-                    photos,
-                }
-            })
-            .collect();
         let home = Self {
-            cards,
             plugins,
             needs,
             saved,
@@ -167,21 +111,6 @@ impl HomeModel {
             project_problems,
         };
         (home, loaded, projects)
-    }
-
-    /// Refreshes Home card photo collages when only notes/saved pictures changed.
-    pub fn refresh_card_photos(
-        &mut self,
-        vault: &Vault,
-        thumbs: &ThumbCache,
-        profiles: &[Profile],
-    ) {
-        for card in &mut self.cards {
-            if let Some(p) = profiles.iter().find(|p| p.name == card.name) {
-                let raw = vault.profile_photos_with_saved(p, &self.saved);
-                card.photos = pick_card_photos(&raw, thumbs);
-            }
-        }
     }
 }
 
@@ -330,13 +259,12 @@ impl RowData {
 
 impl PageModel {
     /// Builds only the profile switcher list by reading `profile.md` headers (no item files).
-    pub fn switcher_only(vault: &Vault, current: &str) -> Vec<SwitcherEntry> {
+    pub fn switcher_only(vault: &Vault) -> Vec<SwitcherEntry> {
         let all_names = vault.profile_names().unwrap_or_default();
         let mut switcher = Vec::with_capacity(all_names.len());
         for name in all_names {
             let title = vault.profile_title(&name);
             switcher.push(SwitcherEntry {
-                is_current: name == current,
                 depth: name.matches('/').count(),
                 name,
                 title,
@@ -368,7 +296,6 @@ impl PageModel {
                 name: p.name.clone(),
                 title,
                 depth: p.name.matches('/').count(),
-                is_current: p.name == profile_name,
             });
         }
         if let Some(profile) = profiles.iter().find(|p| p.name == profile_name) {
@@ -394,7 +321,6 @@ impl PageModel {
                 name: name.clone(),
                 title,
                 depth: name.matches('/').count(),
-                is_current: name == profile_name,
             });
         }
         let parent_prefix = parent_prefix(profile_name, &titles);
@@ -1203,19 +1129,14 @@ mod tests {
             ui_page.waiting.as_deref(),
             Some("One new rule from claude-code.")
         );
-        let tree: Vec<(&str, usize, bool)> = ui_page
+        let tree: Vec<(&str, usize)> = ui_page
             .switcher
             .iter()
-            .map(|e| (e.name.as_str(), e.depth, e.is_current))
+            .map(|e| (e.name.as_str(), e.depth))
             .collect();
         assert_eq!(
             tree,
-            vec![
-                ("main", 0, false),
-                ("me", 0, false),
-                ("ui", 0, true),
-                ("ui/roblox", 1, false)
-            ]
+            vec![("main", 0), ("me", 0), ("ui", 0), ("ui/roblox", 1)]
         );
         let raw_profile = vault.load("ui").unwrap();
         assert_eq!(ui_page.rendered_text, vault.render(&raw_profile).unwrap());
@@ -1232,14 +1153,8 @@ mod tests {
             ReviewActions::ReviewProposed
         );
 
-        let thumbs = ThumbCache::new(dir.path().join("thumbs"));
-        let home_plain = HomeModel::load(&vault, &thumbs, false, &[]);
+        let home_plain = HomeModel::load(&vault, false, &[]);
         assert!(home_plain.plugins.is_empty());
-        assert_eq!(home_plain.cards.len(), 4);
-        assert_eq!(home_plain.cards[0].name, "main");
-        assert_eq!(home_plain.cards[3].parent_prefix.as_deref(), Some("UI / "));
-        assert!(home_plain.cards[3].photos.is_empty());
-        assert!(home_plain.cards[1].photos.len() <= 3);
         let needs: Vec<(&str, &str)> = home_plain
             .needs
             .iter()
@@ -1257,11 +1172,10 @@ mod tests {
         );
         assert!(home_plain.projects.is_empty());
 
-        let home_with_sample = HomeModel::load(&vault, &thumbs, true, &[]);
+        let home_with_sample = HomeModel::load(&vault, true, &[]);
         assert_eq!(home_with_sample.plugins.len(), 1);
         assert_eq!(home_with_sample.plugins[0].id, "knock");
         assert!(home_with_sample.plugins[0].is_sample);
         assert!(home_with_sample.plugins[0].tab.is_some());
-        assert!(home_with_sample.plugins[0].home_line.contains("FIX-4"));
     }
 }

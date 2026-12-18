@@ -25,12 +25,6 @@ pub fn registrations() -> Vec<Registration> {
     list
 }
 
-/// Built-in plugins that live in the Plugins menu instead of a tab of their own.
-pub const IN_THE_MENU: [&str; 2] = [
-    crate::first_party::markup::ID,
-    crate::first_party::clipboard_view::ID,
-];
-
 /// Built-in plugins with no page of their own: they live where they're used.
 pub const NO_PAGE: [&str; 1] = [crate::first_party::voice::ID];
 

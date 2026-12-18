@@ -14,16 +14,18 @@ use inline_core::{ImageInput, Target};
 
 use super::{ActivePage, EditTarget, MainWindow};
 use crate::clipboard::{self, CapturedImage};
+use crate::components::How;
 use crate::components::{
     ActionMenu, AddBox, AgentSheet, Anchor, Button, ButtonKind, DatedParts, FloatAlign, KeyHandler,
     PageHeader, PartLook, PasteHandler, SearchPanel, SearchRow, Segmented, StrHandler, TitleList,
-    TitleListRow, anchored, back_link, dismiss_layer, empty_state, float_at,
+    TitleListRow, anchored, dismiss_layer, empty_state, float_at,
 };
 use crate::notes_model::{
     AboutLists, LinkOpen, LinkRow, NotePage, NotesModel, TitleRow, local_date_in, notes_about_item,
     remind_label,
 };
 use crate::platform;
+use crate::tabs::Address;
 use crate::theme;
 
 const LINK_PLACEHOLDER: &str = "Search, or paste a web address or a path";
@@ -52,17 +54,17 @@ pub(super) struct NotesUi {
     /// 0 Notes, 1 Letters.
     pub(super) view: usize,
     pub(super) page: Option<NotePage>,
-    /// Where the note page goes back to.
-    back: ActivePage,
     /// 0 Letter, 1 What agents see.
     pub(super) letter_view: usize,
     add_input: Entity<InputState>,
     add_image: Option<CapturedImage>,
+    /// What was being added to notes you've since left, by id.
+    drafts: std::collections::HashMap<String, (String, Option<CapturedImage>)>,
     /// The voice memo playing now.
     playing: Option<PathBuf>,
     /// Counts plays, so an earlier memo's end doesn't stop a later one's button.
     plays: u64,
-    menu_open: bool,
+    pub(super) menu_open: bool,
     menu_anchor: Anchor,
     pub(super) link_open: bool,
     link_anchor: Anchor,
@@ -97,7 +99,7 @@ impl NotesUi {
             model: NotesModel::default(),
             view: 0,
             page: None,
-            back: ActivePage::Notes,
+            drafts: std::collections::HashMap::new(),
             letter_view: 0,
             add_input,
             add_image: None,
@@ -144,20 +146,23 @@ impl MainWindow {
         };
         match loaded {
             Ok(page) => {
-                if !matches!(self.active_page, ActivePage::Note(_)) {
-                    self.notes.back = match &self.active_page {
-                        ActivePage::AgentView | ActivePage::Gallery => ActivePage::Profile,
-                        ActivePage::ProjectAgent(n) => ActivePage::Project(n.clone()),
-                        p => p.clone(),
-                    };
+                // What you'd begun adding to the note before stays with it.
+                if let Some(old) = self.notes.page.as_ref().map(|p| p.id.clone())
+                    && old != page.id
+                {
+                    let text = self.notes.add_input.read(cx).value().to_string();
+                    let image = self.notes.add_image.take();
+                    if text.trim().is_empty() && image.is_none() {
+                        self.notes.drafts.remove(&old);
+                    } else {
+                        self.notes.drafts.insert(old, (text, image));
+                    }
+                    let (text, image) = self.notes.drafts.remove(&page.id).unwrap_or_default();
+                    self.notes.add_image = image;
+                    self.notes
+                        .add_input
+                        .update(cx, |s, cx| s.set_value(text, window, cx));
                 }
-                if page.letter && self.notes.back == ActivePage::Notes {
-                    self.notes.view = 1;
-                }
-                self.notes.add_image = None;
-                self.notes
-                    .add_input
-                    .update(cx, |s, cx| s.set_value("", window, cx));
                 self.notes.letter_view = 0;
                 self.active_page = ActivePage::Note(page.id.clone());
                 self.notes.page = Some(page);
@@ -169,9 +174,8 @@ impl MainWindow {
     }
 
     /// Closes what belongs to the page being left.
-    fn leave_page_state(&mut self) {
+    pub(super) fn leave_page_state(&mut self) {
         self.cancel_edit_silent();
-        self.menu_open = false;
         self.search_open = false;
         self.open_fix = None;
         self.notes.menu_open = false;
@@ -180,40 +184,41 @@ impl MainWindow {
         self.scroll_handle.set_offset(gpui::Point::default());
     }
 
-    /// `← Notes`, or back to the page the note was opened from.
-    pub(super) fn note_back(&mut self, cx: &mut Context<Self>) {
-        match self.notes.back.clone() {
-            ActivePage::Home => self.go_home(cx),
-            ActivePage::Project(n) | ActivePage::ProjectAgent(n) => self.open_project(&n, cx),
-            ActivePage::Profile | ActivePage::Gallery | ActivePage::AgentView => {
-                self.leave_page_state();
-                self.load_about(cx);
-                self.active_page = ActivePage::Profile;
-                cx.notify();
-            }
-            _ => self.open_notes_tab(None, cx),
-        }
+    /// Leaves a note that's been put away, and takes it out of every tab.
+    fn leave_note(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_edit_silent();
+        self.shell.tabs.forget(&Address::Note(id.to_string()));
+        self.show_tab(window, cx);
     }
 
-    fn back_label(&self) -> String {
-        match &self.notes.back {
-            ActivePage::Home => "Home".into(),
-            ActivePage::Project(_) | ActivePage::ProjectAgent(_) => self
-                .project
-                .as_ref()
-                .map(|m| m.title.clone())
-                .unwrap_or_else(|| "Back".into()),
-            ActivePage::Profile | ActivePage::Gallery | ActivePage::AgentView => {
-                self.page.title.clone()
+    /// A new note to write on, opened with its title ready to type over.
+    pub(super) fn new_note(
+        &mut self,
+        about: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let made = self.vault.add_note(inline_core::NewNote {
+            title: Some("New note".into()),
+            about,
+            ..Default::default()
+        });
+        match made {
+            Ok(saved) => {
+                self.reload_from_vault(cx);
+                self.go_to(&Address::Note(saved.id.clone()), How::Here, window, cx);
+                if self.active_page == ActivePage::Note(saved.id) {
+                    self.begin_edit_note_title(window, cx);
+                }
             }
-            _ if self.notes.view == 1 => "Letters".into(),
-            _ => "Notes".into(),
+            Err(e) => self.push_toast(e.to_string(), None, None, cx),
         }
     }
 
     /// Reloads whatever notes the open page shows, after a save or a change on disk.
     pub(super) fn reload_notes(&mut self, cx: &mut Context<Self>) {
         *self.notes.item_notes.borrow_mut() = None;
+        self.shell.notes_changed();
         match self.active_page.clone() {
             ActivePage::Notes => self.notes.model = NotesModel::load(&self.vault),
             ActivePage::Note(id) => {
@@ -402,7 +407,7 @@ impl MainWindow {
         out
     }
 
-    fn pick_menu(&mut self, i: usize, cx: &mut Context<Self>) {
+    fn pick_menu(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.notes.menu_open = false;
         let Some((_, action)) = self.menu_actions().into_iter().nth(i) else {
             cx.notify();
@@ -432,7 +437,7 @@ impl MainWindow {
             MenuAction::SendAgain => self.send_letter(cx),
             MenuAction::Archive => match self.vault.archive_note(&format!("id:{id}"), true) {
                 Ok(saved) => {
-                    self.note_back(cx);
+                    self.leave_note(&id, window, cx);
                     self.saved(Ok(saved), cx);
                 }
                 Err(e) => self.push_toast(e.to_string(), None, None, cx),
@@ -488,11 +493,8 @@ impl MainWindow {
         let mut rows = Vec::new();
         let pick = |text: String, place: &str, target: String| LinkPick {
             row: SearchRow {
-                profile: String::new(),
-                profile_title: place.to_string(),
-                section: String::new(),
-                item_id: None,
                 text,
+                place: place.to_string(),
             },
             target,
         };
@@ -540,11 +542,12 @@ impl MainWindow {
                     let place = titles.get(h.profile.as_str()).copied().unwrap_or("");
                     rows.push(LinkPick {
                         row: SearchRow {
-                            profile: h.profile.clone(),
-                            profile_title: place.to_string(),
-                            section: h.section,
-                            item_id: Some(id.clone()),
                             text: h.text,
+                            place: if h.section.is_empty() {
+                                place.to_string()
+                            } else {
+                                format!("{place} · {}", h.section)
+                            },
                         },
                         target: format!("id:{id}"),
                     });
@@ -603,7 +606,7 @@ impl MainWindow {
         };
         match row.open {
             LinkOpen::Id(id) => self.open_by_id(&id, window, cx),
-            LinkOpen::Profile(p) => self.navigate_to(&p, true, cx),
+            LinkOpen::Profile(p) => self.navigate_to(&p, cx),
             LinkOpen::Project(p) => self.open_project(&p, cx),
             LinkOpen::Url(u) => self.open_external(Path::new(&u), cx),
             LinkOpen::File(f) => self.open_external(&f, cx),
@@ -628,7 +631,7 @@ impl MainWindow {
                 && let Some(item) = p.items().find(|i| i.id == id)
             {
                 let item_id = item.id.clone();
-                self.navigate_to(&name, true, cx);
+                self.navigate_to(&name, cx);
                 self.load_about(cx);
                 self.open_item_id = Some(item_id);
                 cx.notify();
@@ -773,17 +776,11 @@ impl MainWindow {
             cx.notify();
             return true;
         }
-        match self.active_page {
-            ActivePage::Note(_) => {
-                self.note_back(cx);
-                true
-            }
-            ActivePage::Notes => {
-                self.go_home(cx);
-                true
-            }
-            _ => false,
+        if matches!(self.active_page, ActivePage::Note(_) | ActivePage::Notes) {
+            self.go_back(window, cx);
+            return true;
         }
+        false
     }
 
     // ---- Rendering -----------------------------------------------------------------------
@@ -865,14 +862,7 @@ impl MainWindow {
             }
             return out;
         };
-        let mut out = vec![back_link(
-            self.back_label(),
-            pal,
-            Box::new(cx.listener(|this, _, _, cx| {
-                this.keyboard_focus = false;
-                this.note_back(cx);
-            })),
-        )];
+        let mut out = Vec::new();
 
         let editing_title = matches!(self.edit_target, Some(EditTarget::NoteTitle { .. }));
         let title_editor = if editing_title && let Some(input) = &self.edit_input {
@@ -1175,8 +1165,8 @@ impl MainWindow {
         if self.notes.menu_open {
             let items = self.menu_actions().into_iter().map(|(l, _)| l).collect();
             let menu = ActionMenu::new("note-menu", pal, items)
-                .on_select(Rc::new(cx.listener(|this, i: &usize, _, cx| {
-                    this.pick_menu(*i, cx);
+                .on_select(Rc::new(cx.listener(|this, i: &usize, window, cx| {
+                    this.pick_menu(*i, window, cx);
                 })))
                 .into_any_element();
             let placed = float_at(
@@ -1207,7 +1197,7 @@ impl MainWindow {
                     self.notes.link_rows.iter().map(|p| p.row.clone()).collect(),
                     self.notes.link_selected,
                 )
-                .for_links(
+                .says(
                     "Type a title, or paste a web address or a path.",
                     "Nothing matches. Paste a web address or a full path to link it.",
                 )

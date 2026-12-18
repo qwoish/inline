@@ -107,7 +107,6 @@ impl MainWindow {
                     cx,
                 ));
                 self.active_page = ActivePage::NewProject;
-                self.menu_open = false;
                 self.search_open = false;
                 self.inbox_open = false;
                 self.profile_add_open = false;

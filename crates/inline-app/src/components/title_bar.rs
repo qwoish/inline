@@ -1,0 +1,472 @@
+//! The title bar: Inline, Back, the open tabs, +, Go to anything, the inbox
+//! and the Windows caption buttons. Every empty part drags the window.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, Bounds, ClickEvent, ElementId, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement,
+    Styled, Window, WindowControlArea, canvas, div, prelude::FluentBuilder, svg,
+};
+
+use crate::assets;
+use crate::components::{ClickHandler, IndexHandler, icon_button, motion, tooltip_view};
+use crate::tabs::Kind;
+use crate::theme::{self, Palette, TextStyled};
+
+/// Where the inbox button sits, so its panel can drop from under it.
+#[derive(Default)]
+pub struct TitleBarAnchors {
+    pub inbox: Cell<Option<Bounds<Pixels>>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TitleBarTab {
+    pub title: String,
+    pub kind: Kind,
+}
+
+pub type TabMenuHandler = Rc<dyn Fn(usize, &MouseDownEvent, &mut Window, &mut App) + 'static>;
+
+/// The picture that stands for each kind of place.
+pub fn kind_icon(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Home => assets::HOME,
+        Kind::Notes => assets::NOTES,
+        Kind::Saved => assets::SAVED,
+        Kind::Profiles => assets::PROFILES,
+        Kind::Projects => assets::PROJECTS,
+        Kind::Tools => assets::TOOLS,
+        Kind::Settings => assets::SETTINGS,
+    }
+}
+
+#[derive(IntoElement)]
+pub struct TitleBar {
+    palette: Palette,
+    tabs: Vec<TitleBarTab>,
+    current: usize,
+    inbox_open: bool,
+    anchors: Rc<TitleBarAnchors>,
+    /// Plugins' live controls, beside the tabs, such as "Recording 0:42 · Stop".
+    live: Vec<AnyElement>,
+    on_home: Option<ClickHandler>,
+    on_back: Option<ClickHandler>,
+    on_tab: Option<IndexHandler>,
+    on_close: Option<IndexHandler>,
+    on_tab_menu: Option<TabMenuHandler>,
+    on_new_tab: Option<ClickHandler>,
+    on_go: Option<ClickHandler>,
+    inbox: Option<(usize, ClickHandler)>,
+}
+
+impl TitleBar {
+    pub fn new(
+        palette: Palette,
+        anchors: Rc<TitleBarAnchors>,
+        tabs: Vec<TitleBarTab>,
+        current: usize,
+    ) -> Self {
+        Self {
+            palette,
+            tabs,
+            current,
+            inbox_open: false,
+            anchors,
+            live: Vec::new(),
+            on_home: None,
+            on_back: None,
+            on_tab: None,
+            on_close: None,
+            on_tab_menu: None,
+            on_new_tab: None,
+            on_go: None,
+            inbox: None,
+        }
+    }
+
+    pub fn inbox_open(mut self, open: bool) -> Self {
+        self.inbox_open = open;
+        self
+    }
+
+    pub fn live(mut self, live: Vec<AnyElement>) -> Self {
+        self.live = live;
+        self
+    }
+
+    pub fn on_home(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_home = Some(Box::new(f));
+        self
+    }
+
+    /// Back in this tab; `None` while there's nowhere to go back to.
+    pub fn on_back(mut self, f: Option<ClickHandler>) -> Self {
+        self.on_back = f;
+        self
+    }
+
+    pub fn on_tab(mut self, f: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_tab = Some(Rc::new(f));
+        self
+    }
+
+    pub fn on_close(mut self, f: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_close = Some(Rc::new(f));
+        self
+    }
+
+    pub fn on_tab_menu(
+        mut self,
+        f: impl Fn(usize, &MouseDownEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_tab_menu = Some(Rc::new(f));
+        self
+    }
+
+    pub fn on_new_tab(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_new_tab = Some(Box::new(f));
+        self
+    }
+
+    pub fn on_go(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_go = Some(Box::new(f));
+        self
+    }
+
+    pub fn inbox(
+        mut self,
+        count: usize,
+        f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.inbox = Some((count, Box::new(f)));
+        self
+    }
+
+    fn tab(
+        &self,
+        i: usize,
+        tab: &TitleBarTab,
+        width_px: f32,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let pal = self.palette;
+        let on = i == self.current;
+        let id = ElementId::NamedInteger("title-tab".into(), i as u64);
+        let (h, on_hover) = motion::hover(id.clone(), window, cx);
+        let color = if on {
+            pal.text
+        } else {
+            theme::mix(pal.muted, pal.text, h)
+        };
+        let select = self.on_tab.clone();
+        let menu = self.on_tab_menu.clone();
+        let middle = self.on_close.clone();
+        let close = self.on_close.clone();
+        let close_id = ElementId::NamedInteger("title-tab-close".into(), i as u64);
+        let (ch, on_close_hover) = motion::hover(close_id.clone(), window, cx);
+        let cross = div()
+            .id(close_id)
+            .size(theme::tab_close_box())
+            .flex_shrink_0()
+            .rounded(theme::r_seg())
+            .flex()
+            .items_center()
+            .justify_center()
+            .opacity(if on { 1.0 } else { h.max(ch) })
+            .bg(theme::mix(
+                pal.line_strong.opacity(0.0),
+                pal.line_strong,
+                ch,
+            ))
+            .on_hover(on_close_hover)
+            .when_some(close, |el, f| {
+                el.on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    f(&i, window, cx)
+                })
+            })
+            .child(
+                svg()
+                    .path(assets::CLOSE)
+                    .size(theme::caption_icon_size())
+                    .text_color(theme::mix(pal.muted, pal.text, ch)),
+            );
+        div()
+            .id(id)
+            .occlude()
+            .relative()
+            .h(theme::ctl_height())
+            .max_w(theme::r(width_px))
+            .min_w_0()
+            .pl(theme::row_pad_y())
+            .pr(theme::menu_pad())
+            .flex()
+            .items_center()
+            .gap(theme::s8())
+            .rounded(theme::r_ctl())
+            .border(theme::hairline(window))
+            .border_color(if on { pal.edge } else { pal.edge.opacity(0.0) })
+            .when(on, |el| el.bg(pal.control))
+            .cursor_pointer()
+            .text_token(theme::SMALL_MEDIUM)
+            .text_color(color)
+            .on_hover(on_hover)
+            .when_some(select, |el, f| {
+                el.on_click(move |_, window, cx| f(&i, window, cx))
+            })
+            .when_some(middle, |el, f| {
+                el.on_mouse_down(MouseButton::Middle, move |_, window, cx| f(&i, window, cx))
+            })
+            .when_some(menu, |el, f| {
+                el.on_mouse_down(MouseButton::Right, move |ev, window, cx| {
+                    f(i, ev, window, cx)
+                })
+            })
+            .child(
+                svg()
+                    .path(kind_icon(tab.kind))
+                    .size(theme::icon_small())
+                    .flex_shrink_0()
+                    .text_color(color.opacity(0.8)),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child(SharedString::from(tab.title.clone())),
+            )
+            .child(cross)
+            .into_any_element()
+    }
+}
+
+fn recorder(cell: impl Fn(Bounds<Pixels>) + 'static) -> impl IntoElement {
+    canvas(move |bounds, _, _| cell(bounds), |_, _, _, _| {})
+        .absolute()
+        .size_full()
+}
+
+impl RenderOnce for TitleBar {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let pal = self.palette;
+        let is_maximized = window.is_maximized();
+        let width = theme::window_width(window);
+        let narrow = width < theme::TOP_BAR_SEARCH_BREAKPOINT;
+        let line = theme::hairline(window);
+
+        let (bh, on_brand_hover) = motion::hover("title-brand", window, cx);
+        let brand = div()
+            .id("title-brand")
+            .occlude()
+            .flex_shrink_0()
+            .h(theme::ctl_height())
+            .px(theme::s8())
+            .flex()
+            .items_center()
+            .rounded(theme::r_ctl())
+            .bg(theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, bh))
+            .cursor_pointer()
+            .on_hover(on_brand_hover)
+            .text_token(theme::BODY_STRONG)
+            .text_color(pal.text)
+            .when_some(self.on_home.take(), |el, f| {
+                el.on_click(move |ev, window, cx| f(ev, window, cx))
+            })
+            .child("Inline");
+
+        // Tabs share what's left once everything else has its room, and squeeze together.
+        let fixed = if narrow { 420.0 } else { 600.0 };
+        let each = ((width - fixed) / self.tabs.len().max(1) as f32)
+            .clamp(theme::TAB_MIN_PX, theme::TAB_MAX_PX);
+        let list = std::mem::take(&mut self.tabs);
+        let mut tabs = div()
+            .flex()
+            .items_center()
+            .min_w_0()
+            .overflow_hidden()
+            .gap(theme::seg_gap());
+        for (i, tab) in list.iter().enumerate() {
+            tabs = tabs.child(self.tab(i, tab, each, window, cx));
+        }
+
+        let (fh, on_find_hover) = motion::hover("title-go", window, cx);
+        let find = div()
+            .id("title-go")
+            .occlude()
+            .flex_shrink_0()
+            .when(!narrow, |el| el.w(theme::search_field_width()))
+            .h(theme::ctl_height())
+            .px(theme::ctl_pad_x())
+            .flex()
+            .items_center()
+            .gap(theme::s8())
+            .rounded(theme::r_ctl())
+            .bg(pal.well)
+            .border(line)
+            .border_color(theme::mix(pal.line, pal.line_strong, fh))
+            .cursor_pointer()
+            .text_token(theme::SMALL)
+            .text_color(theme::mix(pal.muted, pal.text, fh))
+            .on_hover(on_find_hover)
+            .when_some(self.on_go.take(), |el, f| {
+                el.on_click(move |ev, window, cx| f(ev, window, cx))
+            })
+            .child(
+                svg()
+                    .path(assets::SEARCH)
+                    .size(theme::icon_small())
+                    .text_color(pal.muted),
+            )
+            .when(!narrow, |el| {
+                el.child(div().flex_1().child("Go to anything"))
+            })
+            .child("Ctrl K");
+
+        let inbox_open = self.inbox_open;
+        let inbox = self.inbox.take().map(|(count, click)| {
+            let anchors = self.anchors.clone();
+            let tip = if count == 0 {
+                "Inbox".to_string()
+            } else {
+                format!("Inbox, {count} waiting")
+            };
+            icon_button("title-inbox", assets::INBOX, pal, window, cx)
+                .relative()
+                .when(inbox_open, |el| el.bg(pal.control))
+                .tab_index(0)
+                .border(line)
+                .border_color(pal.muted.opacity(0.0))
+                .focus(|style| style.border_color(pal.muted))
+                .tooltip(move |_, cx| tooltip_view(SharedString::from(tip.clone()), None, pal, cx))
+                .on_click(move |event, window, cx| click(event, window, cx))
+                .child(recorder(move |b| anchors.inbox.set(Some(b))))
+                .when(count > 0, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top(theme::badge_offset())
+                            .right(theme::badge_offset())
+                            .min_w(theme::s16())
+                            .h(theme::s16())
+                            .px(theme::s4())
+                            .rounded_full()
+                            .bg(pal.badge)
+                            .text_color(pal.on_dark())
+                            .text_token(theme::TINY)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(SharedString::from(count.to_string())),
+                    )
+                })
+        });
+
+        let max_icon = if is_maximized {
+            assets::CAPTION_RESTORE
+        } else {
+            assets::CAPTION_MAX
+        };
+        let mut caption = div()
+            .flex()
+            .items_center()
+            .h_full()
+            .ml(theme::s8())
+            .flex_shrink_0();
+        for (id, icon, area) in [
+            ("caption-min", assets::CAPTION_MIN, WindowControlArea::Min),
+            ("caption-max", max_icon, WindowControlArea::Max),
+            (
+                "caption-close",
+                assets::CAPTION_CLOSE,
+                WindowControlArea::Close,
+            ),
+        ] {
+            caption = caption.child(caption_btn(id, icon, area, pal, window, cx));
+        }
+
+        // Every empty pixel drags the window, leaving the top 4 px free when windowed so the
+        // native resize border keeps working.
+        let drag_backdrop = div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .when(is_maximized, |el| el.top_0())
+            .when(!is_maximized, |el| el.top(theme::s4()))
+            .window_control_area(WindowControlArea::Drag);
+
+        let back_off = self.on_back.is_none();
+        div()
+            .relative()
+            .w_full()
+            .h(theme::title_bar_height())
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(theme::s4())
+            .pl(theme::s12())
+            .bg(pal.bar)
+            .child(drag_backdrop)
+            .child(brand)
+            .child(
+                icon_button("title-back", assets::BACK, pal, window, cx)
+                    .tooltip(move |_, cx| tooltip_view("Back", Some("Alt+←"), pal, cx))
+                    .when(back_off, |el| el.opacity(0.35))
+                    .when_some(self.on_back, |el, f| {
+                        el.on_click(move |ev, window, cx| f(ev, window, cx))
+                    }),
+            )
+            .child(tabs)
+            .child(
+                icon_button("title-new-tab", assets::PLUS, pal, window, cx)
+                    .tooltip(move |_, cx| {
+                        tooltip_view("Open in a new tab", Some("Ctrl+T"), pal, cx)
+                    })
+                    .when_some(self.on_new_tab, |el, f| {
+                        el.on_click(move |ev, window, cx| f(ev, window, cx))
+                    }),
+            )
+            .children(
+                self.live
+                    .into_iter()
+                    .map(|el| div().ml(theme::s8()).flex_shrink_0().occlude().child(el)),
+            )
+            .child(div().flex_1().min_w(theme::s16()).h_full())
+            .child(find)
+            .when_some(inbox, |el, inbox| el.child(inbox))
+            .child(caption)
+    }
+}
+
+fn caption_btn(
+    id: &'static str,
+    icon_path: &'static str,
+    area: WindowControlArea,
+    pal: Palette,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement {
+    let (h, on_hover) = motion::hover(id, window, cx);
+    div()
+        .id(id)
+        .occlude()
+        .w(theme::caption_btn_width())
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .window_control_area(area)
+        .bg(theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, h))
+        .on_hover(on_hover)
+        .child(
+            svg()
+                .path(icon_path)
+                .size(theme::caption_icon_size())
+                .text_color(theme::mix(pal.muted, pal.text, h)),
+        )
+}

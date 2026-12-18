@@ -51,7 +51,6 @@ impl MainWindow {
     pub(super) fn open_workflows(&mut self, cx: &mut Context<Self>) {
         self.active_page = ActivePage::Workflows;
         self.review_mode = false;
-        self.menu_open = false;
         self.search_open = false;
         self.inbox_open = false;
         self.profile_add_open = false;
