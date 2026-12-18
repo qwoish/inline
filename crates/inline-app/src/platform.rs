@@ -117,6 +117,55 @@ pub fn hwnd_of(window: &Window) -> Option<isize> {
     }
 }
 
+/// Part of a click.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mouse {
+    Move,
+    Down,
+    Up,
+}
+
+/// Tells one of Inline's own windows the mouse did something, for test runs. `at` is in the
+/// window's device px. The message goes to that window only: no desktop input, no real
+/// pointer, no focus change.
+pub fn post_mouse_to_own(
+    raw_hwnd: isize,
+    part: Mouse,
+    button: Option<gpui::MouseButton>,
+    at: (i32, i32),
+) {
+    use gpui::MouseButton::{Middle, Right};
+    use windows::Win32::UI::WindowsAndMessaging as msg;
+    let what = match (part, button) {
+        (Mouse::Move, _) => msg::WM_MOUSEMOVE,
+        (Mouse::Down, Some(Right)) => msg::WM_RBUTTONDOWN,
+        (Mouse::Up, Some(Right)) => msg::WM_RBUTTONUP,
+        (Mouse::Down, Some(Middle)) => msg::WM_MBUTTONDOWN,
+        (Mouse::Up, Some(Middle)) => msg::WM_MBUTTONUP,
+        (Mouse::Down, _) => msg::WM_LBUTTONDOWN,
+        (Mouse::Up, _) => msg::WM_LBUTTONUP,
+    };
+    let place = LPARAM(((at.1 as isize & 0xffff) << 16) | (at.0 as isize & 0xffff));
+    let hwnd = HWND(raw_hwnd as *mut _);
+    // SAFETY: Posting a plain mouse message to our own window, with no pointers in it.
+    unsafe {
+        if owned_by_us(hwnd) {
+            let _ = msg::PostMessageW(Some(hwnd), what, WPARAM(0), place);
+        }
+    }
+}
+
+/// Whether a window belongs to this process.
+///
+/// # Safety
+/// Safe for any value: Windows checks the handle.
+unsafe fn owned_by_us(hwnd: HWND) -> bool {
+    let mut pid = 0;
+    // SAFETY: `pid` outlives the call, and a bad handle only leaves it at 0.
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    pid == std::process::id()
+}
+
 /// Shows and focuses a window, restoring it if minimized or hidden without un-maximizing it.
 pub fn show_and_focus_window(raw_hwnd: isize) {
     let hwnd = HWND(raw_hwnd as *mut _);

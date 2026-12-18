@@ -131,6 +131,28 @@ fn a_changed_plugin_waits_again_and_off_stops_agents() {
 }
 
 #[test]
+fn an_example_shows_what_goes_in_and_what_comes_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = vault(tmp.path());
+    let manifest = |example: &str| {
+        format!(
+            "---\nname: Units\nabout: Converts.\nexample: {example}\nactions:\n  - id: go\n    run: [cmd.exe, /c, echo]\n---\n"
+        )
+    };
+    write_plugin(&v, "units", &manifest("5 ft | 152.4 cm"), &[]);
+    let p = v.plugin("units").unwrap();
+    assert_eq!(p.example, Some(("5 ft".into(), "152.4 cm".into())));
+    assert!(p.problems.is_empty(), "{:?}", p.problems);
+
+    // Half an example is said, and the plugin still works.
+    write_plugin(&v, "half", &manifest("\"5 ft |\""), &[]);
+    let p = v.plugin("half").unwrap();
+    assert_eq!(p.example, None);
+    assert!(p.warnings.iter().any(|w| w.contains("`example`")));
+    assert!(p.problems.is_empty(), "{:?}", p.problems);
+}
+
+#[test]
 fn check_says_what_is_wrong_in_plain_words() {
     let tmp = tempfile::tempdir().unwrap();
     let v = vault(tmp.path());

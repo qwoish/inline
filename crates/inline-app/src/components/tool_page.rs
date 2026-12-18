@@ -754,7 +754,7 @@ impl RenderOnce for ToolPage {
                                     .child(SharedString::from(all.clone())),
                             )
                             .child(
-                                div().mt(theme::s8()).child(
+                                div().mt(theme::s8()).flex().child(
                                     Button::new("tool-copy-all", "Copy", pal)
                                         .kind(ButtonKind::Quiet)
                                         .when_some(copy.clone(), |b, f| {

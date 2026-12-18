@@ -109,6 +109,48 @@ impl TextStyleToken {
     }
 }
 
+/// How wide a line of text draws in this style, in unscaled px. Text in a box that shrinks to
+/// fit needs it, since GPUI only adds its own `…` in a box it already knows the width of.
+pub fn text_width(text: &str, style: TextStyleToken, window: &Window) -> f32 {
+    let text: gpui::SharedString = text.replace(['\n', '\r'], " ").into();
+    let size = style.size().to_pixels(window.rem_size());
+    let mut font = gpui::font(style.font);
+    font.weight = style.weight;
+    let run = gpui::TextRun {
+        len: text.len(),
+        font,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window.text_system().shape_line(text, size, &[run], None);
+    f32::from(line.width) / f32::from(size) * style.size_px
+}
+
+/// The text, cut with `…` if it's wider than `max_px` in this style.
+pub fn cut_to(text: &str, style: TextStyleToken, max_px: f32, window: &Window) -> String {
+    if text_width(text, style, window) <= max_px {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let cut = |n: usize| {
+        let kept: String = chars[..n].iter().collect();
+        format!("{}…", kept.trim_end())
+    };
+    // The longest start that fits.
+    let (mut fits, mut too_long) = (0, chars.len());
+    while too_long - fits > 1 {
+        let n = (fits + too_long) / 2;
+        if text_width(&cut(n), style, window) <= max_px {
+            fits = n;
+        } else {
+            too_long = n;
+        }
+    }
+    cut(fits)
+}
+
 /// Applies a `TextStyleToken` to any `Styled` element.
 pub trait TextStyled: Styled {
     fn text_token(self, style: TextStyleToken) -> Self {
@@ -913,9 +955,9 @@ impl Palette {
             bar: rgb(0x181818).into(),
             shell: rgb(0x0D0D0D).into(),
             well: rgb(0x0A0A0A).into(),
-            paper: rgb(0x1A1A1A).into(),
-            surface: rgb(0x1C1C1C).into(),
-            surface_hi: rgb(0x262626).into(),
+            paper: rgb(0x141414).into(),
+            surface: rgb(0x161616).into(),
+            surface_hi: rgb(0x212121).into(),
             lift: rgb(0x262626).into(),
             float: rgb(0x1A1A1A).into(),
             control: rgb(0x2C2C2C).into(),

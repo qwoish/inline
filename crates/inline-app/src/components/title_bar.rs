@@ -61,6 +61,9 @@ pub struct TitleBar {
     inbox: Option<(usize, ClickHandler)>,
 }
 
+/// What a tab needs beside its title.
+const TAB_EXTRA_PX: f32 = 68.0;
+
 impl TitleBar {
     pub fn new(
         palette: Palette,
@@ -154,6 +157,9 @@ impl TitleBar {
     ) -> AnyElement {
         let pal = self.palette;
         let on = i == self.current;
+        // The title's own width, its icon, the close button and the gaps between them.
+        let wanted = theme::text_width(&tab.title, theme::SMALL_MEDIUM, window) + 1.0;
+        let title_px = wanted.min(width_px - TAB_EXTRA_PX).max(0.0);
         let id = ElementId::NamedInteger("title-tab".into(), i as u64);
         let (h, on_hover) = motion::hover(id.clone(), window, cx);
         let color = if on {
@@ -199,8 +205,8 @@ impl TitleBar {
             .occlude()
             .relative()
             .h(theme::ctl_height())
-            .max_w(theme::r(width_px))
-            .min_w_0()
+            .w(theme::r(title_px + TAB_EXTRA_PX))
+            .flex_shrink_0()
             .pl(theme::row_pad_y())
             .pr(theme::menu_pad())
             .flex()
@@ -234,11 +240,16 @@ impl TitleBar {
             )
             .child(
                 div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
+                    .w(theme::r(title_px))
+                    .flex_shrink_0()
                     .whitespace_nowrap()
-                    .child(SharedString::from(tab.title.clone())),
+                    .overflow_hidden()
+                    .child(SharedString::from(theme::cut_to(
+                        &tab.title,
+                        theme::SMALL_MEDIUM,
+                        title_px,
+                        window,
+                    ))),
             )
             .child(cross)
             .into_any_element()

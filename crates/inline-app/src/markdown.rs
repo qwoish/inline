@@ -305,9 +305,32 @@ fn word_at(text: &str, at: usize) -> Range<usize> {
     start..end
 }
 
+/// Whether the cursor is at the end of bold or italic words, just inside the closing mark.
+/// Pressing Ctrl+B there ends the bold, so you can keep typing.
+fn closes(text: &str, at: usize, mark: &str) -> bool {
+    let line = text[..at].rsplit('\n').next().unwrap_or_default();
+    let rest = &text[at..];
+    let (before, after) = if mark.len() == 1 {
+        (
+            line.replace("**", ""),
+            rest.starts_with("***") || (rest.starts_with('*') && !rest.starts_with("**")),
+        )
+    } else {
+        (line.to_string(), rest.starts_with(mark))
+    };
+    after && before.matches(mark).count() % 2 == 1 && !line.ends_with(mark)
+}
+
 /// Applies a button to the selection, or undoes it when it's on already.
 pub fn pen(text: &str, sel: Range<usize>, pen: Pen) -> Change {
     let around = |mark: &str| {
+        if sel.is_empty() && closes(text, sel.start, mark) {
+            return Change {
+                range: sel.clone(),
+                text: String::new(),
+                cursor: sel.start + mark.len(),
+            };
+        }
         let range = if sel.is_empty() {
             word_at(text, sel.start)
         } else {
@@ -546,12 +569,81 @@ mod tests {
         t
     }
 
+    /// Whatever a note holds, reading it and pressing the bar's buttons anywhere in it must
+    /// never stop Inline.
+    #[test]
+    fn awkward_text_never_breaks_it() {
+        const BITS: [&str; 24] = [
+            "*",
+            "**",
+            "***",
+            "`",
+            "```",
+            "\n",
+            "\n\n",
+            "#",
+            "# ",
+            "> ",
+            "- ",
+            "1. ",
+            "99999. ",
+            "[",
+            "](",
+            ")",
+            "http://",
+            "https://a.b",
+            "日本",
+            "😀",
+            "é",
+            " ",
+            "word",
+            "\t",
+        ];
+        let pens = [
+            Pen::Title,
+            Pen::Heading,
+            Pen::Text,
+            Pen::Bold,
+            Pen::Italic,
+            Pen::Bullets,
+            Pen::Numbers,
+            Pen::Quote,
+            Pen::Prompt,
+        ];
+        let mut seed = 7_u64;
+        let mut next = |n: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as usize % n
+        };
+        for _ in 0..4000 {
+            let text: String = (0..next(9)).map(|_| BITS[next(BITS.len())]).collect();
+            for block in parse(&text) {
+                let _ = block.text();
+            }
+            let _ = spans(&text);
+            let mut places: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+            places.push(text.len());
+            let (a, b) = (places[next(places.len())], places[next(places.len())]);
+            let sel = a.min(b)..a.max(b);
+            let _ = (style_at(&text, a), spot(&text, a));
+            assert_eq!(from_utf16(&text, to_utf16(&text, a)), a, "{text:?}");
+            for sel in [sel, a..a] {
+                press(&text, sel, pens[next(pens.len())]);
+            }
+        }
+    }
+
     #[test]
     fn the_bar_writes_markdown_and_takes_it_back() {
         assert_eq!(press("a word here", 3..3, Pen::Bold), "a **word** here");
         assert_eq!(press("a **word** here", 5..5, Pen::Bold), "a word here");
         assert_eq!(press("a word here", 1..7, Pen::Italic), "a *word* here");
         assert_eq!(press("a **word** x", 5..5, Pen::Italic), "a ***word*** x");
+        // At the end of bold words it steps past the mark, so what you type next is plain.
+        let end = pen("a **big coat**", 12..12, Pen::Bold);
+        assert_eq!((end.range, end.text.as_str(), end.cursor), (12..12, "", 14));
+        assert_eq!(pen("**a *b***", 6..6, Pen::Italic).cursor, 7);
+        assert_eq!(press("a **** b", 4..4, Pen::Bold), "a  b");
         assert_eq!(press("", 0..0, Pen::Bold), "****");
         assert_eq!(press("one\ntwo", 0..7, Pen::Bullets), "- one\n- two");
         assert_eq!(press("- one\n- two", 0..11, Pen::Bullets), "one\ntwo");

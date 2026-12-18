@@ -126,7 +126,9 @@ impl AppSettings {
         let mut kept = match fs::read_to_string(path) {
             Ok(text) => toml::from_str::<Self>(&text)
                 .map_err(|e| format!("{} can't be read: {e}", path.display()))?,
-            Err(_) => Self::default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            // Something else has it open. Starting from defaults would lose your settings.
+            Err(e) => return Err(format!("{} can't be read: {e}", path.display())),
         };
         kept.tabs = self.tabs.clone();
         kept.tab = self.tab;
@@ -214,6 +216,11 @@ mod old_files {
         fs::write(&path, "hotkey = ").unwrap();
         assert!(flagged.save_shell(&path).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "hotkey = ");
+
+        // Nor is one that can't be read at all, here because it's a folder.
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(flagged.save_shell(&path).is_err());
     }
 
     #[test]

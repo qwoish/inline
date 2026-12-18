@@ -18,8 +18,8 @@ use crate::components::How;
 use crate::components::{
     ActionMenu, AddBox, AgentSheet, Anchor, Button, ButtonKind, DatedParts, FloatAlign, KeyHandler,
     NotePaper, NoteTitle, PageHeader, PartLook, PasteHandler, PenBar, SearchPanel, SearchRow,
-    Segmented, StrHandler, TitleList, TitleListRow, anchored, dismiss_layer, empty_state, float_at,
-    guide_part, guide_width, note_width,
+    Segmented, TitleList, TitleListRow, anchored, dismiss_layer, empty_state, float_at, guide_part,
+    guide_width, note_width,
 };
 use crate::markdown::{self, Pen};
 use crate::notes_model::{
@@ -31,6 +31,8 @@ use crate::tabs::{Address, ProfileView};
 use crate::theme;
 
 const LINK_PLACEHOLDER: &str = "Search, or paste a web address or a path";
+/// What a note is called until you name it.
+pub(super) const NEW_NOTE: &str = "New note";
 /// How many notes show as paper at the top of All notes.
 const LATELY: usize = 6;
 const NO_NOTES: &str = "No notes yet. New note starts one, or use Quick capture.";
@@ -203,7 +205,7 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         let made = self.vault.add_note(inline_core::NewNote {
-            title: Some("New note".into()),
+            title: Some(NEW_NOTE.into()),
             about,
             ..Default::default()
         });
@@ -294,24 +296,29 @@ impl MainWindow {
     }
 
     pub(super) fn begin_edit_note_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((id, title)) = self
+        let Some((id, title, blank)) = self
             .notes
             .page
             .as_ref()
-            .map(|p| (p.id.clone(), p.title.clone()))
+            .map(|p| (p.id.clone(), p.title.clone(), p.is_blank()))
         else {
             return;
         };
+        // A new note starts with nothing to delete first.
+        let fresh = blank && title == NEW_NOTE;
         self.start_editor(
             EditTarget::NoteTitle {
                 id,
                 expected: title.clone(),
             },
-            title,
+            if fresh { String::new() } else { title },
             false,
             window,
             cx,
         );
+        if fresh && let Some(input) = &self.edit_input {
+            input.update(cx, |s, cx| s.set_placeholder(NEW_NOTE, window, cx));
+        }
     }
 
     pub(super) fn begin_edit_note_part(
@@ -865,23 +872,15 @@ impl MainWindow {
                 ),
             ));
         }
-        let open = self.open_note_handler(cx);
         for (i, g) in groups.iter().enumerate() {
             out.push(
                 TitleList::new(format!("notes-group-{i}"), pal, title_rows(&g.rows))
                     .heading(g.heading.clone())
-                    .on_open(open.clone())
+                    .notes(self.go_handler(cx), self.go_menu_handler(cx))
                     .into_any_element(),
             );
         }
         out
-    }
-
-    fn open_note_handler(&self, cx: &mut Context<Self>) -> StrHandler {
-        Rc::new(cx.listener(|this, id: &str, window, cx| {
-            this.keyboard_focus = false;
-            this.open_note(id, window, cx);
-        }))
     }
 
     /// A note or letter page.
@@ -1297,7 +1296,6 @@ impl MainWindow {
     ) -> Vec<gpui::AnyElement> {
         let pal = self.theme_mode.palette();
         let about = self.ensure_about(target);
-        let open = self.open_note_handler(cx);
         let mut out = Vec::new();
         for (id, heading, papers) in [
             ("about-notes", "Notes", &about.notes),
@@ -1328,7 +1326,7 @@ impl MainWindow {
                     .collect();
                 body.push(
                     TitleList::new(id, pal, title_rows(&rows))
-                        .on_open(open.clone())
+                        .notes(self.go_handler(cx), self.go_menu_handler(cx))
                         .into_any_element(),
                 );
             }

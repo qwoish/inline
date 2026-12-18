@@ -17,9 +17,10 @@ use gpui_component::input::{Enter, Input, InputState, Paste};
 use crate::components::needs_you::block_heading;
 use crate::components::profile_menu::float_panel;
 use crate::components::{
-    Button, ButtonKind, ClickHandler, IndexHandler, Link, LinkTone, SpotHandler, StrHandler,
-    Written, motion, tooltip_view,
+    Button, ButtonKind, ClickHandler, GoHandler, GoMenuHandler, IndexHandler, Link, LinkTone,
+    SpotHandler, StrHandler, Written, motion, tooltip_view,
 };
+use crate::tabs::Address;
 use crate::theme::{self, Palette, TextStyled};
 
 /// Where a control was last drawn, so a float can hang from it.
@@ -102,6 +103,7 @@ pub struct TitleList {
     heading: Option<SharedString>,
     rows: Vec<TitleListRow>,
     on_open: Option<StrHandler>,
+    notes: Option<(GoHandler, GoMenuHandler)>,
     on_relink: Option<StrHandler>,
     on_remove: Option<StrHandler>,
 }
@@ -114,6 +116,7 @@ impl TitleList {
             heading: None,
             rows,
             on_open: None,
+            notes: None,
             on_relink: None,
             on_remove: None,
         }
@@ -126,6 +129,13 @@ impl TitleList {
 
     pub fn on_open(mut self, f: StrHandler) -> Self {
         self.on_open = Some(f);
+        self
+    }
+
+    /// Every row is a note by its id: a click opens it, and the other ways of opening a page
+    /// (a new tab, the right-click menu) work as they do in the sidebar.
+    pub fn notes(mut self, go: GoHandler, menu: GoMenuHandler) -> Self {
+        self.notes = Some((go, menu));
         self
     }
 
@@ -150,6 +160,8 @@ impl RenderOnce for TitleList {
             let (h, on_hover) = motion::hover(rid.clone(), window, cx);
             let key = row.key.clone();
             let open = (!row.missing).then(|| self.on_open.clone()).flatten();
+            let note = self.notes.clone().filter(|_| !row.missing);
+            let note_at = Address::Note(row.key.clone());
             let action =
                 |label: &'static str, tone: LinkTone, cb: Option<StrHandler>, suffix: &str| {
                     let key = key.clone();
@@ -179,11 +191,16 @@ impl RenderOnce for TitleList {
                     .py(theme::row_pad_y())
                     .rounded(theme::r_row())
                     .bg(theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, h))
-                    .when(open.is_some(), |el| super::keyboard_target(el, pal, window))
+                    .when(open.is_some() || note.is_some(), |el| {
+                        super::keyboard_target(el, pal, window)
+                    })
                     .flex()
                     .items_baseline()
                     .gap(theme::s12())
                     .on_hover(on_hover)
+                    .when_some(note, |el, (go, menu)| {
+                        super::goes_to(el, note_at, Some(go), Some(menu))
+                    })
                     .when_some(open, |el, cb| {
                         el.cursor_pointer()
                             .on_click(move |_, w, cx| cb(&key, w, cx))

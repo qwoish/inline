@@ -37,6 +37,7 @@ use crate::theme::{self, ThemeMode};
 use crate::thumbs::ThumbCache;
 use crate::views::capture_window::CaptureStart;
 
+mod drive;
 mod gallery;
 mod home;
 mod notes;
@@ -314,6 +315,7 @@ pub struct MainWindow {
     /// Home's box that keeps whatever you put in it.
     catch_input: Entity<InputState>,
     _catch_sub: Subscription,
+    _focus_sub: Subscription,
     /// Whether Home's Needs you list is expanded below the slim banner.
     inbox_open: bool,
     inbox_rules: std::collections::HashMap<String, Vec<InboxRuleRow>>,
@@ -530,6 +532,11 @@ impl MainWindow {
 
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window);
+        // Clicking a card focuses it, and opening it often takes the card away. Without this
+        // the next key, Escape or Ctrl+K, would have nowhere to go.
+        let focus_sub = cx.on_focus_lost(window, |this: &mut Self, window, _| {
+            this.focus_handle.focus(window);
+        });
         let gallery = gallery::GalleryUi::new(window, cx);
         let notes = notes::NotesUi::new(window, cx);
 
@@ -568,6 +575,7 @@ impl MainWindow {
             shell,
             catch_input,
             _catch_sub: catch_sub,
+            _focus_sub: focus_sub,
             inbox_open: opts.start_needs_expanded,
             inbox_rules: inbox_rules(&loaded_profiles),
             profiles_cache: loaded_profiles,
@@ -680,26 +688,7 @@ impl MainWindow {
         if !this.file_picker_allowed
             && let Some(sequence) = opts.offscreen_keys.clone()
         {
-            // Dispatch to our own window in GPUI. This never sends input to the desktop.
-            cx.spawn_in(window, async move |_, cx| {
-                cx.background_executor()
-                    .timer(Duration::from_millis(450))
-                    .await;
-                for key in sequence.split_whitespace() {
-                    if !matches!(key, "tab" | "shift-tab" | "escape" | "ctrl-enter") {
-                        continue;
-                    }
-                    if let Ok(keystroke) = gpui::Keystroke::parse(key) {
-                        let _ = cx.update(|window, cx| {
-                            window.dispatch_keystroke(keystroke, cx);
-                        });
-                    }
-                    cx.background_executor()
-                        .timer(Duration::from_millis(80))
-                        .await;
-                }
-            })
-            .detach();
+            this.drive(&sequence, window, cx);
         }
         if opts.start_saved || opts.start_saved_item.is_some() {
             this.open_saved_tab(opts.start_saved_item.as_deref(), cx);
@@ -2139,8 +2128,17 @@ impl MainWindow {
         else {
             return;
         };
-        let value = input.read(cx).value().to_string();
+        let mut value = input.read(cx).value().to_string();
         let titled = matches!(target, EditTarget::NoteTitle { .. });
+        // A new note left unnamed keeps the name it started with.
+        if let EditTarget::NoteTitle { expected, .. } = &target
+            && expected == notes::NEW_NOTE
+            && value.trim().is_empty()
+        {
+            value.clone_from(expected);
+        }
+        // Naming a new note is part of writing it, not a change to tell you about.
+        let fresh = matches!(&target, EditTarget::NoteTitle { expected, .. } if expected == notes::NEW_NOTE);
         let result = match target {
             EditTarget::When { expected } => {
                 self.vault
@@ -2194,12 +2192,14 @@ impl MainWindow {
                 {
                     self.begin_edit_note_part(0, window, cx);
                 }
-                self.push_toast(
-                    saved.message.trim_end_matches('.').to_string(),
-                    saved.op.as_ref().map(|_| "Undo".to_string()),
-                    saved.op,
-                    cx,
-                );
+                if !fresh {
+                    self.push_toast(
+                        saved.message.trim_end_matches('.').to_string(),
+                        saved.op.as_ref().map(|_| "Undo".to_string()),
+                        saved.op,
+                        cx,
+                    );
+                }
             }
             Err(inline_core::Error::Conflict(msg) | inline_core::Error::NotFound(msg)) => {
                 self.edit_error = Some(msg);

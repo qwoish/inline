@@ -409,6 +409,9 @@ pub fn note_width(child: impl IntoElement, narrow: bool) -> impl IntoElement {
         )
 }
 
+/// What to do when you pick a new reading size.
+type SizeHandler = Rc<dyn Fn(&f32, &mut Window, &mut App)>;
+
 /// The writing bar: Title, Heading or Text, then the marks, then how big it reads. What
 /// you can do with the whole note sits at the right.
 #[derive(IntoElement)]
@@ -416,7 +419,7 @@ pub struct PenBar {
     palette: Palette,
     style: Pen,
     on_pen: Option<PenHandler>,
-    on_size: Option<Rc<dyn Fn(&f32, &mut Window, &mut App) + 'static>>,
+    on_size: Option<SizeHandler>,
     trailing: Vec<AnyElement>,
 }
 
