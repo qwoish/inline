@@ -210,6 +210,10 @@ pub struct Board {
     pub nodes: Vec<BoardNode>,
     pub edges: Vec<BoardEdge>,
     pub tray: Vec<TrayEntry>,
+    /// A place's board: every picture of the place it has been given, laid out or sent to
+    /// To place, so one the user takes off doesn't come back. The app's, not agents'.
+    #[serde(skip)]
+    pub seen: Vec<String>,
     #[serde(skip)]
     pub modified: Option<SystemTime>,
 }
@@ -376,6 +380,10 @@ pub enum BoardEdit {
     /// Puts an item in To place, unless it's on the board or waiting already.
     Wait {
         item: String,
+    },
+    /// The pictures a place's board has been given so far (`Board::seen`). For the user.
+    Seen {
+        items: Vec<String>,
     },
 }
 
@@ -545,6 +553,15 @@ fn read_board(slug: &str, root: &Value, modified: Option<SystemTime>) -> Board {
         nodes: arr("nodes").iter().filter_map(read_node).collect(),
         edges: arr("edges").iter().filter_map(read_edge).collect(),
         tray,
+        seen: meta
+            .get("seen")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default(),
         modified,
     }
 }
@@ -878,6 +895,7 @@ impl Vault {
                     at: String::new(),
                 })
                 .collect(),
+            seen: Vec::new(),
             modified: None,
         };
         Some(self.board_things(&probe))
@@ -1263,6 +1281,7 @@ impl Editor<'_> {
             nodes: self.nodes(),
             edges: Vec::new(),
             tray: Vec::new(),
+            seen: Vec::new(),
             modified: None,
         };
         b.bounds()
@@ -1353,6 +1372,7 @@ impl Editor<'_> {
             BoardEdit::Restore { nodes, edges } => self.restore(nodes, edges),
             BoardEdit::FromTray { item, x, y, w, h } => self.take_from_tray(&item, x, y, w, h),
             BoardEdit::BackToTray { entry } => self.back_to_tray(entry),
+            BoardEdit::Seen { items } => self.set_seen(items),
             BoardEdit::Wait { item } => match self.thing(&item).map(|t| t.id.clone()) {
                 Some(id) => self.wait_in_tray(&id),
                 None => Err(Error::NotFound(format!(
@@ -1925,6 +1945,20 @@ impl Editor<'_> {
         Ok(made)
     }
 
+    fn set_seen(&mut self, mut items: Vec<String>) -> Result<Option<String>> {
+        if !self.user {
+            return Err(Error::Invalid("Only the user's app keeps this.".into()));
+        }
+        items.sort();
+        items.dedup();
+        let now = json!(items);
+        if self.parts.meta.get("seen") != Some(&now) {
+            self.parts.meta.insert("seen".into(), now);
+            self.changed = true;
+        }
+        Ok(None)
+    }
+
     fn back_to_tray(&mut self, entry: TrayEntry) -> Result<Option<String>> {
         if !self.user {
             return Err(Error::Invalid(
@@ -2014,26 +2048,33 @@ impl Vault {
             let b = self.new_board(&title, Some(&about), None)?;
             let ids: Vec<String> = pictures.iter().map(|p| p.id.clone()).collect();
             let things = self.board_things_for_ids(&ids).unwrap_or_default();
-            let edits = first_layout(&pictures, &things);
+            let mut edits = first_layout(&pictures, &things);
             if edits.is_empty() {
                 return Ok(b);
             }
+            edits.push(BoardEdit::Seen { items: ids });
             return Ok(self.edit_board(&b.slug, edits)?.board);
         };
         let b = self.find_board(&found.slug)?;
+        // Pictures the board already has, or was given and the user took off, stay as they are.
         let have: HashSet<String> = b
             .item_ids()
             .into_iter()
+            .chain(b.seen.iter().cloned())
             .map(|i| i.to_ascii_uppercase())
             .collect();
-        let edits: Vec<BoardEdit> = pictures
+        let ids: Vec<String> = pictures.iter().map(|p| p.id.clone()).collect();
+        let mut edits: Vec<BoardEdit> = pictures
             .into_iter()
             .filter(|p| !have.contains(&p.id.to_ascii_uppercase()))
             .map(|p| BoardEdit::Wait { item: p.id })
             .collect();
-        if edits.is_empty() {
+        let mut seen = ids.clone();
+        seen.sort();
+        if edits.is_empty() && seen == b.seen {
             return Ok(b);
         }
+        edits.push(BoardEdit::Seen { items: ids });
         Ok(self.edit_board(&b.slug, edits)?.board)
     }
 }

@@ -181,6 +181,27 @@ fn a_profiles_board_starts_laid_out_and_later_pictures_wait_in_to_place() {
     assert_eq!(after.tray[0].item, later);
     // Asking again doesn't put it there twice.
     assert_eq!(v.place_board(&target).unwrap().tray.len(), 1);
+    // A picture the user takes off the board stays off; it isn't sent back to To place.
+    let gone = after
+        .nodes
+        .iter()
+        .find(|n| n.item.as_deref() == Some(liked.as_str()))
+        .unwrap()
+        .id
+        .clone();
+    v.edit_board(&b.slug, vec![inline_core::BoardEdit::Remove { id: gone }])
+        .unwrap();
+    let back = v.place_board(&target).unwrap();
+    assert_eq!(back.tray.len(), 1);
+    assert!(
+        !back
+            .nodes
+            .iter()
+            .any(|n| n.item.as_deref() == Some(liked.as_str()))
+    );
+    // What agents read of the board says nothing of it.
+    let text = agent(tmp.path()).board_text(&b.slug).unwrap();
+    assert!(!text.contains("seen"), "{text}");
     // Only the user opens it this way.
     assert!(agent(tmp.path()).place_board(&target).is_err());
 }

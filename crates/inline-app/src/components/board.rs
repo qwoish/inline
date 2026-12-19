@@ -365,6 +365,10 @@ pub struct BoardView {
     queue: VecDeque<Job>,
     writing: bool,
     undo: Vec<Undo>,
+    /// Marks saved so far, and the newest one written: a save overtaken by a newer one skips
+    /// its write, so the newest marks always win.
+    marks_saved: u64,
+    marks_written: Arc<std::sync::Mutex<u64>>,
     /// The file changed while a drag or a write was under way: read it again after.
     stale: bool,
     /// Arrow-key nudges wait a moment, then save as one edit.
@@ -412,6 +416,8 @@ impl BoardView {
             queue: VecDeque::new(),
             writing: false,
             undo: Vec::new(),
+            marks_saved: 0,
+            marks_written: Arc::default(),
             stale: false,
             nudge: None,
             nudges: 0,
@@ -1567,9 +1573,19 @@ impl BoardView {
             });
         }
         let vault = self.vault.clone();
+        self.marks_saved += 1;
+        let n = self.marks_saved;
+        let written = self.marks_written.clone();
         cx.spawn(async move |this, cx| {
             let done = cx
-                .background_spawn(async move { vault.set_picture_marks(&rel, &marks) })
+                .background_spawn(async move {
+                    let mut last = written.lock().unwrap_or_else(|e| e.into_inner());
+                    if *last > n {
+                        return Ok(None);
+                    }
+                    *last = n;
+                    vault.set_picture_marks(&rel, &marks)
+                })
                 .await;
             if let Err(e) = done {
                 let _ = this.update(cx, |_, cx| {
