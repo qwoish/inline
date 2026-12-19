@@ -59,6 +59,10 @@ pub(super) struct BoardsUi {
     /// The place board was asked for and is being opened, or couldn't be; asked again
     /// after the vault changes.
     place_asked: Option<String>,
+    /// Boards in front most recently, newest first: the one before keeps its pictures.
+    recent: Vec<String>,
+    /// Where a board page was last drawn, so the next one opens already in place.
+    page_bounds: Option<gpui::Bounds<gpui::Pixels>>,
 }
 
 impl MainWindow {
@@ -204,7 +208,13 @@ impl MainWindow {
         self.leave_page_state();
         self.boards.viewer = None;
         let e = self.board_entity(slug, window, cx);
-        e.update(cx, |b, cx| b.show(cx));
+        let seed = self.boards.page_bounds;
+        e.update(cx, |b, cx| {
+            if let Some(at) = seed {
+                b.seed(at, window, cx);
+            }
+            b.show(cx)
+        });
         self.active_page = ActivePage::Board(slug.to_string());
         cx.notify();
         true
@@ -254,7 +264,7 @@ impl MainWindow {
             MenuPick::Remove => match self.vault.remove_board(slug) {
                 Ok((b, op)) => {
                     if let Some((e, _)) = self.boards.open.remove(slug) {
-                        e.update(cx, |b, cx| b.hide(window, cx));
+                        e.update(cx, |b, cx| b.let_go(window, cx));
                     }
                     self.shell.tabs.forget(&Address::Board(slug.to_string()));
                     self.refresh_board_list();
@@ -494,25 +504,56 @@ impl MainWindow {
                 _ => None,
             })
             .collect();
+        if let Some(f) = &front {
+            if self.boards.recent.first() != Some(f) {
+                self.boards.recent.retain(|s| s != f);
+                self.boards.recent.insert(0, f.clone());
+                self.boards.recent.truncate(8);
+            }
+            if matches!(self.active_page, ActivePage::Board(_))
+                && let Some(b) = self
+                    .boards
+                    .open
+                    .get(f)
+                    .and_then(|(e, _)| e.read(cx).bounds())
+            {
+                self.boards.page_bounds = Some(b);
+            }
+        }
+        // The board in front and the one before it keep their pictures, so going back and
+        // forth between two boards never reloads them. The one before stays open for that
+        // even when its tab has moved on.
+        let before = self
+            .boards
+            .recent
+            .iter()
+            .find(|s| front.as_ref() != Some(*s))
+            .cloned();
         let closed: Vec<String> = self
             .boards
             .open
             .keys()
-            .filter(|slug| !in_tabs.contains(*slug) && front.as_ref() != Some(*slug))
+            .filter(|slug| {
+                !in_tabs.contains(*slug)
+                    && front.as_ref() != Some(*slug)
+                    && before.as_ref() != Some(*slug)
+            })
             .cloned()
             .collect();
         for slug in closed {
-            // Hidden first, so its pictures leave the graphics card with it.
+            // Its pictures leave the graphics card with it.
             if let Some((e, _)) = self.boards.open.remove(&slug) {
-                e.update(cx, |b, cx| b.hide(window, cx));
+                e.update(cx, |b, cx| b.let_go(window, cx));
             }
         }
         let pal = self.theme_mode.palette();
         for (slug, (e, _)) in &self.boards.open {
             if front.as_ref() == Some(slug) {
                 e.update(cx, |b, cx| b.set_palette(pal, cx));
+            } else if before.as_ref() == Some(slug) {
+                e.update(cx, |b, cx| b.hide(cx));
             } else {
-                e.update(cx, |b, cx| b.hide(window, cx));
+                e.update(cx, |b, cx| b.let_go(window, cx));
             }
         }
     }
@@ -566,7 +607,7 @@ impl MainWindow {
     }
 
     /// The board in front, if a board is in front.
-    fn front_board(&self) -> Option<Entity<BoardView>> {
+    pub(super) fn front_board(&self) -> Option<Entity<BoardView>> {
         let slug = self.front_slug()?;
         self.boards.open.get(&slug).map(|(e, _)| e.clone())
     }

@@ -577,6 +577,13 @@ impl MainWindow {
         if theme::window_width(window) < theme::LIST_FLOATS_PX {
             self.shell.list_over = !self.shell.list_over;
         } else {
+            // The board beside the list keeps what it shows where it is on screen.
+            let unit = f32::from(window.rem_size()) / theme::BASE_REM_PX;
+            let w = self.settings.list_px * unit;
+            let dx = if self.settings.list_hidden { w } else { -w };
+            if let Some(b) = self.front_board() {
+                b.update(cx, |b, cx| b.left_moves(dx, cx));
+            }
             self.settings.list_hidden = !self.settings.list_hidden;
             self.keep_tabs();
         }

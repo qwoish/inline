@@ -446,20 +446,45 @@ impl BoardView {
         }
     }
 
-    /// Another tab is in front: let every picture go. Text and places stay.
-    pub fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Another page is in front. Pictures stay decoded until `let_go`, so coming straight
+    /// back shows them at once.
+    pub fn hide(&mut self, cx: &mut Context<Self>) {
         if self.hidden {
             return;
         }
         self.hidden = true;
         self.drag = None;
         self.commit_pen(cx);
+        self.report_frames();
+    }
+
+    /// Lets every picture go. Text and places stay.
+    pub fn let_go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.hide(cx);
+        if self.admitted.is_empty() && self.crops.is_empty() {
+            return;
+        }
         self.images.update(cx, |c, cx| c.clear(window, cx));
         self.admitted.clear();
         for (_, cut) in self.crops.drain() {
             let _ = window.drop_image(cut);
         }
-        self.report_frames();
+    }
+
+    /// Where the board is on screen, once it has been drawn.
+    pub fn bounds(&self) -> Option<Bounds<Pixels>> {
+        self.last.filter(|_| self.placed)
+    }
+
+    /// A new board opening where another board was: it fits itself to that space now, so
+    /// its first frame is already in place.
+    pub fn seed(&mut self, bounds: Bounds<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        if self.placed {
+            return;
+        }
+        self.last = Some(bounds);
+        self.placed = true;
+        self.fit(window, cx);
     }
 
     pub fn show(&mut self, cx: &mut Context<Self>) {
@@ -813,6 +838,18 @@ impl BoardView {
             },
         };
         self.moved = false;
+        cx.notify();
+    }
+
+    /// The board's left edge is about to move by `dx` window px (the list beside it opening
+    /// or closing). The view moves now, in the same frame, so nothing jumps.
+    pub fn left_moves(&mut self, dx: f32, cx: &mut Context<Self>) {
+        let Some(b) = self.last.as_mut().filter(|_| self.placed) else {
+            return;
+        };
+        self.view.x -= dx;
+        b.origin.x += px(dx);
+        b.size.width -= px(dx);
         cx.notify();
     }
 
@@ -2914,7 +2951,9 @@ impl Render for BoardView {
             },
             move |bounds, _, window, cx| {
                 if Some(bounds) != last {
+                    // A notify while painting can be folded into this frame and lost.
                     cx.notify(me.entity_id());
+                    window.request_animation_frame();
                 }
                 let mover = me.clone();
                 window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {

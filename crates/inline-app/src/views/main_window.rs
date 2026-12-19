@@ -761,6 +761,16 @@ impl MainWindow {
             }
         }
 
+        // Saved's small pictures load in the background once Inline has settled, so Saved
+        // opens with every picture already there.
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1500))
+                .await;
+            let _ = this.update(cx, |view, cx| view.warm_saved(cx));
+        })
+        .detach();
+
         if let Some(ms) = opts.undo_after_ms {
             cx.spawn(async move |this, cx| {
                 cx.background_executor()

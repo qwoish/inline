@@ -289,6 +289,25 @@ impl MainWindow {
         newest.thumb_path.clone()
     }
 
+    /// Starts decoding Saved's small pictures without showing them, so the page opens whole.
+    /// Only small copies already made: a full photo isn't worth holding for a page not open.
+    pub(super) fn warm_saved(&mut self, cx: &mut Context<Self>) {
+        const WARM: usize = 48;
+        if self.saved.entries.is_empty() {
+            self.home.saved = self.vault.saved_items();
+            self.rebuild_saved_entries();
+        }
+        for e in self.saved.entries.iter().take(WARM) {
+            if let (Some(t), Some(orig)) = (&e.thumb_path, &e.first_image)
+                && t != orig
+            {
+                let _ = cx.fetch_asset::<gpui::ImgResourceLoader>(&gpui::Resource::Path(
+                    t.as_path().into(),
+                ));
+            }
+        }
+    }
+
     pub(super) fn ensure_saved_thumbs(&mut self, cx: &mut Context<Self>) {
         let missing: Vec<PathBuf> = self
             .saved
