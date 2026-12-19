@@ -749,3 +749,61 @@ fn a_file_already_in_inline_goes_on_as_its_item_and_keeps_its_privacy() {
     let text = agent(tmp.path()).board_text("moods").unwrap();
     assert!(!text.contains("Holiday") && !text.contains(&id), "{text}");
 }
+
+#[test]
+fn the_user_renames_shares_and_removes_a_board_and_undo_brings_it_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = user(tmp.path());
+    let pic = picture(&v, "Lamp", true);
+    let b = v.new_board("New board", None, None).unwrap();
+    assert!(!b.shared);
+    add(&v, &b.slug, What::Item(pic.clone()), 0.0, 0.0);
+
+    let renamed = v.set_board(&b.slug, Some("Lamps"), Some(true)).unwrap();
+    assert_eq!((renamed.title.as_str(), renamed.shared), ("Lamps", true));
+    assert_eq!(
+        renamed.slug, b.slug,
+        "the file keeps its name, so tabs still find it"
+    );
+
+    // Agents may neither rename nor remove it.
+    let a = agent(tmp.path());
+    assert!(a.set_board(&b.slug, Some("Mine"), None).is_err());
+    assert!(a.remove_board(&b.slug).is_err());
+
+    let (gone, op) = v.remove_board("Lamps").unwrap();
+    assert_eq!(gone.title, "Lamps");
+    assert!(v.find_board(&b.slug).is_err());
+    assert!(v.boards().is_empty());
+    assert!(
+        v.saved_items()
+            .iter()
+            .any(|n| n.id.eq_ignore_ascii_case(&pic)),
+        "its pictures stay in Inline"
+    );
+
+    v.undo(Some(&op)).unwrap();
+    let back = v.find_board(&b.slug).unwrap();
+    assert_eq!((back.title.as_str(), back.nodes.len()), ("Lamps", 1));
+}
+
+#[test]
+fn a_free_spot_is_clear_of_everything_and_near_where_you_look() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = user(tmp.path());
+    let b = v.new_board("Spots", None, None).unwrap();
+    let w = add(&v, &b.slug, What::Box(String::new()), 0.0, 0.0);
+    let b = v.find_board(&b.slug).unwrap();
+    let n = b.node(&w).unwrap().clone();
+    // An empty board: right where you look.
+    assert_eq!(inline_core::free_spot(&[], (500, 500), 100, 50), (450, 475));
+    // Over a box: beside it, never on it, and not far.
+    let (x, y) = inline_core::free_spot(&b.nodes, (n.x + n.w / 2, n.y + n.h / 2), 100, 50);
+    let clear = x >= n.right() || x + 100 <= n.x || y >= n.bottom() || y + 50 <= n.y;
+    assert!(
+        clear,
+        "({x}, {y}) is on the box at {:?}",
+        (n.x, n.y, n.w, n.h)
+    );
+    assert!((x - n.x).abs() < 600 && (y - n.y).abs() < 600);
+}

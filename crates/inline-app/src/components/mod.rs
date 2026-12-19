@@ -42,7 +42,7 @@ pub use agent_view::{AgentLine, AgentSheet};
 pub use board::{BoardEvent, BoardView, picture_panel};
 pub use capture_panel::{CaptureKind, CaptureMenu, CapturePanelView, MenuRow};
 pub use gallery::{AddPhotoCard, PhotoPanel};
-pub use go_panel::{GoPanel, GoPanelRow};
+pub use go_panel::{GoPanel, GoPanelRow, name_panel};
 pub use guide::{
     Cover, GuideRule, RuleShape, Steps, guide_column, guide_heading, guide_part, guide_width,
     said_stack, side_by_side,

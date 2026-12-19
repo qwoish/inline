@@ -242,3 +242,48 @@ impl RenderOnce for GoPanel {
             .child(panel.on_click(|_, _, cx| cx.stop_propagation()))
     }
 }
+
+/// One name to type, in Go to anything's place: renaming a board, as in the mock's Name box.
+/// Enter keeps it and Esc leaves it, both handled by the window.
+pub fn name_panel(
+    palette: Palette,
+    input: &Entity<InputState>,
+    on_dismiss: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+) -> gpui::AnyElement {
+    let pal = palette;
+    let size = window.viewport_size();
+    let panel = float_panel(pal, window)
+        .id("name-panel")
+        .w(theme::search_width())
+        .max_w(size.width - theme::to_pixels(window, 32.0))
+        .occlude()
+        .child(
+            div()
+                .w_full()
+                .h(theme::go_input_height())
+                .px(theme::s20())
+                .flex()
+                .items_center()
+                .text_token(theme::LEAD)
+                .text_color(pal.text)
+                .child(
+                    div()
+                        .flex_1()
+                        .child(crate::components::plain_input(input, theme::LEAD)),
+                ),
+        );
+    div()
+        .id("name-shade")
+        .absolute()
+        .inset_0()
+        .occlude()
+        .bg(pal.shade())
+        .flex()
+        .flex_col()
+        .items_center()
+        .pt(size.height * 0.13)
+        .on_click(move |ev, window, cx| on_dismiss(ev, window, cx))
+        .child(panel.on_click(|_, _, cx| cx.stop_propagation()))
+        .into_any_element()
+}

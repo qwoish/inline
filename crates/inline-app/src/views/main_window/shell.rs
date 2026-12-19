@@ -77,7 +77,7 @@ pub(super) enum MenuFor {
 
 /// What a right-click offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MenuPick {
+pub(super) enum MenuPick {
     OpenInTab,
     Pin(bool),
     Close,
@@ -86,6 +86,10 @@ enum MenuPick {
     /// The board at this place in the list of boards.
     Board(usize),
     NewBoard,
+    Rename,
+    /// Share a board with agents (true) or make it private.
+    Share(bool),
+    Remove,
 }
 
 /// How many boards "Put on a board" lists, most recently changed first.
@@ -498,7 +502,7 @@ impl MainWindow {
     }
 
     /// Closes every menu and panel over the page.
-    fn close_floats(&mut self) {
+    pub(super) fn close_floats(&mut self) {
         self.shell.menu = None;
         self.shell.list_over = false;
         self.search_open = false;
@@ -714,6 +718,10 @@ impl MainWindow {
                 .get(i)
                 .map_or_else(String::new, |b| b.title.clone()),
             MenuPick::NewBoard => "New board".into(),
+            MenuPick::Rename => "Rename".into(),
+            MenuPick::Share(true) => "Share with agents".into(),
+            MenuPick::Share(false) => "Make private".into(),
+            MenuPick::Remove => "Remove".into(),
         }
     }
 
@@ -1129,11 +1137,39 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let (of, at) = self.shell.menu.clone()?;
+        // A board offers Rename, sharing and Remove, from the list and from its tab.
+        let board_of = |a: &Address| match a {
+            Address::Board(slug) => self.boards.list.iter().find(|b| &b.slug == slug),
+            _ => None,
+        };
+        let board_picks = |a: &Address| {
+            board_of(a).map_or_else(Vec::new, |b| {
+                vec![
+                    MenuPick::Rename,
+                    MenuPick::Share(!b.shared),
+                    MenuPick::Remove,
+                ]
+            })
+        };
         let picks = match &of {
-            MenuFor::Tab(_) if self.shell.tabs.all().len() > 1 => {
-                vec![MenuPick::Close, MenuPick::CloseOthers]
+            MenuFor::Tab(i) => {
+                let mut picks = self
+                    .shell
+                    .tabs
+                    .all()
+                    .get(*i)
+                    .map_or_else(Vec::new, |t| board_picks(t.here()));
+                picks.push(MenuPick::Close);
+                if self.shell.tabs.all().len() > 1 {
+                    picks.push(MenuPick::CloseOthers);
+                }
+                picks
             }
-            MenuFor::Tab(_) => vec![MenuPick::Close],
+            MenuFor::Place(a @ Address::Board(_)) => {
+                let mut picks = vec![MenuPick::OpenInTab];
+                picks.extend(board_picks(a));
+                picks
+            }
             MenuFor::Place(Address::Note(id)) => {
                 let pinned = self.shell.notes.as_ref().is_some_and(|groups| {
                     groups.iter().any(|g| {
@@ -1189,6 +1225,16 @@ impl MainWindow {
                         match this.vault.new_board("New board", None, None) {
                             Ok(b) => this.put_on_board(id, &b.slug, cx),
                             Err(e) => this.push_toast(e.to_string(), None, None, cx),
+                        }
+                    }
+                    (MenuFor::Place(Address::Board(slug)), pick) => {
+                        this.board_pick(slug, pick, window, cx)
+                    }
+                    (MenuFor::Tab(i), MenuPick::Rename | MenuPick::Share(_) | MenuPick::Remove) => {
+                        if let Some(Address::Board(slug)) =
+                            this.shell.tabs.all().get(*i).map(|t| t.here().clone())
+                        {
+                            this.board_pick(&slug, pick, window, cx);
                         }
                     }
                     (MenuFor::Tab(i), MenuPick::Close) => this.close_tab(*i, window, cx),

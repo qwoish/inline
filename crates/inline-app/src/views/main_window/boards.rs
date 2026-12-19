@@ -6,8 +6,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use gpui::{AnyElement, AppContext, Context, Entity, IntoElement, Subscription, Window};
+use gpui_component::input::{InputEvent, InputState};
 use inline_core::{BoardSummary, NodeKind, Target, Thing, Vault};
 
+use super::shell::MenuPick;
 use super::{ActivePage, MainWindow};
 use crate::components::{
     BoardEvent, BoardView, How, ListGroup, ListRow, Mini, Viewer, empty_state, picture_panel,
@@ -45,6 +47,8 @@ pub(super) struct BoardsUi {
     pub home: Vec<HomeBoard>,
     /// A map for Home is being drawn in the background.
     home_busy: bool,
+    /// The board being renamed, and its name as typed.
+    rename: Option<(String, Entity<InputState>, Subscription)>,
 }
 
 impl MainWindow {
@@ -197,14 +201,140 @@ impl MainWindow {
         true
     }
 
+    /// A new board, opened with its name ready to type over.
     pub(super) fn new_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.vault.new_board("New board", None, None) {
             Ok(b) => {
                 self.refresh_board_list();
-                self.go_to(&Address::Board(b.slug), How::Here, window, cx);
+                self.go_to(&Address::Board(b.slug.clone()), How::Here, window, cx);
+                self.start_board_rename(&b.slug, window, cx);
+                // Empty, so typing names it. Enter on nothing keeps "New board".
+                if let Some((_, input, _)) = &self.boards.rename {
+                    input.update(cx, |s, cx| {
+                        s.set_value("", window, cx);
+                        s.set_placeholder(b.title.clone(), window, cx);
+                    });
+                }
             }
             Err(e) => self.push_toast(e.to_string(), None, None, cx),
         }
+    }
+
+    /// Rename, sharing or Remove, from a board's right-click menu.
+    pub(super) fn board_pick(
+        &mut self,
+        slug: &str,
+        pick: MenuPick,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match pick {
+            MenuPick::Rename => self.start_board_rename(slug, window, cx),
+            MenuPick::Share(on) => match self.vault.set_board(slug, None, Some(on)) {
+                Ok(b) => {
+                    self.reload_boards(cx);
+                    let said = if on {
+                        format!("Agents can read {} and add to it.", b.title)
+                    } else {
+                        format!("{} is private now.", b.title)
+                    };
+                    self.push_toast(said, None, None, cx);
+                }
+                Err(e) => self.push_toast(e.to_string(), None, None, cx),
+            },
+            MenuPick::Remove => match self.vault.remove_board(slug) {
+                Ok((b, op)) => {
+                    if let Some((e, _)) = self.boards.open.remove(slug) {
+                        e.update(cx, |b, cx| b.hide(window, cx));
+                    }
+                    self.shell.tabs.forget(&Address::Board(slug.to_string()));
+                    self.refresh_board_list();
+                    self.show_tab(window, cx);
+                    self.push_toast(
+                        format!("Removed {}. Its pictures are still in Inline", b.title),
+                        Some("Undo".into()),
+                        Some(op),
+                        cx,
+                    );
+                }
+                Err(e) => self.push_toast(e.to_string(), None, None, cx),
+            },
+            _ => {}
+        }
+    }
+
+    /// Opens the Name box over the window, with the board's name selected.
+    pub(super) fn start_board_rename(
+        &mut self,
+        slug: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(title) = self
+            .boards
+            .list
+            .iter()
+            .find(|b| b.slug == slug)
+            .map(|b| b.title.clone())
+        else {
+            return;
+        };
+        self.close_floats();
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Name"));
+        input.update(cx, |s, cx| {
+            s.set_value(title, window, cx);
+            s.focus(window, cx);
+        });
+        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = ev {
+                this.finish_board_rename(true, window, cx);
+            }
+        });
+        self.boards.rename = Some((slug.to_string(), input, sub));
+        cx.notify();
+    }
+
+    pub(super) fn renaming_board(&self) -> bool {
+        self.boards.rename.is_some()
+    }
+
+    /// Keeps the typed name, or leaves the old one.
+    pub(super) fn finish_board_rename(
+        &mut self,
+        keep: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((slug, input, _)) = self.boards.rename.take() else {
+            return;
+        };
+        let name = input.read(cx).value().trim().to_string();
+        if keep && !name.is_empty() {
+            match self.vault.set_board(&slug, Some(&name), None) {
+                Ok(b) => {
+                    self.reload_boards(cx);
+                    self.shell.tabs.retitle(&Address::Board(slug), &b.title);
+                    self.keep_tabs();
+                }
+                Err(e) => self.push_toast(e.to_string(), None, None, cx),
+            }
+        }
+        self.focus_handle.focus(window);
+        cx.notify();
+    }
+
+    pub(super) fn render_board_rename(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (_, input, _) = self.boards.rename.as_ref()?;
+        Some(crate::components::name_panel(
+            self.theme_mode.palette(),
+            input,
+            cx.listener(|this, _, window, cx| this.finish_board_rename(false, window, cx)),
+            window,
+        ))
     }
 
     fn board_event(&mut self, ev: BoardEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -358,9 +488,19 @@ impl MainWindow {
                 _ => None,
             })
             .collect();
-        self.boards
+        let closed: Vec<String> = self
+            .boards
             .open
-            .retain(|slug, _| in_tabs.contains(slug) || front.as_ref() == Some(slug));
+            .keys()
+            .filter(|slug| !in_tabs.contains(*slug) && front.as_ref() != Some(*slug))
+            .cloned()
+            .collect();
+        for slug in closed {
+            // Hidden first, so its pictures leave the graphics card with it.
+            if let Some((e, _)) = self.boards.open.remove(&slug) {
+                e.update(cx, |b, cx| b.hide(window, cx));
+            }
+        }
         let pal = self.theme_mode.palette();
         for (slug, (e, _)) in &self.boards.open {
             if front.as_ref() == Some(slug) {

@@ -1198,6 +1198,13 @@ fn board_edited(r: &inline_core::BoardEdited, json: bool, done: &str) -> Result<
 
 fn board(v: Vault, cmd: BoardCmd, json: bool) -> Result<i32, Error> {
     use inline_core::{BoardEdit, End, NewNode, What};
+    // `inl` without `--agent` is the user only at a terminal. Piped or run by a
+    // program, it's an agent that forgot its name, and gets an agent's rights.
+    let v = if v.agent() == "cli" && !std::io::stdin().is_terminal() {
+        v.with_agent("agent".to_string())
+    } else {
+        v
+    };
     match cmd {
         BoardCmd::New {
             title,

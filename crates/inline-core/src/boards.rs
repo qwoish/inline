@@ -750,6 +750,26 @@ impl Vault {
         Ok(self.read_board_file(&slug)?.0)
     }
 
+    /// Removes a board. Only the user may. Its pictures and notes stay in Inline, and the
+    /// file goes to history, so `undo` with the returned op brings the board back.
+    pub fn remove_board(&self, spec: &str) -> Result<(Board, String)> {
+        if !self.caller_is_user() {
+            return Err(Error::Invalid("Only the user removes a board.".into()));
+        }
+        let slug = self.board_slug(spec)?;
+        let lock = self.write_lock()?;
+        let (b, _, bytes) = self.read_board_file(&slug)?;
+        let op = self.commit_locked(
+            &lock,
+            "remove_board",
+            vec![],
+            vec![format!("board:{}", b.id)],
+            vec![Change::delete(b.rel.clone()).if_unchanged(Some(sha256_hex(&bytes)))],
+            None,
+        )?;
+        Ok((b, op))
+    }
+
     /// The board as this caller may read it. For an agent, anything that shows a private
     /// item is left out, with the arrows that touch it, and private items leave the tray.
     pub fn board_for_caller(&self, spec: &str) -> Result<(Board, HashMap<String, Thing>)> {
@@ -1506,10 +1526,7 @@ impl Editor<'_> {
             .unwrap_or_else(|| format!("{NOTES_DIR}/{}", t.id));
         node.insert("file".into(), json!(rel));
         set_inline(node, "item", Some(json!(t.id)));
-        if t.note {
-            return (300, 220);
-        }
-        t.path.as_ref().map_or((340, 240), |p| media_size(p, 340))
+        thing_size(t)
     }
 
     /// An agent's frame grows to hold what it put in it.
@@ -1900,6 +1917,47 @@ impl Editor<'_> {
         }
         Ok(None)
     }
+}
+
+/// The size a thing takes on a board when put on at its own size.
+pub fn thing_size(t: &Thing) -> (i64, i64) {
+    if t.url.is_some() {
+        (300, 96)
+    } else if t.note {
+        (300, 220)
+    } else {
+        t.path.as_ref().map_or((340, 240), |p| media_size(p, 340))
+    }
+}
+
+/// The top left of the free spot nearest to `centre` for something `w` by `h`, clear of
+/// everything on the board by a small gap. Looks outward in rings, and gives up far out.
+pub fn free_spot(nodes: &[BoardNode], centre: (i64, i64), w: i64, h: i64) -> (i64, i64) {
+    const GAP: i64 = 24;
+    let solid: Vec<&BoardNode> = nodes.iter().filter(|n| n.kind != NodeKind::Arrow).collect();
+    let start = (centre.0 - w / 2, centre.1 - h / 2);
+    let free = |x: i64, y: i64| {
+        !solid
+            .iter()
+            .any(|n| n.overlaps(x - GAP, y - GAP, w + 2 * GAP, h + 2 * GAP))
+    };
+    let step = 24;
+    for ring in 0..160_i64 {
+        let mut best: Option<(i64, (i64, i64))> = None;
+        for i in -ring..=ring {
+            for (dx, dy) in [(i, -ring), (i, ring), (-ring, i), (ring, i)] {
+                let (x, y) = (start.0 + dx * step, start.1 + dy * step);
+                let d = dx * dx + dy * dy;
+                if best.is_none_or(|(b, _)| d < b) && free(x, y) {
+                    best = Some((d, (x, y)));
+                }
+            }
+        }
+        if let Some((_, at)) = best {
+            return at;
+        }
+    }
+    start
 }
 
 /// A free spot inside a frame for something `w` by `h`, in rows from the top left.

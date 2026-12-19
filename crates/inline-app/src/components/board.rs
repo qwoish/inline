@@ -305,6 +305,12 @@ enum Drag {
         from: (f32, f32),
         to: (f32, f32),
     },
+    /// Something dragged out of To place, from where it was pressed.
+    Tray {
+        item: String,
+        from: Point<Pixels>,
+        far: bool,
+    },
     /// A box, circle or arrow being drawn, in board units, from the node it starts on.
     Draw {
         tool: Tool,
@@ -335,6 +341,9 @@ pub struct BoardView {
     things: HashMap<String, Thing>,
     /// What note cards show of their notes, by item id, read with the things.
     excerpts: HashMap<String, String>,
+    /// Pictures cut to their node's shape, by the decoded picture and the cut, so a cropped
+    /// picture keeps its round corners. Only the ones drawn last frame are kept.
+    crops: HashMap<(usize, [u32; 4]), Arc<RenderImage>>,
     /// The place's name, for the tag in the corner.
     place: Option<(String, String)>,
     error: Option<String>,
@@ -382,6 +391,7 @@ impl BoardView {
             board: None,
             things: HashMap::new(),
             excerpts: HashMap::new(),
+            crops: HashMap::new(),
             place: None,
             error: None,
             view: View::default(),
@@ -433,6 +443,9 @@ impl BoardView {
         self.commit_pen(cx);
         self.images.update(cx, |c, cx| c.clear(window, cx));
         self.admitted.clear();
+        for (_, cut) in self.crops.drain() {
+            let _ = window.drop_image(cut);
+        }
         self.report_frames();
     }
 
@@ -808,8 +821,18 @@ impl BoardView {
         cx.notify();
     }
 
-    /// What's under a board point, topmost first: a node's id.
+    /// What's under a board point, topmost first: a node's id. An empty box or circle lets
+    /// clicks through its middle, so you can select what's inside it.
     fn hit(&self, p: (f32, f32), window: &Window) -> Option<String> {
+        self.hit_with(p, false, window)
+    }
+
+    /// For Connect and the Arrow tool, the whole of a box or circle is the target.
+    fn hit_target(&self, p: (f32, f32), window: &Window) -> Option<String> {
+        self.hit_with(p, true, window)
+    }
+
+    fn hit_with(&self, p: (f32, f32), whole: bool, window: &Window) -> Option<String> {
         let b = self.board.as_ref()?;
         let k = self.k(window);
         let band = 12.0 / k;
@@ -830,7 +853,7 @@ impl BoardView {
                         w: (r.w - band * 2.0).max(0.0),
                         h: (r.h - band * 2.0).max(0.0),
                     };
-                    outer.contains(p) && (!inner.contains(p) || !n.text.trim().is_empty())
+                    outer.contains(p) && (whole || !inner.contains(p) || !n.text.trim().is_empty())
                 }
                 NodeKind::Arrow => {
                     let Some((a, z)) = self.arrow_ends(n, window) else {
@@ -977,11 +1000,16 @@ impl BoardView {
             return;
         }
         self.commit_pen(cx);
-        let hit = self.hit(p, window);
         if self.tool != Tool::Select {
+            let hit = if self.tool == Tool::Arrow {
+                self.hit_target(p, window)
+            } else {
+                self.hit(p, window)
+            };
             self.tool_down(p, hit, window, cx);
             return;
         }
+        let hit = self.hit(p, window);
         if ev.click_count >= 2 {
             self.double_click(p, hit, window, cx);
             return;
@@ -1057,7 +1085,10 @@ impl BoardView {
                         }],
                         cx,
                     ),
-                    None => self.sel = vec![from],
+                    None => {
+                        self.sel = vec![from];
+                        cx.emit(BoardEvent::Say("Nothing there to connect to.".into()));
+                    }
                 }
             }
             tool => {
@@ -1266,6 +1297,10 @@ impl BoardView {
                 *to = (w.round() as i64, h.round() as i64);
             }
             Some(Drag::Marquee { to, .. }) => *to = p,
+            Some(Drag::Tray { from, far, .. }) => {
+                let (dx, dy) = (f32::from(at.x - from.x), f32::from(at.y - from.y));
+                *far = *far || dx.hypot(dy) > 4.0;
+            }
             Some(Drag::Draw { from, to, far, .. }) => {
                 *to = p;
                 *far = *far || (p.0 - from.0).hypot(p.1 - from.1) * k > 6.0;
@@ -1337,6 +1372,14 @@ impl BoardView {
                     );
                 }
             }
+            Drag::Tray { item, far, .. } => {
+                // A click finds a free spot; a drag goes where it's let go, unless that's
+                // back over To place.
+                let at = self.pointer.get().filter(|_| far);
+                if at.is_none_or(|p| !self.over_tray(p, window)) {
+                    self.place_from_tray(item, at, window, cx);
+                }
+            }
             Drag::Marquee { from, to } => {
                 let r = Rect {
                     x: from.0.min(to.0),
@@ -1398,7 +1441,9 @@ impl BoardView {
                 self.save_and_select(vec![BoardEdit::Add(n)], cx);
             }
             Tool::Arrow => {
-                let end = self.hit(to, window).filter(|e| Some(e) != start.as_ref());
+                let end = self
+                    .hit_target(to, window)
+                    .filter(|e| Some(e) != start.as_ref());
                 if !far && end.is_none() {
                     return;
                 }
@@ -1778,19 +1823,92 @@ impl BoardView {
         self.save_and_select(vec![BoardEdit::Add(n)], cx);
     }
 
-    /// Puts something waiting in To place where you're looking.
-    fn place_from_tray(&mut self, item: String, window: &Window, cx: &mut Context<Self>) {
-        let (x, y) = self.drop_point(None, window);
+    /// Puts something waiting in To place where it was let go, or, from a click, in the free
+    /// spot nearest the middle of what you see.
+    fn place_from_tray(
+        &mut self,
+        item: String,
+        at: Option<Point<Pixels>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (w, h) = self
+            .things
+            .get(&item.to_ascii_uppercase())
+            .map_or((340, 240), inline_core::thing_size);
+        let (x, y) = match at {
+            Some(p) => {
+                let (x, y) = self.to_board(p, window);
+                (
+                    (x - w as f32 / 2.0).round() as i64,
+                    (y - h as f32 / 2.0).round() as i64,
+                )
+            }
+            None => {
+                let (x, y) = self.seen_area(window, 0.0).centre();
+                let nodes = self.board.as_ref().map_or(&[][..], |b| &b.nodes[..]);
+                inline_core::free_spot(nodes, (x.round() as i64, y.round() as i64), w, h)
+            }
+        };
         self.save_and_select(
             vec![BoardEdit::FromTray {
                 item,
-                x: (x - 170.0).round() as f64,
-                y: (y - 110.0).round() as f64,
+                x: x as f64,
+                y: y as f64,
                 w: 0.0,
                 h: 0.0,
             }],
             cx,
         );
+    }
+
+    /// Whether a window point is over the To place panel.
+    fn over_tray(&self, p: Point<Pixels>, window: &Window) -> bool {
+        let (Some(b), true) = (self.last, self.tray_open) else {
+            return false;
+        };
+        let rem = window.rem_size();
+        let right = b.right() - theme::r(14.0).to_pixels(rem);
+        let left = right - theme::r(184.0).to_pixels(rem);
+        p.x >= left && p.x <= right
+    }
+
+    /// What's being dragged out of To place, under the pointer.
+    fn tray_ghost(&self) -> Option<AnyElement> {
+        let Some(Drag::Tray {
+            item, far: true, ..
+        }) = &self.drag
+        else {
+            return None;
+        };
+        let (p, b) = (self.pointer.get()?, self.last?);
+        let thing = self.things.get(&item.to_ascii_uppercase());
+        let picture = thing
+            .and_then(|x| x.path.as_ref())
+            .and_then(|p| self.copies.get(p))
+            .and_then(|c| c.small.clone().or_else(|| c.mid.clone()));
+        let (w, h) = (px(140.0), px(100.0));
+        let ghost = div()
+            .absolute()
+            .left(p.x - b.origin.x - w / 2.0)
+            .top(p.y - b.origin.y - h / 2.0)
+            .w(w)
+            .h(h)
+            .rounded(theme::r(8.0))
+            .overflow_hidden()
+            .opacity(0.85)
+            .bg(self.pal.surface_hi);
+        Some(match picture {
+            Some(pic) => ghost
+                .child(img(pic).size_full().object_fit(ObjectFit::Cover))
+                .into_any_element(),
+            None => ghost
+                .p(theme::r(10.0))
+                .text_token(theme::SMALL)
+                .text_color(self.pal.text)
+                .child(thing.map_or_else(|| item.clone(), |t| t.title.clone()))
+                .into_any_element(),
+        })
     }
 
     fn nudge(&mut self, dx: i64, dy: i64, cx: &mut Context<Self>) {
@@ -1893,31 +2011,92 @@ impl BoardView {
         p.is_file().then_some(p)
     }
 
-    /// The copy to decode for a picture this wide on screen, if there is one yet.
-    fn copy_for(&self, path: &Path, device_px: f32, playing: bool) -> Option<PathBuf> {
+    /// The copy to decode for a picture this wide on screen, if there is one yet, and a
+    /// smaller copy to draw while it loads or when the budget is spent.
+    fn copy_for(
+        &self,
+        path: &Path,
+        device_px: f32,
+        playing: bool,
+    ) -> Option<(PathBuf, Option<PathBuf>)> {
+        let c = self.copies.get(path);
+        let small = c.and_then(|c| c.small.clone().or_else(|| c.mid.clone()));
+        let mid = c.and_then(|c| c.mid.clone().or_else(|| c.small.clone()));
         if playing {
-            return Some(path.to_path_buf());
+            return Some((path.to_path_buf(), mid));
         }
-        let c = self.copies.get(path)?;
+        c?;
         match tier_for(device_px) {
-            Tier::Small => c.small.clone().or_else(|| c.mid.clone()),
-            Tier::Mid => c.mid.clone().or_else(|| c.small.clone()),
+            Tier::Small => small.map(|s| (s, None)),
+            Tier::Mid => mid.map(|m| (m, small)),
             // A video's own file isn't a picture: its still is the most there is.
-            Tier::Full if is_video(path) => c.mid.clone(),
-            Tier::Full => Some(path.to_path_buf()),
+            Tier::Full if is_video(path) => mid.map(|m| (m, small)),
+            Tier::Full => Some((path.to_path_buf(), mid)),
         }
     }
 
     /// Decides which pictures to load this frame, a few at a time, and lets go of the ones
-    /// far out of view. Returns the decoded pictures to draw.
+    /// not needed. Returns the decoded pictures to draw, by the copy each node asked for: a
+    /// picture whose copy isn't ready, or doesn't fit the budget, gets its smaller copy, so
+    /// it's never a plain tile while a copy of it exists.
     fn load_pictures(
         &mut self,
-        wanted: Vec<(PathBuf, f32)>,
+        wanted: Vec<(PathBuf, f32, Option<PathBuf>)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> HashMap<PathBuf, Arc<RenderImage>> {
-        let keep: HashSet<PathBuf> = wanted.iter().map(|(p, _)| p.clone()).collect();
-        let gone: Vec<PathBuf> = self.admitted.difference(&keep).cloned().collect();
+        let mut ready = HashMap::new();
+        let mut touched: HashSet<PathBuf> = HashSet::new();
+        let (mut loading, mut used) = (0, 0);
+        let mut order = wanted;
+        order.sort_by(|a, b| a.1.total_cmp(&b.1));
+        for (path, _, fallback) in order {
+            if ready.contains_key(&path) {
+                continue;
+            }
+            let admitted = self.admitted.contains(&path);
+            // The nearest picture always gets in, however big.
+            let full = used >= PICTURE_BUDGET;
+            if !full && (admitted || loading < LOADING_AT_ONCE) {
+                let res = Resource::Path(path.as_path().into());
+                let got = self.images.update(cx, |c, cx| c.load(&res, window, cx));
+                self.admitted.insert(path.clone());
+                touched.insert(path.clone());
+                match got {
+                    Some(Ok(image)) => {
+                        used += decoded_bytes(&image);
+                        ready.insert(path, image);
+                        continue;
+                    }
+                    Some(Err(_)) => {}
+                    None => {
+                        loading += 1;
+                        used += guessed_bytes(&path);
+                    }
+                }
+            }
+            // Not ready, or past the budget: the smaller copy meanwhile.
+            let Some(small) = fallback.filter(|f| *f != path) else {
+                continue;
+            };
+            let had = self.admitted.contains(&small);
+            if !had && loading >= LOADING_AT_ONCE {
+                continue;
+            }
+            let res = Resource::Path(small.as_path().into());
+            let got = self.images.update(cx, |c, cx| c.load(&res, window, cx));
+            self.admitted.insert(small.clone());
+            touched.insert(small.clone());
+            match got {
+                Some(Ok(image)) => {
+                    used += decoded_bytes(&image);
+                    ready.insert(path, image);
+                }
+                Some(Err(_)) => {}
+                None => loading += 1,
+            }
+        }
+        let gone: Vec<PathBuf> = self.admitted.difference(&touched).cloned().collect();
         if !gone.is_empty() {
             self.images.update(cx, |c, cx| {
                 for p in &gone {
@@ -1928,39 +2107,87 @@ impl BoardView {
                 self.admitted.remove(&p);
             }
         }
-        let mut ready = HashMap::new();
-        let (mut loading, mut used) = (0, 0);
-        let mut order = wanted;
-        order.sort_by(|a, b| a.1.total_cmp(&b.1));
-        for (path, _) in order {
-            let admitted = self.admitted.contains(&path);
-            // The nearest picture always gets in, however big.
-            let full = used >= PICTURE_BUDGET;
-            if full && admitted {
-                let res = Resource::Path(path.as_path().into());
-                self.images.update(cx, |c, cx| c.remove(&res, window, cx));
-                self.admitted.remove(&path);
-            }
-            if full || (!admitted && loading >= LOADING_AT_ONCE) {
-                continue;
-            }
-            let res = Resource::Path(path.as_path().into());
-            let got = self.images.update(cx, |c, cx| c.load(&res, window, cx));
-            self.admitted.insert(path.clone());
-            match got {
-                Some(Ok(image)) => {
-                    used += decoded_bytes(&image);
-                    ready.insert(path, image);
-                }
-                Some(Err(_)) => {}
-                None => {
-                    loading += 1;
-                    used += guessed_bytes(&path);
-                }
-            }
-        }
         ready
     }
+}
+
+impl BoardView {
+    /// GPUI rounds the corners of the whole picture, so one cropped to its node loses them:
+    /// cut it first, keeping the middle as `cover` would. Not while a node is being resized,
+    /// when the cut changes every frame, and not for GIFs.
+    fn cut_to_shape(
+        &mut self,
+        nodes: &[BoardNode],
+        shown: &mut HashMap<String, PathBuf>,
+        pictures: &mut HashMap<PathBuf, Arc<RenderImage>>,
+        window: &mut Window,
+    ) {
+        let resizing = matches!(self.drag, Some(Drag::Resize { .. }));
+        let mut kept = HashMap::new();
+        for n in nodes.iter().filter(|n| n.kind.is_media()) {
+            let Some(path) = shown.get(&n.id) else {
+                continue;
+            };
+            let Some(image) = pictures.get(path).cloned() else {
+                continue;
+            };
+            if resizing || image.frame_count() != 1 {
+                continue;
+            }
+            let r = self.rect(n, window);
+            let Some(cut) = cover_cut(&image, r.w / r.h.max(1.0)) else {
+                continue;
+            };
+            let key = (Arc::as_ptr(&image) as usize, cut);
+            let cropped = match self.crops.remove(&key) {
+                Some(c) => c,
+                None => match crop(&image, cut) {
+                    Some(c) => Arc::new(c),
+                    None => continue,
+                },
+            };
+            let own = PathBuf::from(format!("{}#cut{}", path.display(), n.id));
+            pictures.insert(own.clone(), cropped.clone());
+            shown.insert(n.id.clone(), own);
+            kept.insert(key, cropped);
+        }
+        // Cuts no longer drawn give their place on the graphics card back too.
+        for (_, old) in std::mem::replace(&mut self.crops, kept) {
+            let _ = window.drop_image(old);
+        }
+    }
+}
+
+/// The part of a picture `cover` shows in a box of this shape, when that's less than all of
+/// it: x, y, width, height in its pixels.
+fn cover_cut(image: &RenderImage, aspect: f32) -> Option<[u32; 4]> {
+    let s = image.size(0);
+    let (w, h) = (s.width.0.max(1) as u32, s.height.0.max(1) as u32);
+    let own = w as f32 / h as f32;
+    if aspect <= 0.0 || (own / aspect - 1.0).abs() < 0.01 {
+        return None;
+    }
+    Some(if own > aspect {
+        let cw = ((h as f32 * aspect).round() as u32).clamp(1, w);
+        [(w - cw) / 2, 0, cw, h]
+    } else {
+        let ch = ((w as f32 / aspect).round() as u32).clamp(1, h);
+        [0, (h - ch) / 2, w, ch]
+    })
+}
+
+/// A copy of one frame's pixels inside `cut`.
+fn crop(image: &RenderImage, cut: [u32; 4]) -> Option<RenderImage> {
+    let full_w = image.size(0).width.0.max(0) as usize;
+    let bytes = image.as_bytes(0)?;
+    let [x, y, w, h] = cut.map(|v| v as usize);
+    let mut part = Vec::with_capacity(w * h * 4);
+    for row in y..y + h {
+        let start = (row * full_w + x) * 4;
+        part.extend_from_slice(bytes.get(start..start + w * 4)?);
+    }
+    let part = image::RgbaImage::from_raw(w as u32, h as u32, part)?;
+    Some(RenderImage::new(vec![image::Frame::new(part)]))
 }
 
 /// What a decoded picture takes in memory, every frame of a GIF included.
@@ -2185,7 +2412,10 @@ impl BoardView {
                                 } else {
                                     pal.ink
                                 })
-                                .child(body),
+                                .when(n.kind == NodeKind::Website, |el| el.child(body.clone()))
+                                .when(n.kind != NodeKind::Website, |el| {
+                                    el.child(formatted(&body, pal))
+                                }),
                         )
                     })
                     .into_any_element()
@@ -2268,6 +2498,26 @@ fn note_excerpt(t: &Thing) -> String {
         .join("\n")
 }
 
+/// A note's first words as the note shows them: bold, italic and code, not their marks.
+fn formatted(text: &str, pal: Palette) -> gpui::StyledText {
+    let mut out = String::new();
+    let mut looks = Vec::new();
+    for s in crate::markdown::spans(text) {
+        let from = out.len();
+        out.push_str(&s.text);
+        let look = gpui::HighlightStyle {
+            color: (s.bold || s.code).then_some(pal.text),
+            font_weight: s.bold.then_some(FontWeight::SEMIBOLD),
+            font_style: s.italic.then_some(gpui::FontStyle::Italic),
+            ..Default::default()
+        };
+        if look != gpui::HighlightStyle::default() {
+            looks.push((from..out.len(), look));
+        }
+    }
+    gpui::StyledText::new(out).with_highlights(looks)
+}
+
 fn text_colour(n: &BoardNode, pal: Palette) -> Hsla {
     if n.color.as_deref() == Some("1") {
         pal.danger
@@ -2311,9 +2561,9 @@ impl Render for BoardView {
                 continue;
             }
             let playing = n.kind == NodeKind::Gif && self.hover.as_deref() == Some(n.id.as_str());
-            if let Some(copy) = self.copy_for(&path, r.w * k * scale, playing) {
+            if let Some((copy, smaller)) = self.copy_for(&path, r.w * k * scale, playing) {
                 let (x, y) = r.centre();
-                wanted.push((copy.clone(), (x - cx0).hypot(y - cy0)));
+                wanted.push((copy.clone(), (x - cx0).hypot(y - cy0), smaller));
                 shown.insert(n.id.clone(), copy);
             }
         }
@@ -2327,11 +2577,12 @@ impl Render for BoardView {
             }));
         }
         self.ask_for_copies(all_media, cx);
-        let pictures = if self.hidden {
+        let mut pictures = if self.hidden {
             HashMap::new()
         } else {
             self.load_pictures(wanted, window, cx)
         };
+        self.cut_to_shape(&nodes, &mut shown, &mut pictures, window);
 
         let mut frames = Vec::new();
         let mut things = Vec::new();
@@ -2439,6 +2690,7 @@ impl Render for BoardView {
         let pen = self.pen_element(k, window);
         let ctx_bar = self.ctx_bar(window, cx);
         let tray = self.tray_panel(window, cx);
+        let ghost = self.tray_ghost();
         let marquee = match &self.drag {
             Some(Drag::Marquee { from, to }) => {
                 let (a, b) = (to_screen(*from), to_screen(*to));
@@ -2550,7 +2802,7 @@ impl Render for BoardView {
 
         let cursor = match &self.drag {
             _ if self.tool != Tool::Select => CursorStyle::Crosshair,
-            Some(Drag::Pan { .. }) => CursorStyle::ClosedHand,
+            Some(Drag::Pan { .. } | Drag::Tray { .. }) => CursorStyle::ClosedHand,
             Some(Drag::Resize { .. }) => CursorStyle::ResizeUpLeftDownRight,
             Some(_) => CursorStyle::Arrow,
             None if self.hover.is_some() => CursorStyle::Arrow,
@@ -2620,6 +2872,7 @@ impl Render for BoardView {
             })
             .children(self.owner_tag(cx))
             .children(tray)
+            .children(ghost)
             .children(ctx_bar)
             .child(self.dock(window, cx))
     }
@@ -2995,9 +3248,19 @@ impl BoardView {
                         .truncate()
                         .child(title),
                 )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.place_from_tray(item.clone(), window, cx)
-                }))
+                // Press to drag it onto the board; a click alone finds it a free spot.
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.drag = Some(Drag::Tray {
+                            item: item.clone(),
+                            from: ev.position,
+                            far: false,
+                        });
+                        cx.notify();
+                    }),
+                )
         });
         let rows: Vec<_> = rows.collect();
         let close =

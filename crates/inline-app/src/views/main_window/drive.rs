@@ -139,6 +139,16 @@ impl MainWindow {
                     Step::Drag(x0, y0, x1, y1, ms) => {
                         // By the clock, not by counting: a short timer can last twice as
                         // long on Windows, and a drag should take the time it says.
+                        // The pointer gets there first, as a hand would bring it: GPUI
+                        // knows what's under it from the last move.
+                        let _ = cx.update(|window, _| {
+                            if let Some(own) = platform::hwnd_of(window) {
+                                let scale = window.scale_factor();
+                                let at = ((x0 * scale) as i32, (y0 * scale) as i32);
+                                platform::post_mouse_to_own(own, Mouse::Move, None, at);
+                            }
+                        });
+                        pause(30).await;
                         let began = std::time::Instant::now();
                         let mut part = Mouse::Down;
                         loop {

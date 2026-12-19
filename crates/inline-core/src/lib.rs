@@ -40,7 +40,7 @@ mod vault;
 pub use account::{AccountCheck, AccountFacts, CheckState, Expected, PushSignIn};
 pub use boards::{
     BOARDS_DIR, Board, BoardEdge, BoardEdit, BoardEdited, BoardNode, BoardSummary, End, NewNode,
-    NodeKind, Thing, TrayEntry, What,
+    NodeKind, Thing, TrayEntry, What, free_spot, thing_size,
 };
 pub use clips::Clip;
 pub use content_mark::{ContentChange, ContentMark};

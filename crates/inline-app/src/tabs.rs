@@ -353,6 +353,15 @@ impl Tabs {
         changed
     }
 
+    /// Gives every tab showing this place a new name, such as a renamed board.
+    pub fn retitle(&mut self, address: &Address, title: &str) {
+        for tab in &mut self.tabs {
+            if tab.here().same_place(address) {
+                tab.title = title.to_string();
+            }
+        }
+    }
+
     /// Takes a place that's gone, such as a removed note, out of every tab.
     pub fn forget(&mut self, address: &Address) {
         for i in (0..self.tabs.len()).rev() {

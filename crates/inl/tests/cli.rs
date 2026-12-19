@@ -874,8 +874,18 @@ fn notes_index_follows_edits_between_processes() {
 fn boards_from_the_command_line() {
     let tmp = tempfile::tempdir().unwrap();
     let vault = tmp.path();
-    let run = |args: &[&str]| {
+    let inl_ok = |args: &[&str]| {
         let out = inl(vault, args);
+        assert!(
+            out.status.success(),
+            "inl {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let run = |args: &[&str]| {
+        // No terminal here, so the user names themselves, as the test kit does.
+        let out = inl(vault, &[&["--agent", "you"], args].concat());
         assert!(
             out.status.success(),
             "inl {args:?}: {}",
@@ -921,7 +931,7 @@ fn boards_from_the_command_line() {
     assert!(String::from_utf8_lossy(&refused.stderr).contains("never move, change or remove"));
     let png = vault.join("pic.png");
     std::fs::write(&png, PNG_BYTES).unwrap();
-    let out = run(&[
+    let out = inl_ok(&[
         "--agent",
         "codex",
         "board",
@@ -934,6 +944,11 @@ fn boards_from_the_command_line() {
     ]);
     assert!(out.contains("Waiting in To place"), "{out}");
     assert!(run(&["board", "show", "moods"]).contains("## To place"));
+
+    // Without --agent and without a terminal, inl is an agent too.
+    let nameless = inl(vault, &["board", "remove", "moods", &words]);
+    assert_eq!(nameless.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&nameless.stderr).contains("never move, change or remove"));
 
     assert!(run(&["board", "remove", "moods", &words]).contains("still in Inline"));
     assert!(!run(&["board", "show", "moods"]).contains("Warm light"));

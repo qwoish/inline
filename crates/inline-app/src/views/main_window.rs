@@ -2671,6 +2671,12 @@ impl MainWindow {
             cx.notify();
             return;
         }
+        if self.renaming_board() {
+            if key == "escape" {
+                self.finish_board_rename(false, window, cx);
+            }
+            return;
+        }
         if self.shell_key(ev, window, cx)
             || self.pen_keys(ev, window, cx)
             || self.board_key(ev, window, cx)
@@ -4196,6 +4202,7 @@ impl Render for MainWindow {
         let inbox = self.inbox_open.then(|| self.render_inbox(window, cx));
         let note_float = self.render_note_floats(window, cx);
         let shell_menu = self.render_shell_menu(window, cx);
+        let rename = self.render_board_rename(window, cx);
 
         div()
             .relative()
@@ -4213,6 +4220,7 @@ impl Render for MainWindow {
             .when_some(note_float, |el, m| el.child(m))
             .when_some(shell_menu, |el, m| el.child(m))
             .when(self.search_open, |el| el.child(self.render_go(cx)))
+            .when_some(rename, |el, m| el.child(m))
             .when(!self.toasts.is_empty(), |el| {
                 el.child(
                     ToastStack::new(pal, self.toasts.clone()).on_action(cx.listener(
