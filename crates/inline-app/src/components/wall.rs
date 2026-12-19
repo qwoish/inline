@@ -26,6 +26,8 @@ pub enum TileFace {
         under: String,
         /// Something you don't like: grey until you point at it.
         disliked: bool,
+        /// The original, whose marks are drawn over the tile.
+        marks: Option<PathBuf>,
     },
     Site {
         site: String,
@@ -186,6 +188,7 @@ impl Wall {
                 said,
                 under,
                 disliked,
+                marks,
                 ..
             } => {
                 let words = if *said {
@@ -202,6 +205,12 @@ impl Wall {
                             .object_fit(ObjectFit::Cover)
                             .grayscale(*disliked && h < 0.5),
                     )
+                    .children(marks.as_deref().and_then(|p| {
+                        crate::components::markup_stage::marks_over(
+                            p,
+                            crate::components::markup_stage::Fit::Cover,
+                        )
+                    }))
                     .child(
                         div()
                             .absolute()
@@ -324,13 +333,18 @@ impl RenderOnce for Viewer {
             .bg(pal.shell.opacity(0.96))
             .on_click(move |ev, window, cx| close(ev, window, cx))
             .when_some(self.picture, |el, path| {
+                let over = crate::components::markup_stage::marks_over(
+                    &path,
+                    crate::components::markup_stage::Fit::Contain,
+                );
                 el.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .p(theme::s32())
-                        .child(img(path).size_full().object_fit(ObjectFit::Contain)),
+                    div().flex_1().min_w_0().h_full().p(theme::s32()).child(
+                        div()
+                            .relative()
+                            .size_full()
+                            .child(img(path).size_full().object_fit(ObjectFit::Contain))
+                            .children(over),
+                    ),
                 )
             })
             .child(

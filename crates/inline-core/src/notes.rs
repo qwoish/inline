@@ -890,7 +890,12 @@ impl Vault {
 
     /// Live saved pictures about `profile`, including private ones (for desktop Gallery/Home/CLI).
     pub(crate) fn saved_pictures_about_profile(&self, profile: &str) -> Vec<Note> {
-        let needle = Target::Profile(profile.to_string()).to_string();
+        self.saved_pictures_about(&Target::Profile(profile.to_string()))
+    }
+
+    /// Live saved pictures about a profile or project, including private ones.
+    pub(crate) fn saved_pictures_about(&self, target: &Target) -> Vec<Note> {
+        let needle = target.to_string();
         self.notes_by_meta(|m| {
             (m.flags & META_FLAG_SAVED) != 0
                 && (m.flags & META_FLAG_ABOUT) != 0
@@ -901,7 +906,7 @@ impl Vault {
         .filter(|n| {
             !n.is_archived()
                 && n.saved_kind() == Some(SavedKind::Picture)
-                && n.about().as_ref() == Some(&Target::Profile(profile.to_string()))
+                && n.about().as_ref() == Some(target)
         })
         .collect()
     }

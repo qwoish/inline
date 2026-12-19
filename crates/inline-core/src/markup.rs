@@ -2,6 +2,10 @@
 //! The original is never changed. Each version is `<stem>.v<n>.png`, flattened from the
 //! original and its marks, and `<stem>.marks.json` keeps every version's marks so any of
 //! them can be opened again and changed.
+//!
+//! The same file keeps the picture's own marks: one set, drawn over the picture wherever
+//! Inline shows it (boards, References, Saved, the viewer). They're never burnt into the
+//! original, and agents don't see them.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -66,6 +70,9 @@ pub struct Markup {
     pub original: String,
     #[serde(default)]
     pub versions: Vec<MarkupVersion>,
+    /// The picture's own marks, shown over it everywhere. Empty when it has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<Mark>,
     /// Keys a later Inline may add.
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,
@@ -81,8 +88,70 @@ impl Vault {
         Ok(self.read_markup(rel)?.0.unwrap_or_else(|| Markup {
             original: file,
             versions: Vec::new(),
+            marks: Vec::new(),
             other: Default::default(),
         }))
+    }
+
+    /// The picture's own marks (`rel` from the vault). None when it has none or can't have any.
+    pub fn picture_marks(&self, rel: &str) -> Vec<Mark> {
+        self.read_markup(rel)
+            .ok()
+            .and_then(|(m, _)| m)
+            .map(|m| m.marks)
+            .unwrap_or_default()
+    }
+
+    /// Sets the picture's own marks; none takes them all off. The original isn't touched and
+    /// saved versions stay as they are. Only the user marks pictures. Returns the log's op id,
+    /// for undo, or None when nothing changed.
+    pub fn set_picture_marks(&self, rel: &str, marks: &[Mark]) -> Result<Option<String>> {
+        if !crate::boards::caller_is_user_named(self.agent()) {
+            return Err(Error::Invalid("Only the user marks pictures.".into()));
+        }
+        if !marks.is_empty() {
+            check_marks(marks)?;
+        }
+        let (original, file, dir_rel) = self.markup_paths(rel)?;
+        let lock = self.write_lock()?;
+        let (current, raw) = self.read_markup(rel)?;
+        let mut markup = current.unwrap_or_else(|| Markup {
+            original: file.clone(),
+            versions: Vec::new(),
+            marks: Vec::new(),
+            other: Default::default(),
+        });
+        if markup.marks == marks {
+            return Ok(None);
+        }
+        markup.marks = marks.to_vec();
+        let dir = original.parent().unwrap_or(Path::new("")).to_path_buf();
+        let name = marks_file(&dir, &file);
+        let rel_json = if dir_rel.is_empty() {
+            name
+        } else {
+            format!("{dir_rel}/{name}")
+        };
+        let unchanged = raw.map(|b| crate::store::sha256_hex(&b));
+        let empty =
+            markup.versions.is_empty() && markup.marks.is_empty() && markup.other.is_empty();
+        let change = if empty {
+            Change::delete(rel_json)
+        } else {
+            let mut json = serde_json::to_string_pretty(&markup)
+                .map_err(|e| Error::Invalid(format!("can't write the marks: {e}")))?;
+            json.push('\n');
+            Change::write(rel_json, json)
+        };
+        let op = self.commit_locked(
+            &lock,
+            "mark_picture",
+            vec![],
+            vec![format!("image:{rel}")],
+            vec![change.if_unchanged(unchanged)],
+            None,
+        )?;
+        Ok(Some(op))
     }
 
     /// Flattens `marks` over the image at `rel` and returns the PNG, saving nothing (for Copy).
@@ -107,8 +176,11 @@ impl Vault {
         let mut markup = current.unwrap_or_else(|| Markup {
             original: file.clone(),
             versions: Vec::new(),
+            marks: Vec::new(),
             other: Default::default(),
         });
+        // The newest version's marks are the picture's own from now on.
+        markup.marks = marks.to_vec();
         let stem = stem_of(&file);
         let dir = original.parent().unwrap_or(Path::new("")).to_path_buf();
         let mut n = markup

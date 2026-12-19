@@ -252,7 +252,11 @@ impl RenderOnce for PhotoPanel {
                             .size_full()
                             .rounded(theme::r_row())
                             .object_fit(ObjectFit::Contain),
-                    ),
+                    )
+                    .children(crate::components::markup_stage::marks_over(
+                        &photo.image_path,
+                        crate::components::markup_stage::Fit::Contain,
+                    )),
             );
 
         // User's words large in quotes, then the rule it belongs to (without echoing identical text).

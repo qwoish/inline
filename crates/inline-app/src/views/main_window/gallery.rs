@@ -524,6 +524,7 @@ impl MainWindow {
                             None => p.detail.clone().unwrap_or_default(),
                         },
                         disliked: kind == inline_core::PhotoKind::Disliked,
+                        marks: Some(p.image_path.clone()),
                     },
                 })
                 .collect();

@@ -35,6 +35,10 @@ fn is_user(agent: &str) -> bool {
     )
 }
 
+pub(crate) fn caller_is_user_named(agent: &str) -> bool {
+    is_user(agent)
+}
+
 /// What a node on a board is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -163,7 +167,7 @@ impl BoardNode {
             && o.right() <= self.right() + 4
             && o.bottom() <= self.bottom() + 4
     }
-    fn overlaps(&self, x: i64, y: i64, w: i64, h: i64) -> bool {
+    pub fn overlaps(&self, x: i64, y: i64, w: i64, h: i64) -> bool {
         self.x < x + w && x < self.right() && self.y < y + h && y < self.bottom()
     }
 }
@@ -365,6 +369,10 @@ pub enum BoardEdit {
     /// Puts an item back in To place as it was, for undo. For the user.
     BackToTray {
         entry: TrayEntry,
+    },
+    /// Puts an item in To place, unless it's on the board or waiting already.
+    Wait {
+        item: String,
     },
 }
 
@@ -1025,11 +1033,13 @@ impl Vault {
                     by: String::new(),
                     at: String::new(),
                 }),
-                BoardEdit::FromTray { item, .. } => probe.tray.push(TrayEntry {
-                    item: item.clone(),
-                    by: String::new(),
-                    at: String::new(),
-                }),
+                BoardEdit::FromTray { item, .. } | BoardEdit::Wait { item } => {
+                    probe.tray.push(TrayEntry {
+                        item: item.clone(),
+                        by: String::new(),
+                        at: String::new(),
+                    })
+                }
                 _ => {}
             }
         }
@@ -1334,6 +1344,12 @@ impl Editor<'_> {
             BoardEdit::Restore { nodes, edges } => self.restore(nodes, edges),
             BoardEdit::FromTray { item, x, y, w, h } => self.take_from_tray(&item, x, y, w, h),
             BoardEdit::BackToTray { entry } => self.back_to_tray(entry),
+            BoardEdit::Wait { item } => match self.thing(&item).map(|t| t.id.clone()) {
+                Some(id) => self.wait_in_tray(&id),
+                None => Err(Error::NotFound(format!(
+                    "Nothing in Inline has the id {item}."
+                ))),
+            },
         }
     }
 
@@ -1917,6 +1933,152 @@ impl Editor<'_> {
         }
         Ok(None)
     }
+}
+
+/// One picture that belongs to a profile or project, and the group a grid shows it in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacePicture {
+    pub id: String,
+    pub group: &'static str,
+}
+
+impl Vault {
+    /// The pictures that belong to a profile (its References, in the grid's order) or a
+    /// project (the saved pictures about it), oldest first.
+    pub fn place_pictures(&self, target: &Target) -> Result<Vec<PlacePicture>> {
+        match target {
+            Target::Profile(name) => {
+                let p = self.load(name)?;
+                Ok(self
+                    .profile_photos(&p)
+                    .into_iter()
+                    .map(|ph| PlacePicture {
+                        id: ph.id,
+                        group: match ph.kind {
+                            crate::PhotoKind::Disliked => "You don't",
+                            crate::PhotoKind::Liked => "You like",
+                            crate::PhotoKind::Reference => "References",
+                        },
+                    })
+                    .collect())
+            }
+            Target::Project(name) => {
+                self.project(name)?;
+                let mut notes = self.saved_pictures_about(target);
+                notes.sort_by(|a, b| a.created().cmp(&b.created()).then(a.id.cmp(&b.id)));
+                Ok(notes
+                    .into_iter()
+                    .map(|n| PlacePicture {
+                        id: n.id,
+                        group: "Pictures",
+                    })
+                    .collect())
+            }
+            _ => Err(Error::Invalid(
+                "Only a profile or a project has its own board.".into(),
+            )),
+        }
+    }
+
+    /// The board a profile's or project's pictures live on: the first board about it, by name.
+    /// When there's none it's made, with every picture laid out in rows under its group's name.
+    /// After that, pictures that arrive wait in To place. For the user.
+    pub fn place_board(&self, target: &Target) -> Result<Board> {
+        if !self.caller_is_user() {
+            return Err(Error::Invalid(
+                "Only the user opens a place's board this way.".into(),
+            ));
+        }
+        let about = target.to_string();
+        let pictures = self.place_pictures(target)?;
+        let found = self
+            .boards()
+            .into_iter()
+            .filter(|b| b.about.as_deref() == Some(about.as_str()))
+            .min_by(|a, b| a.slug.cmp(&b.slug));
+        let Some(found) = found else {
+            let title = match target {
+                Target::Profile(n) => format!("{} references", self.load(n)?.title()),
+                Target::Project(n) => format!("{} pictures", self.project(n)?.title()),
+                _ => unreachable!("place_pictures takes only a profile or a project"),
+            };
+            let b = self.new_board(&title, Some(&about), None)?;
+            let ids: Vec<String> = pictures.iter().map(|p| p.id.clone()).collect();
+            let things = self.board_things_for_ids(&ids).unwrap_or_default();
+            let edits = first_layout(&pictures, &things);
+            if edits.is_empty() {
+                return Ok(b);
+            }
+            return Ok(self.edit_board(&b.slug, edits)?.board);
+        };
+        let b = self.find_board(&found.slug)?;
+        let have: HashSet<String> = b
+            .item_ids()
+            .into_iter()
+            .map(|i| i.to_ascii_uppercase())
+            .collect();
+        let edits: Vec<BoardEdit> = pictures
+            .into_iter()
+            .filter(|p| !have.contains(&p.id.to_ascii_uppercase()))
+            .map(|p| BoardEdit::Wait { item: p.id })
+            .collect();
+        if edits.is_empty() {
+            return Ok(b);
+        }
+        Ok(self.edit_board(&b.slug, edits)?.board)
+    }
+}
+
+/// A new place board's first layout: each group's name, then its pictures in rows of one
+/// height, as wide as a screen, oldest first.
+fn first_layout(pictures: &[PlacePicture], things: &HashMap<String, Thing>) -> Vec<BoardEdit> {
+    const ROW_H: i64 = 220;
+    const GAP: i64 = 24;
+    const ROW_W: i64 = 1400;
+    let mut edits = Vec::new();
+    let mut y = 0;
+    let mut groups: Vec<&'static str> = Vec::new();
+    for p in pictures {
+        if !groups.contains(&p.group) {
+            groups.push(p.group);
+        }
+    }
+    let named = groups.len() > 1;
+    for g in groups {
+        let here: Vec<(&PlacePicture, &Thing)> = pictures
+            .iter()
+            .filter(|p| p.group == g)
+            .filter_map(|p| Some((p, things.get(&p.id.to_ascii_uppercase())?)))
+            .collect();
+        if here.is_empty() {
+            continue;
+        }
+        if named {
+            edits.push(BoardEdit::Add(
+                NewNode::new(What::Text(g.to_string()))
+                    .at(0.0, y as f64)
+                    .size(400.0, 40.0),
+            ));
+            y += 40 + GAP / 2;
+        }
+        let mut x = 0;
+        for (p, t) in here {
+            let (tw, th) = thing_size(t);
+            let w = (ROW_H * tw / th.max(1)).clamp(ROW_H / 3, ROW_W);
+            if x > 0 && x + w > ROW_W {
+                x = 0;
+                y += ROW_H + GAP;
+            }
+            edits.push(BoardEdit::Add(
+                NewNode::new(What::Item(p.id.clone()))
+                    .at(x as f64, y as f64)
+                    .size(w as f64, ROW_H as f64),
+            ));
+            x += w + GAP;
+        }
+        y += ROW_H + GAP * 3;
+    }
+    edits
 }
 
 /// The size a thing takes on a board when put on at its own size.

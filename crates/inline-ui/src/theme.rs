@@ -27,6 +27,8 @@ pub mod board {
     pub const FRAME_CORNER: f32 = 18.0;
     pub const SHAPE_CORNER: f32 = 10.0;
     pub const LINE: f32 = 2.0;
+    /// A mark drawn on a picture on a board: a little bolder than a shape, so it reads as red ink.
+    pub const MARK_LINE: f32 = 3.0;
     /// A frame is picked up by its name: this much at its top.
     pub const FRAME_GRIP: f32 = 48.0;
     /// How dark the shadow under a picture is, and the round mark on a video.

@@ -7,9 +7,10 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, PathBuilder, Pixels, Point, RenderOnce,
-    SharedString, Styled, StyledImage, Window, canvas, div, fill, img, point, px,
+    AnyElement, App, Bounds, ContentMask, FontWeight, Hsla, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement,
+    PathBuilder, Pixels, Point, RenderOnce, SharedString, Styled, StyledImage, TextRun, Window,
+    canvas, div, fill, img, point, px,
 };
 use inline_core::{HIGHLIGHT_OPACITY, Mark, MarkKind, arrow_head, arrow_shaft_end};
 
@@ -93,6 +94,95 @@ fn to_image(
 
 fn colour_of(m: &Mark) -> Hsla {
     read_colour(&m.colour).unwrap_or(gpui::red())
+}
+
+/// How a picture fills its box, so its marks land where the picture shows them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fit {
+    /// Fills the box and is cut to it.
+    Cover,
+    /// Fits inside the box whole.
+    Contain,
+}
+
+/// The picture's own marks over it, for a box the picture fills as `fit` says, cut to the
+/// box. None when it has none.
+pub fn marks_over(path: &std::path::Path, fit: Fit) -> Option<AnyElement> {
+    let m = crate::marks::of(path)?;
+    Some(
+        canvas(
+            |_, _, _| (),
+            move |b, _, window, cx| {
+                let (iw, ih) = (m.size.0.max(1) as f32, m.size.1.max(1) as f32);
+                let (bw, bh) = (f32::from(b.size.width), f32::from(b.size.height));
+                let s = match fit {
+                    Fit::Cover => (bw / iw).max(bh / ih),
+                    Fit::Contain => (bw / iw).min(bh / ih),
+                };
+                let origin = point(
+                    b.origin.x + px((bw - iw * s) / 2.0),
+                    b.origin.y + px((bh - ih * s) / 2.0),
+                );
+                window.with_content_mask(Some(ContentMask { bounds: b }), |window| {
+                    paint_marks(&m.marks, origin, s, window, cx);
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .into_any_element(),
+    )
+}
+
+/// Paints marks measured in a picture's pixels, its top left at `origin`, `s` screen pixels
+/// to one of its own. Text is one line for each line the words have.
+pub fn paint_marks(
+    marks: &[Mark],
+    origin: Point<Pixels>,
+    s: f32,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    for m in marks {
+        if m.kind == MarkKind::Text {
+            paint_text_mark(m, origin, s, window, cx);
+        } else {
+            paint_mark(m, origin, s, window);
+        }
+    }
+}
+
+fn paint_text_mark(m: &Mark, origin: Point<Pixels>, s: f32, window: &mut Window, cx: &mut App) {
+    let size = (m.width * s).max(1.0);
+    let mut font = gpui::font(theme::SANS);
+    font.weight = FontWeight::SEMIBOLD;
+    let text = m.text.clone().unwrap_or_default();
+    for (i, line) in text.lines().enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        let run = TextRun {
+            len: line.len(),
+            font: font.clone(),
+            color: colour_of(m),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let shaped = window.text_system().shape_line(
+            SharedString::from(line.to_string()),
+            px(size),
+            &[run],
+            None,
+        );
+        let at = point(
+            origin.x + px(m.x1 * s),
+            origin.y + px(m.y1 * s + i as f32 * size * 1.25),
+        );
+        let _ = shaped.paint(at, px(size * 1.25), window, cx);
+    }
 }
 
 /// Paints one mark; text marks are drawn as elements instead.

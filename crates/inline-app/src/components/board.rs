@@ -24,7 +24,8 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use inline_core::{
-    Board, BoardEdit, BoardNode, End, ImageInput, NewNode, NodeKind, Thing, Vault, What,
+    Board, BoardEdit, BoardNode, End, ImageInput, MARK_RED, Mark, MarkKind, NewNode, NodeKind,
+    Thing, Vault, What,
 };
 
 use crate::assets;
@@ -273,6 +274,12 @@ enum Act {
     Remove,
 }
 
+/// What Ctrl+Z on a board takes back: edits to the board, or a mark drawn on a picture.
+enum Undo {
+    Edits(Vec<BoardEdit>),
+    Marks { path: PathBuf, was: Vec<Mark> },
+}
+
 /// Edits waiting to be saved.
 struct Job {
     edits: Vec<BoardEdit>,
@@ -357,7 +364,7 @@ pub struct BoardView {
     drag: Option<Drag>,
     queue: VecDeque<Job>,
     writing: bool,
-    undo: Vec<Vec<BoardEdit>>,
+    undo: Vec<Undo>,
     /// The file changed while a drag or a write was under way: read it again after.
     stale: bool,
     /// Arrow-key nudges wait a moment, then save as one edit.
@@ -653,7 +660,7 @@ impl BoardView {
                 match done {
                     Ok(done) => {
                         if record && !done.undo.is_empty() {
-                            this.undo.push(done.undo);
+                            this.undo.push(Undo::Edits(done.undo));
                         }
                         for s in done.skipped {
                             cx.emit(BoardEvent::Say(s));
@@ -701,10 +708,11 @@ impl BoardView {
     pub fn undo(&mut self, cx: &mut Context<Self>) {
         self.flush_nudge(cx);
         match self.undo.pop() {
-            Some(edits) => {
+            Some(Undo::Edits(edits)) => {
                 self.optimistic(&edits);
                 self.save(edits, false, cx);
             }
+            Some(Undo::Marks { path, was }) => self.save_marks(path, was, None, cx),
             None => cx.emit(BoardEvent::Say("Nothing to undo on this board.".into())),
         }
         cx.notify();
@@ -1427,6 +1435,15 @@ impl BoardView {
         cx: &mut Context<Self>,
     ) {
         let round = |v: f32| v.round() as f64;
+        // Drawn on a picture, from inside it to inside it: it marks the picture.
+        if far
+            && matches!(tool, Tool::Box | Tool::Circle | Tool::Arrow)
+            && let Some((id, path)) = self.picture_at(from, window)
+            && self.picture_at(to, window).is_some_and(|(o, _)| o == id)
+        {
+            self.mark_picture(&id, path, tool, from, to, cx);
+            return;
+        }
         match tool {
             Tool::Box | Tool::Circle if far => {
                 let (w, h) = ((to.0 - from.0).abs(), (to.1 - from.1).abs());
@@ -1461,6 +1478,109 @@ impl BoardView {
             }
             _ => {}
         }
+    }
+
+    /// The picture on top at a board point, with its original, when it's one Inline can mark.
+    fn picture_at(&self, p: (f32, f32), window: &Window) -> Option<(String, PathBuf)> {
+        let id = self.hit(p, window)?;
+        let n = self.board.as_ref()?.node(&id)?;
+        if n.kind != NodeKind::Picture {
+            return None;
+        }
+        let path = self
+            .things
+            .get(&n.item.as_ref()?.to_ascii_uppercase())?
+            .path
+            .clone()?;
+        crate::marks::rel_of(&path)?;
+        Some((id, path))
+    }
+
+    /// Adds a mark to a picture, from two board points over its node.
+    fn mark_picture(
+        &mut self,
+        id: &str,
+        path: PathBuf,
+        tool: Tool,
+        from: (f32, f32),
+        to: (f32, f32),
+        cx: &mut Context<Self>,
+    ) {
+        let Some(n) = self.board.as_ref().and_then(|b| b.node(id)) else {
+            return;
+        };
+        let Ok((iw, ih)) = inline_core::image_size(&path) else {
+            cx.emit(BoardEvent::Say(
+                "Inline can't read that picture's size.".into(),
+            ));
+            return;
+        };
+        let node = Rect::of(n);
+        let s = cover_scale(node, (iw, ih));
+        let (a, b) = (
+            on_picture(node, (iw, ih), from),
+            on_picture(node, (iw, ih), to),
+        );
+        let mark = Mark {
+            kind: match tool {
+                Tool::Box => MarkKind::Box,
+                Tool::Circle => MarkKind::Circle,
+                _ => MarkKind::Arrow,
+            },
+            x1: a.0,
+            y1: a.1,
+            x2: b.0,
+            y2: b.1,
+            colour: MARK_RED.into(),
+            // As thick as a board's own lines at any size the picture is shown.
+            width: (unit::MARK_LINE / s).clamp(0.5, 400.0),
+            text: None,
+        };
+        let was = crate::marks::of(&path)
+            .map(|m| m.marks.clone())
+            .unwrap_or_default();
+        let mut now = was.clone();
+        now.push(mark);
+        self.save_marks(path, now, Some(was), cx);
+    }
+
+    /// Shows a picture's marks at once and saves them behind. `was`, when there is one, is
+    /// what Ctrl+Z puts back.
+    fn save_marks(
+        &mut self,
+        path: PathBuf,
+        marks: Vec<Mark>,
+        was: Option<Vec<Mark>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(rel) = crate::marks::rel_of(&path) else {
+            return;
+        };
+        let before = crate::marks::of(&path)
+            .map(|m| m.marks.clone())
+            .unwrap_or_default();
+        crate::marks::put(&path, marks.clone());
+        if let Some(was) = was {
+            self.undo.push(Undo::Marks {
+                path: path.clone(),
+                was,
+            });
+        }
+        let vault = self.vault.clone();
+        cx.spawn(async move |this, cx| {
+            let done = cx
+                .background_spawn(async move { vault.set_picture_marks(&rel, &marks) })
+                .await;
+            if let Err(e) = done {
+                let _ = this.update(cx, |_, cx| {
+                    crate::marks::put(&path, before);
+                    cx.emit(BoardEvent::Say(e.to_string()));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.notify();
     }
 
     fn wheel(&mut self, ev: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -2330,6 +2450,14 @@ impl BoardView {
                         spread_radius: px(0.0),
                     }])
                     .child(body)
+                    .when(n.kind == NodeKind::Picture, |el| {
+                        el.children(thing.and_then(|t| t.path.as_deref()).and_then(|p| {
+                            crate::components::markup_stage::marks_over(
+                                p,
+                                crate::components::markup_stage::Fit::Cover,
+                            )
+                        }))
+                    })
                     .when(n.kind == NodeKind::Video, |el| {
                         el.child(
                             div()
@@ -3348,9 +3476,38 @@ pub fn picture_panel(
         .into_any_element()
 }
 
+/// Screen units to one of a picture's pixels when it fills `node` and is cut to it.
+fn cover_scale(node: Rect, (iw, ih): (u32, u32)) -> f32 {
+    (node.w / iw.max(1) as f32).max(node.h / ih.max(1) as f32)
+}
+
+/// A board point over a picture node, in the picture's own pixels, as it's drawn: filling
+/// the node and cut to it.
+fn on_picture(node: Rect, (iw, ih): (u32, u32), p: (f32, f32)) -> (f32, f32) {
+    let s = cover_scale(node, (iw, ih));
+    let ox = node.x + (node.w - iw as f32 * s) / 2.0;
+    let oy = node.y + (node.h - ih as f32 * s) / 2.0;
+    (
+        ((p.0 - ox) / s).clamp(0.0, iw as f32),
+        ((p.1 - oy) / s).clamp(0.0, ih as f32),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mark_lands_where_the_picture_shows_under_the_pointer() {
+        // A wide picture in a square node is cut at its sides.
+        let node = r(100.0, 100.0, 200.0, 200.0);
+        let pic = (400, 200);
+        assert_eq!(on_picture(node, pic, (200.0, 200.0)), (200.0, 100.0));
+        // The node's left edge is a quarter of the way into the picture.
+        assert_eq!(on_picture(node, pic, (100.0, 100.0)), (100.0, 0.0));
+        // Past the picture, it stops at its edge.
+        assert_eq!(on_picture(node, pic, (0.0, 400.0)), (0.0, 200.0));
+    }
 
     fn r(x: f32, y: f32, w: f32, h: f32) -> Rect {
         Rect { x, y, w, h }

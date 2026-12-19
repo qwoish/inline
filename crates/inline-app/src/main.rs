@@ -8,6 +8,7 @@ mod first_party;
 mod hotkey_tray;
 mod keys;
 mod markdown;
+mod marks;
 mod model;
 mod needs;
 mod notes_model;

@@ -266,14 +266,18 @@ impl MarkupPlugin {
         self.viewing = None;
         match image_size(&path) {
             Ok(size) => {
-                self.versions = vault.markup(rel).map(|m| m.versions).unwrap_or_default();
-                // Open again where it was left: the newest version's marks.
-                self.viewing = self.versions.len().checked_sub(1);
-                self.marks = self
-                    .versions
-                    .last()
-                    .map(|v| v.marks.clone())
-                    .unwrap_or_default();
+                let markup = vault.markup(rel).ok();
+                let own = markup.as_ref().map(|m| m.marks.clone()).unwrap_or_default();
+                self.versions = markup.map(|m| m.versions).unwrap_or_default();
+                // Open again where it was left: the picture's own marks, which are the newest
+                // version's unless they were drawn on a board since.
+                let newest = self.versions.last().map(|v| v.marks.clone());
+                if own.is_empty() || newest.as_ref() == Some(&own) {
+                    self.viewing = self.versions.len().checked_sub(1);
+                    self.marks = newest.unwrap_or_default();
+                } else {
+                    self.marks = own;
+                }
                 self.picture = Some(Picture {
                     rel: rel.to_string(),
                     path,

@@ -65,6 +65,8 @@ pub struct AppSettings {
     pub list_px: f32,
     /// How big a note reads, in px.
     pub note_size: f32,
+    /// Profiles whose References show as a board rather than a grid (`profile:<name>`).
+    pub boards_for: Vec<String>,
     /// The tab in front, and every open tab, so they come back when Inline opens again.
     pub tab: usize,
     pub tabs: Vec<crate::tabs::KeptTab>,
@@ -85,6 +87,7 @@ impl Default for AppSettings {
             list_hidden: false,
             list_px: crate::theme::LIST_PX,
             note_size: crate::theme::READ_PX,
+            boards_for: Vec::new(),
             tab: 0,
             tabs: Vec::new(),
         }
@@ -144,6 +147,7 @@ impl AppSettings {
         kept.list_hidden = self.list_hidden;
         kept.list_px = self.list_px;
         kept.note_size = self.note_size;
+        kept.boards_for = self.boards_for.clone();
         kept.save(path)
     }
 
@@ -182,6 +186,7 @@ mod tests {
             list_hidden: true,
             list_px: 300.0,
             note_size: 19.0,
+            boards_for: vec!["profile:ui".into()],
             tab: 1,
             tabs: crate::tabs::Tabs::default().keep(),
         };
@@ -193,6 +198,7 @@ mod tests {
         assert_eq!((loaded.tab, loaded.tabs.len()), (1, 1));
         assert!(loaded.list_hidden);
         assert!((loaded.list_px - 300.0).abs() < 0.001);
+        assert_eq!(loaded.boards_for, ["profile:ui"]);
         assert!((loaded.note_size - 19.0).abs() < 0.001);
         assert_eq!(loaded.appearance, Appearance::Night);
         assert!((loaded.ui_scale - 1.25).abs() < 0.001);

@@ -558,6 +558,7 @@ impl MainWindow {
         let notes = notes::NotesUi::new(window, cx);
 
         let recent = vault.recent_notes(RECENT);
+        crate::marks::set_vault(&vault);
         let shell = shell::ShellUi::new(&settings);
         let mut this = Self {
             vault,
@@ -1188,6 +1189,8 @@ impl MainWindow {
             .copied()
             .unwrap_or_default();
         cx.set_global(crate::first_party::clipboard_view::VaultGeneration(g.0 + 1));
+        crate::marks::forget();
+        self.place_boards_stale();
         self.refresh_tools(cx);
         self.reload_with_stamp(VaultStamp::capture(&self.vault), cx);
     }
@@ -3345,6 +3348,28 @@ impl MainWindow {
         .pictures(liked)
         .action(modes)
         .action(add);
+        // References as a grid or as a board, remembered for each profile. After Add, so
+        // nothing before it moves.
+        let cover = if self.active_page == ActivePage::Gallery {
+            let on = self.place_shown().is_some();
+            cover.action(
+                Segmented::new(
+                    "references-as",
+                    vec!["Grid".into(), "Board".into()],
+                    usize::from(on),
+                    pal,
+                )
+                .on_select(cx.listener(|this, i: &usize, _, cx| {
+                    this.keyboard_focus = false;
+                    this.set_references_board(*i == 1, cx);
+                })),
+            )
+        } else {
+            cover
+        };
+        if self.place_shown().is_some() {
+            return self.render_place_page(cover.into_any_element());
+        }
         let body = self.profile_body(window, cx);
         let body = if self.active_page == ActivePage::Gallery {
             page_stack(body)
@@ -3564,18 +3589,25 @@ impl MainWindow {
         };
         let agent = matches!(self.active_page, ActivePage::ProjectAgent(_));
         let name = m.name.clone();
+        let selected = if agent {
+            2
+        } else {
+            usize::from(self.boards.project_board)
+        };
         let modes = Segmented::new(
             "project-modes",
-            vec!["Overview".into(), "What agents read".into()],
-            usize::from(agent),
+            vec!["Overview".into(), "Board".into(), "What agents read".into()],
+            selected,
             pal,
         )
         .on_select(cx.listener(|this, i: &usize, _, cx| {
             this.keyboard_focus = false;
-            let want_agent = *i == 1;
+            this.boards.project_board = *i == 1;
+            let want_agent = *i == 2;
             if want_agent != matches!(this.active_page, ActivePage::ProjectAgent(_)) {
                 this.toggle_project_agent(cx);
             }
+            cx.notify();
         }));
         let mut cover = Cover::new(
             pal,
@@ -3594,9 +3626,13 @@ impl MainWindow {
                         if matches!(this.active_page, ActivePage::ProjectAgent(_)) {
                             this.toggle_project_agent(cx);
                         }
+                        this.boards.project_board = false;
                         this.begin_project_edit(window, cx)
                     })),
             );
+        }
+        if self.place_shown().is_some() {
+            return self.render_place_page(cover.into_any_element());
         }
         let body = self.project_body(m, name, agent, window, cx);
         page_stack(vec![cover.into_any_element(), guide_column(body)])
@@ -3786,6 +3822,9 @@ impl Focusable for MainWindow {
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::components::set_keyboard_focus(self.keyboard_focus);
+        if self.place_shown().is_some() {
+            cx.defer_in(window, |this, window, cx| this.ask_place_board(window, cx));
+        }
         self.note_stopped_plugins(cx);
         if let Some(said) = crate::first_party::voice::take_said(cx) {
             self.push_toast(said, None, None, cx);
@@ -3835,6 +3874,8 @@ impl Render for MainWindow {
 
             ActivePage::Tools => frame.wide().child(self.render_shelf(window, cx)),
 
+            // A place's own board takes the whole page under its cover, like a board.
+            _ if self.place_shown().is_some() => frame,
             ActivePage::Project(_) | ActivePage::ProjectAgent(_) => {
                 frame.wide().child(self.render_project(window, cx))
             }
@@ -4076,6 +4117,19 @@ impl Render for MainWindow {
                 .w_full()
                 .flex()
                 .child(self.render_board_page())
+                .into_any_element()
+        } else if self.place_shown().is_some() {
+            let page = if matches!(self.active_page, ActivePage::Project(_)) {
+                self.render_project(window, cx)
+            } else {
+                self.render_profile(window, cx)
+            };
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .child(page)
                 .into_any_element()
         } else {
             content.into_any_element()

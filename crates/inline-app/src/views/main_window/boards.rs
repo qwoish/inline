@@ -5,7 +5,10 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use gpui::{AnyElement, AppContext, Context, Entity, IntoElement, Subscription, Window};
+use gpui::{
+    AnyElement, AppContext, Context, Entity, IntoElement, ParentElement, Styled, Subscription,
+    Window, div,
+};
 use gpui_component::input::{InputEvent, InputState};
 use inline_core::{BoardSummary, NodeKind, Target, Thing, Vault};
 
@@ -49,6 +52,13 @@ pub(super) struct BoardsUi {
     home_busy: bool,
     /// The board being renamed, and its name as typed.
     rename: Option<(String, Entity<InputState>, Subscription)>,
+    /// Each profile's or project's own board, by its place (`profile:ui`).
+    place: HashMap<String, String>,
+    /// A project shows its board under its cover instead of its Overview.
+    pub(super) project_board: bool,
+    /// The place board was asked for and is being opened, or couldn't be; asked again
+    /// after the vault changes.
+    place_asked: Option<String>,
 }
 
 impl MainWindow {
@@ -436,9 +446,7 @@ impl MainWindow {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !matches!(self.active_page, ActivePage::Board(_)) {
-            return None;
-        }
+        self.front_slug()?;
         let (path, thing) = self.boards.viewer.clone()?;
         let pal = self.theme_mode.palette();
         let title = thing.as_ref().map_or_else(
@@ -473,10 +481,7 @@ impl MainWindow {
     /// Boards that aren't in front let their pictures go; ones no tab shows are closed.
     pub(super) fn tidy_boards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_home_boards(cx);
-        let front = match &self.active_page {
-            ActivePage::Board(s) => Some(s.clone()),
-            _ => None,
-        };
+        let front = self.front_slug();
         let in_tabs: HashSet<String> = self
             .shell
             .tabs
@@ -517,9 +522,10 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let ActivePage::Board(slug) = &self.active_page else {
+        let Some(slug) = self.front_slug() else {
             return false;
         };
+        let slug = &slug;
         if self.search_open || self.inbox_open {
             return false;
         }
@@ -559,10 +565,100 @@ impl MainWindow {
 
     /// The board in front, if a board is in front.
     fn front_board(&self) -> Option<Entity<BoardView>> {
-        let ActivePage::Board(slug) = &self.active_page else {
-            return None;
+        let slug = self.front_slug()?;
+        self.boards.open.get(&slug).map(|(e, _)| e.clone())
+    }
+
+    /// The profile or project whose own board shows under its cover, if one does.
+    pub(super) fn place_shown(&self) -> Option<String> {
+        match &self.active_page {
+            ActivePage::Gallery => {
+                let t = format!("profile:{}", self.page.profile_name);
+                self.settings.boards_for.contains(&t).then_some(t)
+            }
+            ActivePage::Project(n) if self.boards.project_board => Some(format!("project:{n}")),
+            _ => None,
+        }
+    }
+
+    /// Which board is in front: one opened on its own, or a place's under its cover.
+    pub(super) fn front_slug(&self) -> Option<String> {
+        match &self.active_page {
+            ActivePage::Board(s) => Some(s.clone()),
+            _ => {
+                let t = self.place_shown()?;
+                self.boards.place.get(&t).cloned()
+            }
+        }
+    }
+
+    /// Opens the board of the place in front, with any pictures it doesn't have yet
+    /// waiting in To place. Asked once for each place until the vault changes.
+    pub(super) fn ask_place_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(t) = self.place_shown() else { return };
+        let open = self
+            .boards
+            .place
+            .get(&t)
+            .is_some_and(|s| self.boards.open.contains_key(s));
+        if self.boards.place_asked.as_ref() == Some(&t) {
+            // Closed since it was opened (another page was in front): open it again as it was.
+            if !open && let Some(slug) = self.boards.place.get(&t).cloned() {
+                let e = self.board_entity(&slug, window, cx);
+                e.update(cx, |b, cx| b.show(cx));
+                cx.notify();
+            }
+            return;
+        }
+        self.boards.place_asked = Some(t.clone());
+        let Ok(target) = Target::parse(&t) else {
+            return;
         };
-        self.boards.open.get(slug).map(|(e, _)| e.clone())
+        match self.vault.place_board(&target) {
+            Ok(b) => {
+                self.boards.place.insert(t, b.slug.clone());
+                self.refresh_board_list();
+                let e = self.board_entity(&b.slug, window, cx);
+                e.update(cx, |b, cx| b.show(cx));
+                cx.notify();
+            }
+            Err(e) => self.push_toast(e.to_string(), None, None, cx),
+        }
+    }
+
+    /// The vault changed: a place's board is looked at again the next time it shows.
+    pub(super) fn place_boards_stale(&mut self) {
+        self.boards.place_asked = None;
+    }
+
+    /// Grid or Board for a profile's References, remembered.
+    pub(super) fn set_references_board(&mut self, on: bool, cx: &mut Context<Self>) {
+        let t = format!("profile:{}", self.page.profile_name);
+        self.settings.boards_for.retain(|x| x != &t);
+        if on {
+            self.settings.boards_for.push(t);
+        }
+        self.boards.place_asked = None;
+        self.persist_settings();
+        cx.notify();
+    }
+
+    /// The place's board under its cover, filling the rest of the page.
+    pub(super) fn render_place_page(&self, cover: AnyElement) -> AnyElement {
+        let pal = self.theme_mode.palette();
+        let board = match self.front_slug().and_then(|s| self.boards.open.get(&s)) {
+            Some((e, _)) => e.clone().into_any_element(),
+            None => empty_state("Opening the board…", pal),
+        };
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(cover)
+            .child(div().flex_1().min_h_0().w_full().flex().child(board))
+            .into_any_element()
     }
 
     /// Ctrl+V on a board: a link becomes a saved website on it, a picture a saved picture.

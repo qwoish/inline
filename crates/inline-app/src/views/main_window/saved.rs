@@ -1174,6 +1174,7 @@ fn saved_tile(e: &SavedEntryView) -> WallTile {
             },
             words: if text.is_empty() { title } else { text },
             disliked: false,
+            marks: e.first_image.clone(),
         },
         None => TileFace::Site { site, title, text },
     };
