@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{AnyElement, Context, IntoElement, Window, div, prelude::*};
-use inline_core::{FieldKind, NewNote, NewSaved, Note};
+use inline_core::{FieldKind, NewNote, NewSaved, Note, Target};
 
 use super::{ActivePage, MainWindow};
 use crate::components::things::{Thing, ThingCard, ToolFace, at_the_edges, grid};
@@ -150,15 +150,20 @@ impl MainWindow {
         when: String,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let name = match &address {
-            Address::Profile(n, _) | Address::Project(n, _) => n.clone(),
-            _ => String::new(),
+        let pictures = match &address {
+            Address::Profile(n, _) => self.place_pictures(&Target::Profile(n.clone())),
+            Address::Project(n, _) => self.place_pictures(&Target::Project(n.clone())),
+            _ => Vec::new(),
         };
         ThingCard::new(
             self.theme_mode.palette(),
             format!("{key}-{address}"),
             address,
-            Thing::Place { name, title, when },
+            Thing::Place {
+                title,
+                when,
+                pictures,
+            },
         )
         .on_go(self.go_handler(cx))
         .on_menu(self.go_menu_handler(cx))
@@ -181,7 +186,6 @@ impl MainWindow {
                     Address::Board(b.slug.clone()),
                     Thing::Board {
                         title: b.title.clone(),
-                        place: b.place.clone(),
                         minis: b.minis.clone(),
                         aspect: b.aspect,
                     },

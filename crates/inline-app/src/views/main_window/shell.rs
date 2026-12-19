@@ -665,7 +665,6 @@ impl MainWindow {
             address: Address::Note(s.id.clone()),
             title: s.title.clone(),
             depth: 0,
-            dab: None,
             news: false,
         };
         let group = |heading: &str, rows: Vec<ListRow>| ListGroup {
@@ -685,7 +684,6 @@ impl MainWindow {
                 address: Address::Notes,
                 title: "All notes and letters".into(),
                 depth: 0,
-                dab: None,
                 news: false,
             });
         }
@@ -702,12 +700,10 @@ impl MainWindow {
     }
 
     fn profile_groups(&self) -> Vec<ListGroup> {
-        let pal = self.theme_mode.palette();
         let rows = self.page.switcher.iter().map(|e| ListRow {
             address: Address::Profile(e.name.clone(), ProfileView::Guide),
             title: e.title.clone(),
             depth: e.depth,
-            dab: Some(pal.dab(&e.name)),
             news: false,
         });
         vec![ListGroup {
@@ -717,7 +713,6 @@ impl MainWindow {
     }
 
     fn project_groups(&self) -> Vec<ListGroup> {
-        let pal = self.theme_mode.palette();
         let mut rows: Vec<ListRow> = self
             .projects_cache
             .iter()
@@ -725,7 +720,6 @@ impl MainWindow {
                 address: Address::Project(p.name.clone(), false),
                 title: p.title(),
                 depth: 0,
-                dab: Some(pal.dab(&p.name)),
                 news: false,
             })
             .collect();

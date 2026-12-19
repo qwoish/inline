@@ -60,17 +60,12 @@ impl Wall {
         Self {
             palette,
             tiles,
-            edge_px: theme::WALL_GAP_PX,
+            // On the same edge as the page's title, never tight against the sidebar.
+            edge_px: theme::PAGE_EDGE_PX,
             width_px: None,
             on_select: None,
             on_menu: None,
         }
-    }
-
-    /// Lines up with the page's text instead of running edge to edge.
-    pub fn inset(mut self) -> Self {
-        self.edge_px = theme::COVER_PAD_PX;
-        self
     }
 
     /// Inside a column this wide, with no room of its own at the sides.

@@ -3580,19 +3580,14 @@ impl MainWindow {
             .filter(|p| p.kind == inline_core::PhotoKind::Liked)
             .map(|p| (p.image_path.as_path(), p.thumb_path.as_path()));
         let liked = crate::thumbs::different(liked, 3);
-        let cover = Cover::new(
-            pal,
-            self.page.profile_name.clone(),
-            self.page.title.clone(),
-            self.page.when.clone(),
-        )
-        .prefix(self.page.parent_prefix.clone())
-        .kind(assets::PROFILES, "Profile")
-        .editor(when_editor)
-        .on_edit(on_edit_when)
-        .pictures(liked)
-        .action(modes)
-        .action(add);
+        let cover = Cover::new(pal, self.page.title.clone(), self.page.when.clone())
+            .prefix(self.page.parent_prefix.clone())
+            .kind(assets::PROFILES, "Profile")
+            .editor(when_editor)
+            .on_edit(on_edit_when)
+            .pictures(liked)
+            .action(modes)
+            .action(add);
         // References as a grid or as a board, remembered for each profile. After Add, so
         // nothing before it moves.
         let cover = if self.active_page == ActivePage::Gallery {
@@ -3616,12 +3611,7 @@ impl MainWindow {
             return self.render_place_page(cover.into_any_element());
         }
         let body = self.profile_body(window, cx);
-        let body = if self.active_page == ActivePage::Gallery {
-            page_stack(body)
-        } else {
-            guide_column(body)
-        };
-        page_stack(vec![cover.into_any_element(), body])
+        page_stack(vec![cover.into_any_element(), guide_column(body)])
     }
 
     /// What's under a profile's cover.
@@ -3678,7 +3668,7 @@ impl MainWindow {
             if narrow && let Some(panel) = self.render_photo_panel(true, cx) {
                 out.push(guide_column(vec![panel]));
             } else {
-                out.extend(self.render_gallery_walls(cx));
+                out.extend(self.render_gallery_walls(window, cx));
             }
             return out;
         }
@@ -3867,14 +3857,9 @@ impl MainWindow {
             }
             cx.notify();
         }));
-        let mut cover = Cover::new(
-            pal,
-            m.name.clone(),
-            m.title.clone(),
-            m.purpose.clone().unwrap_or_default(),
-        )
-        .kind(assets::PROJECTS, "Project")
-        .low();
+        let mut cover = Cover::new(pal, m.title.clone(), m.purpose.clone().unwrap_or_default())
+            .kind(assets::PROJECTS, "Project")
+            .low();
         if self.project_editor.is_none() {
             // Edit stays on both views, so the switch beside it never moves. From What
             // agents read it goes back to the Overview to edit there.
@@ -3963,8 +3948,16 @@ impl MainWindow {
             .collect();
         let open_saved: StrHandler =
             Rc::new(cx.listener(|this, id: &str, _, cx| this.open_saved_tab(Some(id), cx)));
+        let missing = (!missing.is_empty()).then(|| {
+            empty_state(
+                format!("There's no profile called {}.", missing.join(" or ")),
+                pal,
+            )
+            .into_any_element()
+        });
         out.push(
             ProjectOverview::new(pal, m, hero, fix_open)
+                .reads(reads, missing)
                 .on_toggle_fix(Box::new(cx.listener(|this, _, _, cx| {
                     this.keyboard_focus = false;
                     this.open_fix = if this.open_fix.as_deref() == Some("project") {
@@ -3994,27 +3987,6 @@ impl MainWindow {
                 .on_hero(open_saved.clone())
                 .into_any_element(),
         );
-        if !reads.is_empty() || !missing.is_empty() {
-            let mut body = vec![crate::components::grid(
-                reads,
-                theme::PAPER_CARD_PX,
-                guide_width(window),
-                theme::PAPER_GAP_PX,
-                false,
-            )];
-            if !missing.is_empty() {
-                body.push(empty_state(
-                    format!("There's no profile called {}.", missing.join(" or ")),
-                    pal,
-                ));
-            }
-            out.push(guide_part(
-                "Agents here also read",
-                None,
-                pal,
-                page_stack(body),
-            ));
-        }
         out.extend(self.render_about(&target, window, cx));
         if !saved.is_empty() {
             out.push(guide_part(

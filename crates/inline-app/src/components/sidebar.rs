@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton,
+    AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
     Window, div, prelude::FluentBuilder, svg,
 };
@@ -82,11 +82,19 @@ const KEY_PAD: f32 = 5.0;
 fn icon() -> f32 {
     theme::at_least(19.5, 16.0)
 }
-const KEY_TOP: f32 = 8.0;
+/// The key round an icon: only the icon is raised when it's the place you're in, so the
+/// sidebar reads as a column of icons with their names, not a stack of slabs.
+fn well_w() -> f32 {
+    icon() + 19.0
+}
+fn well_h() -> f32 {
+    icon() + 9.0
+}
+const KEY_TOP: f32 = 4.0;
 const KEY_UNDER_ICON: f32 = 4.0;
-const KEY_BOTTOM: f32 = 7.0;
+const KEY_BOTTOM: f32 = 5.0;
 /// Between two places.
-const KEY_GAP: f32 = 6.0;
+const KEY_GAP: f32 = 8.0;
 /// How long a press is held before the place lifts to be dragged.
 pub const HOLD: std::time::Duration = std::time::Duration::from_millis(320);
 
@@ -115,7 +123,9 @@ pub fn rail_px(window: &Window) -> f32 {
         .iter()
         .map(|k| theme::text_width(k.label(), LABEL, window))
         .fold(0.0, f32::max);
-    theme::SIDEBAR_PX.max((widest + 2.0 * (RAIL_PAD + KEY_PAD) + 2.0).ceil())
+    theme::SIDEBAR_PX
+        .max((widest + 2.0 * (RAIL_PAD + KEY_PAD) + 2.0).ceil())
+        .max((well_w() + 2.0 * (RAIL_PAD + 2.0)).ceil())
 }
 
 /// From the top of one place to the top of the next, in design px.
@@ -126,9 +136,9 @@ pub fn rail_pitch() -> f32 {
 fn key_height(word: bool) -> f32 {
     let line = LABEL.line_px * LABEL.size_design() / LABEL.size_px;
     if word {
-        KEY_TOP + icon() + KEY_UNDER_ICON + line + KEY_BOTTOM
+        KEY_TOP + well_h() + KEY_UNDER_ICON + line + KEY_BOTTOM
     } else {
-        KEY_TOP + icon() + KEY_TOP
+        KEY_TOP + well_h() + KEY_TOP
     }
 }
 
@@ -220,6 +230,29 @@ impl Sidebar {
         let release = self.on_release.clone().filter(|_| kind != Kind::Settings);
         // A gear means settings everywhere, so it has no word under it.
         let word = kind != Kind::Settings;
+        let well = div()
+            .flex_shrink_0()
+            .w(theme::r(well_w()))
+            .h(theme::r(well_h()))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(theme::r_row())
+            .when(!on && !lifted, |el| {
+                el.bg(theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, h))
+            })
+            .child(
+                svg()
+                    .flex_shrink_0()
+                    .path(kind_icon(kind))
+                    .size(theme::r(icon()))
+                    .text_color(color),
+            );
+        let well = if on && !lifted {
+            raised(well, pal, window)
+        } else {
+            well
+        };
         let el = keyboard_target(div().id(id), pal, window)
             .relative()
             .top(theme::r(offset))
@@ -227,16 +260,12 @@ impl Sidebar {
             .h(theme::r(key_height(word)))
             .flex_shrink_0()
             .pt(theme::r(KEY_TOP))
-            .px(theme::r(KEY_PAD))
             .flex()
             .flex_col()
             .items_center()
             .gap(theme::r(KEY_UNDER_ICON))
             .rounded(theme::r_row())
             .whitespace_nowrap()
-            .when(!on && !lifted, |el| {
-                el.bg(theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, h))
-            })
             .cursor_pointer()
             .text_token(LABEL)
             .text_color(color)
@@ -254,13 +283,7 @@ impl Sidebar {
             .when_some(cb, |el, f| {
                 el.on_click(move |_, window, cx| f(&kind, window, cx))
             })
-            .child(
-                svg()
-                    .flex_shrink_0()
-                    .path(kind_icon(kind))
-                    .size(theme::r(icon()))
-                    .text_color(color),
-            )
+            .child(well)
             .when(word, |el| el.child(kind.label()));
         if lifted {
             gpui::deferred(
@@ -270,8 +293,6 @@ impl Sidebar {
             )
             .with_priority(1)
             .into_any_element()
-        } else if on {
-            raised(el, pal, window).into_any_element()
         } else {
             el.into_any_element()
         }
@@ -318,8 +339,6 @@ pub struct ListRow {
     pub address: Address,
     pub title: String,
     pub depth: usize,
-    /// The place's colour, at the end of the row.
-    pub dab: Option<Hsla>,
     /// Something new arrived (an agent added to a board): a small dot before the colour.
     pub news: bool,
 }
@@ -430,12 +449,11 @@ impl SideList {
         let id = ElementId::Name(format!("list-{group}-{}", row.address).into());
         let (h, on_hover) = motion::hover(id.clone(), window, cx);
         // The list's width changes, and a no-wrap line keeps its first measure: cut it here.
-        // What's left after the list's and the row's padding and the place's dot.
+        // What's left after the list's and the row's padding.
         let room = self.width
             - 12.0
             - (10.0 + 16.0 * row.depth as f32)
             - 10.0
-            - if row.dab.is_some() { 20.0 } else { 0.0 }
             - if row.news { 15.0 } else { 0.0 }
             - 2.0;
         let title = theme::cut_to(&row.title, theme::SMALL_MEDIUM, room, window);
@@ -475,15 +493,6 @@ impl SideList {
                         .size(theme::r(7.0))
                         .rounded_full()
                         .bg(pal.text),
-                )
-            })
-            .when_some(row.dab, |el, c| {
-                el.child(
-                    div()
-                        .flex_shrink_0()
-                        .size(theme::dab_size())
-                        .rounded(theme::dab_radius())
-                        .bg(c),
                 )
             });
         let el = if on { raised(el, pal, window) } else { el };

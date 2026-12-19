@@ -1077,32 +1077,14 @@ impl Palette {
         rgb(0xFFFFFF).into()
     }
 
-    /// A place's own ground: its cover, its marker and later its board. The
-    /// same name always gets the same colour. Main has none of its own.
-    pub fn ground(&self, place: &str) -> Hsla {
-        const NIGHT: [u32; 6] = [0x1F3531, 0x223444, 0x46293C, 0x332B52, 0x1A3357, 0x40301F];
-        const DAY: [u32; 6] = [0xBFD8D2, 0xC5D6E2, 0xEBCBD9, 0xD2CAEE, 0xBCD1EE, 0xE8D6BD];
-        let (list, plain) = match self.mode {
-            ThemeMode::Night => (NIGHT, 0x2D2D2D),
-            ThemeMode::Day => (DAY, 0xDCDCDC),
-        };
-        if place == "main" {
-            return rgb(plain).into();
-        }
-        // FNV-1a, so the colour doesn't depend on the order places were made in.
-        let hash = place.bytes().fold(0x811C_9DC5_u32, |h, b| {
-            (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
-        });
-        rgb(list[hash as usize % list.len()]).into()
-    }
-
-    /// The small square that marks a place in a list: its ground, bright enough to see.
-    pub fn dab(&self, place: &str) -> Hsla {
-        let g = self.ground(place);
-        match self.mode {
-            ThemeMode::Night => mix(g, rgb(0xFFFFFF).into(), 0.28),
-            ThemeMode::Day => mix(g, rgb(0x000000).into(), 0.14),
-        }
+    /// The ground under a profile's or project's cover: one plain grey for every place.
+    /// Places are told apart by their names and their own pictures, not by a colour each.
+    pub fn cover(&self) -> Hsla {
+        rgb(match self.mode {
+            ThemeMode::Night => 0x262626,
+            ThemeMode::Day => 0xE4E4E4,
+        })
+        .into()
     }
 
     /// The focus ring colour: `muted`, so the accent keeps its three jobs.
@@ -1304,21 +1286,6 @@ mod tests {
         }
         // Body at 100% is the agreed 13.5.
         assert!((BODY.size_px * drawn_scale(1.0) - 13.5).abs() < 0.05);
-    }
-
-    #[test]
-    fn a_place_keeps_its_colour() {
-        let pal = Palette::night();
-        assert_eq!(pal.ground("ui"), pal.ground("ui"));
-        assert_ne!(pal.ground("ui"), pal.ground("main"));
-        let some = ["ui", "me", "3d", "inline", "night-market", "roblox", "web"];
-        let mut seen = Vec::new();
-        for p in some {
-            if !seen.contains(&pal.ground(p)) {
-                seen.push(pal.ground(p));
-            }
-        }
-        assert!(seen.len() >= 3, "names should spread over the colours");
     }
 
     #[test]

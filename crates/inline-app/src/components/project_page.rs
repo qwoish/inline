@@ -1,5 +1,6 @@
-//! Where a project stands: its newest picture, how a change is proved, where
-//! it lives and who commits, then what agents are told.
+//! Where a project stands: its newest picture, what agents are told and the
+//! profiles they read here, then how a change is proved, where it lives and who commits.
+//! What isn't set yet is said once, together, rather than as a row of "Not set" lines.
 
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
@@ -35,6 +36,9 @@ pub struct ProjectOverview {
     on_copy: Option<StrHandler>,
     on_folder: Option<StrHandler>,
     on_hero: Option<StrHandler>,
+    /// The profiles agents read here too, as tiles, and a sentence for any that's missing.
+    reads: Vec<AnyElement>,
+    missing: Option<AnyElement>,
 }
 
 impl ProjectOverview {
@@ -49,7 +53,16 @@ impl ProjectOverview {
             on_copy: None,
             on_folder: None,
             on_hero: None,
+            reads: Vec::new(),
+            missing: None,
         }
+    }
+
+    /// The profiles agents read here besides the project's own words.
+    pub fn reads(mut self, tiles: Vec<AnyElement>, missing: Option<AnyElement>) -> Self {
+        self.reads = tiles;
+        self.missing = missing;
+        self
     }
 
     pub fn on_toggle_fix(mut self, f: ClickHandler) -> Self {
@@ -231,12 +244,12 @@ impl RenderOnce for ProjectOverview {
                 }
                 col.into_any_element()
             }
-            None => line(
-                "Not set. Agents ask you which command proves a change.",
-                false,
-                pal,
-            ),
+            None => div().into_any_element(),
         };
+        let mut unset: Vec<&str> = Vec::new();
+        if m.tests.is_none() {
+            unset.push("Which command proves a change. Until then, agents ask you.");
+        }
 
         let mut place = Vec::new();
         for (i, f) in m.folders.iter().enumerate() {
@@ -291,14 +304,11 @@ impl RenderOnce for ProjectOverview {
             place.push(line(format!("Any copy of {r} counts too."), false, pal));
         }
 
-        let mut account = vec![match &m.account {
-            Some(a) => line(format!("Commits and pushes as {a}."), true, pal),
-            None => line(
-                "Not set. Inline can't check which account commits and pushes here.",
-                false,
-                pal,
-            ),
-        }];
+        let mut account = Vec::new();
+        match &m.account {
+            Some(a) => account.push(line(format!("Commits and pushes as {a}."), true, pal)),
+            None => unset.push("Which account commits and pushes here, so Inline can check it."),
+        }
         match (&m.commit_name, &m.commit_email) {
             (Some(n), Some(e)) => account.push(line(
                 format!("Commits are authored as {n} <{e}>."),
@@ -313,17 +323,13 @@ impl RenderOnce for ProjectOverview {
             }
             (None, None) => {}
         }
-        let data = match &m.data {
-            Some(d) => line(d.clone(), true, pal),
-            None => line(
-                "Not set. Agents ask you before writing large files or test output.",
-                false,
-                pal,
-            ),
-        };
+        let data = m.data.as_ref().map(|d| line(d.clone(), true, pal));
+        if m.data.is_none() {
+            unset.push("Where big files and test output go. Until then, agents ask you.");
+        }
         let told = if m.notes.trim().is_empty() {
             line(
-                "Nothing yet. What you write under For agents, they read when they start here.",
+                "Nothing yet. Edit project and write under For agents: they read it when they start here.",
                 false,
                 pal,
             )
@@ -396,18 +402,76 @@ impl RenderOnce for ProjectOverview {
                 .gap(theme::s32())
                 .children(parts)
         };
-        let told = guide_part("What agents are told here", None, pal, told);
+        // Left: what this project is and what agents read here. Right: the facts.
         let mut left = Vec::new();
         if let Some(hero) = hero {
             left.push(hero.into_any_element());
         }
-        left.push(told);
-        let right = vec![
-            guide_part("Proves a change works", None, pal, proof),
-            guide_part("Where it is", None, pal, lines(place)),
-            guide_part("Account", None, pal, lines(account)),
-            guide_part("Big files and tests", None, pal, data),
-        ];
+        left.push(guide_part("What agents are told here", None, pal, told));
+        if !self.reads.is_empty() || self.missing.is_some() {
+            let tiles = crate::components::grid(
+                self.reads,
+                theme::PAPER_CARD_PX * 0.8,
+                hero_w,
+                theme::PAPER_GAP_PX,
+                false,
+            );
+            left.push(guide_part(
+                "Agents here also read",
+                None,
+                pal,
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(theme::s12())
+                    .child(tiles)
+                    .children(self.missing),
+            ));
+        }
+        let body_line = theme::BODY.line_px * theme::BODY.size_design() / theme::BODY.size_px;
+        let mut right = Vec::new();
+        if m.tests.is_some() {
+            right.push(guide_part("Proves a change works", None, pal, proof));
+        }
+        right.push(guide_part("Where it is", None, pal, lines(place)));
+        if !account.is_empty() {
+            right.push(guide_part("Account", None, pal, lines(account)));
+        }
+        if let Some(d) = data {
+            right.push(guide_part("Big files and tests", None, pal, d));
+        }
+        if !unset.is_empty() {
+            right.push(guide_part(
+                "Not set yet",
+                None,
+                pal,
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(theme::s8())
+                    .children(unset.into_iter().map(|u| {
+                        div()
+                            .relative()
+                            .w_full()
+                            .min_w_0()
+                            .pl(theme::r(17.0))
+                            .text_token(theme::BODY)
+                            .text_color(pal.muted)
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(theme::r(1.0))
+                                    .top(theme::r((body_line - 5.0) / 2.0))
+                                    .size(theme::r(5.0))
+                                    .rounded_full()
+                                    .bg(pal.line_strong),
+                            )
+                            .child(u)
+                    })),
+            ));
+        }
         div()
             .w_full()
             .flex()

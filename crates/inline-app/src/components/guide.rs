@@ -15,12 +15,12 @@ use crate::components::things::filled_picture;
 use crate::components::{ClickHandler, focus_ring, motion};
 use crate::theme::{self, Palette, TextStyled};
 
-/// The top of a profile or project, on its own ground: its name, when to use it, what you
-/// can do, and up to three pictures you like at the right.
+/// The top of a profile or project: its name, when to use it, what you can do, and up to
+/// three pictures you like at the right. Its band runs the page's width; what's in it keeps
+/// to the guide's column, so the words start on the same edge as the page under them.
 #[derive(IntoElement)]
 pub struct Cover {
     palette: Palette,
-    place: String,
     title: SharedString,
     prefix: Option<String>,
     line: SharedString,
@@ -36,13 +36,11 @@ pub struct Cover {
 impl Cover {
     pub fn new(
         palette: Palette,
-        place: impl Into<String>,
         title: impl Into<SharedString>,
         line: impl Into<SharedString>,
     ) -> Self {
         Self {
             palette,
-            place: place.into(),
             title: title.into(),
             prefix: None,
             line: line.into(),
@@ -178,73 +176,90 @@ impl RenderOnce for Cover {
                 .gap(theme::s12())
                 .children(self.actions)
         });
-        let cover = div()
+        // The band, and inside it the same column as the guide under it.
+        let band = div()
             .w_full()
-            .flex()
             .flex_shrink_0()
             .overflow_hidden()
             .rounded_tl(theme::r_page())
-            .bg(pal.ground(&self.place));
+            .bg(pal.cover());
+        let column = div()
+            .w_full()
+            .max_w(theme::r(theme::GUIDE_MAX_PX))
+            .mx_auto()
+            .px(theme::r(theme::COVER_PAD_PX))
+            .flex();
         if self.low {
-            return cover
-                .px(theme::r(theme::COVER_PAD_PX))
-                .py(theme::s20())
-                .flex_wrap()
-                .items_center()
-                .gap(theme::s16())
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(theme::r(theme::COVER_WORDS_PX))
-                        .child(name)
-                        .children(line),
-                )
-                .children(actions);
+            return band.child(
+                column
+                    .py(theme::s20())
+                    .flex_wrap()
+                    .items_center()
+                    .gap(theme::s16())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(theme::r(theme::COVER_WORDS_PX))
+                            .child(name)
+                            .children(line),
+                    )
+                    .children(actions),
+            );
         }
         let strip = !self.pictures.is_empty() && !narrow;
-        cover
-            .min_h(theme::r(theme::COVER_PX))
-            .child(
-                div()
-                    // The words and the switches keep their width; the pictures take what's left.
-                    .when(strip, |el| el.flex_shrink_0())
-                    .when(!strip, |el| el.flex_1())
-                    .min_w_0()
-                    .px(theme::r(theme::COVER_PAD_PX))
-                    .pt(theme::s32())
-                    .pb(theme::s24())
-                    .flex()
-                    .flex_col()
-                    .child(name)
-                    .children(line)
-                    .child(div().flex_1().min_h(theme::s24()))
-                    .children(actions),
-            )
-            .when(strip, |el| {
-                el.child(
+        band.child(
+            column
+                // Only pictures make the cover tall; words alone keep it as low as they are.
+                .when(strip, |el| el.min_h(theme::r(theme::COVER_PX)))
+                .child(
                     div()
-                        .flex_1()
+                        // The words and the switches keep their width; the pictures take
+                        // what's left.
+                        .when(strip, |el| el.flex_shrink_0())
+                        .when(!strip, |el| el.flex_1())
                         .min_w_0()
-                        .pl(theme::s20())
+                        .pt(theme::s32())
+                        .pb(theme::s24())
                         .flex()
-                        .justify_end()
-                        .gap(theme::r(theme::WALL_GAP_PX))
-                        .children(self.pictures.into_iter().take(3).map(|path| {
+                        .flex_col()
+                        .child(name)
+                        .children(line)
+                        .child(
                             div()
-                                .relative()
-                                .flex_1()
-                                .max_w(theme::r(theme::COVER_PICTURE_PX))
-                                .overflow_hidden()
-                                .child(
-                                    img(path)
-                                        .absolute()
-                                        .inset_0()
-                                        .size_full()
-                                        .object_fit(ObjectFit::Cover),
-                                )
-                        })),
+                                .when(strip, |el| el.flex_1())
+                                .min_h(theme::s20())
+                                .flex_shrink_0(),
+                        )
+                        .children(actions),
                 )
-            })
+                .when(strip, |el| {
+                    el.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .pl(theme::s20())
+                            .py(theme::s20())
+                            .flex()
+                            .justify_end()
+                            .gap(theme::r(theme::WALL_GAP_PX))
+                            .children(self.pictures.into_iter().take(3).map(|path| {
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .max_w(theme::r(theme::COVER_PICTURE_PX))
+                                    .overflow_hidden()
+                                    .rounded(theme::r_card())
+                                    .child(
+                                        img(path)
+                                            .absolute()
+                                            .inset_0()
+                                            .size_full()
+                                            .object_fit(ObjectFit::Cover),
+                                    )
+                            })),
+                    )
+                }),
+        )
     }
 }
 
@@ -266,17 +281,6 @@ pub fn guide_column(parts: Vec<AnyElement>) -> AnyElement {
 /// The guide column's inside width in design px, for laying cards out.
 pub fn guide_width(window: &Window) -> f32 {
     theme::layout_width(window).min(theme::GUIDE_MAX_PX) - theme::COVER_PAD_PX * 2.0
-}
-
-/// A heading between walls of pictures, in line with the cover's words.
-pub fn guide_heading(label: impl Into<SharedString>, pal: Palette) -> impl IntoElement {
-    div()
-        .px(theme::r(theme::COVER_PAD_PX))
-        .pt(theme::s24())
-        .pb(theme::s4())
-        .text_token(theme::LEAD_STRONG)
-        .text_color(pal.text)
-        .child(label.into())
 }
 
 /// A part of a guide: its name, then what's in it.

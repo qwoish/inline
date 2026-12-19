@@ -420,6 +420,25 @@ impl MainWindow {
         (hero, about.into_iter().map(saved_tile).collect())
     }
 
+    /// Small copies of the newest pictures kept about a place, up to three, for its tile.
+    pub(super) fn place_pictures(&self, target: &Target) -> Vec<PathBuf> {
+        let mut about: Vec<&SavedEntryView> = self
+            .saved
+            .entries
+            .iter()
+            .filter(|e| {
+                e.note.saved_kind() == Some(SavedKind::Picture)
+                    && e.note.about().as_ref() == Some(target)
+            })
+            .collect();
+        about.sort_by(|a, b| b.note.id.cmp(&a.note.id));
+        about
+            .into_iter()
+            .filter_map(|e| e.thumb_path.clone().or_else(|| e.first_image.clone()))
+            .take(3)
+            .collect()
+    }
+
     pub(super) fn open_saved_image(&self) -> Option<PathBuf> {
         self.selected_saved()?.first_image.clone()
     }

@@ -1,6 +1,6 @@
 //! Each kind of thing in its own shape: a note is a sheet of paper, a profile
-//! or project is a block of its own colour, a saved thing is its picture, and a tool is what
-//! it does. Home, the shelf and the pages that point at things all draw them from here.
+//! or project shows its own pictures over its name, a saved thing is its picture, and a tool
+//! is what it does. Home, the shelf and the pages that point at things all draw them from here.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -51,8 +51,6 @@ pub enum Thing {
     /// A board, drawn small, with its name in the corner.
     Board {
         title: String,
-        /// The place it belongs to, for its ground.
-        place: Option<String>,
         minis: Vec<Mini>,
         /// The board's shape, wide over tall.
         aspect: f32,
@@ -62,9 +60,10 @@ pub enum Thing {
         text: String,
     },
     Place {
-        name: String,
         title: String,
         when: String,
+        /// Up to three small copies of pictures kept about it.
+        pictures: Vec<PathBuf>,
     },
     Saved {
         title: String,
@@ -156,7 +155,6 @@ impl RenderOnce for ThingCard {
         let el = match self.thing {
             Thing::Board {
                 title,
-                place,
                 minis,
                 aspect,
             } => {
@@ -193,10 +191,7 @@ impl RenderOnce for ThingCard {
                     .rounded(theme::r_card())
                     .border(line)
                     .border_color(edge)
-                    .bg(match &place {
-                        Some(p) => theme::mix(pal.shell, pal.ground(p), 0.42),
-                        None => pal.shell,
-                    })
+                    .bg(pal.shell)
                     .child(
                         div()
                             .absolute()
@@ -256,45 +251,87 @@ impl RenderOnce for ThingCard {
                         .text_color(pal.muted)
                         .child(SharedString::from(text)),
                 ),
-            // The words float over the tile, so however long they are, they never size it:
-            // a long purpose once squeezed every tile on Home into a strip.
-            Thing::Place { name, title, when } => shell
-                .relative()
-                .flex_shrink_0()
-                .h(theme::place_height())
-                .overflow_hidden()
-                .rounded(theme::r_card())
-                .border(line)
-                .border_color(theme::mix(pal.line.opacity(0.0), pal.line_strong, h))
-                .bg(pal.ground(&name))
-                .child(
+            // Its own pictures over its name, on the same grey as everything else: places are
+            // told apart by what's in them, not by a colour each. One line each for the name
+            // and when to use it, cut with `…`, so a long one never sizes the tile.
+            Thing::Place {
+                title,
+                when,
+                pictures,
+            } => {
+                let strip = (!pictures.is_empty()).then(|| {
                     div()
-                        .absolute()
-                        .left(theme::s20())
-                        .right(theme::s20())
-                        .bottom(theme::s16())
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
                         .flex()
-                        .flex_col()
-                        .child(
-                            // Clipped, not cut with `…`: a no-wrap line floating here keeps its
-                            // first measure, which can be none at all.
+                        .gap(theme::r(2.0))
+                        .children(pictures.into_iter().take(3).map(|p| {
                             div()
-                                .w_full()
+                                .relative()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
                                 .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_token(theme::TITLE)
-                                .text_color(pal.text)
-                                .child(SharedString::from(title)),
-                        )
-                        .child(
-                            div()
-                                .text_token(theme::BODY)
-                                .text_color(pal.ink)
-                                .line_clamp(2)
-                                .text_ellipsis()
-                                .child(SharedString::from(when)),
-                        ),
-                ),
+                                .child(
+                                    img(p)
+                                        .absolute()
+                                        .inset_0()
+                                        .size_full()
+                                        .object_fit(ObjectFit::Cover),
+                                )
+                        }))
+                });
+                let bare = strip.is_none();
+                shell
+                    .flex_shrink_0()
+                    .h(theme::place_height())
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .rounded(theme::r_card())
+                    .border(line)
+                    .border_color(edge)
+                    .bg(theme::mix(pal.surface, pal.surface_hi, h))
+                    .children(strip)
+                    .when(bare, |el| el.child(div().flex_1()))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .w_full()
+                            .min_w_0()
+                            .px(theme::s16())
+                            .pt(theme::s12())
+                            .pb(theme::s12())
+                            .flex()
+                            .flex_col()
+                            .gap(theme::r(2.0))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .overflow_hidden()
+                                    .line_clamp(1)
+                                    .text_ellipsis()
+                                    .text_token(if bare {
+                                        theme::TITLE
+                                    } else {
+                                        theme::LEAD_STRONG
+                                    })
+                                    .text_color(pal.text)
+                                    .child(SharedString::from(title)),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .overflow_hidden()
+                                    .line_clamp(1)
+                                    .text_ellipsis()
+                                    .text_token(theme::SMALL)
+                                    .text_color(pal.muted)
+                                    .child(SharedString::from(when)),
+                            ),
+                    )
+            }
             Thing::Saved {
                 title,
                 text,

@@ -12,7 +12,7 @@ use inline_core::{ImageInput, secrets};
 use super::{ActivePage, MainWindow};
 use crate::clipboard::{CapturedImage, ClipboardTracker};
 use crate::components::{
-    AddPhotoCard, PhotoPanel, StrHandler, TileFace, Viewer, Wall, WallTile, guide_heading,
+    AddPhotoCard, PhotoPanel, StrHandler, TileFace, Viewer, Wall, WallTile, guide_part, guide_width,
 };
 use crate::model::PhotoEntry;
 use crate::platform;
@@ -496,7 +496,11 @@ impl MainWindow {
     }
 
     /// The pictures this profile was told about: liked, disliked, then references.
-    pub(super) fn render_gallery_walls(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    pub(super) fn render_gallery_walls(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
         let pal = self.theme_mode.palette();
         let on_select: StrHandler = Rc::new(cx.listener(|this, id: &str, _, cx| {
             this.keyboard_focus = false;
@@ -529,14 +533,16 @@ impl MainWindow {
                 })
                 .collect();
             if !tiles.is_empty() {
-                out.push(guide_heading(kind.heading(), pal).into_any_element());
-                out.push(
+                // In the guide's column, so the pictures start on the cover's edge.
+                out.push(guide_part(
+                    kind.heading(),
+                    None,
+                    pal,
                     Wall::new(pal, tiles)
-                        .inset()
+                        .within(guide_width(window))
                         .on_select(on_select.clone())
-                        .on_menu(self.item_menu_handler(cx))
-                        .into_any_element(),
-                );
+                        .on_menu(self.item_menu_handler(cx)),
+                ));
             }
         }
         out

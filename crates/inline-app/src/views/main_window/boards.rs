@@ -30,7 +30,6 @@ const MINI_PICTURES: usize = 24;
 pub(super) struct HomeBoard {
     pub slug: String,
     pub title: String,
-    pub place: Option<String>,
     pub minis: Vec<Mini>,
     /// The board's own shape, wide over tall, which its tile keeps.
     pub aspect: f32,
@@ -161,10 +160,6 @@ impl MainWindow {
         Some(HomeBoard {
             slug: s.slug.clone(),
             title: s.title.clone(),
-            place: s
-                .about
-                .as_deref()
-                .map(|a| a.split_once(':').map_or(a, |(_, n)| n).to_string()),
             minis,
             aspect,
             stamp: s.modified,
@@ -391,15 +386,10 @@ impl MainWindow {
 
     /// The list: your own boards, then the ones that belong to a profile or project.
     pub(super) fn board_groups(&self) -> Vec<ListGroup> {
-        let pal = self.theme_mode.palette();
         let row = |b: &BoardSummary| ListRow {
             address: Address::Board(b.slug.clone()),
             title: b.title.clone(),
             depth: 0,
-            dab: b
-                .about
-                .as_deref()
-                .map(|a| pal.dab(a.split_once(':').map_or(a, |(_, n)| n))),
             news: self.board_news(&b.slug),
         };
         let mut own: Vec<ListRow> = self

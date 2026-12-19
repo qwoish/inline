@@ -389,7 +389,26 @@ pub struct BoardView {
     connect_from: Option<String>,
     pen: Option<Pen>,
     tray_open: bool,
+    /// Coming into view with pictures still to load: the items wait, then fade in together,
+    /// so a board never shows grey tiles that fill in one by one.
+    reveal: Option<Reveal>,
+    /// The things on the board have been read since it was last loaded.
+    things_found: bool,
 }
+
+/// When a board came into view, whether a frame was drawn before its pictures were ready,
+/// and when they were.
+#[derive(Clone, Copy)]
+struct Reveal {
+    shown: Instant,
+    waited: bool,
+    ready: Option<Instant>,
+}
+
+/// How long a board waits for its pictures before showing what it has, and how long they
+/// then take to fade in.
+const REVEAL_WAIT_MS: u128 = 450;
+const REVEAL_FADE_MS: f32 = 140.0;
 
 impl EventEmitter<BoardEvent> for BoardView {}
 
@@ -434,6 +453,8 @@ impl BoardView {
             connect_from: None,
             pen: None,
             tray_open: false,
+            reveal: Some(Reveal::now()),
+            things_found: false,
         };
         b.reload(cx);
         b
@@ -490,6 +511,10 @@ impl BoardView {
     pub fn show(&mut self, cx: &mut Context<Self>) {
         if self.hidden {
             self.hidden = false;
+            // Pictures it let go of load again first; ones it kept show at once.
+            if self.admitted.is_empty() {
+                self.reveal = Some(Reveal::now());
+            }
             cx.notify();
         }
     }
@@ -567,6 +592,7 @@ impl BoardView {
         self.board = Some(b);
         self.error = None;
         if ids_changed {
+            self.things_found = false;
             self.find_things(cx);
         }
         cx.notify();
@@ -591,6 +617,7 @@ impl BoardView {
             let _ = this.update(cx, |this, cx| {
                 this.things = things;
                 this.excerpts = excerpts;
+                this.things_found = true;
                 cx.notify();
             });
         })
@@ -2438,17 +2465,10 @@ fn place_title(vault: &Vault, about: &str) -> String {
     }
 }
 
-fn place_key(about: &str) -> &str {
-    about.split_once(':').map_or(about, |(_, n)| n)
-}
-
 impl BoardView {
     fn ground(&self) -> Hsla {
         let pal = self.pal;
-        match &self.place {
-            Some((about, _)) => theme::mix(pal.shell, pal.ground(place_key(about)), 0.42),
-            None => pal.shell,
-        }
+        pal.shell
     }
 
     fn node_element(
@@ -2764,6 +2784,7 @@ impl Render for BoardView {
             self.load_pictures(wanted, window, cx)
         };
         self.cut_to_shape(&nodes, &mut shown, &mut pictures, window);
+        let shown_t = self.reveal_step(&nodes, &shown, &pictures, window);
 
         let mut frames = Vec::new();
         let mut things = Vec::new();
@@ -3019,11 +3040,17 @@ impl Render for BoardView {
                 this.put_files(paths.paths().to_vec(), at, window, cx)
             }))
             .child(watcher)
-            .children(frames)
-            .child(wires_layer)
-            .children(things)
-            .children(labels)
-            .children(rings)
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .when(shown_t < 1.0, |el| el.opacity(shown_t))
+                    .children(frames)
+                    .child(wires_layer)
+                    .children(things)
+                    .children(labels)
+                    .children(rings),
+            )
             .children(marquee)
             .children(draft)
             .children(pen)
@@ -3061,7 +3088,75 @@ impl Render for BoardView {
     }
 }
 
+impl Reveal {
+    fn now() -> Self {
+        Reveal {
+            shown: Instant::now(),
+            waited: false,
+            ready: None,
+        }
+    }
+}
+
 impl BoardView {
+    /// How far the items have faded in: 0 while the pictures in view are still loading (for
+    /// a moment at most), then up to 1. Pictures already there show at once.
+    fn reveal_step(
+        &mut self,
+        nodes: &[BoardNode],
+        shown: &HashMap<String, PathBuf>,
+        pictures: &HashMap<PathBuf, Arc<RenderImage>>,
+        window: &mut Window,
+    ) -> f32 {
+        let Some(mut r) = self.reveal else {
+            return 1.0;
+        };
+        if self.hidden {
+            return 0.0;
+        }
+        if r.ready.is_none() {
+            let view = self.seen_area(window, 0.0);
+            let waiting = self.board.is_none()
+                || !self.things_found
+                || nodes.iter().filter(|n| n.kind.is_media()).any(|n| {
+                    let Some(path) = self.media_path(n) else {
+                        return false;
+                    };
+                    if !self.rect(n, window).meets(&view) {
+                        return false;
+                    }
+                    match shown.get(&n.id) {
+                        Some(p) => !pictures.contains_key(p),
+                        // No copy to draw: waiting only until the copies are known.
+                        None => !self.copies.contains_key(&path),
+                    }
+                });
+            let late = r.shown.elapsed().as_millis() >= REVEAL_WAIT_MS;
+            if waiting && !late {
+                r.waited = true;
+                self.reveal = Some(r);
+                // Checks again next frame, so the wait ends on time with nothing to wake it.
+                window.request_animation_frame();
+                return 0.0;
+            }
+            if !r.waited {
+                self.reveal = None;
+                return 1.0;
+            }
+            r.ready = Some(Instant::now());
+        }
+        let t = r.ready.map_or(0.0, |at| {
+            at.elapsed().as_secs_f32() * 1000.0 / REVEAL_FADE_MS
+        });
+        if t >= 1.0 {
+            self.reveal = None;
+            return 1.0;
+        }
+        self.reveal = Some(r);
+        window.request_animation_frame();
+        theme::ease(t.max(0.0))
+    }
+
     fn label(&self, text: &str, at: (f32, f32), k: f32) -> AnyElement {
         let pal = self.pal;
         let size = (15.0 * k).max(9.0);
@@ -3122,7 +3217,6 @@ impl BoardView {
     fn owner_tag(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (about, title) = self.place.clone()?;
         let pal = self.pal;
-        let colour = pal.ground(place_key(&about));
         Some(
             div()
                 .id("board-owner")
@@ -3133,7 +3227,7 @@ impl BoardView {
                 .px(theme::r(12.0))
                 .py(theme::r(5.0))
                 .rounded(theme::r_ctl())
-                .bg(colour)
+                .bg(pal.bar)
                 .border_1()
                 .border_color(pal.line)
                 .cursor_pointer()
