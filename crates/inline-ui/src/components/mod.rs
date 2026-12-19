@@ -495,24 +495,58 @@ struct InlineTooltip {
 }
 
 impl Render for InlineTooltip {
-    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    /// A small solid chip in the opposite colours to the window, as Windows' own tooltips
+    /// are: no border, one line, its keys as small keys of their own. It fades in.
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui::AnimationExt;
         let pal = self.palette;
+        let bg = pal.text;
+        let fg = pal.shell;
+        let keys: Vec<SharedString> = self
+            .keys
+            .as_ref()
+            .map(|k| {
+                k.split('+')
+                    .filter(|p| !p.is_empty())
+                    .map(|p| SharedString::from(p.trim().to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
         div()
-            .px(theme::s8())
-            .py(theme::s4())
-            .bg(pal.float)
-            .border(theme::hairline(window))
-            .border_color(pal.line_strong)
-            .rounded(theme::r_ctl())
-            .shadow(pal.shadow_float(window))
+            .pl(theme::s8())
+            .pr(if keys.is_empty() {
+                theme::s8()
+            } else {
+                theme::r(5.0)
+            })
+            .py(theme::r(4.0))
+            .bg(bg)
+            .rounded(theme::r(6.0))
+            .shadow(pal.shadow_key(window))
             .flex()
             .items_center()
             .gap(theme::s8())
+            .whitespace_nowrap()
             .text_token(theme::SMALL)
-            .child(div().text_color(pal.text).child(self.label.clone()))
-            .when_some(self.keys.clone(), |el, k| {
-                el.child(div().text_color(pal.muted).child(k))
+            .text_color(fg)
+            .child(self.label.clone())
+            .when(!keys.is_empty(), |el| {
+                el.child(div().flex().items_center().gap(theme::r(3.0)).children(
+                    keys.into_iter().map(|k| {
+                        div()
+                            .px(theme::r(5.0))
+                            .rounded(theme::r(4.0))
+                            .bg(fg.opacity(0.12))
+                            .text_color(fg.opacity(0.75))
+                            .child(k)
+                    }),
+                ))
             })
+            .with_animation(
+                "tooltip-in",
+                motion::animation(theme::T_HOVER_MS, cx),
+                |el, t| el.opacity(t),
+            )
     }
 }
 
