@@ -198,7 +198,16 @@ impl MainWindow {
                 };
                 self.go_to(&to, How::Here, window, cx);
             }
+            BoardEvent::Play(path) => {
+                // Test runs never start another program.
+                if !crate::first_party::allowed(cx).file_picker {
+                    self.push_toast("Opens in your player.".into(), None, None, cx);
+                } else if let Err(e) = platform::open_file(&path) {
+                    self.push_toast(e, None, None, cx);
+                }
+            }
             BoardEvent::Say(s) => self.push_toast(s, None, None, cx),
+            BoardEvent::Refocus => self.focus_handle.focus(window),
         }
     }
 
@@ -362,6 +371,97 @@ impl MainWindow {
             cx.stop_propagation();
         }
         took
+    }
+
+    /// Puts a note, saved thing or reference on a board, in the first free spot.
+    pub(super) fn put_on_board(&mut self, item: &str, slug: &str, cx: &mut Context<Self>) {
+        let edit = inline_core::BoardEdit::Add(inline_core::NewNode::new(inline_core::What::Item(
+            item.to_string(),
+        )));
+        match self.vault.edit_board(slug, vec![edit]) {
+            Ok(done) => {
+                let title = done.board.title.clone();
+                self.reload_boards(cx);
+                self.push_toast(format!("On {title}."), None, None, cx);
+            }
+            Err(e) => self.push_toast(e.to_string(), None, None, cx),
+        }
+    }
+
+    /// The board in front, if a board is in front.
+    fn front_board(&self) -> Option<Entity<BoardView>> {
+        let ActivePage::Board(slug) = &self.active_page else {
+            return None;
+        };
+        self.boards.open.get(slug).map(|(e, _)| e.clone())
+    }
+
+    /// Ctrl+V on a board: a link becomes a saved website on it, a picture a saved picture.
+    /// Says whether a board took it.
+    pub(super) fn paste_on_board(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.front_board().is_none() || !self.clipboard_allowed {
+            return false;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let (url, image) = cx
+                .background_executor()
+                .spawn(async {
+                    let url = crate::clipboard::read_pasted_url();
+                    let image = if url.is_none() {
+                        crate::clipboard::read_pasted_image().map(|i| i.to_vec())
+                    } else {
+                        None
+                    };
+                    (url, image)
+                })
+                .await;
+            let _ = this.update_in(cx, |view, window, cx| {
+                let Some(board) = view.front_board() else {
+                    return;
+                };
+                match (url, image) {
+                    (Some(url), _) => board.update(cx, |b, cx| b.put_url(url, window, cx)),
+                    (None, Some(bytes)) => board.update(cx, |b, cx| b.put_image(bytes, window, cx)),
+                    _ => view.push_toast(
+                        "There's no picture or link to paste.".into(),
+                        None,
+                        None,
+                        cx,
+                    ),
+                }
+            });
+        })
+        .detach();
+        true
+    }
+
+    /// For test runs (`drive.rs`), which never touch the clipboard: what a paste of this text
+    /// would do. A path to a picture is put on like a dropped file.
+    pub(super) fn drive_paste(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(board) = self.front_board() else {
+            return;
+        };
+        let path = PathBuf::from(text);
+        board.update(cx, |b, cx| {
+            if path.is_file() {
+                b.put_files(vec![path], None, window, cx)
+            } else {
+                b.put_url(text.to_string(), window, cx)
+            }
+        });
+    }
+
+    /// For test runs: what dropping these files at this window point would do.
+    pub(super) fn drive_drop(
+        &mut self,
+        at: gpui::Point<gpui::Pixels>,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(board) = self.front_board() {
+            board.update(cx, |b, cx| b.put_files(paths, Some(at), window, cx));
+        }
     }
 
     /// Something in the vault changed: read the list and every open board again.

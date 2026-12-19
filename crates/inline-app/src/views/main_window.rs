@@ -2854,6 +2854,9 @@ impl MainWindow {
                     return;
                 }
                 "v" | "V" => {
+                    if self.paste_on_board(window, cx) {
+                        return;
+                    }
                     if self.clipboard_allowed && self.can_paste_saved() {
                         self.paste_saved(window, cx);
                         return;
@@ -3704,7 +3707,8 @@ impl MainWindow {
                 pal,
                 Wall::new(pal, saved)
                     .within(guide_width(window))
-                    .on_select(open_saved),
+                    .on_select(open_saved)
+                    .on_menu(self.item_menu_handler(cx)),
             ));
         }
         out

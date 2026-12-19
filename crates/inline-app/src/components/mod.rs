@@ -67,5 +67,5 @@ pub use things::{Mini, at_the_edges, grid, page_stack};
 pub use title_bar::{TitleBar, TitleBarAnchors, TitleBarTab};
 pub use tool_page::read_colour;
 pub use tool_page::{ToolMedia, ToolPage, ToolPart, ToolResult};
-pub use wall::{TileFace, Viewer, Wall, WallTile};
+pub use wall::{TileFace, TileMenuHandler, Viewer, Wall, WallTile};
 pub use written::{NotePaper, NoteTitle, PenBar, SpotHandler, Written, note_width};

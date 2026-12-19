@@ -66,9 +66,13 @@ impl ShellUi {
 }
 
 #[derive(Debug, Clone)]
-enum MenuFor {
+pub(super) enum MenuFor {
     Tab(usize),
     Place(Address),
+    /// A saved thing or a reference, by its id.
+    Item(String),
+    /// Which board to put this item on.
+    Boards(String),
 }
 
 /// What a right-click offers.
@@ -78,19 +82,14 @@ enum MenuPick {
     Pin(bool),
     Close,
     CloseOthers,
+    OnBoard,
+    /// The board at this place in the list of boards.
+    Board(usize),
+    NewBoard,
 }
 
-impl MenuPick {
-    fn label(self) -> &'static str {
-        match self {
-            MenuPick::OpenInTab => "Open in a new tab",
-            MenuPick::Pin(true) => "Pin",
-            MenuPick::Pin(false) => "Unpin",
-            MenuPick::Close => "Close",
-            MenuPick::CloseOthers => "Close the others",
-        }
-    }
-}
+/// How many boards "Put on a board" lists, most recently changed first.
+const MENU_BOARDS: usize = 8;
 
 /// Something Go to anything found.
 #[derive(Debug, Clone)]
@@ -687,6 +686,37 @@ impl MainWindow {
     }
 
     /// What a right-click on somewhere to go does.
+    /// A right-click on a saved thing or a reference, which has no page of its own.
+    pub(super) fn item_menu_handler(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> crate::components::TileMenuHandler {
+        let view = cx.entity().downgrade();
+        Rc::new(move |id, ev, _, cx| {
+            let _ = view.update(cx, |this, cx| {
+                this.shell.menu = Some((MenuFor::Item(id.to_string()), ev.position));
+                cx.notify();
+            });
+        })
+    }
+
+    fn menu_label(&self, pick: MenuPick) -> String {
+        match pick {
+            MenuPick::OpenInTab => "Open in a new tab".into(),
+            MenuPick::Pin(true) => "Pin".into(),
+            MenuPick::Pin(false) => "Unpin".into(),
+            MenuPick::Close => "Close".into(),
+            MenuPick::CloseOthers => "Close the others".into(),
+            MenuPick::OnBoard => "Put on a board".into(),
+            MenuPick::Board(i) => self
+                .boards
+                .list
+                .get(i)
+                .map_or_else(String::new, |b| b.title.clone()),
+            MenuPick::NewBoard => "New board".into(),
+        }
+    }
+
     pub(super) fn go_menu_handler(&self, cx: &mut Context<Self>) -> GoMenuHandler {
         let view = cx.entity().downgrade();
         Rc::new(move |address, ev, _, cx| {
@@ -1113,11 +1143,22 @@ impl MainWindow {
                                 .any(|r| matches!(&r.address, Address::Note(n) if n == id))
                     })
                 });
-                vec![MenuPick::OpenInTab, MenuPick::Pin(!pinned)]
+                vec![
+                    MenuPick::OpenInTab,
+                    MenuPick::Pin(!pinned),
+                    MenuPick::OnBoard,
+                ]
             }
             MenuFor::Place(_) => vec![MenuPick::OpenInTab],
+            MenuFor::Item(_) => vec![MenuPick::OnBoard],
+            MenuFor::Boards(_) => {
+                let n = self.boards.list.len().min(MENU_BOARDS);
+                let mut picks: Vec<MenuPick> = (0..n).map(MenuPick::Board).collect();
+                picks.push(MenuPick::NewBoard);
+                picks
+            }
         };
-        let labels: Vec<String> = picks.iter().map(|p| p.label().to_string()).collect();
+        let labels: Vec<String> = picks.iter().map(|p| self.menu_label(*p)).collect();
         let count = labels.len();
         let menu = ActionMenu::new("shell-menu", self.theme_mode.palette(), labels)
             .on_select(Rc::new(cx.listener(move |this, i: &usize, window, cx| {
@@ -1133,6 +1174,22 @@ impl MainWindow {
                     (MenuFor::Place(Address::Note(id)), MenuPick::Pin(on)) => {
                         let r = this.vault.pin_note(&format!("id:{id}"), on);
                         this.saved(r, cx);
+                    }
+                    (MenuFor::Place(Address::Note(id)) | MenuFor::Item(id), MenuPick::OnBoard) => {
+                        // The boards, where the menu was.
+                        this.refresh_board_list();
+                        this.shell.menu = Some((MenuFor::Boards(id.clone()), at));
+                    }
+                    (MenuFor::Boards(id), MenuPick::Board(i)) => {
+                        if let Some(slug) = this.boards.list.get(i).map(|b| b.slug.clone()) {
+                            this.put_on_board(id, &slug, cx);
+                        }
+                    }
+                    (MenuFor::Boards(id), MenuPick::NewBoard) => {
+                        match this.vault.new_board("New board", None, None) {
+                            Ok(b) => this.put_on_board(id, &b.slug, cx),
+                            Err(e) => this.push_toast(e.to_string(), None, None, cx),
+                        }
                     }
                     (MenuFor::Tab(i), MenuPick::Close) => this.close_tab(*i, window, cx),
                     (MenuFor::Tab(i), MenuPick::CloseOthers) => {

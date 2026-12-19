@@ -207,9 +207,20 @@ pub fn different<'a>(
     out
 }
 
+/// Videos get a still of their first frame instead of a scaled copy.
+const VIDEOS: [&str; 6] = ["mp4", "webm", "mov", "mkv", "avi", "m4v"];
+
 fn build_thumb(dir: &Path, src: &Path, key: &str, max: (u32, u32)) -> Option<PathBuf> {
     let _ = fs::create_dir_all(dir);
-    let img = image::open(src).ok()?;
+    let video = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| VIDEOS.contains(&e.to_ascii_lowercase().as_str()));
+    let img = if video {
+        crate::platform::video_still(src, max.0.max(max.1))?
+    } else {
+        image::open(src).ok()?
+    };
     let (w, h) = img.dimensions();
     let thumb = if w > max.0 || h > max.1 {
         img.resize(max.0, max.1, FilterType::Triangle)

@@ -95,6 +95,7 @@ pub struct Button {
     keyboard: bool,
     tooltip: Option<(SharedString, Option<&'static str>)>,
     on_click: Option<ClickHandler>,
+    icon: Option<&'static str>,
 }
 
 impl Button {
@@ -110,7 +111,14 @@ impl Button {
             keyboard: false,
             tooltip: None,
             on_click: None,
+            icon: None,
         }
+    }
+
+    /// An icon before the words.
+    pub fn icon(mut self, icon: &'static str) -> Self {
+        self.icon = Some(icon);
+        self
     }
 
     pub fn keyboard(mut self) -> Self {
@@ -214,6 +222,14 @@ impl RenderOnce for Button {
             })
             .when_some(self.on_click, |el, f| {
                 el.on_click(move |ev, window, cx| f(ev, window, cx))
+            })
+            .when_some(self.icon, |el, icon| {
+                el.gap(theme::r(7.0)).child(
+                    gpui::svg()
+                        .path(icon)
+                        .size(theme::icon_small())
+                        .text_color(fg),
+                )
             })
             .child(self.label)
     }

@@ -22,6 +22,12 @@ enum Step {
     Drag(f32, f32, f32, f32, u64),
     Wheel(f32, f32, i32),
     Wait(u64),
+    /// What pasting this text would do, without the clipboard.
+    Paste(String),
+    /// Files dropped at a point.
+    Drop(f32, f32, Vec<String>),
+    /// Shift held (true) or let go, as the window sees it.
+    Shift(bool),
 }
 
 fn parse(word: &str) -> Option<Step> {
@@ -39,6 +45,16 @@ fn parse(word: &str) -> Option<Step> {
     };
     match what {
         "type" => Some(Step::Type(rest.replace('~', " "))),
+        "paste" => Some(Step::Paste(rest.replace('~', " "))),
+        "hold" if rest == "shift" => Some(Step::Shift(true)),
+        "let" if rest == "shift" => Some(Step::Shift(false)),
+        "drop" => {
+            let mut it = rest.splitn(3, ',');
+            let x = it.next()?.parse().ok()?;
+            let y = it.next()?.parse().ok()?;
+            let files = it.next()?.split('|').map(|f| f.replace('~', " ")).collect();
+            Some(Step::Drop(x, y, files))
+        }
         "wait" => rest.parse().ok().map(Step::Wait),
         "click" => at().map(|(x, y)| Step::Press(Some(MouseButton::Left), x, y)),
         "right" => at().map(|(x, y)| Step::Press(Some(MouseButton::Right), x, y)),
@@ -66,13 +82,31 @@ fn parse(word: &str) -> Option<Step> {
 impl MainWindow {
     pub(super) fn drive(&self, sequence: &str, window: &mut Window, cx: &mut Context<Self>) {
         let steps: Vec<Step> = sequence.split_whitespace().filter_map(parse).collect();
-        cx.spawn_in(window, async move |_, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let clock = cx.background_executor().clone();
             let pause = |ms| clock.timer(Duration::from_millis(ms));
             pause(450).await;
             for step in steps {
                 match step {
                     Step::Wait(ms) => pause(ms).await,
+                    Step::Shift(down) => {
+                        let _ = cx.update(|_, _| platform::hold_shift_in_this_thread(down));
+                    }
+                    Step::Paste(text) => {
+                        let _ = this
+                            .update_in(cx, |view, window, cx| view.drive_paste(&text, window, cx));
+                    }
+                    Step::Drop(x, y, files) => {
+                        let _ = this.update_in(cx, |view, window, cx| {
+                            let paths = files.iter().map(std::path::PathBuf::from).collect();
+                            view.drive_drop(
+                                gpui::point(gpui::px(x), gpui::px(y)),
+                                paths,
+                                window,
+                                cx,
+                            )
+                        });
+                    }
                     Step::Key(key) => {
                         if let Ok(mut key) = Keystroke::parse(&key) {
                             // GPUI would type a line break here. Windows never does.
@@ -179,6 +213,21 @@ mod tests {
         );
         assert_eq!(parse("wheel:5,6,-2"), Some(Step::Wheel(5.0, 6.0, -2)));
         assert_eq!(parse("drag:1,2,3"), None);
+        assert_eq!(parse("hold:shift"), Some(Step::Shift(true)));
+        assert_eq!(parse("let:shift"), Some(Step::Shift(false)));
+        assert_eq!(parse("hold:ctrl"), None);
+        assert_eq!(
+            parse("paste:https://example.com/a"),
+            Some(Step::Paste("https://example.com/a".into()))
+        );
+        assert_eq!(
+            parse("drop:5,6,C:/a.png|C:/b~c.png"),
+            Some(Step::Drop(
+                5.0,
+                6.0,
+                vec!["C:/a.png".into(), "C:/b c.png".into()]
+            ))
+        );
         assert_eq!(parse("ctrl-v"), None);
         assert_eq!(parse("click:here"), None);
     }

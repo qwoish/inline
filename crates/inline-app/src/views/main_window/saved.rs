@@ -934,7 +934,12 @@ impl MainWindow {
             this.saved.confirm_remove = None;
             cx.notify();
         }));
-        out.push(Wall::new(pal, tiles).on_select(select).into_any_element());
+        out.push(
+            Wall::new(pal, tiles)
+                .on_select(select)
+                .on_menu(self.item_menu_handler(cx))
+                .into_any_element(),
+        );
         page_stack(out)
     }
 

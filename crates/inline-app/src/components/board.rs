@@ -16,13 +16,16 @@ use std::time::Instant;
 
 use gpui::{
     AnyElement, AppContext, Bounds, Context, CursorStyle, DispatchPhase, Entity, EventEmitter,
-    FontWeight, Hsla, InteractiveElement, IntoElement, Keystroke, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, PathBuilder, Pixels, Point, Render,
-    RenderImage, Resource, RetainAllImageCache, ScrollDelta, ScrollWheelEvent, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Window, canvas, div, img, point,
-    prelude::FluentBuilder, px, svg,
+    ExternalPaths, FontWeight, Hsla, InteractiveElement, IntoElement, Keystroke, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, PathBuilder, Pixels,
+    Point, Render, RenderImage, Resource, RetainAllImageCache, ScrollDelta, ScrollWheelEvent,
+    SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, canvas,
+    div, img, point, prelude::FluentBuilder, px, svg,
 };
-use inline_core::{Board, BoardEdit, BoardNode, End, NodeKind, Thing, Vault};
+use gpui_component::input::{Input, InputEvent, InputState};
+use inline_core::{
+    Board, BoardEdit, BoardNode, End, ImageInput, NewNode, NodeKind, Thing, Vault, What,
+};
 
 use crate::assets;
 use crate::components::{Button, ButtonKind, float_panel};
@@ -209,7 +212,86 @@ pub enum BoardEvent {
     Website(String),
     /// Go to the place the board belongs to (`profile:<name>` or `project:<name>`).
     Place(String),
+    /// Open a video in the user's own player.
+    Play(PathBuf),
     Say(String),
+    /// Writing on the board ended: the window takes the keys back.
+    Refocus,
+}
+
+/// What a click on open ground makes. Select is the usual; the others go back to it once
+/// they've made one thing, as in the mock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tool {
+    Select,
+    Text,
+    Arrow,
+    Box,
+    Circle,
+}
+
+impl Tool {
+    const ALL: [(Tool, &'static str, &'static str, &'static str); 5] = [
+        (Tool::Select, "Select", "V", assets::TOOL_SELECT),
+        (Tool::Text, "Text", "T", assets::TOOL_TEXT),
+        (Tool::Arrow, "Arrow", "A", assets::TOOL_ARROW),
+        (Tool::Box, "Box", "B", assets::TOOL_BOX),
+        (Tool::Circle, "Circle", "C", assets::TOOL_CIRCLE),
+    ];
+
+    fn for_key(key: &str) -> Option<Tool> {
+        Some(match key {
+            "v" => Tool::Select,
+            "t" => Tool::Text,
+            "a" => Tool::Arrow,
+            "b" => Tool::Box,
+            "c" => Tool::Circle,
+            _ => return None,
+        })
+    }
+}
+
+/// What the words being written belong to.
+#[derive(Debug, Clone, PartialEq)]
+enum Writing {
+    Node(String),
+    Edge(String),
+    /// New words at this board point, made when there's something written.
+    New {
+        x: f32,
+        y: f32,
+    },
+}
+
+/// Words being written on the board.
+struct Pen {
+    what: Writing,
+    input: Entity<InputState>,
+    was: String,
+    _sub: Subscription,
+}
+
+/// What the small bar under a selection can do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Act {
+    Connect,
+    Open,
+    Browser,
+    Bigger,
+    Red,
+    Frame,
+    Words,
+    Flip,
+    Remove,
+}
+
+/// Edits waiting to be saved.
+struct Job {
+    edits: Vec<BoardEdit>,
+    /// Keep their undo.
+    record: bool,
+    /// Select what they make.
+    select: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -234,6 +316,14 @@ enum Drag {
     Marquee {
         from: (f32, f32),
         to: (f32, f32),
+    },
+    /// A box, circle or arrow being drawn, in board units, from the node it starts on.
+    Draw {
+        tool: Tool,
+        from: (f32, f32),
+        to: (f32, f32),
+        start: Option<String>,
+        far: bool,
     },
 }
 
@@ -266,7 +356,7 @@ pub struct BoardView {
     sel: Vec<String>,
     edge: Option<String>,
     drag: Option<Drag>,
-    queue: VecDeque<(Vec<BoardEdit>, bool)>,
+    queue: VecDeque<Job>,
     writing: bool,
     undo: Vec<Vec<BoardEdit>>,
     /// The file changed while a drag or a write was under way: read it again after.
@@ -284,6 +374,11 @@ pub struct BoardView {
     pal: Palette,
     hidden: bool,
     frames: Option<Rc<std::cell::RefCell<Frames>>>,
+    tool: Tool,
+    /// Connect was picked on this node: the next node clicked gets the arrow.
+    connect_from: Option<String>,
+    pen: Option<Pen>,
+    tray_open: bool,
 }
 
 impl EventEmitter<BoardEvent> for BoardView {}
@@ -321,6 +416,10 @@ impl BoardView {
             pal,
             hidden: false,
             frames: measure.then(Rc::default),
+            tool: Tool::Select,
+            connect_from: None,
+            pen: None,
+            tray_open: false,
         };
         b.reload(cx);
         b
@@ -340,6 +439,7 @@ impl BoardView {
         }
         self.hidden = true;
         self.drag = None;
+        self.commit_pen(cx);
         self.images.update(cx, |c, cx| c.clear(window, cx));
         self.admitted.clear();
         self.report_frames();
@@ -487,10 +587,29 @@ impl BoardView {
 
     /// Saves edits after the ones already waiting. `record` keeps their undo.
     fn save(&mut self, edits: Vec<BoardEdit>, record: bool, cx: &mut Context<Self>) {
+        self.queue_job(edits, record, false, cx);
+    }
+
+    /// Saves edits that make something, and selects what they made.
+    fn save_and_select(&mut self, edits: Vec<BoardEdit>, cx: &mut Context<Self>) {
+        self.queue_job(edits, true, true, cx);
+    }
+
+    fn queue_job(
+        &mut self,
+        edits: Vec<BoardEdit>,
+        record: bool,
+        select: bool,
+        cx: &mut Context<Self>,
+    ) {
         if edits.is_empty() {
             return;
         }
-        self.queue.push_back((edits, record));
+        self.queue.push_back(Job {
+            edits,
+            record,
+            select,
+        });
         self.pump(cx);
     }
 
@@ -498,7 +617,12 @@ impl BoardView {
         if self.writing {
             return;
         }
-        let Some((edits, record)) = self.queue.pop_front() else {
+        let Some(Job {
+            edits,
+            record,
+            select,
+        }) = self.queue.pop_front()
+        else {
             if self.stale && self.drag.is_none() {
                 self.reload(cx);
             }
@@ -520,6 +644,19 @@ impl BoardView {
                         }
                         for s in done.skipped {
                             cx.emit(BoardEvent::Say(s));
+                        }
+                        if done.to_place > 0 {
+                            this.tray_open = true;
+                        }
+                        let made: Vec<String> = done.ids.into_iter().flatten().collect();
+                        if select && !made.is_empty() {
+                            let edges: Vec<String> = made
+                                .iter()
+                                .filter(|id| done.board.edges.iter().any(|e| &e.id == *id))
+                                .cloned()
+                                .collect();
+                            this.sel = made.into_iter().filter(|m| !edges.contains(m)).collect();
+                            this.edge = edges.into_iter().next();
                         }
                         if this.queue.is_empty() && this.drag.is_none() {
                             this.stale = false;
@@ -839,11 +976,14 @@ impl BoardView {
             });
             return;
         }
+        self.commit_pen(cx);
         let hit = self.hit(p, window);
+        if self.tool != Tool::Select {
+            self.tool_down(p, hit, window, cx);
+            return;
+        }
         if ev.click_count >= 2 {
-            if let Some(id) = &hit {
-                self.open(id, cx);
-            }
+            self.double_click(p, hit, window, cx);
             return;
         }
         if let Some(id) = hit {
@@ -882,6 +1022,186 @@ impl BoardView {
             });
         }
         cx.notify();
+    }
+
+    /// A press with a tool other than Select.
+    fn tool_down(
+        &mut self,
+        p: (f32, f32),
+        hit: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.tool {
+            Tool::Text => {
+                self.tool = Tool::Select;
+                self.start_writing(
+                    Writing::New {
+                        x: p.0,
+                        y: p.1 - 12.0,
+                    },
+                    String::new(),
+                    window,
+                    cx,
+                );
+            }
+            Tool::Arrow if self.connect_from.is_some() => {
+                let from = self.connect_from.take().unwrap_or_default();
+                self.tool = Tool::Select;
+                match hit.filter(|h| *h != from) {
+                    Some(to) => self.save_and_select(
+                        vec![BoardEdit::Connect {
+                            from: End::Node(from),
+                            to: End::Node(to),
+                            label: None,
+                        }],
+                        cx,
+                    ),
+                    None => self.sel = vec![from],
+                }
+            }
+            tool => {
+                self.drag = Some(Drag::Draw {
+                    tool,
+                    from: p,
+                    to: p,
+                    start: hit.filter(|_| tool == Tool::Arrow),
+                    far: false,
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    /// A double-click: open a picture, note or website; write on words, shapes, frames and
+    /// arrows; write something new on open ground.
+    fn double_click(
+        &mut self,
+        p: (f32, f32),
+        hit: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let node = hit
+            .as_ref()
+            .and_then(|id| self.board.as_ref().and_then(|b| b.node(id)))
+            .cloned();
+        match node {
+            Some(n) if n.kind.takes_words() => {
+                self.sel = vec![n.id.clone()];
+                self.start_writing(Writing::Node(n.id), n.text, window, cx);
+            }
+            Some(n) => self.open(&n.id, cx),
+            None => match self.hit_edge(p, window) {
+                Some(e) => {
+                    let label = self
+                        .board
+                        .as_ref()
+                        .and_then(|b| b.edges.iter().find(|x| x.id == e))
+                        .map(|x| x.label.clone())
+                        .unwrap_or_default();
+                    self.edge = Some(e.clone());
+                    self.start_writing(Writing::Edge(e), label, window, cx);
+                }
+                None => self.start_writing(
+                    Writing::New {
+                        x: p.0,
+                        y: p.1 - 12.0,
+                    },
+                    String::new(),
+                    window,
+                    cx,
+                ),
+            },
+        }
+    }
+
+    // ---- writing -------------------------------------------------------------------------
+
+    /// Starts writing words in place: Enter ends a name or an arrow's words, Escape or a click
+    /// elsewhere ends any.
+    fn start_writing(
+        &mut self,
+        what: Writing,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.commit_pen(cx);
+        let lines = match &what {
+            Writing::Edge(_) => false,
+            Writing::New { .. } => true,
+            Writing::Node(id) => self
+                .board
+                .as_ref()
+                .and_then(|b| b.node(id))
+                .is_some_and(|n| !matches!(n.kind, NodeKind::Frame | NodeKind::Arrow)),
+        };
+        let start = text.clone();
+        let input = cx.new(|cx| {
+            let state = InputState::new(window, cx).multi_line(lines);
+            let state = if lines { state.auto_grow(1, 40) } else { state };
+            state.default_value(start)
+        });
+        let sub = cx.subscribe_in(
+            &input,
+            window,
+            move |this, _, ev: &InputEvent, _, cx| match ev {
+                InputEvent::Blur => this.commit_pen(cx),
+                InputEvent::PressEnter { secondary } if !lines || *secondary => this.commit_pen(cx),
+                _ => {}
+            },
+        );
+        input.update(cx, |i, cx| i.focus(window, cx));
+        // The window takes focus on a click unless told the click was handled, and that
+        // would end the writing as soon as it began.
+        window.prevent_default();
+        self.pen = Some(Pen {
+            what,
+            input,
+            was: text,
+            _sub: sub,
+        });
+        cx.notify();
+    }
+
+    /// Saves what was written, if anything changed.
+    fn commit_pen(&mut self, cx: &mut Context<Self>) {
+        let Some(pen) = self.pen.take() else {
+            return;
+        };
+        let text = pen.input.read(cx).value().trim_end().to_string();
+        match pen.what {
+            Writing::New { x, y } => {
+                if !text.trim().is_empty() {
+                    let edit = BoardEdit::Add(
+                        NewNode::new(What::Text(text)).at(x.round() as f64, y.round() as f64),
+                    );
+                    self.save_and_select(vec![edit], cx);
+                }
+            }
+            Writing::Node(id) | Writing::Edge(id) if text != pen.was => {
+                if let Some(b) = self.board.as_mut() {
+                    if let Some(n) = b.nodes.iter_mut().find(|n| n.id == id) {
+                        n.text = text.clone();
+                    }
+                    if let Some(e) = b.edges.iter_mut().find(|e| e.id == id) {
+                        e.label = text.clone();
+                    }
+                }
+                self.save(vec![BoardEdit::Words { id, text }], true, cx);
+            }
+            _ => {}
+        }
+        cx.emit(BoardEvent::Refocus);
+        cx.notify();
+    }
+
+    fn writing_on(&self, id: &str) -> bool {
+        self.pen.as_ref().is_some_and(|p| match &p.what {
+            Writing::Node(n) | Writing::Edge(n) => n == id,
+            Writing::New { .. } => false,
+        })
     }
 
     /// The selected nodes and everything a selected frame holds, with where they are now.
@@ -941,6 +1261,10 @@ impl BoardView {
                 *to = (w.round() as i64, h.round() as i64);
             }
             Some(Drag::Marquee { to, .. }) => *to = p,
+            Some(Drag::Draw { from, to, far, .. }) => {
+                *to = p;
+                *far = *far || (p.0 - from.0).hypot(p.1 - from.1) * k > 6.0;
+            }
             None => {
                 let over = self.hit(p, window);
                 if over != self.hover {
@@ -1025,11 +1349,68 @@ impl BoardView {
                 }
                 self.edge = None;
             }
+            Drag::Draw {
+                tool,
+                from,
+                to,
+                start,
+                far,
+            } => {
+                self.tool = Tool::Select;
+                self.drawn(tool, from, to, start, far, window, cx);
+            }
         }
         if self.stale && !self.writing && self.queue.is_empty() {
             self.reload(cx);
         }
         cx.notify();
+    }
+
+    /// A box, circle or arrow drawn: make it.
+    #[allow(clippy::too_many_arguments)]
+    fn drawn(
+        &mut self,
+        tool: Tool,
+        from: (f32, f32),
+        to: (f32, f32),
+        start: Option<String>,
+        far: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let round = |v: f32| v.round() as f64;
+        match tool {
+            Tool::Box | Tool::Circle if far => {
+                let (w, h) = ((to.0 - from.0).abs(), (to.1 - from.1).abs());
+                let what = if tool == Tool::Box {
+                    What::Box(String::new())
+                } else {
+                    What::Circle(String::new())
+                };
+                let n = NewNode::new(what)
+                    .at(round(from.0.min(to.0)), round(from.1.min(to.1)))
+                    .size(round(w.max(24.0)), round(h.max(24.0)));
+                self.save_and_select(vec![BoardEdit::Add(n)], cx);
+            }
+            Tool::Arrow => {
+                let end = self.hit(to, window).filter(|e| Some(e) != start.as_ref());
+                if !far && end.is_none() {
+                    return;
+                }
+                let point = |p: (f32, f32)| End::Point(p.0.round() as i64, p.1.round() as i64);
+                let from = start.map_or(point(from), End::Node);
+                let to = end.map_or(point(to), End::Node);
+                self.save_and_select(
+                    vec![BoardEdit::Connect {
+                        from,
+                        to,
+                        label: None,
+                    }],
+                    cx,
+                );
+            }
+            _ => {}
+        }
     }
 
     fn wheel(&mut self, ev: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1074,6 +1455,11 @@ impl BoardView {
                     cx.emit(BoardEvent::Website(url));
                 }
             }
+            NodeKind::Video => {
+                if let Some(path) = self.media_path(&n) {
+                    cx.emit(BoardEvent::Play(path));
+                }
+            }
             k if k.is_media() => {
                 if let Some(path) = self.media_path(&n) {
                     cx.emit(BoardEvent::Picture { path, thing });
@@ -1089,6 +1475,14 @@ impl BoardView {
     pub fn key(&mut self, ks: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let key = ks.key.as_str();
         let m = ks.modifiers;
+        if self.pen.is_some() {
+            // Keys are the words' while writing; Escape ends it.
+            if key == "escape" {
+                self.commit_pen(cx);
+                return true;
+            }
+            return false;
+        }
         if m.control && !m.alt && key == "z" && !m.shift {
             self.undo(cx);
             return true;
@@ -1096,8 +1490,17 @@ impl BoardView {
         if m.control || m.alt {
             return false;
         }
+        if !m.shift
+            && let Some(tool) = Tool::for_key(key)
+        {
+            self.pick_tool(tool, cx);
+            return true;
+        }
         match key {
             "0" => self.fit(window, cx),
+            "escape" if self.tool != Tool::Select || self.connect_from.is_some() => {
+                self.pick_tool(Tool::Select, cx)
+            }
             "delete" | "backspace" if !self.sel.is_empty() || self.edge.is_some() => {
                 self.remove_selected(cx)
             }
@@ -1123,6 +1526,266 @@ impl BoardView {
             _ => return false,
         }
         true
+    }
+
+    fn pick_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        self.tool = tool;
+        self.connect_from = None;
+        cx.notify();
+    }
+
+    /// What the bar under a selection offers, in order.
+    fn acts(&self) -> Vec<(Act, String)> {
+        let Some(b) = &self.board else {
+            return vec![];
+        };
+        if self.drag.is_some() || self.pen.is_some() || self.connect_from.is_some() {
+            return vec![];
+        }
+        if let Some(e) = self
+            .edge
+            .as_ref()
+            .and_then(|e| b.edges.iter().find(|x| x.id == *e))
+        {
+            let words = if e.label.is_empty() {
+                "Add words"
+            } else {
+                "Change words"
+            };
+            return vec![
+                (Act::Words, words.into()),
+                (Act::Flip, "Turn around".into()),
+                (Act::Remove, "Remove".into()),
+            ];
+        }
+        match self.sel.as_slice() {
+            [] => vec![],
+            [id] => {
+                let Some(n) = b.node(id) else {
+                    return vec![];
+                };
+                let mut out = Vec::new();
+                if n.kind != NodeKind::Arrow {
+                    out.push((Act::Connect, "Connect".into()));
+                }
+                match n.kind {
+                    NodeKind::Picture | NodeKind::Gif | NodeKind::Note => {
+                        out.push((Act::Open, "Open".into()))
+                    }
+                    NodeKind::Video => out.push((Act::Open, "Play".into())),
+                    NodeKind::Website => out.push((Act::Browser, "Open in browser".into())),
+                    NodeKind::Text => {
+                        let big = if n.big { "Smaller" } else { "Bigger" };
+                        out.push((Act::Bigger, big.into()));
+                        let red = if n.color.as_deref() == Some("1") {
+                            "Plain"
+                        } else {
+                            "Red"
+                        };
+                        out.push((Act::Red, red.into()));
+                    }
+                    NodeKind::Arrow => {
+                        let words = if n.text.is_empty() {
+                            "Add words"
+                        } else {
+                            "Change words"
+                        };
+                        out.push((Act::Words, words.into()));
+                    }
+                    _ => {}
+                }
+                out.push((Act::Remove, "Remove".into()));
+                out
+            }
+            many => vec![
+                (Act::Frame, "Put in a frame".into()),
+                (Act::Remove, format!("Remove {}", many.len())),
+            ],
+        }
+    }
+
+    fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+        let one = self.sel.first().cloned();
+        let node = one
+            .as_ref()
+            .and_then(|id| self.board.as_ref().and_then(|b| b.node(id)))
+            .cloned();
+        match act {
+            Act::Connect => {
+                if let Some(id) = one {
+                    self.connect_from = Some(id);
+                    self.tool = Tool::Arrow;
+                    cx.emit(BoardEvent::Say("Now click what it connects to.".into()));
+                }
+            }
+            Act::Open | Act::Browser => {
+                if let Some(id) = one {
+                    self.open(&id, cx);
+                }
+            }
+            Act::Bigger => {
+                if let Some(n) = node {
+                    self.save(
+                        vec![BoardEdit::Style {
+                            id: n.id,
+                            big: Some(!n.big),
+                            color: None,
+                        }],
+                        true,
+                        cx,
+                    );
+                }
+            }
+            Act::Red => {
+                if let Some(n) = node {
+                    let red = n.color.as_deref() == Some("1");
+                    self.save(
+                        vec![BoardEdit::Style {
+                            id: n.id,
+                            big: None,
+                            color: Some((!red).then(|| "1".to_string())),
+                        }],
+                        true,
+                        cx,
+                    );
+                }
+            }
+            Act::Frame => self.put_in_frame(window, cx),
+            Act::Words => {
+                if let Some(e) = self.edge.clone() {
+                    let label = self
+                        .board
+                        .as_ref()
+                        .and_then(|b| b.edges.iter().find(|x| x.id == e))
+                        .map(|x| x.label.clone())
+                        .unwrap_or_default();
+                    self.start_writing(Writing::Edge(e), label, window, cx);
+                } else if let Some(n) = node {
+                    self.start_writing(Writing::Node(n.id), n.text, window, cx);
+                }
+            }
+            Act::Flip => {
+                if let Some(e) = self.edge.clone() {
+                    self.save(vec![BoardEdit::Flip { id: e }], true, cx);
+                }
+            }
+            Act::Remove => self.remove_selected(cx),
+        }
+        cx.notify();
+    }
+
+    /// A frame round everything selected, named for you to change.
+    fn put_in_frame(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(b) = &self.board else { return };
+        let rects: Vec<Rect> = b
+            .nodes
+            .iter()
+            .filter(|n| self.sel.contains(&n.id))
+            .map(|n| self.rect(n, window))
+            .collect();
+        let Some(first) = rects.first() else { return };
+        let (mut x0, mut y0, mut x1, mut y1) =
+            (first.x, first.y, first.x + first.w, first.y + first.h);
+        for r in &rects {
+            x0 = x0.min(r.x);
+            y0 = y0.min(r.y);
+            x1 = x1.max(r.x + r.w);
+            y1 = y1.max(r.y + r.h);
+        }
+        let n = NewNode::new(What::Frame("Name this".into()))
+            .at((x0 - 28.0).round() as f64, (y0 - 58.0).round() as f64)
+            .size(
+                (x1 - x0 + 56.0).round() as f64,
+                (y1 - y0 + 90.0).round() as f64,
+            );
+        self.save_and_select(vec![BoardEdit::Add(n)], cx);
+    }
+
+    // ---- things from outside ---------------------------------------------------------------
+
+    /// Where new things go: where they were dropped, else the middle of what you see.
+    fn drop_point(&self, at: Option<Point<Pixels>>, window: &Window) -> (f32, f32) {
+        match at {
+            Some(p) if self.last.is_some_and(|b| b.contains(&p)) => self.to_board(p, window),
+            _ => self.seen_area(window, 0.0).centre(),
+        }
+    }
+
+    /// Pictures dropped or pasted: each saved as a picture about the board's place, then put
+    /// where it was dropped. Files already in the vault go on as they are.
+    pub fn put_files(
+        &mut self,
+        paths: Vec<PathBuf>,
+        at: Option<Point<Pixels>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (x, y) = self.drop_point(at, window);
+        let mut edits = Vec::new();
+        let mut refused = 0;
+        for (i, p) in paths.into_iter().enumerate() {
+            let step = i as f32 * 36.0;
+            // A picture saved on the way is named after its file: "city-at-night" as
+            // "City at night".
+            let title = p.file_stem().map(|s| {
+                let words = s.to_string_lossy().replace(['-', '_'], " ");
+                let mut c = words.trim().chars();
+                c.next()
+                    .map(|f| f.to_uppercase().chain(c).collect::<String>())
+                    .unwrap_or_default()
+            });
+            let what = match p.strip_prefix(self.vault.root()) {
+                Ok(rel) if p.is_file() => What::File(rel.to_string_lossy().replace('\\', "/")),
+                _ if is_picture(&p) => What::Image(ImageInput::Path(p)),
+                _ => {
+                    refused += 1;
+                    continue;
+                }
+            };
+            let mut n = NewNode::new(what).at(
+                (x - 170.0 + step).round() as f64,
+                (y - 110.0 + step).round() as f64,
+            );
+            n.title = title.filter(|t| !t.is_empty());
+            edits.push(BoardEdit::Add(n));
+        }
+        if refused > 0 {
+            cx.emit(BoardEvent::Say(
+                "Pictures and links go on a board. Other files stay where they are.".into(),
+            ));
+        }
+        self.save_and_select(edits, cx);
+    }
+
+    /// A pasted picture: saved about the board's place and put in the middle of what you see.
+    pub fn put_image(&mut self, bytes: Vec<u8>, window: &Window, cx: &mut Context<Self>) {
+        let (x, y) = self.drop_point(None, window);
+        let n = NewNode::new(What::Image(ImageInput::Bytes(bytes)))
+            .at((x - 170.0).round() as f64, (y - 110.0).round() as f64);
+        self.save_and_select(vec![BoardEdit::Add(n)], cx);
+    }
+
+    /// A pasted or dropped link: the saved website with that address, saved first if it's new.
+    pub fn put_url(&mut self, url: String, window: &Window, cx: &mut Context<Self>) {
+        let (x, y) = self.drop_point(None, window);
+        let n =
+            NewNode::new(What::Url(url)).at((x - 150.0).round() as f64, (y - 50.0).round() as f64);
+        self.save_and_select(vec![BoardEdit::Add(n)], cx);
+    }
+
+    /// Puts something waiting in To place where you're looking.
+    fn place_from_tray(&mut self, item: String, window: &Window, cx: &mut Context<Self>) {
+        let (x, y) = self.drop_point(None, window);
+        self.save_and_select(
+            vec![BoardEdit::FromTray {
+                item,
+                x: (x - 170.0).round() as f64,
+                y: (y - 110.0).round() as f64,
+                w: 0.0,
+                h: 0.0,
+            }],
+            cx,
+        );
     }
 
     fn nudge(&mut self, dx: i64, dy: i64, cx: &mut Context<Self>) {
@@ -1319,6 +1982,18 @@ fn guessed_bytes(path: &Path) -> usize {
     }
 }
 
+fn is_picture(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp"
+    )
+}
+
 fn is_video(path: &Path) -> bool {
     let ext = path
         .extension()
@@ -1391,7 +2066,9 @@ impl BoardView {
             NodeKind::Picture | NodeKind::Gif | NodeKind::Video => {
                 let image = shown.get(&n.id).and_then(|p| pictures.get(p)).cloned();
                 let body = match image {
+                    // An id lets GPUI keep a GIF's place in its frames, so it plays.
                     Some(image) => img(image)
+                        .id(SharedString::from(format!("board-picture-{}", n.id)))
                         .size_full()
                         .object_fit(ObjectFit::Cover)
                         .rounded(s(unit::PICTURE_CORNER))
@@ -1629,6 +2306,15 @@ impl Render for BoardView {
                 shown.insert(n.id.clone(), copy);
             }
         }
+        if self.tray_open
+            && let Some(b) = &self.board
+        {
+            all_media.extend(b.tray.iter().filter_map(|t| {
+                self.things
+                    .get(&t.item.to_ascii_uppercase())
+                    .and_then(|x| x.path.clone())
+            }));
+        }
         self.ask_for_copies(all_media, cx);
         let pictures = if self.hidden {
             HashMap::new()
@@ -1649,7 +2335,7 @@ impl Render for BoardView {
             if n.kind == NodeKind::Arrow {
                 if let Some((a, z)) = self.arrow_ends(n, window) {
                     arrows.push((to_screen(a), to_screen(z), picked));
-                    if !n.text.is_empty() {
+                    if !n.text.is_empty() && !self.writing_on(&n.id) {
                         let m = to_screen(((a.0 + z.0) / 2.0, (a.1 + z.1) / 2.0));
                         labels.push(self.label(&n.text, m, k));
                     }
@@ -1660,6 +2346,15 @@ impl Render for BoardView {
                 continue;
             }
             let sr = self.screen(r, window);
+            let quiet;
+            let n = if self.writing_on(&n.id) {
+                let mut q = n.clone();
+                q.text.clear();
+                quiet = q;
+                &quiet
+            } else {
+                n
+            };
             if let Some(el) = self.node_element(n, sr, k, &pictures, &shown) {
                 if n.kind == NodeKind::Frame {
                     frames.push(el);
@@ -1678,13 +2373,61 @@ impl Render for BoardView {
                 };
                 let c = c.map(to_screen);
                 let picked = self.edge.as_deref() == Some(e.id.as_str());
-                if !e.label.is_empty() {
+                if !e.label.is_empty() && !self.writing_on(&e.id) {
                     let m = bezier(&c, 0.5);
                     labels.push(self.label(&e.label, m, k));
                 }
                 wires.push((c, picked));
             }
         }
+        let mut draft = None;
+        if let Some(Drag::Draw {
+            tool,
+            from,
+            to,
+            start,
+            ..
+        }) = &self.drag
+        {
+            if *tool == Tool::Arrow {
+                let a = start
+                    .as_ref()
+                    .and_then(|id| self.board.as_ref()?.node(id))
+                    .map(|o| {
+                        edge_point(
+                            self.rect(o, window),
+                            Rect {
+                                x: to.0,
+                                y: to.1,
+                                w: 0.0,
+                                h: 0.0,
+                            },
+                            10.0,
+                        )
+                    })
+                    .unwrap_or(*from);
+                arrows.push((to_screen(a), to_screen(*to), true));
+            } else {
+                let (a, b) = (to_screen(*from), to_screen(*to));
+                draft = Some(
+                    div()
+                        .absolute()
+                        .left(px(a.0.min(b.0)))
+                        .top(px(a.1.min(b.1)))
+                        .w(px((a.0 - b.0).abs()))
+                        .h(px((a.1 - b.1).abs()))
+                        .border(px((unit::LINE * k).max(1.0)))
+                        .border_color(pal.accent)
+                        .when(*tool == Tool::Circle, |el| el.rounded_full())
+                        .when(*tool == Tool::Box, |el| {
+                            el.rounded(px(unit::SHAPE_CORNER * k))
+                        }),
+                );
+            }
+        }
+        let pen = self.pen_element(k, window);
+        let ctx_bar = self.ctx_bar(window, cx);
+        let tray = self.tray_panel(window, cx);
         let marquee = match &self.drag {
             Some(Drag::Marquee { from, to }) => {
                 let (a, b) = (to_screen(*from), to_screen(*to));
@@ -1795,6 +2538,7 @@ impl Render for BoardView {
         .size_full();
 
         let cursor = match &self.drag {
+            _ if self.tool != Tool::Select => CursorStyle::Crosshair,
             Some(Drag::Pan { .. }) => CursorStyle::ClosedHand,
             Some(Drag::Resize { .. }) => CursorStyle::ResizeUpLeftDownRight,
             Some(_) => CursorStyle::Arrow,
@@ -1824,6 +2568,10 @@ impl Render for BoardView {
             .on_scroll_wheel(
                 cx.listener(|this, ev: &ScrollWheelEvent, window, cx| this.wheel(ev, window, cx)),
             )
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                let at = this.pointer.get();
+                this.put_files(paths.paths().to_vec(), at, window, cx)
+            }))
             .child(watcher)
             .children(frames)
             .child(wires_layer)
@@ -1831,6 +2579,8 @@ impl Render for BoardView {
             .children(labels)
             .children(rings)
             .children(marquee)
+            .children(draft)
+            .children(pen)
             .when(empty, |el| {
                 el.child(
                     div()
@@ -1858,6 +2608,8 @@ impl Render for BoardView {
                 )
             })
             .children(self.owner_tag(cx))
+            .children(tray)
+            .children(ctx_bar)
             .child(self.dock(window, cx))
     }
 }
@@ -1952,6 +2704,7 @@ impl BoardView {
     fn dock(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let pal = self.pal;
         let zoom = format!("{}%", (self.view.z * 100.0).round());
+        let waiting = self.board.as_ref().map_or(0, |b| b.tray.len());
         div()
             .absolute()
             .bottom(theme::r(18.0))
@@ -1967,6 +2720,35 @@ impl BoardView {
                     .flex()
                     .items_center()
                     .gap(theme::r(3.0))
+                    .children(Tool::ALL.iter().map(|(tool, name, key, icon)| {
+                        let tool = *tool;
+                        Button::new(SharedString::from(format!("board-tool-{name}")), *name, pal)
+                            .kind(ButtonKind::Quiet)
+                            .icon(icon)
+                            .selected(self.tool == tool)
+                            .tooltip(*name, Some(key))
+                            .on_click(cx.listener(move |this, _, _, cx| this.pick_tool(tool, cx)))
+                    }))
+                    .child(
+                        div()
+                            .w(theme::hairline(window))
+                            .h(theme::r(20.0))
+                            .mx(theme::r(5.0))
+                            .bg(pal.line_strong),
+                    )
+                    .when(waiting > 0, |el| {
+                        el.child(
+                            Button::new("board-tray", format!("To place {waiting}"), pal)
+                                .kind(ButtonKind::Quiet)
+                                .icon(assets::TRAY)
+                                .selected(self.tray_open)
+                                .tooltip("Things not on the board yet", None)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.tray_open = !this.tray_open;
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("board-fit", zoom, pal)
                             .kind(ButtonKind::Quiet)
@@ -1975,6 +2757,278 @@ impl BoardView {
                     ),
             )
             .into_any_element()
+    }
+}
+
+impl BoardView {
+    /// The words being written, in place, at the size they'll have.
+    fn pen_element(&self, k: f32, window: &Window) -> Option<AnyElement> {
+        let pen = self.pen.as_ref()?;
+        let pal = self.pal;
+        let to_screen = |p: (f32, f32)| (p.0 * k + self.view.x, p.1 * k + self.view.y);
+        let b = self.board.as_ref();
+        let mut size = unit::TEXT;
+        let mut bold = false;
+        let mut boxed = false;
+        let (x, y, w) = match &pen.what {
+            Writing::New { x, y } => {
+                let (sx, sy) = to_screen((*x, *y));
+                (sx, sy, 240.0 * k)
+            }
+            Writing::Node(id) => {
+                let n = b?.node(id)?;
+                if n.kind == NodeKind::Arrow {
+                    let (a, z) = self.arrow_ends(n, window)?;
+                    let (mx, my) = to_screen(((a.0 + z.0) / 2.0, (a.1 + z.1) / 2.0));
+                    boxed = true;
+                    (mx - 120.0 * k, my - 12.0 * k, 240.0 * k)
+                } else {
+                    let r = self.screen(self.rect(n, window), window);
+                    match n.kind {
+                        NodeKind::Frame => {
+                            bold = true;
+                            (r.x + 18.0 * k, r.y + 12.0 * k, (r.w - 36.0 * k).max(80.0))
+                        }
+                        NodeKind::Box | NodeKind::Circle => (
+                            r.x + 12.0 * k,
+                            r.y + r.h / 2.0 - 12.0 * k,
+                            (r.w - 24.0 * k).max(60.0),
+                        ),
+                        _ => {
+                            if n.big {
+                                size = unit::TEXT_BIG;
+                                bold = true;
+                            }
+                            (r.x, r.y, r.w)
+                        }
+                    }
+                }
+            }
+            Writing::Edge(id) => {
+                let e = b?.edges.iter().find(|e| e.id == *id)?;
+                let c = self.curve(&e.from, &e.to, window)?.map(to_screen);
+                let (mx, my) = bezier(&c, 0.5);
+                boxed = true;
+                (mx - 120.0 * k, my - 12.0 * k, 240.0 * k)
+            }
+        };
+        let line = if size == unit::TEXT_BIG { 1.15 } else { 1.4 };
+        Some(
+            div()
+                .absolute()
+                .left(px(x - 4.0))
+                .top(px(y - 3.0))
+                .w(px(w + 8.0))
+                .px(px(4.0))
+                .py(px(2.0))
+                .rounded(px(6.0))
+                .border(px(1.0))
+                .border_color(pal.accent.opacity(0.7))
+                .when(boxed, |el| el.bg(self.ground()))
+                .child(
+                    Input::new(&pen.input)
+                        .appearance(false)
+                        .bordered(false)
+                        .focus_bordered(false)
+                        .p_0()
+                        .font_family(theme::SANS)
+                        .text_size(px((size * k).max(9.0)))
+                        .line_height(px((size * line * k).max(12.0)))
+                        .when(bold, |el| el.font_weight(FontWeight::SEMIBOLD))
+                        .text_color(pal.text),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The selection's box on screen: what the bar under it hangs from.
+    fn selection_box(&self, window: &Window) -> Option<Rect> {
+        let b = self.board.as_ref()?;
+        let to_screen = |p: (f32, f32)| {
+            let k = self.k(window);
+            (p.0 * k + self.view.x, p.1 * k + self.view.y)
+        };
+        let mut pts: Vec<(f32, f32)> = Vec::new();
+        if let Some(e) = self
+            .edge
+            .as_ref()
+            .and_then(|e| b.edges.iter().find(|x| x.id == *e))
+        {
+            let c = self.curve(&e.from, &e.to, window)?;
+            pts.extend((0..=8).map(|i| to_screen(bezier(&c, i as f32 / 8.0))));
+        }
+        for n in b.nodes.iter().filter(|n| self.sel.contains(&n.id)) {
+            if n.kind == NodeKind::Arrow {
+                if let Some((a, z)) = self.arrow_ends(n, window) {
+                    pts.push(to_screen(a));
+                    pts.push(to_screen(z));
+                }
+                continue;
+            }
+            let r = self.screen(self.rect(n, window), window);
+            pts.push((r.x, r.y));
+            pts.push((r.x + r.w, r.y + r.h));
+        }
+        let first = *pts.first()?;
+        let (x0, y0, x1, y1) = pts
+            .iter()
+            .fold((first.0, first.1, first.0, first.1), |a, p| {
+                (a.0.min(p.0), a.1.min(p.1), a.2.max(p.0), a.3.max(p.1))
+            });
+        Some(Rect {
+            x: x0,
+            y: y0,
+            w: x1 - x0,
+            h: y1 - y0,
+        })
+    }
+
+    /// The small bar under what's selected, with only what fits it.
+    fn ctx_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let acts = self.acts();
+        if acts.is_empty() {
+            return None;
+        }
+        let pal = self.pal;
+        let sel = self.selection_box(window)?;
+        let size = self.last?.size;
+        let (bw, bh) = (f32::from(size.width), f32::from(size.height));
+        let unit = unit_px(window);
+        // About how wide it is: each button's words and padding.
+        let wide = acts
+            .iter()
+            .map(|(_, l)| l.chars().count() as f32 * 7.4 + 24.0)
+            .sum::<f32>()
+            * unit
+            + 12.0;
+        let high = 42.0 * unit;
+        let (floor, ceil) = (bh - 78.0 * unit, 12.0);
+        let mut top = sel.y + sel.h + 14.0;
+        if top + high > floor {
+            top = sel.y - high - 14.0;
+        }
+        if top < ceil {
+            top = (floor - high).max(ceil);
+        }
+        let mid = (sel.x + sel.w / 2.0).clamp(
+            12.0 + wide / 2.0,
+            (bw - 12.0 - wide / 2.0).max(12.0 + wide / 2.0),
+        );
+        Some(
+            div()
+                .absolute()
+                .left(px(mid - 400.0))
+                .top(px(top))
+                .w(px(800.0))
+                .flex()
+                .justify_center()
+                .child(
+                    float_panel(pal, window)
+                        .id("board-ctx")
+                        .occlude()
+                        .p(theme::r(4.0))
+                        .flex()
+                        .items_center()
+                        .gap(theme::r(2.0))
+                        .children(acts.into_iter().enumerate().map(|(i, (act, label))| {
+                            Button::new(
+                                gpui::ElementId::NamedInteger("board-act".into(), i as u64),
+                                label,
+                                pal,
+                            )
+                            .kind(ButtonKind::Quiet)
+                            .on_click(
+                                cx.listener(move |this, _, window, cx| this.act(act, window, cx)),
+                            )
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// To place: what agents added, waiting for you to put it on the board.
+    fn tray_panel(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let b = self.board.as_ref()?;
+        if !self.tray_open || b.tray.is_empty() {
+            return None;
+        }
+        let pal = self.pal;
+        let rows = b.tray.iter().map(|t| {
+            let thing = self.things.get(&t.item.to_ascii_uppercase());
+            let title = thing.map_or_else(|| t.item.clone(), |x| x.title.clone());
+            let picture = thing
+                .and_then(|x| x.path.as_ref())
+                .and_then(|p| self.copies.get(p))
+                .and_then(|c| c.small.clone().or_else(|| c.mid.clone()));
+            let item = t.item.clone();
+            div()
+                .id(SharedString::from(format!("board-tray-{}", t.item)))
+                .flex()
+                .flex_col()
+                .gap(theme::r(5.0))
+                .cursor_pointer()
+                .when_some(picture, |el, p| {
+                    el.child(
+                        img(p)
+                            .w_full()
+                            .h(theme::r(104.0))
+                            .rounded(theme::r(8.0))
+                            .object_fit(ObjectFit::Cover),
+                    )
+                })
+                .child(
+                    div()
+                        .px(theme::r(3.0))
+                        .text_token(theme::SMALL)
+                        .text_color(pal.muted)
+                        .truncate()
+                        .child(title),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.place_from_tray(item.clone(), window, cx)
+                }))
+        });
+        let rows: Vec<_> = rows.collect();
+        let close =
+            crate::components::icon_button("board-tray-close", assets::CLOSE, pal, window, cx)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.tray_open = false;
+                    cx.notify();
+                }));
+        Some(
+            float_panel(pal, window)
+                .id("board-tray")
+                .occlude()
+                .absolute()
+                .right(theme::r(14.0))
+                .top(theme::r(14.0))
+                .w(theme::r(184.0))
+                .max_h(gpui::relative(0.8))
+                .p(theme::r(10.0))
+                .flex()
+                .flex_col()
+                .gap(theme::r(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .pl(theme::r(4.0))
+                        .text_token(theme::BODY_MEDIUM)
+                        .text_color(pal.text)
+                        .child(div().flex_1().child("To place"))
+                        .child(close),
+                )
+                .child(
+                    div()
+                        .id("board-tray-list")
+                        .flex()
+                        .flex_col()
+                        .gap(theme::r(10.0))
+                        .overflow_y_scroll()
+                        .children(rows),
+                )
+                .into_any_element(),
+        )
     }
 }
 

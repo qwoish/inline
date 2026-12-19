@@ -75,6 +75,13 @@ impl NodeKind {
     pub fn is_media(self) -> bool {
         matches!(self, NodeKind::Picture | NodeKind::Gif | NodeKind::Video)
     }
+    /// Has words you write on it: text, shapes, a frame's name and an arrow's words.
+    pub fn takes_words(self) -> bool {
+        matches!(
+            self,
+            NodeKind::Text | NodeKind::Box | NodeKind::Circle | NodeKind::Frame | NodeKind::Arrow
+        )
+    }
 }
 
 /// Where an arrow ends: on a node, or at a point on the board.
@@ -346,7 +353,8 @@ pub enum BoardEdit {
         nodes: Vec<(usize, Value)>,
         edges: Vec<Value>,
     },
-    /// Puts something waiting in To place on the board. For the user.
+    /// Puts something waiting in To place on the board. For the user. A width or height of
+    /// 0 gives the thing its own size.
     FromTray {
         item: String,
         x: f64,
@@ -1745,7 +1753,9 @@ impl Editor<'_> {
             .filter(|t| !t.item.eq_ignore_ascii_case(item))
             .collect();
         self.parts.meta.insert("tray".into(), tray_json(&left));
-        self.add(NewNode::new(What::Item(item.into())).at(x, y).size(w, h))
+        // No size: the thing's own.
+        let n = NewNode::new(What::Item(item.into())).at(x, y);
+        self.add(if w > 0.0 && h > 0.0 { n.size(w, h) } else { n })
     }
 }
 

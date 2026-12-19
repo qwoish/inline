@@ -159,6 +159,25 @@ pub fn post_mouse_to_own(
     }
 }
 
+/// Says Shift is held, or let go, for this thread only, for test runs. GPUI reads Shift with
+/// `GetKeyState`, which answers from the calling thread's own key state, so this changes what
+/// Inline's window sees and nothing else: no key is sent anywhere.
+pub fn hold_shift_in_this_thread(down: bool) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyboardState, SetKeyboardState, VK_LSHIFT, VK_SHIFT,
+    };
+    let mut keys = [0u8; 256];
+    // SAFETY: Reading and writing this thread's own 256-byte key state array.
+    unsafe {
+        if GetKeyboardState(&mut keys).is_ok() {
+            let v = if down { 0x80 } else { 0 };
+            keys[VK_SHIFT.0 as usize] = v;
+            keys[VK_LSHIFT.0 as usize] = v;
+            let _ = SetKeyboardState(&keys);
+        }
+    }
+}
+
 /// Turns the mouse wheel over one of Inline's own windows, for test runs: `notches` up (more
 /// than 0) or down. `at` is in the window's device px; Windows sends the wheel in screen px.
 pub fn post_wheel_to_own(raw_hwnd: isize, at: (i32, i32), notches: i32) {
@@ -546,6 +565,109 @@ pub fn open_url(url: &str) -> Result<(), String> {
         Err(format!("Could not open {trimmed} in your browser."))
     } else {
         Ok(())
+    }
+}
+
+/// Opens a file in the program Windows uses for it, such as a video in the user's player.
+pub fn open_file(path: &Path) -> Result<(), String> {
+    if !path.is_file() {
+        return Err("That file isn't there any more.".into());
+    }
+    let op = wide("open");
+    let target = wide(&path.to_string_lossy());
+    // SAFETY: Standard ShellExecuteW "open" on an existing file.
+    let res = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(op.as_ptr()),
+            PCWSTR(target.as_ptr()),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
+    if (res.0 as isize) <= 32 {
+        Err("Windows has no program to open that file.".into())
+    } else {
+        Ok(())
+    }
+}
+
+/// A video's first frame as Windows shows it in Explorer, at most `size` px across, from the
+/// thumbnail maker Windows has for it. None when Windows has none (it never falls back to an
+/// icon).
+pub fn video_still(path: &Path, size: u32) -> Option<image::DynamicImage> {
+    use windows::Win32::Foundation::SIZE;
+    use windows::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
+        DeleteObject, GetDIBits, GetObjectW, HGDIOBJ,
+    };
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+    use windows::Win32::UI::Shell::{
+        IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK,
+        SIIGBF_THUMBNAILONLY,
+    };
+    let target = wide(&path.to_string_lossy());
+    // SAFETY: COM is started and stopped on this thread around the call; the bitmap Windows
+    // hands back is read into a buffer of exactly its size and then deleted.
+    unsafe {
+        let started = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        let out = (|| {
+            let factory: IShellItemImageFactory =
+                SHCreateItemFromParsingName(PCWSTR(target.as_ptr()), None).ok()?;
+            let side = size as i32;
+            let bitmap = factory
+                .GetImage(
+                    SIZE { cx: side, cy: side },
+                    SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK,
+                )
+                .ok()?;
+            let mut bm = BITMAP::default();
+            let got = GetObjectW(
+                HGDIOBJ(bitmap.0),
+                std::mem::size_of::<BITMAP>() as i32,
+                Some(&mut bm as *mut BITMAP as *mut core::ffi::c_void),
+            );
+            let (w, h) = (bm.bmWidth, bm.bmHeight.abs());
+            let mut pixels = vec![0u8; (w.max(0) * h * 4) as usize];
+            let mut info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let dc = CreateCompatibleDC(None);
+            let rows = GetDIBits(
+                dc,
+                bitmap,
+                0,
+                h as u32,
+                Some(pixels.as_mut_ptr() as *mut core::ffi::c_void),
+                &mut info,
+                DIB_RGB_COLORS,
+            );
+            let _ = DeleteDC(dc);
+            let _ = DeleteObject(HGDIOBJ(bitmap.0));
+            if got == 0 || rows == 0 || w <= 0 || h <= 0 {
+                return None;
+            }
+            for p in pixels.as_chunks_mut::<4>().0 {
+                p.swap(0, 2);
+                p[3] = 255;
+            }
+            image::RgbaImage::from_raw(w as u32, h as u32, pixels)
+                .map(image::DynamicImage::ImageRgba8)
+        })();
+        if started {
+            CoUninitialize();
+        }
+        out
     }
 }
 

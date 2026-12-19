@@ -552,3 +552,41 @@ fn a_200_picture_board_reads_and_edits_quickly() {
     // Generous, so a busy machine doesn't fail it; the figures go in the report.
     assert!(read.as_millis() < 500 && one.as_millis() < 2000 && all.as_millis() < 5000);
 }
+
+#[test]
+fn what_waits_in_to_place_goes_on_at_its_own_size_and_selects_by_its_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = user(dir.path());
+    let ag = agent(dir.path());
+    let b = v.new_board("Refs", None, Some(true)).unwrap();
+    let pic = picture(&v, "shared pic", true);
+    ag.edit_board(
+        &b.slug,
+        vec![BoardEdit::Add(NewNode::new(What::Item(pic.clone())))],
+    )
+    .unwrap();
+    assert_eq!(v.find_board(&b.slug).unwrap().tray.len(), 1);
+
+    // No size given: the picture's own, as when it's added straight on.
+    let r = v
+        .edit_board(
+            &b.slug,
+            vec![BoardEdit::FromTray {
+                item: pic.clone(),
+                x: 100.0,
+                y: 50.0,
+                w: 0.0,
+                h: 0.0,
+            }],
+        )
+        .unwrap();
+    let id = r.ids[0]
+        .clone()
+        .expect("the new node's id, for the app to select");
+    let n = r.board.node(&id).unwrap().clone();
+    assert_eq!((n.x, n.y), (100, 50));
+    assert!(n.w > 0 && n.h > 0, "a size of its own: {}x{}", n.w, n.h);
+    assert!(r.board.tray.is_empty());
+    assert_eq!(n.kind, NodeKind::Picture);
+    assert!(NodeKind::Text.takes_words() && !NodeKind::Picture.takes_words());
+}

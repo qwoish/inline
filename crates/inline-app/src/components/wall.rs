@@ -6,9 +6,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, InteractiveElement, IntoElement, MouseButton, ObjectFit,
-    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, StyledImage,
-    Window, div, img, prelude::FluentBuilder,
+    AnyElement, App, ElementId, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ObjectFit, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage, Window, div, img, prelude::FluentBuilder,
 };
 
 use crate::components::{ClickHandler, StrHandler, keyboard_target, motion};
@@ -47,7 +47,11 @@ pub struct Wall {
     edge_px: f32,
     width_px: Option<f32>,
     on_select: Option<StrHandler>,
+    on_menu: Option<TileMenuHandler>,
 }
+
+/// A right-click on a tile: its id and where the mouse was.
+pub type TileMenuHandler = Rc<dyn Fn(&str, &MouseDownEvent, &mut Window, &mut App) + 'static>;
 
 impl Wall {
     pub fn new(palette: Palette, tiles: Vec<WallTile>) -> Self {
@@ -57,6 +61,7 @@ impl Wall {
             edge_px: theme::WALL_GAP_PX,
             width_px: None,
             on_select: None,
+            on_menu: None,
         }
     }
 
@@ -75,6 +80,11 @@ impl Wall {
 
     pub fn on_select(mut self, f: StrHandler) -> Self {
         self.on_select = Some(f);
+        self
+    }
+
+    pub fn on_menu(mut self, f: TileMenuHandler) -> Self {
+        self.on_menu = Some(f);
         self
     }
 }
@@ -150,7 +160,9 @@ impl Wall {
         let (h, on_hover) = motion::hover(id.clone(), window, cx);
         let line = theme::hairline(window);
         let pick = self.on_select.clone();
+        let menu = self.on_menu.clone();
         let key = tile.id.clone();
+        let menu_key = tile.id.clone();
         let el = keyboard_target(div().id(id), pal, window)
             .relative()
             .w_full()
@@ -160,6 +172,12 @@ impl Wall {
             .on_hover(on_hover)
             .when_some(pick, |el, f| {
                 el.on_click(move |_, window, cx| f(&key, window, cx))
+            })
+            .when_some(menu, |el, f| {
+                el.on_mouse_down(MouseButton::Right, move |ev, window, cx| {
+                    cx.stop_propagation();
+                    f(&menu_key, ev, window, cx)
+                })
             });
         match &tile.face {
             TileFace::Picture {

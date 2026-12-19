@@ -533,6 +533,7 @@ impl MainWindow {
                     Wall::new(pal, tiles)
                         .inset()
                         .on_select(on_select.clone())
+                        .on_menu(self.item_menu_handler(cx))
                         .into_any_element(),
                 );
             }

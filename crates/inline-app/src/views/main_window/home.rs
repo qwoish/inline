@@ -111,6 +111,11 @@ impl MainWindow {
         )
         .tall()
         .on_go(open)
+        .on_menu({
+            let items = self.item_menu_handler(cx);
+            let id = note.id.clone();
+            Rc::new(move |_, ev, window, cx| items(&id, ev, window, cx))
+        })
         .into_any_element()
     }
 
