@@ -41,6 +41,7 @@ mod boards;
 mod drive;
 mod gallery;
 mod home;
+mod make;
 mod notes;
 mod projects;
 mod saved;
@@ -356,6 +357,7 @@ pub struct MainWindow {
     list_drag: Option<(gpui::Pixels, f32)>,
     /// Settings floats over the page, which stays as it was underneath.
     settings_open: bool,
+    make: make::MakeUi,
     copied: bool,
     toasts: Vec<ToastItem>,
     next_toast_id: u64,
@@ -626,6 +628,7 @@ impl MainWindow {
             keyboard_focus: false,
             list_drag: None,
             settings_open: opts.start_settings_open,
+            make: Default::default(),
             copied: false,
             toasts: Vec::new(),
             next_toast_id: 1,
@@ -4444,6 +4447,8 @@ impl Render for MainWindow {
             .when_some(shell_menu, |el, m| el.child(m))
             .when(self.search_open, |el| el.child(self.render_go(cx)))
             .when_some(rename, |el, m| el.child(m))
+            .when_some(self.render_make_menu(window, cx), |el, m| el.child(m))
+            .when_some(self.render_profile_naming(window, cx), |el, m| el.child(m))
             .when_some(self.render_settings_float(window, cx), |el, m| el.child(m))
             .when_some(self.render_list_drag(cx), |el, m| el.child(m))
             .when_some(self.render_side_drag(cx), |el, m| el.child(m))

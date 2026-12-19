@@ -17,8 +17,8 @@ use inline_core::NoteFilter;
 use super::{ActivePage, MainWindow};
 use crate::components::sidebar::{self, rail_order};
 use crate::components::{
-    ActionMenu, GoHandler, GoMenuHandler, GoPanel, GoPanelRow, How, ListGroup, ListRow, SideList,
-    Sidebar, TitleBar, TitleBarTab, dismiss_layer, menu_at, motion,
+    ActionMenu, GoHandler, GoMenuHandler, GoPanel, GoPanelRow, How, ListGroup, ListRow, Make,
+    SideList, Sidebar, TitleBar, TitleBarTab, dismiss_layer, menu_at, motion,
 };
 use crate::settings::AppSettings;
 use crate::tabs::{Address, Kind, ProfileView, Tabs};
@@ -131,6 +131,8 @@ struct Found {
 #[derive(Debug, Clone)]
 enum GoTo {
     Place(Address),
+    /// Make a new one, with this name if one was typed.
+    Make(Make, String),
     /// A rule, reference or memory, on its profile's page.
     Item(String, String),
     /// A saved website or picture.
@@ -533,6 +535,7 @@ impl MainWindow {
 
     /// Closes every menu and panel over the page.
     pub(super) fn close_floats(&mut self) {
+        self.make.open = false;
         self.shell.menu = None;
         self.shell.list_over = false;
         self.search_open = false;
@@ -612,6 +615,11 @@ impl MainWindow {
     ) -> bool {
         let key = ev.keystroke.key.as_str();
         let mods = ev.keystroke.modifiers;
+        if key == "escape" && self.make.open {
+            self.make.open = false;
+            cx.notify();
+            return true;
+        }
         if key == "escape" && self.settings_open && self.recording.is_none() {
             self.close_settings(cx);
             return true;
@@ -1030,6 +1038,30 @@ impl MainWindow {
             }));
         }
         found.truncate(FOUND);
+        // `!n`, `!b` and `!p` also make one: first, so Enter makes it.
+        let make = match only {
+            Some(Kind::Notes) => Some(Make::Note),
+            Some(Kind::Boards) => Some(Make::Board),
+            Some(Kind::Profiles) => Some(Make::Profile),
+            _ => None,
+        };
+        if let Some(m) = make {
+            found.insert(
+                0,
+                Found {
+                    row: GoPanelRow {
+                        kind: m.kind(),
+                        title: if query.is_empty() {
+                            m.title().to_string()
+                        } else {
+                            format!("{} “{query}”", m.title())
+                        },
+                        place: "Make it".into(),
+                    },
+                    to: GoTo::Make(m, query.to_string()),
+                },
+            );
+        }
         self.shell.found = found;
         self.search_selected = 0;
         self.shell.found_scroll.set_offset(Point::default());
@@ -1093,6 +1125,10 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Enter reaches here twice, from the field and from the window: once is enough.
+        if !self.search_open {
+            return;
+        }
         let Some(found) = self.shell.found.get(i).cloned() else {
             return;
         };
@@ -1103,6 +1139,12 @@ impl MainWindow {
         };
         self.search_open = false;
         match found.to {
+            GoTo::Make(m, name) => {
+                self.make_new(m, Some(name), window, cx);
+                if self.make_is_naming() {
+                    return;
+                }
+            }
             GoTo::Place(a) => self.go_to(&a, how, window, cx),
             GoTo::Item(profile, id) => {
                 self.go_to(
@@ -1198,9 +1240,7 @@ impl MainWindow {
         )
         .inbox_open(self.inbox_open)
         .live(self.live_controls(window, cx))
-        .on_home(cx.listener(|this, _, window, cx| {
-            this.go_to(&Address::Home, How::Here, window, cx);
-        }))
+        .on_home(cx.listener(|this, _, _, cx| this.toggle_make_menu(cx)))
         .on_back(back)
         .on_show_list(show_list)
         .on_tab(cx.listener(|this, i: &usize, window, cx| this.select_tab(*i, window, cx)))

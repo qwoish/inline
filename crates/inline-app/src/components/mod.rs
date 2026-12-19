@@ -12,6 +12,7 @@ pub mod guide;
 pub mod home_page;
 pub mod inline_editor;
 pub mod knock_page;
+pub mod make_menu;
 pub mod markup_stage;
 pub mod markup_tools;
 pub mod needs_you;
@@ -49,6 +50,7 @@ pub use guide::{
 };
 pub use home_page::HomePage;
 pub use inline_editor::InlineEditor;
+pub use make_menu::{Make, MakeMenu};
 pub use needs_you::{FixBox, ProjectList};
 pub use notes::{
     ActionMenu, AddBox, Anchor, DatedParts, KeyHandler, PartLook, PasteHandler, TitleList,
