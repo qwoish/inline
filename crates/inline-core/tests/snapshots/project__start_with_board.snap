@@ -1,0 +1,12 @@
+---
+source: crates/inline-core/tests/project.rs
+expression: "w.clean(&r.text[r.text.find(\"# Project\").unwrap()..])"
+---
+# Project: Current
+The editor app, built on the Forge engine.
+Load these profiles before work in their areas: ui.
+Tests: not set. Find the command that proves a change yourself, and say which you used.
+Data: not set. Keep large files and test output out of the project's folder, in your scratch folder.
+It has a board, Current pictures (current-pictures): read it with board show; what you add waits in To place for the user.
+Messages: if you can run a command in the background, keep `inl msg wait --agent <your name>` running; it returns when the user or another agent writes to you. Answer, then run it again.
+Ask before changing anything under engine/.

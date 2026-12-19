@@ -25,6 +25,8 @@ pub struct TitleBarAnchors {
 pub struct TitleBarTab {
     pub title: String,
     pub kind: Kind,
+    /// Something new arrived (an agent added to a board): a small dot on its icon.
+    pub news: bool,
 }
 
 pub type TabMenuHandler = Rc<dyn Fn(usize, &MouseDownEvent, &mut Window, &mut App) + 'static>;
@@ -243,11 +245,16 @@ impl TitleBar {
                 })
             })
             .child(
-                svg()
-                    .path(kind_icon(tab.kind))
-                    .size(theme::icon_small())
+                div()
+                    .relative()
                     .flex_shrink_0()
-                    .text_color(color.opacity(0.8)),
+                    .child(
+                        svg()
+                            .path(kind_icon(tab.kind))
+                            .size(theme::icon_small())
+                            .text_color(color.opacity(0.8)),
+                    )
+                    .when(tab.news, |el| el.child(news_dot(pal, window))),
             )
             .child(
                 div()
@@ -265,6 +272,19 @@ impl TitleBar {
             .child(cross)
             .into_any_element()
     }
+}
+
+/// A small dot for something new, in the text colour: no colour of its own.
+pub fn news_dot(pal: Palette, window: &Window) -> impl IntoElement {
+    div()
+        .absolute()
+        .top(theme::r(-2.0))
+        .right(theme::r(-3.0))
+        .size(theme::r(7.0))
+        .rounded_full()
+        .bg(pal.text)
+        .border(theme::hairline(window))
+        .border_color(pal.shell)
 }
 
 fn recorder(cell: impl Fn(Bounds<Pixels>) + 'static) -> impl IntoElement {

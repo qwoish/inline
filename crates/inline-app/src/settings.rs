@@ -67,6 +67,9 @@ pub struct AppSettings {
     pub note_size: f32,
     /// Profiles whose References show as a board rather than a grid (`profile:<name>`).
     pub boards_for: Vec<String>,
+    /// For each board, when the newest thing an agent added was there while you looked, so
+    /// a dot shows only for what came after.
+    pub boards_seen: std::collections::BTreeMap<String, String>,
     /// The tab in front, and every open tab, so they come back when Inline opens again.
     pub tab: usize,
     pub tabs: Vec<crate::tabs::KeptTab>,
@@ -88,6 +91,7 @@ impl Default for AppSettings {
             list_px: crate::theme::LIST_PX,
             note_size: crate::theme::READ_PX,
             boards_for: Vec::new(),
+            boards_seen: Default::default(),
             tab: 0,
             tabs: Vec::new(),
         }
@@ -148,6 +152,7 @@ impl AppSettings {
         kept.list_px = self.list_px;
         kept.note_size = self.note_size;
         kept.boards_for = self.boards_for.clone();
+        kept.boards_seen = self.boards_seen.clone();
         kept.save(path)
     }
 
@@ -187,6 +192,7 @@ mod tests {
             list_px: 300.0,
             note_size: 19.0,
             boards_for: vec!["profile:ui".into()],
+            boards_seen: [("ideas".to_string(), "2026-12-19T10:00:00Z".to_string())].into(),
             tab: 1,
             tabs: crate::tabs::Tabs::default().keep(),
         };

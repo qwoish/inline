@@ -1,6 +1,6 @@
 //! `inl mcp`: the MCP server AI clients launch over stdio. Six tools for guidance
-//! (save also takes notes and letters), ack for letters, two for requests for review and
-//! two for plugins.
+//! (save also takes notes and letters), ack for letters, two for requests for review,
+//! two for plugins and one for boards (new tools go last, so the order stays).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -184,7 +184,60 @@ fn tools() -> Vec<Tool> {
                 "required": ["plugin", "action"]
             })),
         ),
+        Tool::new(
+            "board",
+            "Boards the user lays pictures, notes and words out on. list, show (a board in words), new, add, connect or remove. What you add waits in To place until the user puts it on the board, unless it goes in a frame you made. Never move or remove what the user placed.",
+            schema(json!({
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["list", "show", "new", "add", "connect", "remove"]},
+                    "board": {"type": "string", "description": "The board's name from list, or its id."},
+                    "title": {"type": "string", "description": "new: the board's name. add: a title for a picture or website saved on the way."},
+                    "about": {"type": "string", "description": "new: profile:<name> or project:<name>."},
+                    "id": {"type": "string", "description": "add: a saved picture, website or note, or a reference, by id. remove: the thing or arrow on the board."},
+                    "image": {"type": "string", "description": "add: an image file path, or base64 image data, saved first about the board's place."},
+                    "url": {"type": "string", "description": "add: a website."},
+                    "text": {"type": "string", "description": "add: words, or a shape's words."},
+                    "frame": {"type": "string", "description": "add: a frame with this name."},
+                    "shape": {"type": "string", "enum": ["box", "circle"]},
+                    "in": {"type": "string", "description": "add: put it in this frame you made (its id)."},
+                    "at": {"type": "string", "description": "add: x,y on the board."},
+                    "size": {"type": "string", "description": "add: width,height."},
+                    "from": {"type": "string", "description": "connect: the id of one thing."},
+                    "to": {"type": "string", "description": "connect: the id of the other."},
+                    "label": {"type": "string", "description": "connect: words on the arrow."}
+                },
+                "required": ["action"]
+            })),
+        ),
     ]
+}
+
+/// `x,y` as two numbers.
+fn pair_arg(args: &JsonObject, key: &str) -> Result<Option<(f64, f64)>, inline_core::Error> {
+    let Some(s) = arg(args, key) else {
+        return Ok(None);
+    };
+    let bad = || inline_core::Error::Invalid(format!("Give {key} as two numbers, such as 120,80."));
+    let (a, b) = s.split_once(',').ok_or_else(bad)?;
+    Ok(Some((
+        a.trim().parse().map_err(|_| bad())?,
+        b.trim().parse().map_err(|_| bad())?,
+    )))
+}
+
+/// What an edit to a board did, in words, as `inl board` says it.
+fn board_said(r: &inline_core::BoardEdited, done: String) -> String {
+    let mut out: Vec<String> = r.skipped.clone();
+    if r.to_place > 0 {
+        out.push(format!(
+            "Waiting in To place on {} until the user puts it on the board.",
+            r.board.title
+        ));
+    } else if r.op.is_some() {
+        out.push(done);
+    }
+    out.join("\n")
 }
 
 fn arg(args: &JsonObject, key: &str) -> Option<String> {
@@ -508,6 +561,119 @@ impl Server {
                     out.push_str(&format!("\nThe user's notes: {n}"));
                 }
                 text(out)
+            }
+            "board" => {
+                use inline_core::{BoardEdit, End, NewNode, What};
+                let v = vault()?;
+                match need(args, "action")?.as_str() {
+                    "list" => {
+                        let list = v.boards();
+                        if list.is_empty() {
+                            return text("No boards yet. Make one with action new.".into());
+                        }
+                        let lines: Vec<String> = list
+                            .into_iter()
+                            .map(|b| {
+                                let about =
+                                    b.about.map(|a| format!("  about {a}")).unwrap_or_default();
+                                let wait = if b.waiting > 0 {
+                                    format!(", {} to place", b.waiting)
+                                } else {
+                                    String::new()
+                                };
+                                format!("{}  {} ({} on it{wait}){about}", b.slug, b.title, b.items)
+                            })
+                            .collect();
+                        text(lines.join("\n"))
+                    }
+                    "show" => text(v.board_text(&need(args, "board")?)?),
+                    "new" => {
+                        let b = v.new_board(
+                            &need(args, "title")?,
+                            arg(args, "about").as_deref(),
+                            None,
+                        )?;
+                        let who = if b.shared {
+                            "shared with the user"
+                        } else {
+                            "private"
+                        };
+                        text(format!("Made the board {} ({}), {who}.", b.title, b.slug))
+                    }
+                    "add" => {
+                        let board = need(args, "board")?;
+                        let words = arg(args, "text");
+                        let what = match (
+                            arg(args, "id"),
+                            arg(args, "image"),
+                            arg(args, "url"),
+                            arg(args, "frame"),
+                            arg(args, "shape"),
+                        ) {
+                            (Some(id), None, None, None, None) => What::Item(id),
+                            (None, Some(i), None, None, None) => {
+                                What::Image(ImageInput::from_arg(&i)?)
+                            }
+                            (None, None, Some(u), None, None) => What::Url(u),
+                            (None, None, None, Some(f), None) => What::Frame(f),
+                            (None, None, None, None, Some(s)) if s == "circle" => {
+                                What::Circle(words.unwrap_or_default())
+                            }
+                            (None, None, None, None, Some(s)) if s == "box" => {
+                                What::Box(words.unwrap_or_default())
+                            }
+                            (None, None, None, None, None) if words.is_some() => {
+                                What::Text(words.unwrap_or_default())
+                            }
+                            _ => {
+                                return Err(inline_core::Error::Invalid(
+                                    "Add one thing: id, image, url, text, frame or shape.".into(),
+                                ));
+                            }
+                        };
+                        let mut n = NewNode::new(what);
+                        if let Some((x, y)) = pair_arg(args, "at")? {
+                            n = n.at(x, y);
+                        }
+                        if let Some((w, h)) = pair_arg(args, "size")? {
+                            n = n.size(w, h);
+                        }
+                        n.frame = arg(args, "in");
+                        n.title = arg(args, "title");
+                        let r = v.edit_board(&board, vec![BoardEdit::Add(n)])?;
+                        let id = r.ids.first().cloned().flatten().unwrap_or_default();
+                        text(board_said(&r, format!("Added {id} to {}.", r.board.title)))
+                    }
+                    "connect" => {
+                        let r = v.edit_board(
+                            &need(args, "board")?,
+                            vec![BoardEdit::Connect {
+                                from: End::Node(need(args, "from")?),
+                                to: End::Node(need(args, "to")?),
+                                label: arg(args, "label"),
+                            }],
+                        )?;
+                        let id = r.ids.first().cloned().flatten().unwrap_or_default();
+                        text(board_said(&r, format!("Added the arrow {id}.")))
+                    }
+                    "remove" => {
+                        let id = need(args, "id")?;
+                        let r = v.edit_board(
+                            &need(args, "board")?,
+                            vec![BoardEdit::Remove { id: id.clone() }],
+                        )?;
+                        text(board_said(
+                            &r,
+                            format!(
+                                "Took {id} off {}. Anything it showed is still in Inline.",
+                                r.board.title
+                            ),
+                        ))
+                    }
+                    other => Err(inline_core::Error::Invalid(format!(
+                        "A board's action is list, show, new, add, connect or remove, not {other}."
+                    ))),
+                }
             }
             other => Err(inline_core::Error::Invalid(format!(
                 "Unknown tool {other}."

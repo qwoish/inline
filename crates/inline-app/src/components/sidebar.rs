@@ -164,6 +164,8 @@ pub struct ListRow {
     pub depth: usize,
     /// The place's colour, at the end of the row.
     pub dab: Option<Hsla>,
+    /// Something new arrived (an agent added to a board): a small dot before the colour.
+    pub news: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -278,6 +280,7 @@ impl SideList {
             - (10.0 + 16.0 * row.depth as f32)
             - 10.0
             - if row.dab.is_some() { 20.0 } else { 0.0 }
+            - if row.news { 15.0 } else { 0.0 }
             - 2.0;
         let title = theme::cut_to(&row.title, theme::SMALL_MEDIUM, room, window);
         let el = div()
@@ -309,6 +312,15 @@ impl SideList {
                     .whitespace_nowrap()
                     .child(SharedString::from(title)),
             )
+            .when(row.news, |el| {
+                el.child(
+                    div()
+                        .flex_shrink_0()
+                        .size(theme::r(7.0))
+                        .rounded_full()
+                        .bg(pal.text),
+                )
+            })
             .when_some(row.dab, |el, c| {
                 el.child(
                     div()

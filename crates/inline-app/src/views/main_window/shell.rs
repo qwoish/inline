@@ -611,6 +611,7 @@ impl MainWindow {
             title: s.title.clone(),
             depth: 0,
             dab: None,
+            news: false,
         };
         let group = |heading: &str, rows: Vec<ListRow>| ListGroup {
             heading: heading.into(),
@@ -630,6 +631,7 @@ impl MainWindow {
                 title: "All notes and letters".into(),
                 depth: 0,
                 dab: None,
+                news: false,
             });
         }
         let groups = vec![
@@ -651,6 +653,7 @@ impl MainWindow {
             title: e.title.clone(),
             depth: e.depth,
             dab: Some(pal.dab(&e.name)),
+            news: false,
         });
         vec![ListGroup {
             heading: String::new(),
@@ -668,6 +671,7 @@ impl MainWindow {
                 title: p.title(),
                 depth: 0,
                 dab: Some(pal.dab(&p.name)),
+                news: false,
             })
             .collect();
         rows.sort_by_key(|r| r.title.to_lowercase());
@@ -1117,6 +1121,10 @@ impl MainWindow {
             .map(|t| TitleBarTab {
                 title: t.title.clone(),
                 kind: t.here().kind(),
+                news: match t.here() {
+                    Address::Board(slug) => self.board_news(slug),
+                    _ => false,
+                },
             })
             .collect();
         let back = self.shell.tabs.can_go_back().then(|| {

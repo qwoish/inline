@@ -255,6 +255,9 @@ pub struct BoardSummary {
     pub shared: bool,
     pub items: usize,
     pub waiting: usize,
+    /// When an agent last added something to To place, if anything of an agent's waits there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub newest: Option<String>,
     #[serde(skip)]
     pub modified: Option<SystemTime>,
 }
@@ -603,6 +606,12 @@ impl Vault {
                 shared: b.shared,
                 items: b.nodes.len(),
                 waiting: b.tray.len(),
+                newest: b
+                    .tray
+                    .iter()
+                    .filter(|t| !is_user(&t.by))
+                    .map(|t| t.at.clone())
+                    .max(),
                 modified: b.modified,
             })
             .collect();

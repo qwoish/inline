@@ -807,3 +807,75 @@ fn a_free_spot_is_clear_of_everything_and_near_where_you_look() {
     );
     assert!((x - n.x).abs() < 600 && (y - n.y).abs() < 600);
 }
+
+fn dir_bytes(p: &std::path::Path) -> (u64, usize) {
+    let mut total = (0, 0);
+    if let Ok(entries) = fs::read_dir(p) {
+        for e in entries.flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                let (b, n) = dir_bytes(&path);
+                total = (total.0 + b, total.1 + n);
+            } else if let Ok(m) = e.metadata() {
+                total = (total.0 + m.len(), total.1 + 1);
+            }
+        }
+    }
+    total
+}
+
+/// What history adds over a long session on a big board: 500 single moves, as a user
+/// dragging things about for an afternoon. Run with
+/// `cargo test -p inline-core --test boards -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn what_history_adds_over_a_long_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = user(tmp.path());
+    v.new_board("Big", None, Some(true)).unwrap();
+    let pics: Vec<String> = (0..200)
+        .map(|i| picture(&v, &format!("Picture {i}"), true))
+        .collect();
+    let adds = pics
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            BoardEdit::Add(
+                NewNode::new(What::Item(p.clone()))
+                    .at((i % 20) as f64 * 360.0, (i / 20) as f64 * 280.0)
+                    .size(340.0, 255.0),
+            )
+        })
+        .collect();
+    let ids: Vec<String> = v
+        .edit_board("big", adds)
+        .unwrap()
+        .ids
+        .into_iter()
+        .flatten()
+        .collect();
+    let inline = tmp.path().join(".inline");
+    let (h0, n0) = dir_bytes(&inline.join("history"));
+    let log0 = fs::metadata(inline.join("log.jsonl")).map_or(0, |m| m.len());
+    let (all0, _) = dir_bytes(&inline);
+    let board = fs::metadata(tmp.path().join("boards/big.canvas"))
+        .unwrap()
+        .len();
+    let t = Instant::now();
+    for i in 0..500 {
+        let id = &ids[(i * 37) % ids.len()];
+        v.edit_board("big", vec![place(id, (i * 3) as f64, (i * 2) as f64)])
+            .unwrap();
+    }
+    let took = t.elapsed();
+    let (h1, n1) = dir_bytes(&inline.join("history"));
+    let log1 = fs::metadata(inline.join("log.jsonl")).map_or(0, |m| m.len());
+    let (all1, _) = dir_bytes(&inline);
+    eprintln!(
+        "500 moves on a {board}-byte board in {took:?}: history +{} bytes in +{} files, log +{} bytes, .inline +{} bytes in all",
+        h1 - h0,
+        n1 - n0,
+        log1 - log0,
+        all1 - all0
+    );
+}

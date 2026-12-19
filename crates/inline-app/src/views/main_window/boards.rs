@@ -390,6 +390,7 @@ impl MainWindow {
                 .about
                 .as_deref()
                 .map(|a| pal.dab(a.split_once(':').map_or(a, |(_, n)| n))),
+            news: self.board_news(&b.slug),
         };
         let mut own: Vec<ListRow> = self
             .boards
@@ -481,6 +482,7 @@ impl MainWindow {
     /// Boards that aren't in front let their pictures go; ones no tab shows are closed.
     pub(super) fn tidy_boards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_home_boards(cx);
+        self.seen_front_board();
         let front = self.front_slug();
         let in_tabs: HashSet<String> = self
             .shell
@@ -567,6 +569,39 @@ impl MainWindow {
     fn front_board(&self) -> Option<Entity<BoardView>> {
         let slug = self.front_slug()?;
         self.boards.open.get(&slug).map(|(e, _)| e.clone())
+    }
+
+    /// An agent added something to the board since you last had it in front.
+    pub(super) fn board_news(&self, slug: &str) -> bool {
+        let Some(b) = self.boards.list.iter().find(|b| b.slug == slug) else {
+            return false;
+        };
+        b.newest.as_ref().is_some_and(|n| {
+            self.settings
+                .boards_seen
+                .get(slug)
+                .is_none_or(|seen| n > seen)
+        })
+    }
+
+    /// The board in front has been seen: its dot goes until an agent adds more.
+    fn seen_front_board(&mut self) {
+        let Some(slug) = self.front_slug() else {
+            return;
+        };
+        let Some(newest) = self
+            .boards
+            .list
+            .iter()
+            .find(|b| b.slug == slug)
+            .and_then(|b| b.newest.clone())
+        else {
+            return;
+        };
+        if self.settings.boards_seen.get(&slug) != Some(&newest) {
+            self.settings.boards_seen.insert(slug, newest);
+            self.persist_settings();
+        }
     }
 
     /// The profile or project whose own board shows under its cover, if one does.

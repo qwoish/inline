@@ -260,7 +260,8 @@ fn start_load_profile_add_rule_over_stdio() {
             "get_review",
             "remind",
             "load_plugin",
-            "run_plugin"
+            "run_plugin",
+            "board"
         ]
     );
 
@@ -746,4 +747,90 @@ fn agents_load_and_run_only_live_plugins() {
     );
     drop(c.stdin);
     assert!(c.child.wait().unwrap().success());
+}
+
+/// While the user drags something on a board, a separate `inl mcp`
+/// process adds a picture, and nothing of the user's moves. The app holds a drag in memory
+/// and saves it once, when it ends, as a small edit on a fresh read of the file.
+#[test]
+fn an_agent_adds_a_picture_during_a_drag_and_nothing_of_the_users_moves() {
+    use inline_core::{BoardEdit, ImageInput, NewNode, NewSaved, Vault, What};
+    let tmp = tempfile::tempdir().unwrap();
+    let user = Vault::open(tmp.path()).unwrap().with_agent("app");
+    let pic = |t: &str| {
+        user.save_item(NewSaved {
+            title: Some(t.into()),
+            image: Some(ImageInput::from_arg(PNG_B64).unwrap()),
+            share: Some(true),
+            ..Default::default()
+        })
+        .unwrap()
+        .id
+    };
+    let (a, b) = (pic("Dunes"), pic("City"));
+    let board = user.new_board("Refs", None, Some(true)).unwrap();
+    let r = user
+        .edit_board(
+            &board.slug,
+            vec![
+                BoardEdit::Add(NewNode::new(What::Item(a)).at(0.0, 0.0).size(200.0, 150.0)),
+                BoardEdit::Add(
+                    NewNode::new(What::Item(b))
+                        .at(300.0, 0.0)
+                        .size(200.0, 150.0),
+                ),
+            ],
+        )
+        .unwrap();
+    let dragged = r.ids[0].clone().unwrap();
+    let before = r.board.nodes.clone();
+
+    // The user picks up the first picture; the app saves nothing until it's let go.
+    let mut c = Client::start(tmp.path());
+    c.request(
+        "initialize",
+        json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "claude-code", "version": "1"}}),
+    );
+    c.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    let said = text(&c.call(
+        "board",
+        json!({"action": "add", "board": board.slug, "image": PNG_B64, "title": "Fog"}),
+    ));
+    assert!(said.contains("Waiting in To place"), "{said}");
+    // An agent can't move what the user placed, even by asking.
+    let refused = c.request(
+        "tools/call",
+        json!({"name": "board", "arguments": {"action": "remove", "board": board.slug, "id": dragged}}),
+    );
+    assert_eq!(refused["isError"], json!(true), "{refused}");
+
+    // The drag ends: one move, on a fresh read.
+    let done = user
+        .edit_board(
+            &board.slug,
+            vec![BoardEdit::Place {
+                id: dragged.clone(),
+                x: Some(40.0),
+                y: Some(400.0),
+                w: None,
+                h: None,
+            }],
+        )
+        .unwrap();
+    let after = done.board;
+    for n in &before {
+        let now = after
+            .node(&n.id)
+            .expect("everything the user placed is still there");
+        if n.id == dragged {
+            assert_eq!((now.x, now.y), (40, 400));
+        } else {
+            assert_eq!((now.x, now.y, now.w, now.h), (n.x, n.y, n.w, n.h));
+        }
+    }
+    assert_eq!(after.nodes.len(), before.len());
+    assert_eq!(after.tray.len(), 1);
+    assert_eq!(after.tray[0].by, "claude-code");
+    let shown = text(&c.call("board", json!({"action": "show", "board": board.slug})));
+    assert!(shown.contains("Fog"), "{shown}");
 }

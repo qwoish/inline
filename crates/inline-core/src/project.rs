@@ -355,6 +355,19 @@ impl Vault {
                 "Data: not set. Ask the user before writing large files or test output.\n",
             ),
         }
+        // One line when the project has a board agents may read: the first one about it.
+        let about = format!("project:{}", project.name);
+        if let Some(b) = self
+            .boards()
+            .into_iter()
+            .filter(|b| b.shared && b.about.as_deref() == Some(about.as_str()))
+            .min_by(|a, b| a.slug.cmp(&b.slug))
+        {
+            out.push_str(&format!(
+                "It has a board, {} ({}): read it with board show; what you add waits in To place for the user.\n",
+                b.title, b.slug
+            ));
+        }
         let notes = project.notes();
         if !notes.is_empty() {
             out.push_str(&notes);

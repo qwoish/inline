@@ -143,6 +143,28 @@ fn an_agreeing_repo_prints_no_check() {
 }
 
 #[test]
+fn agents_in_a_project_learn_in_one_line_that_it_has_a_board() {
+    let w = World::new();
+    w.repo_config("[remote \"origin\"]\n\turl = https://github.com/octo-dev/current.git\n[user]\n\tname = octo-dev\n\temail = octo-dev@users.noreply.github.com\n");
+    w.global(HELPER_GH);
+    w.gh_user("octo-dev");
+    w.project("");
+    let user = w.vault().with_agent("app");
+    // A private board about it says nothing; the shared one is named.
+    user.new_board("Sketches", Some("project:current"), Some(false))
+        .unwrap();
+    let before = w.start_in(&w.repo);
+    assert!(!before.text.contains("board"), "{}", before.text);
+    user.new_board("Current pictures", Some("project:current"), None)
+        .unwrap();
+    let r = w.start_in(&w.repo);
+    insta::assert_snapshot!(
+        "start_with_board",
+        w.clean(&r.text[r.text.find("# Project").unwrap()..])
+    );
+}
+
+#[test]
 fn a_worktree_elsewhere_matches_by_remote() {
     let w = World::new();
     wrong_account(&w);
