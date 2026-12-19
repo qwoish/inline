@@ -42,13 +42,40 @@ pub fn r(logical_px: f32) -> Rems {
     rems(logical_px / BASE_REM_PX)
 }
 
+/// How big 100% draws, against the sizes written in this file: everything a little smaller than the old 90%, with small
+/// text kept at `MIN_TEXT_PX`.
+pub const LOOK: f32 = 0.86;
+
+/// No text draws smaller than this, in window px, at any UI scale.
+pub const MIN_TEXT_PX: f32 = 12.0;
+
+static DRAWN_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// What one design px draws as, in window px, at this UI scale.
+pub fn drawn_scale(ui_scale: f32) -> f32 {
+    LOOK * ui_scale.clamp(0.90, 1.50)
+}
+
+fn current_drawn_scale() -> f32 {
+    let bits = DRAWN_SCALE.load(std::sync::atomic::Ordering::Relaxed);
+    if bits == 0 {
+        LOOK
+    } else {
+        f32::from_bits(bits)
+    }
+}
+
 /// `window.rem_size` for a UI scale (`0.90..=1.50`).
 pub fn rem_size_for_scale(ui_scale: f32) -> Pixels {
-    px(BASE_REM_PX * ui_scale.clamp(0.90, 1.50))
+    px(BASE_REM_PX * drawn_scale(ui_scale))
 }
 
 /// Applies the UI scale to `window.rem_size`.
 pub fn apply_ui_scale(window: &mut Window, ui_scale: f32) {
+    DRAWN_SCALE.store(
+        drawn_scale(ui_scale).to_bits(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     window.set_rem_size(rem_size_for_scale(ui_scale));
 }
 
@@ -113,14 +140,20 @@ pub struct TextStyleToken {
 }
 
 impl TextStyleToken {
-    #[inline]
-    pub fn size(self) -> Rems {
-        r(self.size_px)
+    /// The size in design px, raised so it never draws under `MIN_TEXT_PX`.
+    pub fn size_design(self) -> f32 {
+        self.size_px.max(MIN_TEXT_PX / current_drawn_scale())
     }
 
     #[inline]
+    pub fn size(self) -> Rems {
+        r(self.size_design())
+    }
+
+    /// The line height, raised with the size.
+    #[inline]
     pub fn line(self) -> Rems {
-        r(self.line_px)
+        r(self.line_px * self.size_design() / self.size_px)
     }
 
     #[inline]
@@ -146,7 +179,7 @@ pub fn text_width(text: &str, style: TextStyleToken, window: &Window) -> f32 {
         strikethrough: None,
     };
     let line = window.text_system().shape_line(text, size, &[run], None);
-    f32::from(line.width) / f32::from(size) * style.size_px
+    f32::from(line.width) / f32::from(size) * style.size_design()
 }
 
 /// The text, cut with `…` if it's wider than `max_px` in this style.
@@ -202,11 +235,11 @@ pub const SMALL: TextStyleToken = TextStyleToken {
 pub const SMALL_MEDIUM: TextStyleToken = SMALL.with_weight(FontWeight::MEDIUM);
 pub const SMALL_STRONG: TextStyleToken = SMALL.with_weight(FontWeight::SEMIBOLD);
 
-/// `body` 15 / 22: rules, the "when" line, sentences.
+/// `body` 15.7 / 23 (13.5 drawn at 100%): rules, the "when" line, sentences.
 pub const BODY: TextStyleToken = TextStyleToken {
     font: SANS,
-    size_px: 15.0,
-    line_px: 22.0,
+    size_px: 15.7,
+    line_px: 23.0,
     weight: FontWeight::NORMAL,
 };
 pub const BODY_MEDIUM: TextStyleToken = BODY.with_weight(FontWeight::MEDIUM);
@@ -466,11 +499,13 @@ pub fn list_indent(depth: usize) -> Rems {
     r(10.0 + 16.0 * depth as f32)
 }
 /// The sidebar's icons, and the small ones in tabs and buttons.
+/// 18 drawn at 100%.
 pub fn icon_size() -> Rems {
-    r(18.0)
+    r(21.0)
 }
+/// 14.5 drawn at 100%.
 pub fn icon_small() -> Rems {
-    r(14.0)
+    r(17.0)
 }
 /// The square that marks a place in a list.
 pub fn dab_size() -> Rems {
@@ -658,7 +693,7 @@ pub const COVER_PX: f32 = 212.0;
 pub const COVER_PAD_PX: f32 = PAGE_EDGE_PX;
 /// Its pictures show from this page width, each at most this wide. A project's words keep
 /// at least this much room beside its buttons.
-pub const COVER_STRIP_FROM_PX: f32 = 760.0;
+pub const COVER_STRIP_FROM_PX: f32 = 1000.0;
 pub const COVER_PICTURE_PX: f32 = 280.0;
 pub const COVER_WORDS_PX: f32 = 260.0;
 /// Under a cover: the column, the room between its parts, the narrowest step and column, and
@@ -885,7 +920,7 @@ pub fn capture_footer_height() -> Rems {
     r(52.0)
 }
 pub fn capture_window_size(ui_scale: f32, has_image: bool) -> Size<Pixels> {
-    let k = ui_scale.clamp(0.90, 1.50);
+    let k = drawn_scale(ui_scale);
     let h = if has_image { 204.0 } else { 180.0 };
     size(px(capture_width_px() * k), px(h * k))
 }
@@ -898,7 +933,7 @@ pub fn capture_window_size_with_menu(
     extra_px: f32,
 ) -> Size<Pixels> {
     let base = capture_window_size(ui_scale, has_image);
-    let k = ui_scale.clamp(0.90, 1.50);
+    let k = drawn_scale(ui_scale);
     // Rows, the menu's padding and border, any divider/search header, the gap, the footer and a top margin.
     let menu = rows.max(1) as f32 * 34.0 + 2.0 * 6.0 + 2.0 + extra_px;
     let h = (52.0 + FLOAT_GAP_PX + menu + 12.0) * k;
@@ -1123,6 +1158,27 @@ impl Palette {
         rgb(if light > 0.55 { 0x171717 } else { 0xFFFFFF }).into()
     }
 
+    /// Under a raised key (the open place, tab, row or choice): `0 1 2`.
+    pub fn shadow_key(&self, window: &Window) -> Vec<BoxShadow> {
+        vec![BoxShadow {
+            color: Hsla::from(rgb(0x000000)).opacity(match self.mode {
+                ThemeMode::Night => 0.35,
+                ThemeMode::Day => 0.08,
+            }),
+            offset: point(px(0.0), to_pixels(window, 1.0)),
+            blur_radius: to_pixels(window, 2.0),
+            spread_radius: px(0.0),
+        }]
+    }
+
+    /// The light along a raised key's top edge.
+    pub fn key_light(&self) -> Hsla {
+        Hsla::from(rgb(0xFFFFFF)).opacity(match self.mode {
+            ThemeMode::Night => 0.07,
+            ThemeMode::Day => 1.0,
+        })
+    }
+
     /// Floating things: `0 12 32`.
     pub fn shadow_float(&self, window: &Window) -> Vec<BoxShadow> {
         vec![BoxShadow {
@@ -1192,7 +1248,7 @@ mod tests {
         ];
         for s in styles {
             assert!(
-                [13.0, 15.0, 17.0, 24.0, 34.0, 48.0].contains(&s.size_px),
+                [13.0, 15.7, 17.0, 24.0, 34.0, 48.0].contains(&s.size_px),
                 "only the six text sizes"
             );
             assert!(matches!(
@@ -1202,6 +1258,23 @@ mod tests {
         }
         assert_eq!(TINY.size_px, 12.0);
         assert_eq!(CODE.font, MONO);
+    }
+
+    #[test]
+    fn no_text_draws_under_twelve() {
+        for scale in [0.9, 1.0, 1.25] {
+            let k = drawn_scale(scale);
+            DRAWN_SCALE.store(k.to_bits(), std::sync::atomic::Ordering::Relaxed);
+            for s in [TINY, SMALL, BODY] {
+                assert!(
+                    s.size_design() * k >= MIN_TEXT_PX - 0.001,
+                    "{} at {scale}",
+                    s.size_px
+                );
+            }
+        }
+        // Body at 100% is the agreed 13.5.
+        assert!((BODY.size_px * drawn_scale(1.0) - 13.5).abs() < 0.05);
     }
 
     #[test]

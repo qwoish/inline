@@ -132,10 +132,12 @@ impl RenderOnce for Cover {
                     .into_any_element(),
             ),
         };
+        // Beside the pictures the switches stay on one line, and the pictures give way.
+        let one_line = !self.pictures.is_empty() && !narrow && !self.low;
         let actions = (!self.actions.is_empty()).then(|| {
             div()
                 .flex()
-                .flex_wrap()
+                .when(!one_line, |el| el.flex_wrap())
                 .items_center()
                 .gap(theme::s12())
                 .children(self.actions)
@@ -168,7 +170,8 @@ impl RenderOnce for Cover {
             .min_h(theme::r(theme::COVER_PX))
             .child(
                 div()
-                    .when(strip, |el| el.max_w(gpui::relative(0.6)))
+                    // The words and the switches keep their width; the pictures take what's left.
+                    .when(strip, |el| el.flex_shrink_0())
                     .when(!strip, |el| el.flex_1())
                     .min_w_0()
                     .px(theme::r(theme::COVER_PAD_PX))
@@ -298,13 +301,37 @@ pub fn side_by_side(columns: Vec<AnyElement>, min_px: f32, width_px: f32) -> Any
         .into_any_element()
 }
 
+/// Cards in two columns, filled row by row, one column when there's no room.
+pub fn card_pairs(cards: Vec<AnyElement>, min_px: f32, width_px: f32) -> AnyElement {
+    let gap = theme::COVER_PAD_PX;
+    if (width_px - gap) / 2.0 < min_px {
+        return said_stack(cards).into_any_element();
+    }
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    for (i, c) in cards.into_iter().enumerate() {
+        if i % 2 == 0 {
+            left.push(c)
+        } else {
+            right.push(c)
+        }
+    }
+    side_by_side(
+        vec![
+            said_stack(left).into_any_element(),
+            said_stack(right).into_any_element(),
+        ],
+        min_px,
+        width_px,
+    )
+}
+
 /// Cards of what you said, one under another.
 pub fn said_stack(cards: Vec<AnyElement>) -> impl IntoElement {
     div()
         .w_full()
         .flex()
         .flex_col()
-        .gap(theme::s16())
+        .gap(theme::s12())
         .children(cards)
 }
 
@@ -317,8 +344,33 @@ pub enum RuleShape {
     Step(usize),
     /// Something you like, or don't: its picture and your words.
     Said { liked: bool },
-    /// A rule that always holds.
-    Vow,
+    /// A rule that always holds, as a card: raised for Always and Ask me first, outlined
+    /// for Never, like You like and You don't.
+    Vow { raised: bool },
+}
+
+/// A rule's first line and the rest: the first line runs to the first colon or full stop
+/// that has more after it. A rule of one sentence is all first line.
+pub fn first_line(text: &str) -> (String, Option<String>) {
+    let t = text.trim();
+    for (i, c) in t.char_indices() {
+        if c != ':' && c != '.' {
+            continue;
+        }
+        let rest = &t[i + 1..];
+        if !rest.starts_with(char::is_whitespace) || rest.trim().is_empty() {
+            continue;
+        }
+        let first = if c == '.' { &t[..=i] } else { &t[..i] };
+        let rest = rest.trim();
+        let mut cs = rest.chars();
+        let rest = match cs.next() {
+            Some(f) => f.to_uppercase().collect::<String>() + cs.as_str(),
+            None => String::new(),
+        };
+        return (first.to_string(), Some(rest));
+    }
+    (t.to_string(), None)
 }
 
 /// One rule, drawn by its shape. Clicking it opens its details in place.
@@ -447,7 +499,44 @@ impl RenderOnce for GuideRule {
                     .when_some(opened, |el, o| el.child(div().px(theme::s20()).child(o)))
                     .into_any_element()
             }
-            RuleShape::Vow | RuleShape::Plain => div()
+            RuleShape::Vow { raised } => {
+                let (first, rest) = first_line(&self.text);
+                div()
+                    .relative()
+                    .w_full()
+                    .rounded(theme::r_card())
+                    .border(line)
+                    .border_color(theme::mix(
+                        if raised { pal.line } else { pal.line_strong },
+                        pal.muted,
+                        on * 0.5,
+                    ))
+                    .when(raised, |el| el.bg(pal.surface))
+                    .when(focused, |el| el.child(focus_ring(pal, theme::r_card())))
+                    .child(
+                        head.px(theme::s16())
+                            .pt(theme::s12())
+                            .pb(theme::s16())
+                            .child(
+                                div()
+                                    .text_token(theme::QUOTE)
+                                    .text_color(pal.text)
+                                    .child(SharedString::from(first)),
+                            )
+                            .when_some(rest, |el, t| {
+                                el.child(
+                                    div()
+                                        .pt(theme::s4())
+                                        .text_token(theme::BODY)
+                                        .text_color(pal.muted)
+                                        .child(SharedString::from(t)),
+                                )
+                            }),
+                    )
+                    .when_some(opened, |el, o| el.child(div().px(theme::s16()).child(o)))
+                    .into_any_element()
+            }
+            RuleShape::Plain => div()
                 .relative()
                 .w_full()
                 .border_t(line)
@@ -519,5 +608,31 @@ impl RenderOnce for Steps {
             rows = rows.child(row);
         }
         div().w_full().child(rows).children(self.under)
+    }
+}
+
+#[cfg(test)]
+mod first_lines {
+    use super::first_line;
+
+    #[test]
+    fn a_rule_splits_at_its_first_colon_or_full_stop() {
+        assert_eq!(
+            first_line("Inflate plans: no extra phases."),
+            ("Inflate plans".into(), Some("No extra phases.".into()))
+        );
+        assert_eq!(
+            first_line("Give estimates in days. If size matters, say how many steps."),
+            (
+                "Give estimates in days.".into(),
+                Some("If size matters, say how many steps.".into())
+            )
+        );
+        assert_eq!(
+            first_line("Commit secrets or .env files."),
+            ("Commit secrets or .env files.".into(), None)
+        );
+        // A version number or a file name isn't a full stop.
+        assert_eq!(first_line("Use v1.2 here"), ("Use v1.2 here".into(), None));
     }
 }

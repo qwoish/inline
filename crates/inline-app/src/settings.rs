@@ -42,6 +42,9 @@ impl Appearance {
     }
 }
 
+/// The sizing `ui_scale` is measured against: 2 is the smaller look.
+pub const LOOK_VERSION: u32 = 2;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -51,6 +54,9 @@ pub struct AppSettings {
     pub snip_hotkey: Option<String>,
     pub appearance: Appearance,
     pub ui_scale: f32,
+    /// Which sizing `ui_scale` was chosen under. A scale chosen before the smaller look
+    /// (`LOOK_VERSION`) goes back to 100% once, since 100% is now what the user picked.
+    pub look: u32,
     pub start_at_login: bool,
     pub vault: Option<String>,
     /// Tier 2 plugins turned off, by id: by you, or by Inline after one crashed.
@@ -82,6 +88,7 @@ impl Default for AppSettings {
             snip_hotkey: None,
             appearance: Appearance::FollowWindows,
             ui_scale: 1.0,
+            look: 0,
             start_at_login: false,
             vault: None,
             plugins_off: Vec::new(),
@@ -116,6 +123,10 @@ impl AppSettings {
         };
         let mut s: Self = toml::from_str(&text).unwrap_or_default();
         s.ui_scale = s.ui_scale.clamp(0.90, 1.50);
+        if s.look < LOOK_VERSION {
+            s.ui_scale = 1.0;
+            s.look = LOOK_VERSION;
+        }
         s.note_size = if s.note_size.is_finite() {
             s.note_size
                 .clamp(crate::theme::READ_MIN_PX, crate::theme::READ_MAX_PX)
@@ -183,6 +194,7 @@ mod tests {
             snip_hotkey: Some("F13".into()),
             appearance: Appearance::Night,
             ui_scale: 1.25,
+            look: LOOK_VERSION,
             start_at_login: true,
             vault: Some(r"C:\vault".into()),
             plugins_off: vec!["snip".into()],
@@ -263,5 +275,22 @@ mod old_files {
         assert_eq!(loaded.hotkey, "Ctrl+Alt+I");
         assert_eq!(loaded.snip_hotkey, None);
         assert_eq!(loaded.appearance, Appearance::Night);
+    }
+
+    #[test]
+    fn a_scale_chosen_before_the_smaller_look_goes_back_to_100_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        fs::write(&path, "ui_scale = 0.9\n").unwrap();
+        let loaded = AppSettings::load(&path);
+        assert!((loaded.ui_scale - 1.0).abs() < 0.001);
+        assert_eq!(loaded.look, LOOK_VERSION);
+        // Chosen since, it stays.
+        let s = AppSettings {
+            ui_scale: 0.9,
+            ..loaded
+        };
+        s.save(&path).unwrap();
+        assert!((AppSettings::load(&path).ui_scale - 0.9).abs() < 0.001);
     }
 }

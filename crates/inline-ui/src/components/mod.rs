@@ -430,7 +430,10 @@ impl RenderOnce for Segmented {
                     .whitespace_nowrap()
                     .cursor_pointer()
                     .text_token(theme::SMALL_MEDIUM)
-                    .when(on, |el| el.bg(pal.control).text_color(pal.text))
+                    // Every key keeps the edge's room, so choosing one moves nothing.
+                    .border(theme::hairline(window))
+                    .border_color(pal.edge.opacity(0.0))
+                    .when(on, |el| raised(el, pal, window).text_color(pal.text))
                     .when(!on, |el| el.text_color(theme::mix(pal.muted, pal.text, h)))
                     .when(self.keyboard && cb.is_some(), |el| {
                         keyboard_target(el, pal, window)
@@ -444,6 +447,31 @@ impl RenderOnce for Segmented {
         }
         track
     }
+}
+
+/// A raised key: `control` fill, a hairline edge, a light along the top and
+/// a small shadow. The open place in the sidebar, the open tab, the open row in the list and
+/// the chosen part of a switch all look like this.
+pub fn raised<E>(element: E, pal: Palette, window: &Window) -> E
+where
+    E: Styled + ParentElement,
+{
+    let line = theme::hairline(window);
+    element
+        .relative()
+        .bg(pal.control)
+        .border(line)
+        .border_color(pal.edge)
+        .shadow(pal.shadow_key(window))
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left(theme::r(5.0))
+                .right(theme::r(5.0))
+                .h(line)
+                .bg(pal.key_light()),
+        )
 }
 
 /// Reserve the same border space in both states so focusing a control does not move it.

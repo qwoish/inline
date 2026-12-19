@@ -11,7 +11,7 @@ use gpui::{
 };
 
 use crate::assets;
-use crate::components::{ClickHandler, IndexHandler, icon_button, motion, tooltip_view};
+use crate::components::{ClickHandler, IndexHandler, icon_button, motion, raised, tooltip_view};
 use crate::tabs::Kind;
 use crate::theme::{self, Palette, TextStyled};
 
@@ -228,7 +228,7 @@ impl TitleBar {
             .rounded(theme::r_ctl())
             .border(theme::hairline(window))
             .border_color(if on { pal.edge } else { pal.edge.opacity(0.0) })
-            .when(on, |el| el.bg(pal.control))
+            .when(on, |el| raised(el, pal, window))
             .cursor_pointer()
             .text_token(theme::SMALL_MEDIUM)
             .text_color(color)

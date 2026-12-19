@@ -23,9 +23,9 @@ use crate::components::{
     HotkeyNote, IndexHandler, InlineEditor, LineAnchors, MotionPrefs, NOTES_PLACEHOLDER,
     OpenedRule, PageFrame, PluginPage, ProfileSection, ProjectOverview, RequestPage, RuleRow,
     RuleShape, Segmented, SettingsPage, SettingsViewData, Steps, StrHandler, TitleBarAnchors,
-    ToastItem, ToastStack, WaitingLine, Wall, count_word, dismiss_layer, empty_state, float_at,
-    guide_column, guide_part, guide_width, page_stack, said_stack, sentence_case, side_by_side,
-    sync_component_theme,
+    ToastItem, ToastStack, WaitingLine, Wall, card_pairs, count_word, dismiss_layer, empty_state,
+    float_at, guide_column, guide_part, guide_width, page_stack, said_stack, sentence_case,
+    side_by_side, sync_component_theme,
 };
 use crate::hotkey_tray::{AppEvent, HotkeySlot, HotkeyTrayHandle};
 use crate::keys::{self, Hotkey, Mods};
@@ -3491,12 +3491,14 @@ impl MainWindow {
         let room = guide_width(window);
         let (mut taste, mut vows, mut lists) = (Vec::new(), Vec::new(), Vec::new());
         let mut steps = None;
+        let mut ask = None;
         for sec in &self.page.sections {
             let shape = match sec.label.as_str() {
                 "How to work" => RuleShape::Step(0),
                 "Likes" => RuleShape::Said { liked: true },
                 "Dislikes" => RuleShape::Said { liked: false },
-                "Always" | "Never" | "Ask me first" => RuleShape::Vow,
+                "Always" | "Ask me first" => RuleShape::Vow { raised: true },
+                "Never" => RuleShape::Vow { raised: false },
                 _ => RuleShape::Plain,
             };
             let mut rows = Vec::with_capacity(sec.rows.len());
@@ -3534,18 +3536,28 @@ impl MainWindow {
                     pal,
                     said_stack(rows),
                 )),
-                RuleShape::Vow => {
+                RuleShape::Vow { .. } => {
                     let icon = match sec.label.as_str() {
                         "Always" => assets::CHECK,
                         "Never" => assets::CLOSE,
                         _ => assets::INBOX,
                     };
-                    vows.push(guide_part(
-                        sec.label.clone(),
-                        Some(icon),
-                        pal,
-                        div().w_full().children(rows),
-                    ));
+                    // Always and Never side by side; Ask me first under them, its cards in pairs.
+                    if sec.label == "Ask me first" {
+                        ask = Some(guide_part(
+                            sec.label.clone(),
+                            Some(icon),
+                            pal,
+                            card_pairs(rows, theme::VOW_MIN_PX, room),
+                        ));
+                    } else {
+                        vows.push(guide_part(
+                            sec.label.clone(),
+                            Some(icon),
+                            pal,
+                            said_stack(rows),
+                        ));
+                    }
                 }
                 RuleShape::Plain => {
                     lists.push(ProfileSection::new(pal, sec.label.clone(), rows).into_any_element())
@@ -3559,6 +3571,7 @@ impl MainWindow {
         if !vows.is_empty() {
             out.push(side_by_side(vows, theme::VOW_MIN_PX, room));
         }
+        out.extend(ask);
         out.extend(lists);
         if !rendered_edit_row
             && let (Some(row_id), Some(input)) = (editing_row_id, &self.edit_input)

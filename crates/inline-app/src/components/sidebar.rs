@@ -10,7 +10,7 @@ use gpui::{
 
 use crate::assets;
 use crate::components::title_bar::kind_icon;
-use crate::components::{ClickHandler, icon_button, keyboard_target, motion, tooltip_view};
+use crate::components::{ClickHandler, icon_button, keyboard_target, motion, raised, tooltip_view};
 use crate::tabs::{Address, Kind};
 use crate::theme::{self, Palette, TextStyled};
 
@@ -91,7 +91,9 @@ impl Sidebar {
             theme::mix(pal.muted, pal.text, h)
         };
         let cb = self.on_kind.clone();
-        keyboard_target(div().id(id), pal, window)
+        // A gear means settings everywhere, so it has no word under it.
+        let word = kind != Kind::Settings;
+        let el = keyboard_target(div().id(id), pal, window)
             .w_full()
             .flex_shrink_0()
             .pt(theme::sidebar_pad_top())
@@ -101,10 +103,9 @@ impl Sidebar {
             .items_center()
             .gap(theme::seg_pad())
             .rounded(theme::r_row())
-            .bg(if on {
-                pal.control
-            } else {
-                theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, h)
+            .when(!word, |el| el.pb(theme::sidebar_pad_top()))
+            .when(!on, |el| {
+                el.bg(theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, h))
             })
             .cursor_pointer()
             .text_token(theme::TINY)
@@ -119,8 +120,12 @@ impl Sidebar {
                     .size(theme::icon_size())
                     .text_color(color),
             )
-            .child(kind.label())
-            .into_any_element()
+            .when(word, |el| el.child(kind.label()));
+        if on {
+            raised(el, pal, window).into_any_element()
+        } else {
+            el.into_any_element()
+        }
     }
 }
 
@@ -135,7 +140,6 @@ impl RenderOnce for Sidebar {
             gap(),
             self.item(Kind::Profiles, window, cx),
             self.item(Kind::Projects, window, cx),
-            gap(),
             self.item(Kind::Tools, window, cx),
             div().flex_1().into_any_element(),
             self.item(Kind::Settings, window, cx),
@@ -294,10 +298,10 @@ impl SideList {
             .items_center()
             .gap(theme::row_pad_y())
             .rounded(theme::r_ctl())
-            .bg(if on {
-                pal.control
-            } else {
-                theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, h)
+            .border(theme::hairline(window))
+            .border_color(pal.edge.opacity(0.0))
+            .when(!on, |el| {
+                el.bg(theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, h))
             })
             .cursor_pointer()
             .text_token(theme::SMALL_MEDIUM)
@@ -330,6 +334,7 @@ impl SideList {
                         .bg(c),
                 )
             });
+        let el = if on { raised(el, pal, window) } else { el };
         goes_to(el, row.address, self.on_go.clone(), self.on_menu.clone()).into_any_element()
     }
 }
