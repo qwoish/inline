@@ -208,7 +208,7 @@ enum BoardCmd {
         #[arg(long = "in")]
         inside: Option<String>,
         /// Where: x,y on the board.
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         at: Option<String>,
         /// How big: width,height.
         #[arg(long)]

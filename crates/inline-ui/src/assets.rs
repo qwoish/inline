@@ -37,6 +37,14 @@ const ICON_STAR_FULL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewB
 const ICON_BULLETS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5.5h9M8 10h9M8 14.5h9M4 5.5h.01M4 10h.01M4 14.5h.01"/></svg>"##;
 const ICON_NUMBERS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 5.5H17M8.5 10H17M8.5 14.5H17M3.5 4l1-.5v4M3.2 12.2c1.800-1.200 2.600.3 1.300 1.500L3.200 15.500h2.200"/></svg>"##;
 const ICON_PLAY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l10 6-10 6z"/></svg>"##;
+// A board's own, from the agreed mock.
+const ICON_BOARDS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h6v5H3zM12 11h5v5h-5zM6 9v4.5h6"/></svg>"##;
+const ICON_TOOL_SELECT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3.5 15.5 9l-4.6 1.6L9 15.5z"/></svg>"##;
+const ICON_TOOL_TEXT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5V4h10v1M10 4v12M8 16h4"/></svg>"##;
+const ICON_TOOL_ARROW: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16 16 4M8.5 4H16v7.5"/></svg>"##;
+const ICON_TOOL_BOX: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h12v10H4z"/></svg>"##;
+const ICON_TOOL_CIRCLE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4.5c4 0 7 2.4 7 5.5s-3 5.5-7 5.5-7-2.4-7-5.5 3-5.5 7-5.5z"/></svg>"##;
+const ICON_TRAY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h12v9H4zM7 16.5h6"/></svg>"##;
 const ICON_CAPTION_MIN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" fill="none" stroke="black" stroke-width="1"><path d="M0 5.5h10"/></svg>"##;
 const ICON_CAPTION_MAX: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" fill="none" stroke="black" stroke-width="1"><rect x="0.5" y="0.5" width="9" height="9"/></svg>"##;
 const ICON_CAPTION_RESTORE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" fill="none" stroke="black" stroke-width="1"><rect x="0.5" y="2.5" width="7" height="7"/><path d="M2.5 2.5V0.5h7v7H7.5"/></svg>"##;
@@ -71,6 +79,14 @@ pub const CAPTION_MAX: &str = "icons/caption-max.svg";
 pub const CAPTION_RESTORE: &str = "icons/caption-restore.svg";
 pub const CAPTION_CLOSE: &str = "icons/caption-close.svg";
 
+pub const BOARDS: &str = "icons/boards.svg";
+pub const TOOL_SELECT: &str = "icons/tool-select.svg";
+pub const TOOL_TEXT: &str = "icons/tool-text.svg";
+pub const TOOL_ARROW: &str = "icons/tool-arrow.svg";
+pub const TOOL_BOX: &str = "icons/tool-box.svg";
+pub const TOOL_CIRCLE: &str = "icons/tool-circle.svg";
+pub const TRAY: &str = "icons/tray.svg";
+
 pub struct InlineAssets;
 
 impl AssetSource for InlineAssets {
@@ -100,6 +116,13 @@ impl AssetSource for InlineAssets {
             BULLETS => Some(ICON_BULLETS),
             NUMBERS => Some(ICON_NUMBERS),
             PLAY => Some(ICON_PLAY),
+            BOARDS => Some(ICON_BOARDS),
+            TOOL_SELECT => Some(ICON_TOOL_SELECT),
+            TOOL_TEXT => Some(ICON_TOOL_TEXT),
+            TOOL_ARROW => Some(ICON_TOOL_ARROW),
+            TOOL_BOX => Some(ICON_TOOL_BOX),
+            TOOL_CIRCLE => Some(ICON_TOOL_CIRCLE),
+            TRAY => Some(ICON_TRAY),
             CAPTION_MIN => Some(ICON_CAPTION_MIN),
             CAPTION_MAX => Some(ICON_CAPTION_MAX),
             CAPTION_RESTORE => Some(ICON_CAPTION_RESTORE),
@@ -135,6 +158,13 @@ impl AssetSource for InlineAssets {
             BULLETS.into(),
             NUMBERS.into(),
             PLAY.into(),
+            BOARDS.into(),
+            TOOL_SELECT.into(),
+            TOOL_TEXT.into(),
+            TOOL_ARROW.into(),
+            TOOL_BOX.into(),
+            TOOL_CIRCLE.into(),
+            TRAY.into(),
             CAPTION_MIN.into(),
             CAPTION_MAX.into(),
             CAPTION_RESTORE.into(),

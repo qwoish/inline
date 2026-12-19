@@ -121,6 +121,8 @@ pub fn hwnd_of(window: &Window) -> Option<isize> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mouse {
     Move,
+    /// A move with the left button held, as in a drag.
+    Drag,
     Down,
     Up,
 }
@@ -137,7 +139,7 @@ pub fn post_mouse_to_own(
     use gpui::MouseButton::{Middle, Right};
     use windows::Win32::UI::WindowsAndMessaging as msg;
     let what = match (part, button) {
-        (Mouse::Move, _) => msg::WM_MOUSEMOVE,
+        (Mouse::Move | Mouse::Drag, _) => msg::WM_MOUSEMOVE,
         (Mouse::Down, Some(Right)) => msg::WM_RBUTTONDOWN,
         (Mouse::Up, Some(Right)) => msg::WM_RBUTTONUP,
         (Mouse::Down, Some(Middle)) => msg::WM_MBUTTONDOWN,
@@ -150,7 +152,27 @@ pub fn post_mouse_to_own(
     // SAFETY: Posting a plain mouse message to our own window, with no pointers in it.
     unsafe {
         if owned_by_us(hwnd) {
-            let _ = msg::PostMessageW(Some(hwnd), what, WPARAM(0), place);
+            // MK_LBUTTON, so GPUI sees the button held while it moves.
+            let held = if part == Mouse::Drag { 0x0001 } else { 0 };
+            let _ = msg::PostMessageW(Some(hwnd), what, WPARAM(held), place);
+        }
+    }
+}
+
+/// Turns the mouse wheel over one of Inline's own windows, for test runs: `notches` up (more
+/// than 0) or down. `at` is in the window's device px; Windows sends the wheel in screen px.
+pub fn post_wheel_to_own(raw_hwnd: isize, at: (i32, i32), notches: i32) {
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::UI::WindowsAndMessaging as msg;
+    let hwnd = HWND(raw_hwnd as *mut _);
+    let mut p = POINT { x: at.0, y: at.1 };
+    let delta = (notches * 120) as i16 as u16 as usize;
+    // SAFETY: Reading our own window's place into a local, then posting it a plain wheel
+    // message with no pointers in it.
+    unsafe {
+        if owned_by_us(hwnd) && ClientToScreen(hwnd, &mut p).as_bool() {
+            let place = LPARAM(((p.y as isize & 0xffff) << 16) | (p.x as isize & 0xffff));
+            let _ = msg::PostMessageW(Some(hwnd), msg::WM_MOUSEWHEEL, WPARAM(delta << 16), place);
         }
     }
 }

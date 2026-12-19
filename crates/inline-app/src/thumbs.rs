@@ -18,12 +18,17 @@ use image::{DynamicImage, GenericImageView, ImageFormat};
 pub const THUMB_MAX_W: u32 = 640;
 pub const THUMB_MAX_H: u32 = 480;
 const JPEG_QUALITY: u8 = 85;
+/// The smaller copies' size (`ThumbCache::smaller`).
+pub const SMALL_MAX_W: u32 = 256;
+pub const SMALL_MAX_H: u32 = 192;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone)]
 pub struct ThumbCache {
     dir: PathBuf,
+    /// The largest a copy may be, fitted whole.
+    max: (u32, u32),
 }
 
 impl Default for ThumbCache {
@@ -34,7 +39,19 @@ impl Default for ThumbCache {
 
 impl ThumbCache {
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir }
+        Self {
+            dir,
+            max: (THUMB_MAX_W, THUMB_MAX_H),
+        }
+    }
+
+    /// Copies at most 256 px wide, for pictures shown small, such as a zoomed-out board. A
+    /// 640 px copy decodes to about 1.2 MB, a 256 px one to about 200 KB.
+    pub fn smaller(&self) -> Self {
+        Self {
+            dir: self.dir.join("256"),
+            max: (SMALL_MAX_W, SMALL_MAX_H),
+        }
     }
 
     /// `INLINE_THUMBS`, else `%LOCALAPPDATA%\Inline\thumbs\`.
@@ -102,7 +119,7 @@ impl ThumbCache {
             .min(misses.len());
         if workers <= 1 {
             for (src, key) in misses {
-                if let Some(built) = build_thumb(&self.dir, &src, &key) {
+                if let Some(built) = build_thumb(&self.dir, &src, &key, self.max) {
                     out.insert(src, built);
                 }
             }
@@ -110,6 +127,7 @@ impl ThumbCache {
         }
         let chunk_size = misses.len().div_ceil(workers);
         let dir = &self.dir;
+        let max = self.max;
         let built: Vec<(PathBuf, PathBuf)> = std::thread::scope(|s| {
             let handles: Vec<_> = misses
                 .chunks(chunk_size)
@@ -117,7 +135,7 @@ impl ThumbCache {
                     s.spawn(move || {
                         let mut local = Vec::with_capacity(chunk.len());
                         for (src, key) in chunk {
-                            if let Some(path) = build_thumb(dir, src, key) {
+                            if let Some(path) = build_thumb(dir, src, key, max) {
                                 local.push((src.clone(), path));
                             }
                         }
@@ -189,12 +207,12 @@ pub fn different<'a>(
     out
 }
 
-fn build_thumb(dir: &Path, src: &Path, key: &str) -> Option<PathBuf> {
+fn build_thumb(dir: &Path, src: &Path, key: &str, max: (u32, u32)) -> Option<PathBuf> {
     let _ = fs::create_dir_all(dir);
     let img = image::open(src).ok()?;
     let (w, h) = img.dimensions();
-    let thumb = if w > THUMB_MAX_W || h > THUMB_MAX_H {
-        img.resize(THUMB_MAX_W, THUMB_MAX_H, FilterType::Triangle)
+    let thumb = if w > max.0 || h > max.1 {
+        img.resize(max.0, max.1, FilterType::Triangle)
     } else {
         img
     };

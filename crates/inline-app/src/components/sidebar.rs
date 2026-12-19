@@ -131,6 +131,7 @@ impl RenderOnce for Sidebar {
             self.item(Kind::Home, window, cx),
             self.item(Kind::Notes, window, cx),
             self.item(Kind::Saved, window, cx),
+            self.item(Kind::Boards, window, cx),
             gap(),
             self.item(Kind::Profiles, window, cx),
             self.item(Kind::Projects, window, cx),

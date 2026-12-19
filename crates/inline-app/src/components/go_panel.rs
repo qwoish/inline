@@ -17,7 +17,8 @@ use crate::tabs::Kind;
 use crate::theme::{self, Palette, TextStyled};
 
 /// `!p` and the rest, and what each one looks in.
-pub const SHORTCUTS: [(&str, &str); 4] = [
+pub const SHORTCUTS: [(&str, &str); 5] = [
+    ("!b", "Boards"),
     ("!p", "Profiles and projects"),
     ("!n", "Notes"),
     ("!s", "Saved"),

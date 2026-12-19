@@ -1,0 +1,374 @@
+//! Boards in the shell: the list, a board in a tab, the viewer
+//! over a board, and boards on Home. The board itself is `components::BoardView`, an entity
+//! of its own, so it keeps its place while another tab shows and draws nothing then.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
+use gpui::{AnyElement, AppContext, Context, Entity, IntoElement, Subscription, Window};
+use inline_core::{BoardSummary, NodeKind, Target, Thing};
+
+use super::{ActivePage, MainWindow};
+use crate::components::{
+    BoardEvent, BoardView, How, ListGroup, ListRow, Mini, Viewer, empty_state, picture_panel,
+};
+use crate::thumbs::ThumbCache;
+
+/// How many boards Home shows, and how many things each draws at most.
+const ON_HOME: usize = 1;
+const MINIS: usize = 240;
+/// Of those, how many show their picture; the rest are plain tiles.
+const MINI_PICTURES: usize = 24;
+/// A Home tile is about this much wider than tall; boards keep their shape inside it.
+const TILE_ASPECT: f32 = 2.4;
+
+/// A board as Home draws it.
+#[derive(Clone)]
+pub(super) struct HomeBoard {
+    pub slug: String,
+    pub title: String,
+    pub place: Option<String>,
+    pub minis: Vec<Mini>,
+    stamp: Option<std::time::SystemTime>,
+}
+use crate::platform;
+use crate::tabs::{Address, ProfileView};
+
+#[derive(Default)]
+pub(super) struct BoardsUi {
+    /// Every board, most recently changed first.
+    pub list: Vec<BoardSummary>,
+    open: HashMap<String, (Entity<BoardView>, Subscription)>,
+    /// The picture open over the board, and what it is.
+    viewer: Option<(PathBuf, Option<Thing>)>,
+    /// The boards changed last, drawn small for Home.
+    pub home: Vec<HomeBoard>,
+}
+
+impl MainWindow {
+    pub(super) fn refresh_board_list(&mut self) {
+        self.boards.list = self.vault.boards();
+        let mut home = Vec::new();
+        for b in self.boards.list.iter().take(ON_HOME) {
+            match self.boards.home.iter().find(|h| h.slug == b.slug) {
+                Some(h) if h.stamp == b.modified && h.title == b.title => home.push(h.clone()),
+                _ => home.extend(self.home_board(b)),
+            }
+        }
+        self.boards.home = home;
+    }
+
+    /// A board drawn small: where its things sit, and the small copies of its pictures that
+    /// are already made. Nothing is made for Home.
+    fn home_board(&self, s: &BoardSummary) -> Option<HomeBoard> {
+        let b = self.vault.find_board(&s.slug).ok()?;
+        let things = self.vault.board_things(&b);
+        let (mid, small) = (ThumbCache::default(), ThumbCache::default().smaller());
+        let shown: Vec<_> = b
+            .nodes
+            .iter()
+            .filter(|n| n.kind != NodeKind::Arrow)
+            .take(MINIS)
+            .collect();
+        let mut minis = Vec::new();
+        if let Some((x0, y0, x1, y1)) = shown.first().map(|_| {
+            shown
+                .iter()
+                .fold((i64::MAX, i64::MAX, i64::MIN, i64::MIN), |a, n| {
+                    (
+                        a.0.min(n.x),
+                        a.1.min(n.y),
+                        a.2.max(n.x + n.w),
+                        a.3.max(n.y + n.h),
+                    )
+                })
+        }) {
+            // Inside the tile, above the name: 6% in from the sides, 8% from the top, and
+            // clear of the bottom third.
+            let (bw, bh) = ((x1 - x0).max(1) as f32, (y1 - y0).max(1) as f32);
+            let (room_w, room_h) = (0.88 * TILE_ASPECT, 0.58);
+            let k = (room_w / bw).min(room_h / bh);
+            let (used_w, used_h) = (bw * k / TILE_ASPECT, bh * k);
+            let (left, top) = ((1.0 - used_w) / 2.0, 0.08 + (room_h - used_h) / 2.0);
+            // Frames first so what's in them draws over them.
+            let mut order = shown.clone();
+            order.sort_by_key(|n| n.kind != NodeKind::Frame);
+            for (i, n) in order.into_iter().take(MINIS).enumerate() {
+                let picture = n
+                    .item
+                    .as_ref()
+                    .and_then(|i| things.get(&i.to_ascii_uppercase()))
+                    .and_then(|t| t.path.as_ref())
+                    .filter(|_| i < MINI_PICTURES)
+                    .filter(|_| matches!(n.kind, NodeKind::Picture | NodeKind::Gif))
+                    .and_then(|p| small.lookup(p).or_else(|| mid.lookup(p)));
+                minis.push(Mini {
+                    x: left + (n.x - x0) as f32 * k / TILE_ASPECT,
+                    y: top + (n.y - y0) as f32 * k,
+                    w: (n.w as f32 * k / TILE_ASPECT).max(0.01),
+                    h: (n.h as f32 * k).max(0.01),
+                    picture,
+                    frame: n.kind == NodeKind::Frame,
+                    round: n.kind == NodeKind::Circle,
+                });
+            }
+        }
+        Some(HomeBoard {
+            slug: s.slug.clone(),
+            title: s.title.clone(),
+            place: s
+                .about
+                .as_deref()
+                .map(|a| a.split_once(':').map_or(a, |(_, n)| n).to_string()),
+            minis,
+            stamp: s.modified,
+        })
+    }
+
+    fn board_entity(
+        &mut self,
+        slug: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<BoardView> {
+        if let Some((e, _)) = self.boards.open.get(slug) {
+            return e.clone();
+        }
+        let pal = self.theme_mode.palette();
+        let vault = self.vault.clone();
+        let slug_owned = slug.to_string();
+        let e = cx.new(|cx| BoardView::new(vault, slug_owned, pal, cx));
+        let sub = cx.subscribe_in(&e, window, |this, _, ev: &BoardEvent, window, cx| {
+            this.board_event(ev.clone(), window, cx);
+        });
+        self.boards.open.insert(slug.to_string(), (e.clone(), sub));
+        e
+    }
+
+    /// Opens a board, and says whether it's there to open.
+    pub(super) fn open_board(
+        &mut self,
+        slug: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.boards.list.iter().any(|b| b.slug == slug) {
+            self.refresh_board_list();
+            if !self.boards.list.iter().any(|b| b.slug == slug) {
+                self.push_toast("That board isn't there any more.".into(), None, None, cx);
+                return false;
+            }
+        }
+        self.leave_page_state();
+        self.boards.viewer = None;
+        let e = self.board_entity(slug, window, cx);
+        e.update(cx, |b, cx| b.show(cx));
+        self.active_page = ActivePage::Board(slug.to_string());
+        cx.notify();
+        true
+    }
+
+    pub(super) fn new_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.vault.new_board("New board", None, None) {
+            Ok(b) => {
+                self.refresh_board_list();
+                self.go_to(&Address::Board(b.slug), How::Here, window, cx);
+            }
+            Err(e) => self.push_toast(e.to_string(), None, None, cx),
+        }
+    }
+
+    fn board_event(&mut self, ev: BoardEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match ev {
+            BoardEvent::Picture { path, thing } => {
+                self.boards.viewer = Some((path, thing));
+                cx.notify();
+            }
+            BoardEvent::Note(id) => self.go_to(&Address::Note(id), How::Here, window, cx),
+            BoardEvent::Website(url) => {
+                if let Err(e) = platform::open_url(&url) {
+                    self.push_toast(e, None, None, cx);
+                }
+            }
+            BoardEvent::Place(about) => {
+                let to = match Target::parse(&about) {
+                    Ok(Target::Profile(p)) => Address::Profile(p, ProfileView::Guide),
+                    Ok(Target::Project(p)) => Address::Project(p, false),
+                    _ => return,
+                };
+                self.go_to(&to, How::Here, window, cx);
+            }
+            BoardEvent::Say(s) => self.push_toast(s, None, None, cx),
+        }
+    }
+
+    /// The list: your own boards, then the ones that belong to a profile or project.
+    pub(super) fn board_groups(&self) -> Vec<ListGroup> {
+        let pal = self.theme_mode.palette();
+        let row = |b: &BoardSummary| ListRow {
+            address: Address::Board(b.slug.clone()),
+            title: b.title.clone(),
+            depth: 0,
+            dab: b
+                .about
+                .as_deref()
+                .map(|a| pal.dab(a.split_once(':').map_or(a, |(_, n)| n))),
+        };
+        let mut own: Vec<ListRow> = self
+            .boards
+            .list
+            .iter()
+            .filter(|b| b.about.is_none())
+            .map(row)
+            .collect();
+        let mut places: Vec<ListRow> = self
+            .boards
+            .list
+            .iter()
+            .filter(|b| b.about.is_some())
+            .map(row)
+            .collect();
+        own.sort_by_key(|r| r.title.to_lowercase());
+        places.sort_by_key(|r| r.title.to_lowercase());
+        let both = !own.is_empty() && !places.is_empty();
+        let heading = |h: &str| if both { h.to_string() } else { String::new() };
+        vec![
+            ListGroup {
+                heading: heading("Your own"),
+                rows: own,
+            },
+            ListGroup {
+                heading: heading("For a profile or project"),
+                rows: places,
+            },
+        ]
+    }
+
+    /// The board in front, or the page that points at the list.
+    pub(super) fn render_board_page(&self) -> AnyElement {
+        let pal = self.theme_mode.palette();
+        match &self.active_page {
+            ActivePage::Board(slug) => match self.boards.open.get(slug) {
+                Some((e, _)) => e.clone().into_any_element(),
+                None => empty_state("This board isn't open.", pal),
+            },
+            _ => empty_state(
+                if self.boards.list.is_empty() {
+                    "Make a board with New board in the list."
+                } else {
+                    "Pick a board from the list, or make a new one."
+                },
+                pal,
+            ),
+        }
+    }
+
+    /// A picture opened from a board, over the board.
+    pub(super) fn render_board_viewer(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !matches!(self.active_page, ActivePage::Board(_)) {
+            return None;
+        }
+        let (path, thing) = self.boards.viewer.clone()?;
+        let pal = self.theme_mode.palette();
+        let title = thing.as_ref().map_or_else(
+            || {
+                path.file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default()
+            },
+            |t| t.title.clone(),
+        );
+        let words = thing.as_ref().map(|t| t.words.clone()).unwrap_or_default();
+        let about = thing.as_ref().and_then(|t| t.about.as_ref()).and_then(|a| {
+            Target::parse(a)
+                .ok()
+                .map(|t| format!("About {}", self.vault.about_label(&t)))
+        });
+        let panel = picture_panel(pal, title, words, about, window);
+        Some(
+            Viewer::new(
+                pal,
+                Some(path),
+                panel,
+                Box::new(cx.listener(|this, _, _, cx| {
+                    this.boards.viewer = None;
+                    cx.notify();
+                })),
+            )
+            .into_any_element(),
+        )
+    }
+
+    /// Boards that aren't in front let their pictures go; ones no tab shows are closed.
+    pub(super) fn tidy_boards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let front = match &self.active_page {
+            ActivePage::Board(s) => Some(s.clone()),
+            _ => None,
+        };
+        let in_tabs: HashSet<String> = self
+            .shell
+            .tabs
+            .all()
+            .iter()
+            .filter_map(|t| match t.here() {
+                Address::Board(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect();
+        self.boards
+            .open
+            .retain(|slug, _| in_tabs.contains(slug) || front.as_ref() == Some(slug));
+        let pal = self.theme_mode.palette();
+        for (slug, (e, _)) in &self.boards.open {
+            if front.as_ref() == Some(slug) {
+                e.update(cx, |b, cx| b.set_palette(pal, cx));
+            } else {
+                e.update(cx, |b, cx| b.hide(window, cx));
+            }
+        }
+    }
+
+    /// Keys for the board in front. Says whether it took one.
+    pub(super) fn board_key(
+        &mut self,
+        ev: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let ActivePage::Board(slug) = &self.active_page else {
+            return false;
+        };
+        if self.search_open || self.inbox_open {
+            return false;
+        }
+        if self.boards.viewer.is_some() {
+            if ev.keystroke.key == "escape" {
+                self.boards.viewer = None;
+                cx.notify();
+                return true;
+            }
+            return false;
+        }
+        let Some((e, _)) = self.boards.open.get(slug) else {
+            return false;
+        };
+        let e = e.clone();
+        let took = e.update(cx, |b, cx| b.key(&ev.keystroke, window, cx));
+        if took {
+            cx.stop_propagation();
+        }
+        took
+    }
+
+    /// Something in the vault changed: read the list and every open board again.
+    pub(super) fn reload_boards(&mut self, cx: &mut Context<Self>) {
+        self.refresh_board_list();
+        for (e, _) in self.boards.open.values() {
+            e.update(cx, |b, cx| b.reload(cx));
+        }
+    }
+}

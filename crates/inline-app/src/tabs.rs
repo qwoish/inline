@@ -28,6 +28,9 @@ pub enum Address {
     Notes,
     Note(String),
     Saved,
+    /// Every board, and one board by its file name.
+    Boards,
+    Board(String),
     Profile(String, ProfileView),
     Projects,
     /// A project, and whether what agents read is showing.
@@ -46,6 +49,7 @@ pub enum Kind {
     Home,
     Notes,
     Saved,
+    Boards,
     Profiles,
     Projects,
     Tools,
@@ -58,6 +62,7 @@ impl Kind {
             Kind::Home => "Home",
             Kind::Notes => "Notes",
             Kind::Saved => "Saved",
+            Kind::Boards => "Boards",
             Kind::Profiles => "Profiles",
             Kind::Projects => "Projects",
             Kind::Tools => "Tools",
@@ -67,7 +72,10 @@ impl Kind {
 
     /// Whether it has a list beside the page.
     pub fn has_list(self) -> bool {
-        matches!(self, Kind::Notes | Kind::Profiles | Kind::Projects)
+        matches!(
+            self,
+            Kind::Notes | Kind::Boards | Kind::Profiles | Kind::Projects
+        )
     }
 }
 
@@ -77,6 +85,7 @@ impl Address {
             Address::Home | Address::Request(_) => Kind::Home,
             Address::Notes | Address::Note(_) => Kind::Notes,
             Address::Saved => Kind::Saved,
+            Address::Boards | Address::Board(_) => Kind::Boards,
             Address::Profile(..) => Kind::Profiles,
             Address::Projects | Address::Project(..) => Kind::Projects,
             Address::Tools | Address::Tool(_) | Address::Plugin(_) => Kind::Tools,
@@ -105,6 +114,8 @@ impl Address {
             "notes" => Address::Notes,
             "note" => Address::Note(named()?),
             "saved" => Address::Saved,
+            "boards" => Address::Boards,
+            "board" => Address::Board(named()?),
             "profile" => Address::Profile(
                 named()?,
                 match view {
@@ -133,6 +144,8 @@ impl fmt::Display for Address {
             Address::Notes => write!(f, "notes"),
             Address::Note(id) => write!(f, "note:{id}"),
             Address::Saved => write!(f, "saved"),
+            Address::Boards => write!(f, "boards"),
+            Address::Board(slug) => write!(f, "board:{slug}"),
             Address::Profile(p, v) => {
                 write!(f, "profile:{p}")?;
                 match v {
@@ -393,11 +406,14 @@ mod tests {
             Address::Tool("units".into()),
             Address::Plugin("snip".into()),
             Address::Settings,
+            Address::Boards,
+            Address::Board("3d-references".into()),
         ] {
             assert_eq!(Address::parse(&a.to_string()), Some(a));
         }
         assert_eq!(Address::parse("note:"), None);
-        assert_eq!(Address::parse("board:x"), None);
+        assert_eq!(Address::parse("board:"), None);
+        assert_eq!(Address::parse("shelf:x"), None);
     }
 
     #[test]
@@ -476,7 +492,7 @@ mod tests {
         assert_eq!(again.all()[1].title, "A");
         let bad = [
             KeptTab {
-                at: "board:x".into(),
+                at: "shelf:x".into(),
                 title: "X".into(),
             },
             kept[1].clone(),

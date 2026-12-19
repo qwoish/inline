@@ -1,0 +1,2063 @@
+//! A board: plain open ground you pan and zoom, holding pictures, notes,
+//! websites, words, shapes, frames and arrows. It's its own entity, so it keeps its place and
+//! selection while another tab shows, and draws nothing then.
+//!
+//! GPUI 0.2.2 can't scale ordinary elements, so the board lays every node out at the current
+//! zoom itself. Every change is a small edit on the board file (`inline_core::BoardEdit`),
+//! saved in order in the background so the window never waits for the disk. A drag saves once,
+//! when it ends.
+
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Instant;
+
+use gpui::{
+    AnyElement, AppContext, Bounds, Context, CursorStyle, DispatchPhase, Entity, EventEmitter,
+    FontWeight, Hsla, InteractiveElement, IntoElement, Keystroke, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, PathBuilder, Pixels, Point, Render,
+    RenderImage, Resource, RetainAllImageCache, ScrollDelta, ScrollWheelEvent, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, Window, canvas, div, img, point,
+    prelude::FluentBuilder, px, svg,
+};
+use inline_core::{Board, BoardEdit, BoardNode, End, NodeKind, Thing, Vault};
+
+use crate::assets;
+use crate::components::{Button, ButtonKind, float_panel};
+use crate::theme::{self, Palette, TextStyled};
+use crate::thumbs::{SMALL_MAX_W, THUMB_MAX_W, ThumbCache};
+
+/// How many pictures may decode at once. More would make one frame upload them all.
+const LOADING_AT_ONCE: usize = 4;
+/// Things by id, with where they are on the board.
+type Spots = Vec<(String, i64, i64)>;
+/// A point on screen.
+type Pt = (f32, f32);
+/// The most decoded pictures one board holds at once. The ones
+/// nearest the middle of the view come first; the rest wait as plain tiles.
+const PICTURE_BUDGET: usize = 96 << 20;
+/// Pictures this far outside the view (in screen px) stay loaded, so a short pan shows them.
+const KEEP_NEAR: f32 = 400.0;
+const MIN_ZOOM: f32 = 0.12;
+const MAX_ZOOM: f32 = 4.0;
+
+/// The board's own sizes, in board units at 100% (they grow and shrink with the zoom).
+mod unit {
+    pub const TEXT: f32 = 17.0;
+    pub const TEXT_BIG: f32 = 34.0;
+    pub const CARD_TITLE: f32 = 16.0;
+    pub const CARD_TEXT: f32 = 15.0;
+    pub const PICTURE_CORNER: f32 = 8.0;
+    pub const CARD_CORNER: f32 = 12.0;
+    pub const FRAME_CORNER: f32 = 18.0;
+    pub const SHAPE_CORNER: f32 = 10.0;
+    pub const LINE: f32 = 2.0;
+    /// A frame is picked up by its name: this much at its top.
+    pub const FRAME_GRIP: f32 = 48.0;
+}
+
+/// Where the board is looking: board point `p` shows at `p * k + (x, y)` within the board,
+/// where `k` is the zoom times the UI scale.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct View {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        View {
+            x: 0.0,
+            y: 0.0,
+            z: 1.0,
+        }
+    }
+}
+
+/// A box on the board, in board units.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    fn of(n: &BoardNode) -> Rect {
+        Rect {
+            x: n.x as f32,
+            y: n.y as f32,
+            w: n.w as f32,
+            h: n.h as f32,
+        }
+    }
+    fn contains(&self, p: (f32, f32)) -> bool {
+        p.0 >= self.x && p.0 <= self.x + self.w && p.1 >= self.y && p.1 <= self.y + self.h
+    }
+    fn meets(&self, o: &Rect) -> bool {
+        self.x < o.x + o.w && o.x < self.x + self.w && self.y < o.y + o.h && o.y < self.y + self.h
+    }
+    fn centre(&self) -> (f32, f32) {
+        (self.x + self.w / 2.0, self.y + self.h / 2.0)
+    }
+}
+
+/// Where an arrow leaves box `a` heading for `b`: straight across when they overlap on one
+/// axis, so short links stay level (from the mock's `edgePoint`).
+pub fn edge_point(a: Rect, b: Rect, gap: f32) -> (f32, f32) {
+    let (cx, cy) = a.centre();
+    if a.w <= 1.0 && a.h <= 1.0 {
+        return (cx, cy);
+    }
+    let (tx, ty) = b.centre();
+    let oy = a.y.max(b.y) < (a.y + a.h).min(b.y + b.h);
+    let ox = a.x.max(b.x) < (a.x + a.w).min(b.x + b.w);
+    if oy && !ox {
+        let y = (a.y.max(b.y) + (a.y + a.h).min(b.y + b.h)) / 2.0;
+        return (if tx > cx { a.x + a.w + gap } else { a.x - gap }, y);
+    }
+    if ox && !oy {
+        let x = (a.x.max(b.x) + (a.x + a.w).min(b.x + b.w)) / 2.0;
+        return (x, if ty > cy { a.y + a.h + gap } else { a.y - gap });
+    }
+    let dx = if tx - cx == 0.0 { 0.01 } else { tx - cx };
+    let dy = if ty - cy == 0.0 { 0.01 } else { ty - cy };
+    let k = ((a.w / 2.0 + gap) / dx.abs()).min((a.h / 2.0 + gap) / dy.abs());
+    (cx + dx * k, cy + dy * k)
+}
+
+/// An arrow between two boxes as a cubic curve: start, two controls, end.
+pub fn edge_curve(a: Rect, b: Rect) -> [(f32, f32); 4] {
+    let p = edge_point(a, b, 10.0);
+    let q = edge_point(b, a, 12.0);
+    let (dx, dy) = (q.0 - p.0, q.1 - p.1);
+    if dx.abs() > dy.abs() {
+        [p, (p.0 + dx * 0.45, p.1), (q.0 - dx * 0.45, q.1), q]
+    } else {
+        [p, (p.0, p.1 + dy * 0.45), (q.0, q.1 - dy * 0.45), q]
+    }
+}
+
+fn bezier(c: &[(f32, f32); 4], t: f32) -> (f32, f32) {
+    let u = 1.0 - t;
+    let (a, b, cc, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+    (
+        a * c[0].0 + b * c[1].0 + cc * c[2].0 + d * c[3].0,
+        a * c[0].1 + b * c[1].1 + cc * c[2].1 + d * c[3].1,
+    )
+}
+
+fn segment_distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len = dx * dx + dy * dy;
+    let t = if len == 0.0 {
+        0.0
+    } else {
+        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len).clamp(0.0, 1.0)
+    };
+    ((p.0 - a.0 - t * dx).powi(2) + (p.1 - a.1 - t * dy).powi(2)).sqrt()
+}
+
+/// The zoom and place that show `content` whole in a board `w` by `h`, leaving room for the
+/// toolbar at the foot. Never zooms in past 115%.
+pub fn fit(content: Rect, w: f32, h: f32, unit_px: f32) -> View {
+    let (top, foot, side) = (40.0, 92.0, 48.0);
+    let fw = (w - side * 2.0).max(40.0);
+    let fh = (h - top - foot).max(40.0);
+    let z = (fw / (content.w.max(1.0) * unit_px))
+        .min(fh / (content.h.max(1.0) * unit_px))
+        .clamp(0.15, 1.15);
+    let k = z * unit_px;
+    View {
+        z,
+        x: (w - content.w * k) / 2.0 - content.x * k,
+        y: top + (fh - content.h * k) / 2.0 - content.y * k,
+    }
+}
+
+/// Which copy of a picture to decode for this many screen px across.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Tier {
+    Small,
+    Mid,
+    Full,
+}
+
+pub fn tier_for(device_px: f32) -> Tier {
+    if device_px <= SMALL_MAX_W as f32 * 1.1 {
+        Tier::Small
+    } else if device_px <= THUMB_MAX_W as f32 * 1.1 {
+        Tier::Mid
+    } else {
+        Tier::Full
+    }
+}
+
+/// What the board asks the window to do.
+#[derive(Debug, Clone)]
+pub enum BoardEvent {
+    /// Show a picture in the viewer.
+    Picture {
+        path: PathBuf,
+        thing: Option<Thing>,
+    },
+    Note(String),
+    Website(String),
+    /// Go to the place the board belongs to (`profile:<name>` or `project:<name>`).
+    Place(String),
+    Say(String),
+}
+
+#[derive(Debug, Clone)]
+enum Drag {
+    Pan {
+        from: Point<Pixels>,
+        was: View,
+        far: bool,
+    },
+    Move {
+        from: Point<Pixels>,
+        was: Spots,
+        begun: bool,
+    },
+    Resize {
+        id: String,
+        from: Point<Pixels>,
+        was: (i64, i64),
+        keep_shape: bool,
+        to: (i64, i64),
+    },
+    Marquee {
+        from: (f32, f32),
+        to: (f32, f32),
+    },
+}
+
+/// The copies found for one picture.
+#[derive(Debug, Clone, Default)]
+struct Copies {
+    small: Option<PathBuf>,
+    mid: Option<PathBuf>,
+}
+
+/// Frame costs while measuring (`INLINE_BOARD_FRAMES`), in ms from render to paint.
+#[derive(Default)]
+struct Frames {
+    costs: Vec<f32>,
+}
+
+pub struct BoardView {
+    vault: Vault,
+    pub slug: String,
+    board: Option<Board>,
+    things: HashMap<String, Thing>,
+    /// The place's name, for the tag in the corner.
+    place: Option<(String, String)>,
+    error: Option<String>,
+    view: View,
+    placed: bool,
+    moved: bool,
+    last: Option<Bounds<Pixels>>,
+    seen: Rc<Cell<Option<Bounds<Pixels>>>>,
+    sel: Vec<String>,
+    edge: Option<String>,
+    drag: Option<Drag>,
+    queue: VecDeque<(Vec<BoardEdit>, bool)>,
+    writing: bool,
+    undo: Vec<Vec<BoardEdit>>,
+    /// The file changed while a drag or a write was under way: read it again after.
+    stale: bool,
+    /// Arrow-key nudges wait a moment, then save as one edit.
+    nudge: Option<(u64, Spots)>,
+    nudges: u64,
+    images: Entity<RetainAllImageCache>,
+    admitted: HashSet<PathBuf>,
+    copies: HashMap<PathBuf, Copies>,
+    copies_asked: HashSet<PathBuf>,
+    hover: Option<String>,
+    /// Where the pointer was last, in window px.
+    pointer: Cell<Option<Point<Pixels>>>,
+    pal: Palette,
+    hidden: bool,
+    frames: Option<Rc<std::cell::RefCell<Frames>>>,
+}
+
+impl EventEmitter<BoardEvent> for BoardView {}
+
+impl BoardView {
+    pub fn new(vault: Vault, slug: String, pal: Palette, cx: &mut Context<Self>) -> Self {
+        let measure = std::env::var_os("INLINE_BOARD_FRAMES").is_some();
+        let mut b = BoardView {
+            vault,
+            slug,
+            board: None,
+            things: HashMap::new(),
+            place: None,
+            error: None,
+            view: View::default(),
+            placed: false,
+            moved: false,
+            last: None,
+            seen: Rc::default(),
+            sel: Vec::new(),
+            edge: None,
+            drag: None,
+            queue: VecDeque::new(),
+            writing: false,
+            undo: Vec::new(),
+            stale: false,
+            nudge: None,
+            nudges: 0,
+            images: RetainAllImageCache::new(cx),
+            admitted: HashSet::new(),
+            copies: HashMap::new(),
+            copies_asked: HashSet::new(),
+            hover: None,
+            pointer: Cell::new(None),
+            pal,
+            hidden: false,
+            frames: measure.then(Rc::default),
+        };
+        b.reload(cx);
+        b
+    }
+
+    pub fn set_palette(&mut self, pal: Palette, cx: &mut Context<Self>) {
+        if self.pal.mode != pal.mode {
+            self.pal = pal;
+            cx.notify();
+        }
+    }
+
+    /// Another tab is in front: let every picture go. Text and places stay.
+    pub fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hidden {
+            return;
+        }
+        self.hidden = true;
+        self.drag = None;
+        self.images.update(cx, |c, cx| c.clear(window, cx));
+        self.admitted.clear();
+        self.report_frames();
+    }
+
+    pub fn show(&mut self, cx: &mut Context<Self>) {
+        if self.hidden {
+            self.hidden = false;
+            cx.notify();
+        }
+    }
+
+    /// Writes the frame costs measured so far to `INLINE_BOARD_FRAMES`, for the test kit.
+    fn report_frames(&mut self) {
+        let (Some(frames), Some(file)) = (&self.frames, std::env::var_os("INLINE_BOARD_FRAMES"))
+        else {
+            return;
+        };
+        let mut costs = std::mem::take(&mut frames.borrow_mut().costs);
+        if costs.is_empty() {
+            return;
+        }
+        costs.sort_by(f32::total_cmp);
+        let at = |q: f32| costs[((costs.len() - 1) as f32 * q) as usize];
+        let line = format!(
+            "{} frames, middle {:.2} ms, slowest 1% {:.2} ms, slowest {:.2} ms\n",
+            costs.len(),
+            at(0.5),
+            at(0.99),
+            at(1.0)
+        );
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(file)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+    }
+
+    // ---- reading -------------------------------------------------------------------------
+
+    /// Reads the board file again: after a change from outside, or after saving.
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        if self.drag.is_some() || self.writing || !self.queue.is_empty() {
+            self.stale = true;
+            return;
+        }
+        self.stale = false;
+        match self.vault.find_board(&self.slug) {
+            Ok(b) => self.take(b, cx),
+            Err(e) => {
+                self.board = None;
+                self.error = Some(e.to_string());
+                cx.notify();
+            }
+        }
+    }
+
+    fn take(&mut self, b: Board, cx: &mut Context<Self>) {
+        let ids_changed = self
+            .board
+            .as_ref()
+            .is_none_or(|old| old.item_ids() != b.item_ids());
+        if self.place.as_ref().map(|p| &p.0) != b.about.as_ref() {
+            self.place = b
+                .about
+                .as_ref()
+                .map(|a| (a.clone(), place_title(&self.vault, a)));
+        }
+        let ids: HashSet<&str> = b
+            .nodes
+            .iter()
+            .map(|n| n.id.as_str())
+            .chain(b.edges.iter().map(|e| e.id.as_str()))
+            .collect();
+        self.sel.retain(|s| ids.contains(s.as_str()));
+        if self
+            .edge
+            .as_ref()
+            .is_some_and(|e| !ids.contains(e.as_str()))
+        {
+            self.edge = None;
+        }
+        self.board = Some(b);
+        self.error = None;
+        if ids_changed {
+            self.find_things(cx);
+        }
+        cx.notify();
+    }
+
+    /// What every item on the board is, found in the background.
+    fn find_things(&mut self, cx: &mut Context<Self>) {
+        let Some(b) = self.board.clone() else { return };
+        let vault = self.vault.clone();
+        cx.spawn(async move |this, cx| {
+            let things = cx
+                .background_spawn(async move { vault.board_things(&b) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.things = things;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Makes the small copies of pictures that don't have them yet, in the background.
+    fn ask_for_copies(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let paths: Vec<PathBuf> = paths
+            .into_iter()
+            .filter(|p| self.copies_asked.insert(p.clone()))
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_spawn(async move {
+                    let mid = ThumbCache::default();
+                    let small = mid.smaller();
+                    let m = mid.ensure_all(&paths);
+                    let s = small.ensure_all(&paths);
+                    paths
+                        .into_iter()
+                        .map(|p| {
+                            let real = |c: Option<&PathBuf>| c.filter(|c| **c != p).cloned();
+                            let copies = Copies {
+                                small: real(s.get(&p)),
+                                mid: real(m.get(&p)),
+                            };
+                            (p, copies)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.copies.extend(found);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    // ---- saving --------------------------------------------------------------------------
+
+    /// Saves edits after the ones already waiting. `record` keeps their undo.
+    fn save(&mut self, edits: Vec<BoardEdit>, record: bool, cx: &mut Context<Self>) {
+        if edits.is_empty() {
+            return;
+        }
+        self.queue.push_back((edits, record));
+        self.pump(cx);
+    }
+
+    fn pump(&mut self, cx: &mut Context<Self>) {
+        if self.writing {
+            return;
+        }
+        let Some((edits, record)) = self.queue.pop_front() else {
+            if self.stale && self.drag.is_none() {
+                self.reload(cx);
+            }
+            return;
+        };
+        self.writing = true;
+        let vault = self.vault.clone();
+        let slug = self.slug.clone();
+        cx.spawn(async move |this, cx| {
+            let done = cx
+                .background_spawn(async move { vault.edit_board(&slug, edits) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.writing = false;
+                match done {
+                    Ok(done) => {
+                        if record && !done.undo.is_empty() {
+                            this.undo.push(done.undo);
+                        }
+                        for s in done.skipped {
+                            cx.emit(BoardEvent::Say(s));
+                        }
+                        if this.queue.is_empty() && this.drag.is_none() {
+                            this.stale = false;
+                            this.take(done.board, cx);
+                        }
+                    }
+                    Err(e) => {
+                        cx.emit(BoardEvent::Say(e.to_string()));
+                        this.queue.clear();
+                        this.stale = true;
+                    }
+                }
+                this.pump(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Moves nodes here at once, before the file has them.
+    fn place_now(&mut self, moves: &[(String, i64, i64, i64, i64)]) {
+        let Some(b) = self.board.as_mut() else { return };
+        for (id, x, y, w, h) in moves {
+            if let Some(n) = b.nodes.iter_mut().find(|n| &n.id == id) {
+                (n.x, n.y, n.w, n.h) = (*x, *y, *w, *h);
+            }
+        }
+    }
+
+    pub fn undo(&mut self, cx: &mut Context<Self>) {
+        self.flush_nudge(cx);
+        match self.undo.pop() {
+            Some(edits) => {
+                self.optimistic(&edits);
+                self.save(edits, false, cx);
+            }
+            None => cx.emit(BoardEvent::Say("Nothing to undo on this board.".into())),
+        }
+        cx.notify();
+    }
+
+    /// Shows edits that only move things before they're saved.
+    fn optimistic(&mut self, edits: &[BoardEdit]) {
+        let Some(b) = &self.board else { return };
+        let moves: Vec<(String, i64, i64, i64, i64)> = edits
+            .iter()
+            .filter_map(|e| match e {
+                BoardEdit::Place { id, x, y, w, h } => {
+                    let n = b.node(id)?;
+                    let v = |o: &Option<f64>, d: i64| o.map_or(d, |v| v.round() as i64);
+                    Some((id.clone(), v(x, n.x), v(y, n.y), v(w, n.w), v(h, n.h)))
+                }
+                _ => None,
+            })
+            .collect();
+        self.place_now(&moves);
+    }
+
+    // ---- geometry ------------------------------------------------------------------------
+
+    fn k(&self, window: &Window) -> f32 {
+        self.view.z * unit_px(window)
+    }
+
+    fn to_board(&self, p: Point<Pixels>, window: &Window) -> (f32, f32) {
+        let o = self.last.map_or(Point::default(), |b| b.origin);
+        let k = self.k(window);
+        (
+            (f32::from(p.x - o.x) - self.view.x) / k,
+            (f32::from(p.y - o.y) - self.view.y) / k,
+        )
+    }
+
+    /// A node's box now, counting a drag under way.
+    fn rect(&self, n: &BoardNode, window: &Window) -> Rect {
+        let mut r = Rect::of(n);
+        match &self.drag {
+            Some(Drag::Move {
+                was, begun: true, ..
+            }) => {
+                if let Some((_, x, y)) = was.iter().find(|(id, ..)| *id == n.id) {
+                    let (dx, dy) = self.drag_delta(window);
+                    r.x = *x as f32 + dx;
+                    r.y = *y as f32 + dy;
+                }
+            }
+            Some(Drag::Resize { id, to, .. }) if *id == n.id => {
+                r.w = to.0 as f32;
+                r.h = to.1 as f32;
+            }
+            _ => {}
+        }
+        if n.kind == NodeKind::Text {
+            r.h = r.h.max(text_height(&n.text, r.w, n.big));
+        }
+        r
+    }
+
+    fn drag_delta(&self, window: &Window) -> (f32, f32) {
+        match (&self.drag, self.pointer.get()) {
+            (Some(Drag::Move { from, .. }), Some(now)) => {
+                let k = self.k(window);
+                (f32::from(now.x - from.x) / k, f32::from(now.y - from.y) / k)
+            }
+            _ => (0.0, 0.0),
+        }
+    }
+
+    fn content(&self) -> Option<Rect> {
+        let (x, y, r, b) = self.board.as_ref()?.bounds()?;
+        Some(Rect {
+            x: x as f32,
+            y: y as f32,
+            w: (r - x) as f32,
+            h: (b - y) as f32,
+        })
+    }
+
+    pub fn fit(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(b) = self.last else { return };
+        let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+        self.view = match self.content() {
+            Some(c) => fit(c, w, h, unit_px(window)),
+            None => View {
+                x: w / 2.0,
+                y: h / 2.0,
+                z: 1.0,
+            },
+        };
+        self.moved = false;
+        cx.notify();
+    }
+
+    /// The board's size changed. Opening the side list moves its left edge only, and what
+    /// you're looking at must stay where it is.
+    fn resized(&mut self, now: Bounds<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        let was = self.last.replace(now);
+        let Some(was) = was.filter(|_| self.placed) else {
+            self.placed = true;
+            self.fit(window, cx);
+            return;
+        };
+        let left = f32::from(now.origin.x - was.origin.x);
+        let same_right = (f32::from(now.right() - was.right())).abs() < 1.0;
+        if left.abs() > 0.5 && same_right {
+            self.view.x -= left;
+        } else if !self.moved && (now.size != was.size) {
+            self.fit(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// What's under a board point, topmost first: a node's id.
+    fn hit(&self, p: (f32, f32), window: &Window) -> Option<String> {
+        let b = self.board.as_ref()?;
+        let k = self.k(window);
+        let band = 12.0 / k;
+        for n in b.nodes.iter().rev() {
+            let r = self.rect(n, window);
+            let hit = match n.kind {
+                NodeKind::Frame => r.contains(p) && p.1 <= r.y + (unit::FRAME_GRIP).min(r.h),
+                NodeKind::Box | NodeKind::Circle => {
+                    let outer = Rect {
+                        x: r.x - band,
+                        y: r.y - band,
+                        w: r.w + band * 2.0,
+                        h: r.h + band * 2.0,
+                    };
+                    let inner = Rect {
+                        x: r.x + band,
+                        y: r.y + band,
+                        w: (r.w - band * 2.0).max(0.0),
+                        h: (r.h - band * 2.0).max(0.0),
+                    };
+                    outer.contains(p) && (!inner.contains(p) || !n.text.trim().is_empty())
+                }
+                NodeKind::Arrow => {
+                    let Some((a, z)) = self.arrow_ends(n, window) else {
+                        continue;
+                    };
+                    segment_distance(p, a, z) * k < 9.0
+                }
+                _ => r.contains(p),
+            };
+            if hit {
+                return Some(n.id.clone());
+            }
+        }
+        None
+    }
+
+    fn hit_edge(&self, p: (f32, f32), window: &Window) -> Option<String> {
+        let b = self.board.as_ref()?;
+        let k = self.k(window);
+        b.edges.iter().rev().find_map(|e| {
+            let c = self.curve(&e.from, &e.to, window)?;
+            let pts: Vec<(f32, f32)> = (0..=24).map(|i| bezier(&c, i as f32 / 24.0)).collect();
+            pts.windows(2)
+                .any(|s| segment_distance(p, s[0], s[1]) * k < 9.0)
+                .then(|| e.id.clone())
+        })
+    }
+
+    fn curve(&self, from: &str, to: &str, window: &Window) -> Option<[(f32, f32); 4]> {
+        let b = self.board.as_ref()?;
+        let a = self.rect(b.node(from)?, window);
+        let z = self.rect(b.node(to)?, window);
+        Some(edge_curve(a, z))
+    }
+
+    fn arrow_ends(&self, n: &BoardNode, window: &Window) -> Option<((f32, f32), (f32, f32))> {
+        let b = self.board.as_ref()?;
+        let (a, z) = n.ends.as_ref()?;
+        let point = |e: &End| match e {
+            End::Point(x, y) => Some((*x as f32, *y as f32)),
+            End::Node(id) => b.node(id).map(|o| self.rect(o, window).centre()),
+        };
+        let (mut pa, mut pz) = (point(a)?, point(z)?);
+        // An end on a node starts at its edge, not its middle.
+        if let End::Node(id) = a
+            && let Some(o) = b.node(id)
+        {
+            let r = self.rect(o, window);
+            pa = edge_point(
+                r,
+                Rect {
+                    x: pz.0,
+                    y: pz.1,
+                    w: 0.0,
+                    h: 0.0,
+                },
+                10.0,
+            );
+        }
+        if let End::Node(id) = z
+            && let Some(o) = b.node(id)
+        {
+            let r = self.rect(o, window);
+            pz = edge_point(
+                r,
+                Rect {
+                    x: pa.0,
+                    y: pa.1,
+                    w: 0.0,
+                    h: 0.0,
+                },
+                12.0,
+            );
+        }
+        Some((pa, pz))
+    }
+
+    /// The resize grip of the one thing selected, if the point is on it.
+    fn on_grip(&self, at: Point<Pixels>, window: &Window) -> Option<String> {
+        let [id] = self.sel.as_slice() else {
+            return None;
+        };
+        let b = self.board.as_ref()?;
+        let n = b.node(id)?;
+        if n.kind == NodeKind::Arrow {
+            return None;
+        }
+        let r = self.screen(self.rect(n, window), window);
+        let o = self.last?.origin;
+        let (gx, gy) = (r.x + r.w + 2.5, r.y + r.h + 2.5);
+        let (px_, py_) = (f32::from(at.x - o.x), f32::from(at.y - o.y));
+        ((px_ - gx).abs() <= 10.0 && (py_ - gy).abs() <= 10.0).then(|| id.clone())
+    }
+
+    /// A board box in screen px within the board.
+    fn screen(&self, r: Rect, window: &Window) -> Rect {
+        let k = self.k(window);
+        Rect {
+            x: r.x * k + self.view.x,
+            y: r.y * k + self.view.y,
+            w: r.w * k,
+            h: r.h * k,
+        }
+    }
+
+    /// The board box you can see, in board units, grown by `margin` screen px.
+    fn seen_area(&self, window: &Window, margin: f32) -> Rect {
+        let k = self.k(window);
+        let (w, h) = self.last.map_or((0.0, 0.0), |b| {
+            (f32::from(b.size.width), f32::from(b.size.height))
+        });
+        Rect {
+            x: (-self.view.x - margin) / k,
+            y: (-self.view.y - margin) / k,
+            w: (w + margin * 2.0) / k,
+            h: (h + margin * 2.0) / k,
+        }
+    }
+
+    // ---- the mouse -----------------------------------------------------------------------
+
+    fn mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_nudge(cx);
+        self.pointer.set(Some(ev.position));
+        let p = self.to_board(ev.position, window);
+        if ev.button == MouseButton::Middle {
+            self.drag = Some(Drag::Pan {
+                from: ev.position,
+                was: self.view,
+                far: true,
+            });
+            return;
+        }
+        if let Some(id) = self.on_grip(ev.position, window)
+            && let Some(n) = self.board.as_ref().and_then(|b| b.node(&id))
+        {
+            self.drag = Some(Drag::Resize {
+                id: id.clone(),
+                from: ev.position,
+                was: (n.w, n.h),
+                keep_shape: n.kind.is_media(),
+                to: (n.w, n.h),
+            });
+            return;
+        }
+        let hit = self.hit(p, window);
+        if ev.click_count >= 2 {
+            if let Some(id) = &hit {
+                self.open(id, cx);
+            }
+            return;
+        }
+        if let Some(id) = hit {
+            self.edge = None;
+            if ev.modifiers.shift {
+                if let Some(i) = self.sel.iter().position(|s| *s == id) {
+                    self.sel.remove(i);
+                } else {
+                    self.sel.push(id.clone());
+                }
+            } else if !self.sel.contains(&id) {
+                self.sel = vec![id.clone()];
+            }
+            let was = self.carried();
+            self.drag = Some(Drag::Move {
+                from: ev.position,
+                was,
+                begun: false,
+            });
+            cx.notify();
+            return;
+        }
+        if let Some(e) = self.hit_edge(p, window) {
+            self.sel.clear();
+            self.edge = Some(e);
+            cx.notify();
+            return;
+        }
+        if ev.modifiers.shift {
+            self.drag = Some(Drag::Marquee { from: p, to: p });
+        } else {
+            self.drag = Some(Drag::Pan {
+                from: ev.position,
+                was: self.view,
+                far: false,
+            });
+        }
+        cx.notify();
+    }
+
+    /// The selected nodes and everything a selected frame holds, with where they are now.
+    fn carried(&self) -> Spots {
+        let Some(b) = &self.board else { return vec![] };
+        let mut go: Vec<&BoardNode> = b
+            .nodes
+            .iter()
+            .filter(|n| self.sel.contains(&n.id))
+            .collect();
+        for f in go.clone() {
+            if f.kind == NodeKind::Frame {
+                for n in &b.nodes {
+                    if f.holds(n) && !go.iter().any(|g| g.id == n.id) {
+                        go.push(n);
+                    }
+                }
+            }
+        }
+        go.into_iter().map(|n| (n.id.clone(), n.x, n.y)).collect()
+    }
+
+    fn mouse_move(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.pointer.set(Some(at));
+        let k = self.k(window);
+        let p = self.to_board(at, window);
+        match &mut self.drag {
+            Some(Drag::Pan { from, was, far }) => {
+                let (dx, dy) = (f32::from(at.x - from.x), f32::from(at.y - from.y));
+                *far = *far || dx.hypot(dy) > 3.0;
+                self.view = View {
+                    x: was.x + dx,
+                    y: was.y + dy,
+                    z: was.z,
+                };
+                self.moved = true;
+            }
+            Some(Drag::Move { from, begun, .. }) => {
+                if !*begun && f32::from(at.x - from.x).hypot(f32::from(at.y - from.y)) < 4.0 {
+                    return;
+                }
+                *begun = true;
+            }
+            Some(Drag::Resize {
+                from,
+                was,
+                keep_shape,
+                to,
+                ..
+            }) => {
+                let w = (was.0 as f32 + f32::from(at.x - from.x) / k).max(40.0);
+                let h = if *keep_shape {
+                    w * was.1 as f32 / was.0.max(1) as f32
+                } else {
+                    (was.1 as f32 + f32::from(at.y - from.y) / k).max(30.0)
+                };
+                *to = (w.round() as i64, h.round() as i64);
+            }
+            Some(Drag::Marquee { to, .. }) => *to = p,
+            None => {
+                let over = self.hit(p, window);
+                if over != self.hover {
+                    self.hover = over;
+                } else {
+                    return;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn mouse_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag.take() else { return };
+        match drag {
+            Drag::Pan { far, .. } => {
+                if !far {
+                    self.sel.clear();
+                    self.edge = None;
+                }
+            }
+            Drag::Move { was, begun, from } => {
+                if begun {
+                    let k = self.k(window);
+                    let now = self.pointer.get().unwrap_or(from);
+                    let (dx, dy) = (f32::from(now.x - from.x) / k, f32::from(now.y - from.y) / k);
+                    let mut moves = Vec::new();
+                    let mut edits = Vec::new();
+                    for (id, x, y) in was {
+                        let (nx, ny) = (
+                            (x as f32 + dx).round() as i64,
+                            (y as f32 + dy).round() as i64,
+                        );
+                        if let Some(n) = self.board.as_ref().and_then(|b| b.node(&id)) {
+                            moves.push((id.clone(), nx, ny, n.w, n.h));
+                        }
+                        edits.push(BoardEdit::Place {
+                            id,
+                            x: Some(nx as f64),
+                            y: Some(ny as f64),
+                            w: None,
+                            h: None,
+                        });
+                    }
+                    self.place_now(&moves);
+                    self.save(edits, true, cx);
+                }
+            }
+            Drag::Resize { id, to, was, .. } => {
+                if to != was {
+                    if let Some(n) = self.board.as_ref().and_then(|b| b.node(&id)) {
+                        let m = [(id.clone(), n.x, n.y, to.0, to.1)];
+                        self.place_now(&m);
+                    }
+                    self.save(
+                        vec![BoardEdit::Place {
+                            id,
+                            x: None,
+                            y: None,
+                            w: Some(to.0 as f64),
+                            h: Some(to.1 as f64),
+                        }],
+                        true,
+                        cx,
+                    );
+                }
+            }
+            Drag::Marquee { from, to } => {
+                let r = Rect {
+                    x: from.0.min(to.0),
+                    y: from.1.min(to.1),
+                    w: (from.0 - to.0).abs(),
+                    h: (from.1 - to.1).abs(),
+                };
+                if let Some(b) = &self.board {
+                    self.sel = b
+                        .nodes
+                        .iter()
+                        .filter(|n| n.kind != NodeKind::Frame && self.rect(n, window).meets(&r))
+                        .map(|n| n.id.clone())
+                        .collect();
+                }
+                self.edge = None;
+            }
+        }
+        if self.stale && !self.writing && self.queue.is_empty() {
+            self.reload(cx);
+        }
+        cx.notify();
+    }
+
+    fn wheel(&mut self, ev: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let dy = match ev.delta {
+            ScrollDelta::Lines(l) => l.y * 0.047,
+            ScrollDelta::Pixels(p) => f32::from(p.y) * 0.0014,
+        };
+        if dy == 0.0 {
+            return;
+        }
+        let z = (self.view.z * dy.exp()).clamp(MIN_ZOOM, MAX_ZOOM);
+        let p = self.to_board(ev.position, window);
+        let o = self.last.map_or(Point::default(), |b| b.origin);
+        let k = z * unit_px(window);
+        self.view = View {
+            z,
+            x: f32::from(ev.position.x - o.x) - p.0 * k,
+            y: f32::from(ev.position.y - o.y) - p.1 * k,
+        };
+        self.moved = true;
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn open(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(n) = self.board.as_ref().and_then(|b| b.node(id)).cloned() else {
+            return;
+        };
+        let thing = n
+            .item
+            .as_ref()
+            .and_then(|i| self.things.get(&i.to_ascii_uppercase()))
+            .cloned();
+        match n.kind {
+            NodeKind::Note => {
+                if let Some(t) = thing {
+                    cx.emit(BoardEvent::Note(t.id));
+                }
+            }
+            NodeKind::Website => {
+                if let Some(url) = thing.as_ref().and_then(|t| t.url.clone()).or(n.url) {
+                    cx.emit(BoardEvent::Website(url));
+                }
+            }
+            k if k.is_media() => {
+                if let Some(path) = self.media_path(&n) {
+                    cx.emit(BoardEvent::Picture { path, thing });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ---- keys ----------------------------------------------------------------------------
+
+    /// A key while the board is in front. Says whether it took it.
+    pub fn key(&mut self, ks: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let key = ks.key.as_str();
+        let m = ks.modifiers;
+        if m.control && !m.alt && key == "z" && !m.shift {
+            self.undo(cx);
+            return true;
+        }
+        if m.control || m.alt {
+            return false;
+        }
+        match key {
+            "0" => self.fit(window, cx),
+            "delete" | "backspace" if !self.sel.is_empty() || self.edge.is_some() => {
+                self.remove_selected(cx)
+            }
+            "enter" if self.sel.len() == 1 => {
+                let id = self.sel[0].clone();
+                self.open(&id, cx);
+            }
+            "escape" if !self.sel.is_empty() || self.edge.is_some() => {
+                self.sel.clear();
+                self.edge = None;
+                cx.notify();
+            }
+            "left" | "right" | "up" | "down" if !self.sel.is_empty() => {
+                let step = if m.shift { 26 } else { 4 };
+                let (dx, dy) = match key {
+                    "left" => (-step, 0),
+                    "right" => (step, 0),
+                    "up" => (0, -step),
+                    _ => (0, step),
+                };
+                self.nudge(dx, dy, cx);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn nudge(&mut self, dx: i64, dy: i64, cx: &mut Context<Self>) {
+        let Some(b) = &self.board else { return };
+        if self.nudge.is_none() {
+            let was = b
+                .nodes
+                .iter()
+                .filter(|n| self.sel.contains(&n.id))
+                .map(|n| (n.id.clone(), n.x, n.y))
+                .collect();
+            self.nudges += 1;
+            self.nudge = Some((self.nudges, was));
+        }
+        let moves: Vec<(String, i64, i64, i64, i64)> = b
+            .nodes
+            .iter()
+            .filter(|n| self.sel.contains(&n.id))
+            .map(|n| (n.id.clone(), n.x + dx, n.y + dy, n.w, n.h))
+            .collect();
+        self.place_now(&moves);
+        self.nudges += 1;
+        let at = self.nudges;
+        if let Some((latest, _)) = &mut self.nudge {
+            *latest = at;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(450))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.nudge.as_ref().is_some_and(|(g, _)| *g == at) {
+                    this.flush_nudge(cx);
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Saves nudges made with the arrow keys as one edit.
+    fn flush_nudge(&mut self, cx: &mut Context<Self>) {
+        let Some((_, was)) = self.nudge.take() else {
+            return;
+        };
+        let Some(b) = &self.board else { return };
+        let edits: Vec<BoardEdit> = was
+            .iter()
+            .filter_map(|(id, ..)| {
+                let n = b.node(id)?;
+                Some(BoardEdit::Place {
+                    id: id.clone(),
+                    x: Some(n.x as f64),
+                    y: Some(n.y as f64),
+                    w: None,
+                    h: None,
+                })
+            })
+            .collect();
+        self.save(edits, true, cx);
+    }
+
+    fn remove_selected(&mut self, cx: &mut Context<Self>) {
+        let mut ids: Vec<String> = std::mem::take(&mut self.sel);
+        ids.extend(self.edge.take());
+        if let Some(b) = self.board.as_mut() {
+            b.nodes.retain(|n| !ids.contains(&n.id));
+            b.edges
+                .retain(|e| !ids.contains(&e.id) && !ids.contains(&e.from) && !ids.contains(&e.to));
+        }
+        let n = ids.len();
+        self.save(
+            ids.into_iter().map(|id| BoardEdit::Remove { id }).collect(),
+            true,
+            cx,
+        );
+        if n > 0 {
+            cx.emit(BoardEvent::Say(
+                "Off the board, still in Inline. Ctrl+Z puts it back.".into(),
+            ));
+        }
+        cx.notify();
+    }
+
+    // ---- pictures ------------------------------------------------------------------------
+
+    /// The picture file a node shows: its item's, else its own file.
+    fn media_path(&self, n: &BoardNode) -> Option<PathBuf> {
+        if let Some(item) = &n.item {
+            return self
+                .things
+                .get(&item.to_ascii_uppercase())
+                .and_then(|t| t.path.clone());
+        }
+        let rel = n.file.as_ref()?;
+        let p = self
+            .vault
+            .root()
+            .join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+        p.is_file().then_some(p)
+    }
+
+    /// The copy to decode for a picture this wide on screen, if there is one yet.
+    fn copy_for(&self, path: &Path, device_px: f32, playing: bool) -> Option<PathBuf> {
+        if playing {
+            return Some(path.to_path_buf());
+        }
+        let c = self.copies.get(path)?;
+        match tier_for(device_px) {
+            Tier::Small => c.small.clone().or_else(|| c.mid.clone()),
+            Tier::Mid => c.mid.clone().or_else(|| c.small.clone()),
+            // A video's own file isn't a picture: its still is the most there is.
+            Tier::Full if is_video(path) => c.mid.clone(),
+            Tier::Full => Some(path.to_path_buf()),
+        }
+    }
+
+    /// Decides which pictures to load this frame, a few at a time, and lets go of the ones
+    /// far out of view. Returns the decoded pictures to draw.
+    fn load_pictures(
+        &mut self,
+        wanted: Vec<(PathBuf, f32)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> HashMap<PathBuf, Arc<RenderImage>> {
+        let keep: HashSet<PathBuf> = wanted.iter().map(|(p, _)| p.clone()).collect();
+        let gone: Vec<PathBuf> = self.admitted.difference(&keep).cloned().collect();
+        if !gone.is_empty() {
+            self.images.update(cx, |c, cx| {
+                for p in &gone {
+                    c.remove(&Resource::Path(p.as_path().into()), window, cx);
+                }
+            });
+            for p in gone {
+                self.admitted.remove(&p);
+            }
+        }
+        let mut ready = HashMap::new();
+        let (mut loading, mut used) = (0, 0);
+        let mut order = wanted;
+        order.sort_by(|a, b| a.1.total_cmp(&b.1));
+        for (path, _) in order {
+            let admitted = self.admitted.contains(&path);
+            // The nearest picture always gets in, however big.
+            let full = used >= PICTURE_BUDGET;
+            if full && admitted {
+                let res = Resource::Path(path.as_path().into());
+                self.images.update(cx, |c, cx| c.remove(&res, window, cx));
+                self.admitted.remove(&path);
+            }
+            if full || (!admitted && loading >= LOADING_AT_ONCE) {
+                continue;
+            }
+            let res = Resource::Path(path.as_path().into());
+            let got = self.images.update(cx, |c, cx| c.load(&res, window, cx));
+            self.admitted.insert(path.clone());
+            match got {
+                Some(Ok(image)) => {
+                    used += decoded_bytes(&image);
+                    ready.insert(path, image);
+                }
+                Some(Err(_)) => {}
+                None => {
+                    loading += 1;
+                    used += guessed_bytes(&path);
+                }
+            }
+        }
+        ready
+    }
+}
+
+/// What a decoded picture takes in memory, every frame of a GIF included.
+fn decoded_bytes(image: &RenderImage) -> usize {
+    (0..image.frame_count())
+        .map(|i| {
+            let s = image.size(i);
+            s.width.0.max(0) as usize * s.height.0.max(0) as usize * 4
+        })
+        .sum()
+}
+
+/// What a picture still loading will take: its copy's largest size, or a guess for an
+/// original until it arrives.
+fn guessed_bytes(path: &Path) -> usize {
+    let tier = path
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str());
+    match tier {
+        Some("256") => 256 * 192 * 4,
+        _ if path.starts_with(ThumbCache::default_dir()) => 640 * 480 * 4,
+        _ => 8 << 20,
+    }
+}
+
+fn is_video(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    matches!(ext.as_str(), "mp4" | "webm" | "mov" | "mkv" | "avi" | "m4v")
+}
+
+fn unit_px(window: &Window) -> f32 {
+    f32::from(window.rem_size()) / theme::BASE_REM_PX
+}
+
+/// How tall text is at width `w`, estimated, in board units.
+fn text_height(text: &str, w: f32, big: bool) -> f32 {
+    let (size, line) = if big {
+        (unit::TEXT_BIG, unit::TEXT_BIG * 1.15)
+    } else {
+        (unit::TEXT, unit::TEXT * 1.4)
+    };
+    let per_line = (w / (size * 0.52)).max(1.0);
+    let lines: f32 = text
+        .split('\n')
+        .map(|l| (l.chars().count() as f32 / per_line).ceil().max(1.0))
+        .sum();
+    lines * line
+}
+
+fn place_title(vault: &Vault, about: &str) -> String {
+    match inline_core::Target::parse(about) {
+        Ok(inline_core::Target::Profile(p)) => vault.profile_title(&p),
+        Ok(inline_core::Target::Project(p)) => vault
+            .project(&p)
+            .map(|p| p.title())
+            .unwrap_or_else(|_| p.clone()),
+        _ => about.to_string(),
+    }
+}
+
+fn place_key(about: &str) -> &str {
+    about.split_once(':').map_or(about, |(_, n)| n)
+}
+
+impl BoardView {
+    fn ground(&self) -> Hsla {
+        let pal = self.pal;
+        match &self.place {
+            Some((about, _)) => theme::mix(pal.shell, pal.ground(place_key(about)), 0.42),
+            None => pal.shell,
+        }
+    }
+
+    fn node_element(
+        &self,
+        n: &BoardNode,
+        r: Rect,
+        k: f32,
+        pictures: &HashMap<PathBuf, Arc<RenderImage>>,
+        shown: &HashMap<String, PathBuf>,
+    ) -> Option<AnyElement> {
+        let pal = self.pal;
+        let s = |v: f32| px(v * k);
+        let place = div().absolute().left(px(r.x)).top(px(r.y)).w(px(r.w));
+        let thing = n
+            .item
+            .as_ref()
+            .and_then(|i| self.things.get(&i.to_ascii_uppercase()));
+        let missing = n.item.is_some() && thing.is_none() && !self.things.is_empty();
+        Some(match n.kind {
+            NodeKind::Picture | NodeKind::Gif | NodeKind::Video => {
+                let image = shown.get(&n.id).and_then(|p| pictures.get(p)).cloned();
+                let body = match image {
+                    Some(image) => img(image)
+                        .size_full()
+                        .object_fit(ObjectFit::Cover)
+                        .rounded(s(unit::PICTURE_CORNER))
+                        .into_any_element(),
+                    None => div()
+                        .size_full()
+                        .rounded(s(unit::PICTURE_CORNER))
+                        .bg(pal.surface_hi)
+                        .when(missing, |el| {
+                            el.flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(s(unit::CARD_TEXT))
+                                .text_color(pal.muted)
+                                .child("Missing")
+                        })
+                        .into_any_element(),
+                };
+                place
+                    .h(px(r.h))
+                    .overflow_hidden()
+                    .rounded(s(unit::PICTURE_CORNER))
+                    .shadow(vec![gpui::BoxShadow {
+                        color: Hsla::black().opacity(0.2),
+                        offset: point(px(0.0), s(2.0)),
+                        blur_radius: s(10.0),
+                        spread_radius: px(0.0),
+                    }])
+                    .child(body)
+                    .when(n.kind == NodeKind::Video, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .left(s(10.0))
+                                .bottom(s(10.0))
+                                .size(s(26.0))
+                                .rounded_full()
+                                .bg(Hsla::black().opacity(0.6))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    svg()
+                                        .path(assets::PLAY)
+                                        .size(s(12.0))
+                                        .text_color(pal.on_dark()),
+                                ),
+                        )
+                    })
+                    .into_any_element()
+            }
+            NodeKind::Note | NodeKind::Website | NodeKind::File => {
+                let (title, body) = match (n.kind, thing) {
+                    (_, None) if missing => ("Missing".to_string(), String::new()),
+                    (NodeKind::Website, Some(t)) => (
+                        t.title.clone(),
+                        t.url
+                            .as_deref()
+                            .and_then(|u| u.split("://").nth(1))
+                            .map(|u| u.split('/').next().unwrap_or(u).to_string())
+                            .unwrap_or_default(),
+                    ),
+                    (NodeKind::Website, None) => (n.url.clone().unwrap_or_default(), String::new()),
+                    (_, Some(t)) => (t.title.clone(), note_excerpt(t)),
+                    (_, None) => (
+                        n.file
+                            .as_deref()
+                            .and_then(|f| f.rsplit('/').next())
+                            .unwrap_or("File")
+                            .to_string(),
+                        String::new(),
+                    ),
+                };
+                place
+                    .h(px(r.h))
+                    .overflow_hidden()
+                    .rounded(s(unit::CARD_CORNER))
+                    .bg(pal.surface)
+                    .border(px(1.0))
+                    .border_color(pal.line)
+                    .px(s(18.0))
+                    .py(s(16.0))
+                    .flex()
+                    .flex_col()
+                    .gap(s(6.0))
+                    .child(
+                        div()
+                            .font_family(theme::SANS)
+                            .text_size(s(unit::CARD_TITLE))
+                            .line_height(s(23.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if missing { pal.muted } else { pal.text })
+                            .child(title),
+                    )
+                    .when(!body.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .font_family(theme::SANS)
+                                .text_size(s(unit::CARD_TEXT))
+                                .line_height(s(23.0))
+                                .text_color(if n.kind == NodeKind::Website {
+                                    pal.muted
+                                } else {
+                                    pal.ink
+                                })
+                                .child(body),
+                        )
+                    })
+                    .into_any_element()
+            }
+            NodeKind::Text => {
+                let (size, line) = if n.big {
+                    (unit::TEXT_BIG, unit::TEXT_BIG * 1.15)
+                } else {
+                    (unit::TEXT, unit::TEXT * 1.4)
+                };
+                place
+                    .font_family(theme::SANS)
+                    .text_size(s(size))
+                    .line_height(s(line))
+                    .when(n.big, |el| el.font_weight(FontWeight::SEMIBOLD))
+                    .text_color(text_colour(n, pal))
+                    .whitespace_normal()
+                    .child(n.text.clone())
+                    .into_any_element()
+            }
+            NodeKind::Box | NodeKind::Circle => place
+                .h(px(r.h))
+                .border(s(unit::LINE).max(px(1.0)))
+                .border_color(pal.muted)
+                .when(n.kind == NodeKind::Box, |el| {
+                    el.rounded(s(unit::SHAPE_CORNER))
+                })
+                .when(n.kind == NodeKind::Circle, |el| el.rounded_full())
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(s(10.0))
+                .font_family(theme::SANS)
+                .text_size(s(unit::TEXT))
+                .line_height(s(unit::TEXT * 1.4))
+                .text_color(text_colour(n, pal))
+                .text_center()
+                .child(n.text.clone())
+                .into_any_element(),
+            NodeKind::Frame => place
+                .h(px(r.h))
+                .rounded(s(unit::FRAME_CORNER))
+                .bg(pal.line)
+                .child(
+                    div()
+                        .absolute()
+                        .left(s(18.0))
+                        .top(s(12.0))
+                        .font_family(theme::SANS)
+                        .text_size(s(unit::TEXT))
+                        .line_height(s(24.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text)
+                        .whitespace_nowrap()
+                        .child(n.text.clone()),
+                )
+                .into_any_element(),
+            NodeKind::Arrow => return None,
+        })
+    }
+}
+
+fn note_excerpt(t: &Thing) -> String {
+    if !t.words.is_empty() {
+        return t.words.chars().take(400).collect();
+    }
+    let Some(path) = &t.path else {
+        return String::new();
+    };
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let body = match text.strip_prefix("---") {
+        Some(rest) => rest.split_once("\n---").map_or(rest, |(_, b)| b),
+        None => &text,
+    };
+    body.lines()
+        .map(|l| l.trim_start_matches(['#', '>', ' ']))
+        .filter(|l| !l.trim().is_empty() && !l.starts_with("```") && !l.starts_with("!["))
+        .take(7)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn text_colour(n: &BoardNode, pal: Palette) -> Hsla {
+    if n.color.as_deref() == Some("1") {
+        pal.danger
+    } else {
+        pal.text
+    }
+}
+
+impl Render for BoardView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let began = Instant::now();
+        if let Some(now) = self.seen.get()
+            && Some(now) != self.last
+        {
+            self.resized(now, window, cx);
+        }
+        let pal = self.pal;
+        let k = self.k(window);
+        let ground = self.ground();
+        let me = cx.entity();
+
+        // What's near enough to draw, and the pictures it needs.
+        let area = self.seen_area(window, KEEP_NEAR);
+        let scale = window.scale_factor();
+        let (cx0, cy0) = self.seen_area(window, 0.0).centre();
+        let mut wanted = Vec::new();
+        let mut shown: HashMap<String, PathBuf> = HashMap::new();
+        let mut all_media = Vec::new();
+        let nodes: Vec<BoardNode> = self
+            .board
+            .as_ref()
+            .map(|b| b.nodes.clone())
+            .unwrap_or_default();
+        for n in nodes.iter().filter(|n| n.kind.is_media()) {
+            let Some(path) = self.media_path(n) else {
+                continue;
+            };
+            all_media.push(path.clone());
+            let r = self.rect(n, window);
+            if !r.meets(&area) {
+                continue;
+            }
+            let playing = n.kind == NodeKind::Gif && self.hover.as_deref() == Some(n.id.as_str());
+            if let Some(copy) = self.copy_for(&path, r.w * k * scale, playing) {
+                let (x, y) = r.centre();
+                wanted.push((copy.clone(), (x - cx0).hypot(y - cy0)));
+                shown.insert(n.id.clone(), copy);
+            }
+        }
+        self.ask_for_copies(all_media, cx);
+        let pictures = if self.hidden {
+            HashMap::new()
+        } else {
+            self.load_pictures(wanted, window, cx)
+        };
+
+        let mut frames = Vec::new();
+        let mut things = Vec::new();
+        let mut rings = Vec::new();
+        let mut labels = Vec::new();
+        let mut wires: Vec<([(f32, f32); 4], bool)> = Vec::new();
+        let mut arrows: Vec<(Pt, Pt, bool)> = Vec::new();
+        let to_screen = |p: (f32, f32)| (p.0 * k + self.view.x, p.1 * k + self.view.y);
+        for n in &nodes {
+            let r = self.rect(n, window);
+            let picked = self.sel.contains(&n.id);
+            if n.kind == NodeKind::Arrow {
+                if let Some((a, z)) = self.arrow_ends(n, window) {
+                    arrows.push((to_screen(a), to_screen(z), picked));
+                    if !n.text.is_empty() {
+                        let m = to_screen(((a.0 + z.0) / 2.0, (a.1 + z.1) / 2.0));
+                        labels.push(self.label(&n.text, m, k));
+                    }
+                }
+                continue;
+            }
+            if !r.meets(&area) {
+                continue;
+            }
+            let sr = self.screen(r, window);
+            if let Some(el) = self.node_element(n, sr, k, &pictures, &shown) {
+                if n.kind == NodeKind::Frame {
+                    frames.push(el);
+                } else {
+                    things.push(el);
+                }
+            }
+            if picked {
+                rings.push(self.ring(sr, self.sel.len() == 1, window));
+            }
+        }
+        if let Some(b) = &self.board {
+            for e in &b.edges {
+                let Some(c) = self.curve(&e.from, &e.to, window) else {
+                    continue;
+                };
+                let c = c.map(to_screen);
+                let picked = self.edge.as_deref() == Some(e.id.as_str());
+                if !e.label.is_empty() {
+                    let m = bezier(&c, 0.5);
+                    labels.push(self.label(&e.label, m, k));
+                }
+                wires.push((c, picked));
+            }
+        }
+        let marquee = match &self.drag {
+            Some(Drag::Marquee { from, to }) => {
+                let (a, b) = (to_screen(*from), to_screen(*to));
+                Some(
+                    div()
+                        .absolute()
+                        .left(px(a.0.min(b.0)))
+                        .top(px(a.1.min(b.1)))
+                        .w(px((a.0 - b.0).abs()))
+                        .h(px((a.1 - b.1).abs()))
+                        .border(px(1.0))
+                        .border_color(pal.accent)
+                        .bg(pal.accent.opacity(0.06)),
+                )
+            }
+            _ => None,
+        };
+
+        let accent = pal.accent;
+        let soft = pal.muted;
+        let stroke = (unit::LINE * k).max(1.0);
+        let wires_layer = canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                let o = bounds.origin;
+                let at = |p: (f32, f32)| o + point(px(p.0), px(p.1));
+                for (c, picked) in &wires {
+                    let mut path =
+                        PathBuilder::stroke(px(if *picked { stroke * 1.5 } else { stroke }));
+                    path.move_to(at(c[0]));
+                    path.cubic_bezier_to(at(c[3]), at(c[1]), at(c[2]));
+                    let ang = (c[3].1 - c[2].1).atan2(c[3].0 - c[2].0);
+                    let head = 13.0 * k;
+                    for t in [0.5f32, -0.5] {
+                        path.move_to(at((
+                            c[3].0 - head * (ang + t).cos(),
+                            c[3].1 - head * (ang + t).sin(),
+                        )));
+                        path.line_to(at(c[3]));
+                    }
+                    if let Ok(p) = path.build() {
+                        window.paint_path(p, if *picked { accent } else { soft });
+                    }
+                }
+                for (a, z, picked) in &arrows {
+                    let mut path =
+                        PathBuilder::stroke(px(if *picked { stroke * 1.5 } else { stroke }));
+                    path.move_to(at(*a));
+                    path.line_to(at(*z));
+                    let ang = (z.1 - a.1).atan2(z.0 - a.0);
+                    let head = 15.0 * k;
+                    for t in [0.45f32, -0.45] {
+                        path.move_to(at((
+                            z.0 - head * (ang + t).cos(),
+                            z.1 - head * (ang + t).sin(),
+                        )));
+                        path.line_to(at(*z));
+                    }
+                    if let Ok(p) = path.build() {
+                        window.paint_path(p, if *picked { accent } else { soft });
+                    }
+                }
+            },
+        )
+        .absolute()
+        .size_full();
+
+        // Measures the board, and follows a drag outside it.
+        let seen = self.seen.clone();
+        let last = self.last;
+        let dragging = self.drag.is_some();
+        let costs = self.frames.clone();
+        let watcher = canvas(
+            move |bounds, _, _| {
+                seen.set(Some(bounds));
+                bounds
+            },
+            move |bounds, _, window, cx| {
+                if Some(bounds) != last {
+                    cx.notify(me.entity_id());
+                }
+                let mover = me.clone();
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Bubble {
+                        return;
+                    }
+                    if !dragging && !bounds.contains(&ev.position) {
+                        return;
+                    }
+                    mover.update(cx, |b, cx| b.mouse_move(ev.position, window, cx));
+                });
+                if dragging {
+                    let upper = me.clone();
+                    window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Bubble {
+                            upper.update(cx, |b, cx| b.mouse_up(window, cx));
+                        }
+                    });
+                }
+                if let Some(c) = &costs {
+                    c.borrow_mut()
+                        .costs
+                        .push(began.elapsed().as_secs_f32() * 1000.0);
+                }
+            },
+        )
+        .absolute()
+        .size_full();
+
+        let cursor = match &self.drag {
+            Some(Drag::Pan { .. }) => CursorStyle::ClosedHand,
+            Some(Drag::Resize { .. }) => CursorStyle::ResizeUpLeftDownRight,
+            Some(_) => CursorStyle::Arrow,
+            None if self.hover.is_some() => CursorStyle::Arrow,
+            None => CursorStyle::OpenHand,
+        };
+        let empty = self.board.as_ref().is_some_and(|b| b.nodes.is_empty());
+        div()
+            .id(SharedString::from(format!("board-{}", self.slug)))
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .bg(ground)
+            .cursor(cursor)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    this.mouse_down(ev, window, cx)
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    this.mouse_down(ev, window, cx)
+                }),
+            )
+            .on_scroll_wheel(
+                cx.listener(|this, ev: &ScrollWheelEvent, window, cx| this.wheel(ev, window, cx)),
+            )
+            .child(watcher)
+            .children(frames)
+            .child(wires_layer)
+            .children(things)
+            .children(labels)
+            .children(rings)
+            .children(marquee)
+            .when(empty, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_token(theme::LEAD)
+                        .text_color(pal.muted)
+                        .child("Drop or paste pictures here. Double-click to write."),
+                )
+            })
+            .when_some(self.error.clone(), |el, e| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_token(theme::BODY)
+                        .text_color(pal.muted)
+                        .child(e),
+                )
+            })
+            .children(self.owner_tag(cx))
+            .child(self.dock(window, cx))
+    }
+}
+
+impl BoardView {
+    fn label(&self, text: &str, at: (f32, f32), k: f32) -> AnyElement {
+        let pal = self.pal;
+        let size = (15.0 * k).max(9.0);
+        div()
+            .absolute()
+            .left(px(at.0 - 200.0))
+            .top(px(at.1 - size * 0.8))
+            .w(px(400.0))
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .px(px(9.0 * k))
+                    .rounded(px(6.0 * k))
+                    .bg(self.ground())
+                    .font_family(theme::SANS)
+                    .text_size(px(size))
+                    .line_height(px(size * 1.47))
+                    .text_color(pal.text)
+                    .whitespace_nowrap()
+                    .child(text.to_string()),
+            )
+            .into_any_element()
+    }
+
+    /// The outline round what's selected, and the grip that resizes the one thing selected.
+    fn ring(&self, r: Rect, grip: bool, window: &Window) -> AnyElement {
+        let pal = self.pal;
+        let line = theme::to_pixels(window, 2.0);
+        let gap = f32::from(theme::to_pixels(window, 3.0)) + f32::from(line);
+        let g = f32::from(theme::to_pixels(window, 13.0));
+        div()
+            .absolute()
+            .left(px(r.x - gap))
+            .top(px(r.y - gap))
+            .w(px(r.w + gap * 2.0))
+            .h(px(r.h + gap * 2.0))
+            .border(line)
+            .border_color(pal.accent)
+            .rounded(theme::to_pixels(window, 8.0))
+            .when(grip, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .right(px(-g / 2.0 - 1.0))
+                        .bottom(px(-g / 2.0 - 1.0))
+                        .size(px(g))
+                        .rounded(theme::to_pixels(window, 4.0))
+                        .bg(pal.accent)
+                        .border(line)
+                        .border_color(self.ground()),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// The place's name in the corner, which goes there.
+    fn owner_tag(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (about, title) = self.place.clone()?;
+        let pal = self.pal;
+        let colour = pal.ground(place_key(&about));
+        Some(
+            div()
+                .id("board-owner")
+                .occlude()
+                .absolute()
+                .left(theme::r(16.0))
+                .top(theme::r(14.0))
+                .px(theme::r(12.0))
+                .py(theme::r(5.0))
+                .rounded(theme::r_ctl())
+                .bg(colour)
+                .border_1()
+                .border_color(pal.line)
+                .cursor_pointer()
+                .text_token(theme::BODY_MEDIUM)
+                .text_color(pal.text)
+                .child(title)
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(BoardEvent::Place(about.clone()));
+                }))
+                .into_any_element(),
+        )
+    }
+
+    /// The bar that floats at the foot: how far in you are, and fit.
+    fn dock(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let pal = self.pal;
+        let zoom = format!("{}%", (self.view.z * 100.0).round());
+        div()
+            .absolute()
+            .bottom(theme::r(18.0))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(
+                float_panel(pal, window)
+                    .id("board-dock")
+                    .occlude()
+                    .p(theme::r(5.0))
+                    .flex()
+                    .items_center()
+                    .gap(theme::r(3.0))
+                    .child(
+                        Button::new("board-fit", zoom, pal)
+                            .kind(ButtonKind::Quiet)
+                            .tooltip("Show everything", Some("0"))
+                            .on_click(cx.listener(|this, _, window, cx| this.fit(window, cx))),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+/// Beside a picture opened from a board: its name, your words and where it belongs.
+pub fn picture_panel(
+    pal: Palette,
+    title: String,
+    words: String,
+    about: Option<String>,
+    window: &Window,
+) -> AnyElement {
+    float_panel(pal, window)
+        .id("board-picture-panel")
+        .occlude()
+        .w(theme::r(theme::VIEWER_PANEL_PX))
+        .p(theme::r(22.0))
+        .flex()
+        .flex_col()
+        .gap(theme::r(10.0))
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .when(!words.is_empty(), |el| {
+            el.child(
+                div()
+                    .text_token(theme::QUOTE)
+                    .text_color(pal.text)
+                    .child(format!("“{words}”")),
+            )
+        })
+        .child(
+            div()
+                .text_token(theme::BODY_MEDIUM)
+                .text_color(pal.text)
+                .child(title),
+        )
+        .when_some(about, |el, about| {
+            el.child(
+                div()
+                    .text_token(theme::SMALL)
+                    .text_color(pal.muted)
+                    .child(about),
+            )
+        })
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn r(x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    #[test]
+    fn arrows_leave_level_when_things_sit_side_by_side() {
+        let a = r(0.0, 0.0, 100.0, 100.0);
+        let b = r(300.0, 20.0, 100.0, 100.0);
+        assert_eq!(edge_point(a, b, 10.0), (110.0, 60.0));
+        assert_eq!(edge_point(b, a, 12.0), (288.0, 60.0));
+        let c = edge_curve(a, b);
+        assert_eq!(c[0].1, c[1].1, "a level start");
+    }
+
+    #[test]
+    fn fit_shows_everything_and_never_zooms_past_115() {
+        let v = fit(r(0.0, 0.0, 2000.0, 1000.0), 1000.0, 800.0, 1.0);
+        assert!(v.z < 1.0);
+        let k = v.z;
+        assert!(v.x >= 47.0 && v.x + 2000.0 * k <= 1000.0 - 47.0);
+        let tiny = fit(r(0.0, 0.0, 10.0, 10.0), 1000.0, 800.0, 1.0);
+        assert_eq!(tiny.z, 1.15);
+    }
+
+    #[test]
+    fn pictures_load_at_the_size_shown() {
+        assert_eq!(tier_for(120.0), Tier::Small);
+        assert_eq!(tier_for(500.0), Tier::Mid);
+        assert_eq!(tier_for(1400.0), Tier::Full);
+    }
+
+    #[test]
+    fn a_point_near_a_line_is_on_it() {
+        assert!(segment_distance((5.0, 1.0), (0.0, 0.0), (10.0, 0.0)) <= 1.0);
+        assert!(segment_distance((20.0, 0.0), (0.0, 0.0), (10.0, 0.0)) >= 10.0);
+    }
+}

@@ -10,13 +10,17 @@ use super::MainWindow;
 use crate::platform::{self, Mouse};
 
 /// One step: `ctrl-k`, `type:Night~market` (`~` is a space), `click:120,300`,
-/// `right:120,300`, `middle:120,300`, `move:120,300` or `wait:500`. Places are in the window's
-/// own px.
+/// `right:120,300`, `middle:120,300`, `move:120,300`, `drag:120,300,400,320` (press, move in
+/// steps, let go), `wheel:600,400,-2` (two notches toward you) or `wait:500`. Places are in the
+/// window's own px.
 #[derive(Debug, Clone, PartialEq)]
 enum Step {
     Key(String),
     Type(String),
     Press(Option<MouseButton>, f32, f32),
+    /// From, to, and how long it takes in ms.
+    Drag(f32, f32, f32, f32, u64),
+    Wheel(f32, f32, i32),
     Wait(u64),
 }
 
@@ -40,6 +44,21 @@ fn parse(word: &str) -> Option<Step> {
         "right" => at().map(|(x, y)| Step::Press(Some(MouseButton::Right), x, y)),
         "middle" => at().map(|(x, y)| Step::Press(Some(MouseButton::Middle), x, y)),
         "move" => at().map(|(x, y)| Step::Press(None, x, y)),
+        "drag" => {
+            let n: Vec<f32> = rest.split(',').filter_map(|v| v.parse().ok()).collect();
+            let ms = match n.len() {
+                4 => 200,
+                5 if n[4] >= 0.0 => n[4] as u64,
+                _ => return None,
+            };
+            Some(Step::Drag(n[0], n[1], n[2], n[3], ms))
+        }
+        "wheel" => {
+            let mut it = rest.split(',');
+            let x = it.next()?.parse().ok()?;
+            let y = it.next()?.parse().ok()?;
+            Some(Step::Wheel(x, y, it.next()?.parse().ok()?))
+        }
         _ => None,
     }
 }
@@ -71,6 +90,45 @@ impl MainWindow {
                                 key_char: Some(c.to_string()),
                             };
                             let _ = cx.update(|window, cx| window.dispatch_keystroke(key, cx));
+                        }
+                    }
+                    Step::Wheel(x, y, notches) => {
+                        let _ = cx.update(|window, _| {
+                            let Some(own) = platform::hwnd_of(window) else {
+                                return;
+                            };
+                            let scale = window.scale_factor();
+                            let at = ((x * scale) as i32, (y * scale) as i32);
+                            platform::post_wheel_to_own(own, at, notches);
+                        });
+                    }
+                    Step::Drag(x0, y0, x1, y1, ms) => {
+                        // By the clock, not by counting: a short timer can last twice as
+                        // long on Windows, and a drag should take the time it says.
+                        let began = std::time::Instant::now();
+                        let mut part = Mouse::Down;
+                        loop {
+                            let gone = began.elapsed().as_millis() as f32 / ms.max(1) as f32;
+                            let t = if part == Mouse::Down {
+                                0.0
+                            } else {
+                                gone.min(1.0)
+                            };
+                            let _ = cx.update(|window, _| {
+                                let Some(own) = platform::hwnd_of(window) else {
+                                    return;
+                                };
+                                let scale = window.scale_factor();
+                                let (x, y) = (x0 + (x1 - x0) * t, y0 + (y1 - y0) * t);
+                                let at = ((x * scale) as i32, (y * scale) as i32);
+                                platform::post_mouse_to_own(own, part, Some(MouseButton::Left), at);
+                            });
+                            part = match part {
+                                Mouse::Up => break,
+                                _ if t >= 1.0 => Mouse::Up,
+                                _ => Mouse::Drag,
+                            };
+                            pause(16).await;
                         }
                     }
                     Step::Press(button, x, y) => {
@@ -111,6 +169,16 @@ mod tests {
         );
         assert_eq!(parse("move:1,2"), Some(Step::Press(None, 1.0, 2.0)));
         assert_eq!(parse("wait:90"), Some(Step::Wait(90)));
+        assert_eq!(
+            parse("drag:1,2,3,4"),
+            Some(Step::Drag(1.0, 2.0, 3.0, 4.0, 200))
+        );
+        assert_eq!(
+            parse("drag:1,2,3,4,3000"),
+            Some(Step::Drag(1.0, 2.0, 3.0, 4.0, 3000))
+        );
+        assert_eq!(parse("wheel:5,6,-2"), Some(Step::Wheel(5.0, 6.0, -2)));
+        assert_eq!(parse("drag:1,2,3"), None);
         assert_eq!(parse("ctrl-v"), None);
         assert_eq!(parse("click:here"), None);
     }

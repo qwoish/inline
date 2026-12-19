@@ -35,6 +35,7 @@ pub fn kind_icon(kind: Kind) -> &'static str {
         Kind::Home => assets::HOME,
         Kind::Notes => assets::NOTES,
         Kind::Saved => assets::SAVED,
+        Kind::Boards => assets::BOARDS,
         Kind::Profiles => assets::PROFILES,
         Kind::Projects => assets::PROJECTS,
         Kind::Tools => assets::TOOLS,

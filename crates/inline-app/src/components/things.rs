@@ -33,8 +33,28 @@ pub enum ToolFace {
     Words(String),
 }
 
+/// One thing on a board's tile, as fractions of the tile.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mini {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// A small copy of its picture, when there is one.
+    pub picture: Option<PathBuf>,
+    pub frame: bool,
+    pub round: bool,
+}
+
 #[derive(Debug, Clone)]
 pub enum Thing {
+    /// A board, drawn small, with its name in the corner.
+    Board {
+        title: String,
+        /// The place it belongs to, for its ground.
+        place: Option<String>,
+        minis: Vec<Mini>,
+    },
     Note {
         title: String,
         text: String,
@@ -132,6 +152,53 @@ impl RenderOnce for ThingCard {
             theme::thing_height()
         };
         let el = match self.thing {
+            Thing::Board {
+                title,
+                place,
+                minis,
+            } => shell
+                .relative()
+                .h(theme::place_height())
+                .overflow_hidden()
+                .rounded(theme::r_card())
+                .border(line)
+                .border_color(edge)
+                .bg(match &place {
+                    Some(p) => theme::mix(pal.shell, pal.ground(p), 0.42),
+                    None => pal.shell,
+                })
+                .children(minis.into_iter().map(|m| {
+                    let at = div()
+                        .absolute()
+                        .left(gpui::relative(m.x))
+                        .top(gpui::relative(m.y))
+                        .w(gpui::relative(m.w))
+                        .h(gpui::relative(m.h))
+                        .when(m.round, |el| el.rounded_full())
+                        .when(!m.round, |el| el.rounded(theme::r(3.0)))
+                        .overflow_hidden();
+                    match m.picture {
+                        _ if m.frame => at.bg(pal.line),
+                        Some(p) => at.child(img(p).size_full().object_fit(ObjectFit::Cover)),
+                        None => at.bg(pal.surface_hi),
+                    }
+                }))
+                .child(
+                    div()
+                        .absolute()
+                        .left(theme::s12())
+                        .bottom(theme::s12())
+                        .px(theme::r(11.0))
+                        .py(theme::r(5.0))
+                        .rounded(theme::r_ctl())
+                        .bg(pal.bar)
+                        .border(line)
+                        .border_color(pal.line)
+                        .text_token(theme::BODY_MEDIUM)
+                        .text_color(pal.text)
+                        .whitespace_nowrap()
+                        .child(SharedString::from(title)),
+                ),
             Thing::Note { title, text } => shell
                 .h(height)
                 .px(theme::s20())

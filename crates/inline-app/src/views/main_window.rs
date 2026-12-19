@@ -37,6 +37,7 @@ use crate::theme::{self, ThemeMode};
 use crate::thumbs::ThumbCache;
 use crate::views::capture_window::CaptureStart;
 
+mod boards;
 mod drive;
 mod gallery;
 mod home;
@@ -226,6 +227,9 @@ enum ActivePage {
     Tool,
     /// The shelf of every tool.
     Tools,
+    /// The Boards page with nothing picked, and a board by its file name.
+    Boards,
+    Board(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -371,6 +375,7 @@ pub struct MainWindow {
     hot_line: Option<usize>,
     gallery: gallery::GalleryUi,
     notes: notes::NotesUi,
+    boards: boards::BoardsUi,
 }
 
 pub struct MainWindowInit {
@@ -625,7 +630,9 @@ impl MainWindow {
             hot_line: None,
             gallery,
             notes,
+            boards: boards::BoardsUi::default(),
         };
+        this.refresh_board_list();
 
         if let Some(name) = opts.start_project.clone() {
             this.open_project(&name, cx);
@@ -1248,6 +1255,7 @@ impl MainWindow {
             }
             self.reload_notes(cx);
             self.refresh_saved_media(cx);
+            self.reload_boards(cx);
             cx.notify();
             return;
         }
@@ -1311,6 +1319,7 @@ impl MainWindow {
         }
         self.reload_notes(cx);
         self.reload_workflows(cx);
+        self.reload_boards(cx);
         cx.notify();
     }
 
@@ -2662,7 +2671,10 @@ impl MainWindow {
             cx.notify();
             return;
         }
-        if self.shell_key(ev, window, cx) || self.pen_keys(ev, window, cx) {
+        if self.shell_key(ev, window, cx)
+            || self.pen_keys(ev, window, cx)
+            || self.board_key(ev, window, cx)
+        {
             return;
         }
         if self.project_editor.is_some()
@@ -3775,6 +3787,7 @@ impl Render for MainWindow {
         }
         let pal = self.theme_mode.palette();
         self.sync_tabs();
+        self.tidy_boards(window, cx);
         let docked = self.list_docked(window);
         theme::set_beside_the_page(theme::SIDEBAR_PX + if docked { theme::LIST_PX } else { 0.0 });
         let title_bar = self.render_title_bar(window, cx);
@@ -3784,6 +3797,8 @@ impl Render for MainWindow {
 
         let frame = PageFrame::new(self.scroll_handle.clone());
         let content = match &self.active_page {
+            ActivePage::Board(_) => frame,
+            ActivePage::Boards => frame.child(self.render_board_page()),
             ActivePage::Home => frame.wide().child(self.render_home(cx)),
 
             ActivePage::NewProject => frame.children(self.render_project_editor(cx)),
@@ -4023,7 +4038,20 @@ impl Render for MainWindow {
             && theme::layout_width(window) >= theme::PANEL_BREAKPOINT
             && !self.saved.has_draft())
         .then(|| self.render_viewer(cx))
-        .flatten();
+        .flatten()
+        .or_else(|| self.render_board_viewer(window, cx));
+        // A board fills the page itself: it has no column and doesn't scroll.
+        let content = if matches!(self.active_page, ActivePage::Board(_)) {
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .child(self.render_board_page())
+                .into_any_element()
+        } else {
+            content.into_any_element()
+        };
 
         // `track_focus` sits on the content under the top bar, so GPUI's focus handling never
         // eats the bar's window drags and double-clicks. Keys still bubble to `on_key_down`.

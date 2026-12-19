@@ -113,6 +113,7 @@ fn look_in(query: &str) -> (Option<Kind>, &str) {
     let q = query.trim();
     for (keys, kind) in [
         ("!p", Kind::Profiles),
+        ("!b", Kind::Boards),
         ("!n", Kind::Notes),
         ("!s", Kind::Saved),
         ("!t", Kind::Tools),
@@ -164,6 +165,8 @@ impl MainWindow {
             ActivePage::Notes => Address::Notes,
             ActivePage::Note(id) => Address::Note(id.clone()),
             ActivePage::Saved => Address::Saved,
+            ActivePage::Boards => Address::Boards,
+            ActivePage::Board(slug) => Address::Board(slug.clone()),
             ActivePage::NewProject => return None,
         })
     }
@@ -222,6 +225,12 @@ impl MainWindow {
                 .into_iter()
                 .find(|(a, _)| a == address)
                 .map(|(_, name)| name),
+            Address::Board(slug) => self
+                .boards
+                .list
+                .iter()
+                .find(|b| b.slug == *slug)
+                .map(|b| b.title.clone()),
             _ => None,
         };
         found
@@ -231,6 +240,7 @@ impl MainWindow {
                 Address::Request(_) => "Request".into(),
                 Address::Profile(n, _) | Address::Project(n, _) => n.clone(),
                 Address::Tool(n) | Address::Plugin(n) => n.clone(),
+                Address::Board(_) => "Board".into(),
                 a => a.kind().label().into(),
             })
     }
@@ -380,6 +390,13 @@ impl MainWindow {
                 self.open_saved_tab(None, cx);
                 self.scroll_handle.set_offset(Point::default());
             }
+            Address::Boards => {
+                self.leave_page_state();
+                self.refresh_board_list();
+                self.active_page = ActivePage::Boards;
+                cx.notify();
+            }
+            Address::Board(slug) => return self.open_board(slug, window, cx),
             Address::Profile(name, view) => {
                 if name != "main" && !self.profiles_cache.iter().any(|p| p.name == *name) {
                     self.push_toast("That profile isn't there any more.".into(), None, None, cx);
@@ -503,7 +520,7 @@ impl MainWindow {
             Kind::Saved => Address::Saved,
             Kind::Tools => Address::Tools,
             Kind::Settings => Address::Settings,
-            Kind::Notes | Kind::Profiles | Kind::Projects => {
+            Kind::Notes | Kind::Boards | Kind::Profiles | Kind::Projects => {
                 self.shell.last.get(&kind).cloned().unwrap_or_else(|| {
                     let first = |groups: Vec<ListGroup>| {
                         let mut rows = groups.into_iter().flat_map(|g| g.rows);
@@ -511,6 +528,7 @@ impl MainWindow {
                     };
                     match kind {
                         Kind::Notes => first(self.note_groups()).unwrap_or(Address::Notes),
+                        Kind::Boards => first(self.board_groups()).unwrap_or(Address::Boards),
                         Kind::Profiles => {
                             Address::Profile(self.page.profile_name.clone(), ProfileView::Guide)
                         }
@@ -692,6 +710,7 @@ impl MainWindow {
         let kind = self.kind();
         let groups = match kind {
             Kind::Notes => self.note_groups(),
+            Kind::Boards => self.board_groups(),
             Kind::Profiles => self.profile_groups(),
             Kind::Projects => self.project_groups(),
             _ => return None,
@@ -706,6 +725,10 @@ impl MainWindow {
             Kind::Notes => list.empty("Notes you write land here.").on_add(
                 "New note",
                 cx.listener(|this, _, window, cx| this.new_note(None, window, cx)),
+            ),
+            Kind::Boards => list.empty("Boards you make land here.").on_add(
+                "New board",
+                cx.listener(|this, _, window, cx| this.new_board(window, cx)),
             ),
             Kind::Projects => list
                 .empty("Add a project folder and it shows here.")
@@ -778,6 +801,16 @@ impl MainWindow {
                 )
             }));
         }
+        if only.is_none_or(|k| k == Kind::Boards) {
+            places.extend(self.boards.list.iter().map(|b| {
+                place(
+                    Kind::Boards,
+                    b.title.clone(),
+                    "Board".into(),
+                    Address::Board(b.slug.clone()),
+                )
+            }));
+        }
         if only.is_none_or(|k| k == Kind::Tools) {
             places.extend(
                 self.tool_places()
@@ -791,6 +824,7 @@ impl MainWindow {
                     (Kind::Home, Address::Home),
                     (Kind::Notes, Address::Notes),
                     (Kind::Saved, Address::Saved),
+                    (Kind::Boards, Address::Boards),
                     (Kind::Projects, Address::Projects),
                     (Kind::Tools, Address::Tools),
                     (Kind::Settings, Address::Settings),

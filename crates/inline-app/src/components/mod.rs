@@ -3,6 +3,7 @@
 //! Views compose only these components and never style raw elements.
 
 pub mod agent_view;
+pub mod board;
 pub mod capture_panel;
 pub mod clip_grid;
 pub mod gallery;
@@ -38,6 +39,7 @@ pub use inline_ui::components::motion;
 pub use inline_ui::components::*;
 
 pub use agent_view::{AgentLine, AgentSheet};
+pub use board::{BoardEvent, BoardView, picture_panel};
 pub use capture_panel::{CaptureKind, CaptureMenu, CapturePanelView, MenuRow};
 pub use gallery::{AddPhotoCard, PhotoPanel};
 pub use go_panel::{GoPanel, GoPanelRow};
@@ -61,7 +63,7 @@ pub use rule_row::{RuleLead, RuleRow};
 pub use search_panel::{SearchPanel, SearchRow};
 pub use settings_page::{HotkeyNote, SettingsPage, SettingsViewData};
 pub use sidebar::{GoHandler, GoMenuHandler, How, ListGroup, ListRow, SideList, Sidebar, goes_to};
-pub use things::{at_the_edges, grid, page_stack};
+pub use things::{Mini, at_the_edges, grid, page_stack};
 pub use title_bar::{TitleBar, TitleBarAnchors, TitleBarTab};
 pub use tool_page::read_colour;
 pub use tool_page::{ToolMedia, ToolPage, ToolPart, ToolResult};

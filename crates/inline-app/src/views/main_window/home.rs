@@ -166,8 +166,25 @@ impl MainWindow {
             .map(|n| self.recent_card(n, cx))
             .collect();
 
-        // The project and the profile you were in last, or the first of each.
+        // The board changed last, then the project and the profile you were in last.
         let mut places = Vec::new();
+        for b in &self.boards.home {
+            places.push(
+                ThingCard::new(
+                    self.theme_mode.palette(),
+                    format!("home-board-{}", b.slug),
+                    Address::Board(b.slug.clone()),
+                    Thing::Board {
+                        title: b.title.clone(),
+                        place: b.place.clone(),
+                        minis: b.minis.clone(),
+                    },
+                )
+                .on_go(self.go_handler(cx))
+                .on_menu(self.go_menu_handler(cx))
+                .into_any_element(),
+            );
+        }
         let last_project = match self.shell.last(Kind::Projects) {
             Some(Address::Project(n, _)) => Some(n.clone()),
             _ => None,
