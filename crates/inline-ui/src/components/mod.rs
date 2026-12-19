@@ -451,11 +451,27 @@ pub fn keyboard_target<E>(element: E, pal: Palette, window: &Window) -> E
 where
     E: gpui::StatefulInteractiveElement + Styled,
 {
-    element
+    let el = element
         .tab_index(0)
         .border(theme::hairline(window))
-        .border_color(pal.muted.opacity(0.0))
-        .focus(|style| style.border_color(pal.muted))
+        .border_color(pal.muted.opacity(0.0));
+    // A press focuses it too; only the keyboard draws the ring.
+    if keyboard_focus() {
+        el.focus(|style| style.border_color(pal.muted))
+    } else {
+        el
+    }
+}
+
+static KEYBOARD_FOCUS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the keyboard moved focus last, so focus rings show. Any mouse press clears it.
+pub fn keyboard_focus() -> bool {
+    KEYBOARD_FOCUS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_keyboard_focus(on: bool) {
+    KEYBOARD_FOCUS.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Quiet tooltip: a small `float` label with its keys.

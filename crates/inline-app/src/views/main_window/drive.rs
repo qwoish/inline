@@ -10,7 +10,7 @@ use super::MainWindow;
 use crate::platform::{self, Mouse};
 
 /// One step: `ctrl-k`, `type:Night~market` (`~` is a space), `click:120,300`,
-/// `right:120,300`, `middle:120,300`, `move:120,300`, `drag:120,300,400,320` (press, move in
+/// `right:120,300`, `middle:120,300`, `move:120,300`, `down:120,300` (pressed and held), `drag:120,300,400,320` (press, move in
 /// steps, let go), `wheel:600,400,-2` (two notches toward you) or `wait:500`. Places are in the
 /// window's own px.
 #[derive(Debug, Clone, PartialEq)]
@@ -18,6 +18,8 @@ enum Step {
     Key(String),
     Type(String),
     Press(Option<MouseButton>, f32, f32),
+    /// The left button pressed and held there, to see what a held press looks like.
+    Down(f32, f32),
     /// From, to, and how long it takes in ms.
     Drag(f32, f32, f32, f32, u64),
     Wheel(f32, f32, i32),
@@ -60,6 +62,7 @@ fn parse(word: &str) -> Option<Step> {
         "right" => at().map(|(x, y)| Step::Press(Some(MouseButton::Right), x, y)),
         "middle" => at().map(|(x, y)| Step::Press(Some(MouseButton::Middle), x, y)),
         "move" => at().map(|(x, y)| Step::Press(None, x, y)),
+        "down" => at().map(|(x, y)| Step::Down(x, y)),
         "drag" => {
             let n: Vec<f32> = rest.split(',').filter_map(|v| v.parse().ok()).collect();
             let ms = match n.len() {
@@ -175,6 +178,19 @@ impl MainWindow {
                             pause(16).await;
                         }
                     }
+                    Step::Down(x, y) => {
+                        for part in [Mouse::Move, Mouse::Down] {
+                            let _ = cx.update(|window, _| {
+                                let Some(own) = platform::hwnd_of(window) else {
+                                    return;
+                                };
+                                let scale = window.scale_factor();
+                                let at = ((x * scale) as i32, (y * scale) as i32);
+                                platform::post_mouse_to_own(own, part, Some(MouseButton::Left), at);
+                            });
+                            pause(30).await;
+                        }
+                    }
                     Step::Press(button, x, y) => {
                         for part in [Mouse::Move, Mouse::Down, Mouse::Up] {
                             if button.is_none() && part != Mouse::Move {
@@ -212,6 +228,7 @@ mod tests {
             Some(Step::Press(Some(MouseButton::Right), 10.0, 20.5))
         );
         assert_eq!(parse("move:1,2"), Some(Step::Press(None, 1.0, 2.0)));
+        assert_eq!(parse("down:1,2"), Some(Step::Down(1.0, 2.0)));
         assert_eq!(parse("wait:90"), Some(Step::Wait(90)));
         assert_eq!(
             parse("drag:1,2,3,4"),

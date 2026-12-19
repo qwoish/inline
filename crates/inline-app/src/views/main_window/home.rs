@@ -183,6 +183,7 @@ impl MainWindow {
                         title: b.title.clone(),
                         place: b.place.clone(),
                         minis: b.minis.clone(),
+                        aspect: b.aspect,
                     },
                 )
                 .on_go(self.go_handler(cx))
@@ -439,8 +440,8 @@ mod tests {
 
     #[test]
     fn paper_shows_words_not_marks() {
-        let body = "# Title\n\n**Bold** start.\n\n\n![](a.png)\n> said\n";
-        assert_eq!(first_words(body), "Title\n\nBold start.\n\nsaid");
+        let body = "# Title\n\n**Bold** start, *then* `code`.\n\n\n![](a.png)\n> said\n";
+        assert_eq!(first_words(body), "Title\n\nBold start, then code.\n\nsaid");
     }
 
     #[test]

@@ -8,7 +8,10 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui::{AnyElement, Context, IntoElement, Pixels, Point, ScrollHandle, Window, point};
+use gpui::{
+    AnyElement, Context, InteractiveElement, IntoElement, Pixels, Point, ScrollHandle, Styled,
+    Window, point,
+};
 use inline_core::NoteFilter;
 
 use super::{ActivePage, MainWindow};
@@ -756,6 +759,16 @@ impl MainWindow {
         let here = self.shell.tabs.here().clone();
         let list = SideList::new(self.theme_mode.palette(), kind.label(), groups, here)
             .floating(!docked)
+            .width(self.settings.list_px)
+            .on_resize({
+                let view = cx.entity().downgrade();
+                Rc::new(move |ev, _, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.list_drag = Some((ev.position.x, this.settings.list_px));
+                        cx.notify();
+                    });
+                })
+            })
             .on_hide(cx.listener(|this, _, window, cx| this.toggle_list(window, cx)))
             .on_go(self.go_handler(cx))
             .on_menu(self.go_menu_handler(cx));
@@ -776,6 +789,42 @@ impl MainWindow {
                 ),
             _ => list,
         })
+    }
+
+    /// While the list's edge is dragged, a layer over everything follows the mouse, keeps the
+    /// two-way arrow, and keeps the width when you let go.
+    pub(super) fn render_list_drag(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.list_drag?;
+        Some(
+            gpui::div()
+                .id("list-drag")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .cursor(gpui::CursorStyle::ResizeLeftRight)
+                .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, window, cx| {
+                    let Some((from, was)) = this.list_drag else {
+                        return;
+                    };
+                    let unit = f32::from(window.rem_size()) / theme::BASE_REM_PX;
+                    let px = (was + f32::from(ev.position.x - from) / unit)
+                        .clamp(theme::LIST_MIN_PX, theme::LIST_MAX_PX)
+                        .round();
+                    if px != this.settings.list_px {
+                        this.settings.list_px = px;
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_up(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.list_drag = None;
+                        this.keep_tabs();
+                        cx.notify();
+                    }),
+                )
+                .into_any_element(),
+        )
     }
 
     // ---- Go to anything ------------------------------------------------------------------
@@ -1078,6 +1127,14 @@ impl MainWindow {
                 }));
             f
         });
+        // Hidden, or over the page and closed: a way back that you can see.
+        let list_away =
+            self.kind().has_list() && !self.list_docked(window) && !self.shell.list_over;
+        let show_list = list_away.then(|| {
+            let f: crate::components::ClickHandler =
+                Box::new(cx.listener(|this, _, window, cx| this.toggle_list(window, cx)));
+            f
+        });
         TitleBar::new(
             self.theme_mode.palette(),
             self.anchors.clone(),
@@ -1090,6 +1147,7 @@ impl MainWindow {
             this.go_to(&Address::Home, How::Here, window, cx);
         }))
         .on_back(back)
+        .on_show_list(show_list)
         .on_tab(cx.listener(|this, i: &usize, window, cx| this.select_tab(*i, window, cx)))
         .on_close(cx.listener(|this, i: &usize, window, cx| this.close_tab(*i, window, cx)))
         .on_tab_menu({

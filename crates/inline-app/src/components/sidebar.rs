@@ -186,7 +186,13 @@ pub struct SideList {
     on_hide: Option<ClickHandler>,
     on_go: Option<GoHandler>,
     on_menu: Option<GoMenuHandler>,
+    /// Width in px at 100%.
+    width: f32,
+    on_resize: Option<ResizeHandler>,
 }
+
+/// A press on the list's edge, which starts dragging it wider or narrower.
+pub type ResizeHandler = Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
 
 impl SideList {
     pub fn new(
@@ -207,7 +213,20 @@ impl SideList {
             on_hide: None,
             on_go: None,
             on_menu: None,
+            width: theme::LIST_PX,
+            on_resize: None,
         }
+    }
+
+    pub fn width(mut self, px: f32) -> Self {
+        self.width = px;
+        self
+    }
+
+    /// Its right edge drags, when it's beside the page.
+    pub fn on_resize(mut self, f: ResizeHandler) -> Self {
+        self.on_resize = Some(f);
+        self
     }
 
     /// Over the page rather than beside it, in a narrow window.
@@ -252,6 +271,15 @@ impl SideList {
         let on = row.address.same_place(&self.here);
         let id = ElementId::Name(format!("list-{group}-{}", row.address).into());
         let (h, on_hover) = motion::hover(id.clone(), window, cx);
+        // The list's width changes, and a no-wrap line keeps its first measure: cut it here.
+        // What's left after the list's and the row's padding and the place's dot.
+        let room = self.width
+            - 12.0
+            - (10.0 + 16.0 * row.depth as f32)
+            - 10.0
+            - if row.dab.is_some() { 20.0 } else { 0.0 }
+            - 2.0;
+        let title = theme::cut_to(&row.title, theme::SMALL_MEDIUM, room, window);
         let el = div()
             .id(id)
             .w_full()
@@ -279,7 +307,7 @@ impl SideList {
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
-                    .child(SharedString::from(row.title)),
+                    .child(SharedString::from(title)),
             )
             .when_some(row.dab, |el, c| {
                 el.child(
@@ -362,9 +390,25 @@ impl RenderOnce for SideList {
             }
         }
 
+        let edge = self.on_resize.take().filter(|_| !self.floating).map(|f| {
+            div()
+                .id("list-edge")
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right(-theme::s4())
+                .w(theme::s8())
+                .occlude()
+                .cursor(gpui::CursorStyle::ResizeLeftRight)
+                .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                    cx.stop_propagation();
+                    f(ev, window, cx)
+                })
+        });
         div()
+            .relative()
             .flex_shrink_0()
-            .w(theme::list_width())
+            .w(theme::r(self.width))
             .h_full()
             .pt(theme::menu_pad())
             .pb(theme::s8())
@@ -382,5 +426,6 @@ impl RenderOnce for SideList {
             })
             .child(header)
             .child(rows)
+            .children(edge)
     }
 }

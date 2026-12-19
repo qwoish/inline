@@ -54,6 +54,8 @@ pub enum Thing {
         /// The place it belongs to, for its ground.
         place: Option<String>,
         minis: Vec<Mini>,
+        /// The board's shape, wide over tall.
+        aspect: f32,
     },
     Note {
         title: String,
@@ -156,49 +158,72 @@ impl RenderOnce for ThingCard {
                 title,
                 place,
                 minis,
-            } => shell
-                .relative()
-                .h(theme::place_height())
-                .overflow_hidden()
-                .rounded(theme::r_card())
-                .border(line)
-                .border_color(edge)
-                .bg(match &place {
-                    Some(p) => theme::mix(pal.shell, pal.ground(p), 0.42),
-                    None => pal.shell,
-                })
-                .children(minis.into_iter().map(|m| {
-                    let at = div()
-                        .absolute()
-                        .left(gpui::relative(m.x))
-                        .top(gpui::relative(m.y))
-                        .w(gpui::relative(m.w))
-                        .h(gpui::relative(m.h))
-                        .when(m.round, |el| el.rounded_full())
-                        .when(!m.round, |el| el.rounded(theme::r(3.0)))
-                        .overflow_hidden();
-                    match m.picture {
-                        _ if m.frame => at.bg(pal.line),
-                        Some(p) => at.child(img(p).size_full().object_fit(ObjectFit::Cover)),
-                        None => at.bg(pal.surface_hi),
-                    }
-                }))
-                .child(
-                    div()
-                        .absolute()
-                        .left(theme::s12())
-                        .bottom(theme::s12())
-                        .px(theme::r(11.0))
-                        .py(theme::r(5.0))
-                        .rounded(theme::r_ctl())
-                        .bg(pal.bar)
-                        .border(line)
-                        .border_color(pal.line)
-                        .text_token(theme::BODY_MEDIUM)
-                        .text_color(pal.text)
-                        .whitespace_nowrap()
-                        .child(SharedString::from(title)),
-                ),
+                aspect,
+            } => {
+                // The map keeps the board's shape: at most this tall, and narrow enough
+                // for the narrowest tile.
+                let aspect = aspect.clamp(0.2, 8.0);
+                let map_h = (theme::PLACE_PX * 0.6).min(theme::PLACE_MIN_W_PX * 0.86 / aspect);
+                let map = div()
+                    .relative()
+                    .flex_shrink_0()
+                    .h(theme::r(map_h))
+                    .w(theme::r(map_h * aspect))
+                    .children(minis.into_iter().map(|m| {
+                        let at = div()
+                            .absolute()
+                            .left(gpui::relative(m.x))
+                            .top(gpui::relative(m.y))
+                            .w(gpui::relative(m.w))
+                            .h(gpui::relative(m.h))
+                            .when(m.round, |el| el.rounded_full())
+                            .when(!m.round, |el| el.rounded(theme::r(3.0)))
+                            .overflow_hidden();
+                        match m.picture {
+                            _ if m.frame => at.bg(pal.line),
+                            Some(p) => at.child(img(p).size_full().object_fit(ObjectFit::Cover)),
+                            None => at.bg(pal.surface_hi),
+                        }
+                    }));
+                shell
+                    .relative()
+                    .flex_shrink_0()
+                    .h(theme::place_height())
+                    .overflow_hidden()
+                    .rounded(theme::r_card())
+                    .border(line)
+                    .border_color(edge)
+                    .bg(match &place {
+                        Some(p) => theme::mix(pal.shell, pal.ground(p), 0.42),
+                        None => pal.shell,
+                    })
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .top(theme::r(theme::PLACE_PX * 0.08))
+                            .flex()
+                            .justify_center()
+                            .child(map),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(theme::s12())
+                            .bottom(theme::s12())
+                            .px(theme::r(11.0))
+                            .py(theme::r(5.0))
+                            .rounded(theme::r_ctl())
+                            .bg(pal.bar)
+                            .border(line)
+                            .border_color(pal.line)
+                            .text_token(theme::BODY_MEDIUM)
+                            .text_color(pal.text)
+                            .whitespace_nowrap()
+                            .child(SharedString::from(title)),
+                    )
+            }
             Thing::Note { title, text } => shell
                 .h(height)
                 .px(theme::s20())
@@ -230,13 +255,12 @@ impl RenderOnce for ThingCard {
                         .text_color(pal.muted)
                         .child(SharedString::from(text)),
                 ),
+            // The words float over the tile, so however long they are, they never size it:
+            // a long purpose once squeezed every tile on Home into a strip.
             Thing::Place { name, title, when } => shell
+                .relative()
+                .flex_shrink_0()
                 .h(theme::place_height())
-                .px(theme::s20())
-                .py(theme::s16())
-                .flex()
-                .flex_col()
-                .justify_end()
                 .overflow_hidden()
                 .rounded(theme::r_card())
                 .border(line)
@@ -244,17 +268,30 @@ impl RenderOnce for ThingCard {
                 .bg(pal.ground(&name))
                 .child(
                     div()
-                        .text_token(theme::TITLE)
-                        .text_color(pal.text)
-                        .truncate()
-                        .child(SharedString::from(title)),
-                )
-                .child(
-                    div()
-                        .text_token(theme::BODY)
-                        .text_color(pal.ink)
-                        .line_clamp(2)
-                        .child(SharedString::from(when)),
+                        .absolute()
+                        .left(theme::s20())
+                        .right(theme::s20())
+                        .bottom(theme::s16())
+                        .flex()
+                        .flex_col()
+                        .child(
+                            // Clipped, not cut with `…`: a no-wrap line floating here keeps its
+                            // first measure, which can be none at all.
+                            div()
+                                .w_full()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_token(theme::TITLE)
+                                .text_color(pal.text)
+                                .child(SharedString::from(title)),
+                        )
+                        .child(
+                            div()
+                                .text_token(theme::BODY)
+                                .text_color(pal.ink)
+                                .line_clamp(2)
+                                .child(SharedString::from(when)),
+                        ),
                 ),
             Thing::Saved {
                 title,
@@ -577,10 +614,16 @@ pub fn grid(
     if fill {
         cols = cols.min(cells.len().max(1));
     }
-    let mut rows = div().w_full().flex().flex_col().gap(theme::r(gap_px));
+    // Nothing here gives way to the height: the tiles keep their own, and the page scrolls.
+    let mut rows = div()
+        .w_full()
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .gap(theme::r(gap_px));
     let mut cells = cells.into_iter().peekable();
     while cells.peek().is_some() {
-        let mut row = div().w_full().flex().gap(theme::r(gap_px));
+        let mut row = div().w_full().flex_shrink_0().flex().gap(theme::r(gap_px));
         for _ in 0..cols {
             // An empty cell keeps the last row's widths the same as the ones above.
             let cell = cells.next();

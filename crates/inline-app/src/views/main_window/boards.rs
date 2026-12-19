@@ -21,8 +21,6 @@ const ON_HOME: usize = 1;
 const MINIS: usize = 240;
 /// Of those, how many show their picture; the rest are plain tiles.
 const MINI_PICTURES: usize = 24;
-/// A Home tile is about this much wider than tall; boards keep their shape inside it.
-const TILE_ASPECT: f32 = 2.4;
 
 /// A board as Home draws it.
 #[derive(Clone)]
@@ -31,6 +29,8 @@ pub(super) struct HomeBoard {
     pub title: String,
     pub place: Option<String>,
     pub minis: Vec<Mini>,
+    /// The board's own shape, wide over tall, which its tile keeps.
+    pub aspect: f32,
     stamp: Option<std::time::SystemTime>,
 }
 use crate::platform;
@@ -104,6 +104,7 @@ impl MainWindow {
             .take(MINIS)
             .collect();
         let mut minis = Vec::new();
+        let mut aspect = 1.6;
         if let Some((x0, y0, x1, y1)) = shown.first().map(|_| {
             shown
                 .iter()
@@ -116,13 +117,10 @@ impl MainWindow {
                     )
                 })
         }) {
-            // Inside the tile, above the name: 6% in from the sides, 8% from the top, and
-            // clear of the bottom third.
+            // As fractions of the board's own bounds: the tile draws them in a box of the
+            // board's shape, so they keep it whatever the tile's width.
             let (bw, bh) = ((x1 - x0).max(1) as f32, (y1 - y0).max(1) as f32);
-            let (room_w, room_h) = (0.88 * TILE_ASPECT, 0.58);
-            let k = (room_w / bw).min(room_h / bh);
-            let (used_w, used_h) = (bw * k / TILE_ASPECT, bh * k);
-            let (left, top) = ((1.0 - used_w) / 2.0, 0.08 + (room_h - used_h) / 2.0);
+            aspect = bw / bh;
             // Frames first so what's in them draws over them.
             let mut order = shown.clone();
             order.sort_by_key(|n| n.kind != NodeKind::Frame);
@@ -136,10 +134,10 @@ impl MainWindow {
                     .filter(|_| matches!(n.kind, NodeKind::Picture | NodeKind::Gif))
                     .and_then(|p| small.lookup(p).or_else(|| mid.lookup(p)));
                 minis.push(Mini {
-                    x: left + (n.x - x0) as f32 * k / TILE_ASPECT,
-                    y: top + (n.y - y0) as f32 * k,
-                    w: (n.w as f32 * k / TILE_ASPECT).max(0.01),
-                    h: (n.h as f32 * k).max(0.01),
+                    x: (n.x - x0) as f32 / bw,
+                    y: (n.y - y0) as f32 / bh,
+                    w: (n.w as f32 / bw).max(0.01),
+                    h: (n.h as f32 / bh).max(0.01),
                     picture,
                     frame: n.kind == NodeKind::Frame,
                     round: n.kind == NodeKind::Circle,
@@ -154,6 +152,7 @@ impl MainWindow {
                 .as_deref()
                 .map(|a| a.split_once(':').map_or(a, |(_, n)| n).to_string()),
             minis,
+            aspect,
             stamp: s.modified,
         })
     }

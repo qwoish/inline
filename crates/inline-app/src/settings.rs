@@ -61,6 +61,8 @@ pub struct AppSettings {
     pub tools_pinned: Vec<String>,
     /// The list beside the page is hidden.
     pub list_hidden: bool,
+    /// How wide the list is, in px at 100%, as you dragged it.
+    pub list_px: f32,
     /// How big a note reads, in px.
     pub note_size: f32,
     /// The tab in front, and every open tab, so they come back when Inline opens again.
@@ -81,6 +83,7 @@ impl Default for AppSettings {
             knock_exe: None,
             tools_pinned: Vec::new(),
             list_hidden: false,
+            list_px: crate::theme::LIST_PX,
             note_size: crate::theme::READ_PX,
             tab: 0,
             tabs: Vec::new(),
@@ -112,6 +115,12 @@ impl AppSettings {
         } else {
             crate::theme::READ_PX
         };
+        s.list_px = if s.list_px.is_finite() {
+            s.list_px
+                .clamp(crate::theme::LIST_MIN_PX, crate::theme::LIST_MAX_PX)
+        } else {
+            crate::theme::LIST_PX
+        };
         if s.hotkey.trim().is_empty() {
             s.hotkey = DEFAULT_HOTKEY.to_string();
         }
@@ -133,6 +142,7 @@ impl AppSettings {
         kept.tabs = self.tabs.clone();
         kept.tab = self.tab;
         kept.list_hidden = self.list_hidden;
+        kept.list_px = self.list_px;
         kept.note_size = self.note_size;
         kept.save(path)
     }
@@ -170,6 +180,7 @@ mod tests {
             knock_exe: None,
             tools_pinned: vec!["tool:units".into()],
             list_hidden: true,
+            list_px: 300.0,
             note_size: 19.0,
             tab: 1,
             tabs: crate::tabs::Tabs::default().keep(),
@@ -181,6 +192,7 @@ mod tests {
         assert_eq!(loaded.plugins_off, ["snip"]);
         assert_eq!((loaded.tab, loaded.tabs.len()), (1, 1));
         assert!(loaded.list_hidden);
+        assert!((loaded.list_px - 300.0).abs() < 0.001);
         assert!((loaded.note_size - 19.0).abs() < 0.001);
         assert_eq!(loaded.appearance, Appearance::Night);
         assert!((loaded.ui_scale - 1.25).abs() < 0.001);
@@ -202,6 +214,7 @@ mod old_files {
         let flagged = AppSettings {
             appearance: Appearance::Night,
             list_hidden: true,
+            list_px: 9999.0,
             tabs: crate::tabs::Tabs::default().keep(),
             ..AppSettings::load(&path)
         };
@@ -210,6 +223,8 @@ mod old_files {
         assert_eq!(kept.appearance, Appearance::Day);
         assert_eq!(kept.hotkey, "Ctrl+Alt+I");
         assert!(kept.list_hidden);
+        // The list's width is kept, within its limits.
+        assert!((kept.list_px - crate::theme::LIST_MAX_PX).abs() < 0.001);
         assert_eq!(kept.tabs.len(), 1);
 
         // One you're halfway through editing by hand is never written over.

@@ -504,7 +504,7 @@ impl ProfileSection {
 }
 
 impl RenderOnce for ProfileSection {
-    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pal = self.palette;
         let line = theme::hairline(window);
         let mut list = div()
@@ -513,14 +513,37 @@ impl RenderOnce for ProfileSection {
             .max_w(theme::rules_max_width())
             .flex()
             .flex_col();
-        for (i, row) in self.rows.into_iter().enumerate() {
+        // A row's hover box takes the place of the lines on both sides of it, so no line
+        // shows through it or sticks out beside it.
+        let mut hovers = Vec::with_capacity(self.rows.len());
+        for i in 0..self.rows.len() {
+            hovers.push(motion::hover(
+                gpui::ElementId::Name(format!("section-{}-{i}", self.heading).into()),
+                window,
+                cx,
+            ));
+        }
+        let near: Vec<f32> = (0..hovers.len())
+            .map(|i| {
+                let above = if i > 0 { hovers[i - 1].0 } else { 0.0 };
+                hovers[i].0.max(above)
+            })
+            .collect();
+        for ((i, row), (_, on_hover)) in self.rows.into_iter().enumerate().zip(hovers) {
             list = list.child(
                 div()
+                    .id(gpui::ElementId::Name(
+                        format!("section-{}-{i}", self.heading).into(),
+                    ))
                     .w_full()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .when(i > 0, |el| el.border_t(line).border_color(pal.line))
+                    .on_hover(on_hover)
+                    .when(i > 0, |el| {
+                        el.border_t(line)
+                            .border_color(pal.line.opacity(pal.line.a * (1.0 - near[i])))
+                    })
                     .child(row),
             );
         }

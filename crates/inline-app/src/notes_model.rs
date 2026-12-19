@@ -695,10 +695,11 @@ pub fn first_words(body: &str) -> String {
         if line.starts_with("![") || line.starts_with("```") || line == "---" {
             continue;
         }
-        let line = line
-            .trim_start_matches(['#', '>', ' '])
-            .replace("**", "")
-            .replace('`', "");
+        // The words as the note shows them: no marks for bold, italic, code or links.
+        let line: String = crate::markdown::spans(line.trim_start_matches(['#', '>', ' ']))
+            .into_iter()
+            .map(|s| s.text)
+            .collect();
         if line.is_empty() && out.ends_with("\n\n") {
             continue;
         }

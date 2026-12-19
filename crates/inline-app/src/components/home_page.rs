@@ -107,11 +107,15 @@ impl RenderOnce for HomePage {
                 el.child(grid(self.recent, 240.0, width, gap, true))
             })
             .when(!self.places.is_empty(), |el| {
-                el.child(
-                    div()
-                        .pt(theme::r(gap))
-                        .child(grid(self.places, 320.0, width, gap, true)),
-                )
+                // As wide as the page: without it, a long line in a tile sized this box to
+                // its words and squeezed every tile to a strip.
+                el.child(div().w_full().pt(theme::r(gap)).child(grid(
+                    self.places,
+                    320.0,
+                    width,
+                    gap,
+                    true,
+                )))
             })
             .when(!self.tools.is_empty(), |el| {
                 el.child(heading("Your tools"))

@@ -193,7 +193,8 @@ impl RenderOnce for RuleRow {
             .py(theme::row_pad_y())
             .rounded(theme::r_row())
             .bg(theme::mix(hover_bg.opacity(0.0), hover_bg, t))
-            .when(self.on_shell && t > 0.01, |el| {
+            // Always there, so the words don't shift when it shows.
+            .when(self.on_shell, |el| {
                 el.border(theme::hairline(window))
                     .border_color(pal.edge.opacity(t))
             })

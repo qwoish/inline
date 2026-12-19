@@ -437,6 +437,9 @@ pub fn focus_ring_offset() -> Rems {
 pub const TITLE_BAR_PX: f32 = 46.0;
 pub const SIDEBAR_PX: f32 = 76.0;
 pub const LIST_PX: f32 = 232.0;
+/// How narrow and how wide you can drag the list.
+pub const LIST_MIN_PX: f32 = 180.0;
+pub const LIST_MAX_PX: f32 = 420.0;
 /// Below this window width the list floats over the page instead of sitting beside it.
 pub const LIST_FLOATS_PX: f32 = 900.0;
 
@@ -492,8 +495,11 @@ pub fn thing_height_tall() -> Rems {
     r(230.0)
 }
 pub fn place_height() -> Rems {
-    r(130.0)
+    r(PLACE_PX)
 }
+pub const PLACE_PX: f32 = 130.0;
+/// The narrowest a place's tile gets on Home.
+pub const PLACE_MIN_W_PX: f32 = 280.0;
 /// A sheet of paper's one round corner.
 pub fn paper_corner() -> Rems {
     r(22.0)

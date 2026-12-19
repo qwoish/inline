@@ -353,6 +353,8 @@ pub struct MainWindow {
     reduce_motion: bool,
     focused_row: Option<usize>,
     keyboard_focus: bool,
+    /// The list's edge is being dragged: where the press was, and the width then.
+    list_drag: Option<(gpui::Pixels, f32)>,
     copied: bool,
     toasts: Vec<ToastItem>,
     next_toast_id: u64,
@@ -431,7 +433,16 @@ impl MainWindow {
         });
         let tier2 = crate::tier2::start(&vault, &mut settings, &settings_path, opts.no_plugins, cx);
         let weak = cx.weak_entity();
-        let tier2_subscriptions = tier2
+        // Tab is handled as an action before any key listener sees it, so it's watched
+        // here: from then on focus rings show, until the mouse is pressed.
+        let tabs_watched = cx.observe_keystrokes(|this: &mut Self, ev, _, cx| {
+            if ev.keystroke.key == "tab" && !this.keyboard_focus {
+                this.keyboard_focus = true;
+                cx.notify();
+            }
+        });
+        let mut tier2_subscriptions: Vec<gpui::Subscription> = vec![tabs_watched];
+        let tier2_subscriptions_more = tier2
             .running
             .iter()
             .map(|r| {
@@ -443,7 +454,8 @@ impl MainWindow {
                     }),
                 )
             })
-            .collect();
+            .collect::<Vec<_>>();
+        tier2_subscriptions.extend(tier2_subscriptions_more);
 
         let thumbs = ThumbCache::default();
         let load_t0 = std::time::Instant::now();
@@ -612,6 +624,7 @@ impl MainWindow {
             reduce_motion,
             focused_row: None,
             keyboard_focus: false,
+            list_drag: None,
             copied: false,
             toasts: Vec::new(),
             next_toast_id: 1,
@@ -3572,16 +3585,18 @@ impl MainWindow {
         )
         .low();
         if self.project_editor.is_none() {
-            cover = cover.action(modes);
-            if !agent {
-                cover = cover.action(
-                    Button::new("project-edit", "Edit project", pal)
-                        .keyboard()
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.begin_project_edit(window, cx)),
-                        ),
-                );
-            }
+            // Edit stays on both views, so the switch beside it never moves. From What
+            // agents read it goes back to the Overview to edit there.
+            cover = cover.action(modes).action(
+                Button::new("project-edit", "Edit project", pal)
+                    .keyboard()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if matches!(this.active_page, ActivePage::ProjectAgent(_)) {
+                            this.toggle_project_agent(cx);
+                        }
+                        this.begin_project_edit(window, cx)
+                    })),
+            );
         }
         let body = self.project_body(m, name, agent, window, cx);
         page_stack(vec![cover.into_any_element(), guide_column(body)])
@@ -3770,6 +3785,7 @@ impl Focusable for MainWindow {
 
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::components::set_keyboard_focus(self.keyboard_focus);
         self.note_stopped_plugins(cx);
         if let Some(said) = crate::first_party::voice::take_said(cx) {
             self.push_toast(said, None, None, cx);
@@ -3799,7 +3815,9 @@ impl Render for MainWindow {
         self.sync_tabs();
         self.tidy_boards(window, cx);
         let docked = self.list_docked(window);
-        theme::set_beside_the_page(theme::SIDEBAR_PX + if docked { theme::LIST_PX } else { 0.0 });
+        theme::set_beside_the_page(
+            theme::SIDEBAR_PX + if docked { self.settings.list_px } else { 0.0 },
+        );
         let title_bar = self.render_title_bar(window, cx);
         let sidebar = self.render_sidebar(cx);
         let mut list = self.render_list(window, cx);
@@ -4213,6 +4231,13 @@ impl Render for MainWindow {
             .flex_col()
             .overflow_hidden()
             .on_key_down(cx.listener(Self::on_key_down))
+            // A press is the mouse's: focus rings are for the keyboard only.
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                if this.keyboard_focus {
+                    this.keyboard_focus = false;
+                    cx.notify();
+                }
+            }))
             .child(title_bar)
             .child(under_the_bar)
             .when_some(profile_add, |el, m| el.child(m))
@@ -4221,6 +4246,7 @@ impl Render for MainWindow {
             .when_some(shell_menu, |el, m| el.child(m))
             .when(self.search_open, |el| el.child(self.render_go(cx)))
             .when_some(rename, |el, m| el.child(m))
+            .when_some(self.render_list_drag(cx), |el, m| el.child(m))
             .when(!self.toasts.is_empty(), |el| {
                 el.child(
                     ToastStack::new(pal, self.toasts.clone()).on_action(cx.listener(
