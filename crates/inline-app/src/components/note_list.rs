@@ -37,7 +37,7 @@ pub struct NoteList {
 }
 
 /// Room the row's words get, after the list's and the row's padding.
-const PAD_L: f32 = 4.0;
+const PAD_L: f32 = 8.0;
 const PAD_R: f32 = 8.0;
 const ROW_PAD: f32 = 10.0;
 
@@ -169,10 +169,14 @@ impl RenderOnce for NoteList {
             }
         }
 
+        // A line down its left edge keeps it apart from the sidebar's names: two columns of
+        // words side by side otherwise read as one.
         div()
             .flex_shrink_0()
             .w(theme::r(theme::LIST_PX))
             .h_full()
+            .border_l(theme::hairline(window))
+            .border_color(pal.line)
             .pt(theme::s4())
             .pb(theme::s8())
             .pl(theme::r(PAD_L))
