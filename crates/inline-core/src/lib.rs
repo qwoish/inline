@@ -85,7 +85,7 @@ pub use render::estimate_tokens;
 pub use review::{Review, ReviewAnswer, ReviewKind, ReviewStatus, SubmitReview, Submitted};
 pub use search::{Hit, SearchSnapshot};
 pub use seed::SeedAddition;
-pub use store::{FileChange, LogEntry, RecoveryReport};
+pub use store::{BOARD_HISTORY_KEEP, FileChange, LogEntry, RecoveryReport};
 pub use util::{count_word, folder_contains};
 pub use vault::{Item, Kind, Level, Profile, Vault};
 

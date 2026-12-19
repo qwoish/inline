@@ -20,6 +20,13 @@ use crate::{Error, Result, Vault};
 
 const LOG: &str = ".inline/log.jsonl";
 const HISTORY: &str = ".inline/history";
+
+/// How many earlier copies of one board history keeps: undo and the log's recent past always work, and a busy board stops
+/// growing history by a whole copy a move. About 10 MB for a 200-picture board.
+pub const BOARD_HISTORY_KEEP: usize = 200;
+/// History is trimmed on every this-many'th board write, so a move doesn't pay for it.
+const BOARD_TRIM_EVERY: u32 = 20;
+static BOARD_WRITES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 const LOCK: &str = ".inline/write.lock";
 const LOG_LOCK: &str = ".inline/log.lock";
 const ACTIVE_JOURNAL: &str = ".inline/write.pending";
@@ -759,7 +766,54 @@ impl Vault {
         self.finish_journal(&marker).map_err(|error| Error::Io(format!(
             "Operation {op} was committed, but its journal cleanup failed. Reopen the vault before retrying: {error}"
         )))?;
+        for p in &planned {
+            if is_board_file(&p.meta.path)
+                && BOARD_WRITES
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    .is_multiple_of(BOARD_TRIM_EVERY)
+            {
+                // Best effort: a copy that can't be removed now is removed next time.
+                let _ = self.trim_board_history(&p.meta.path, BOARD_HISTORY_KEEP);
+            }
+        }
         Ok(op)
+    }
+
+    /// Removes all but the newest `keep` earlier copies of a board from history. Op ids are
+    /// ULIDs, so their folders sort by time. An op still being written is left alone.
+    pub(crate) fn trim_board_history(&self, rel: &str, keep: usize) -> Result<usize> {
+        let root = self.path(HISTORY);
+        let Ok(entries) = fs::read_dir(&root) else {
+            return Ok(0);
+        };
+        let mut ops: Vec<String> = entries
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|op| {
+                let dir = root.join(op);
+                !dir.join(PENDING_MARKER).exists() && dir.join(rel).is_file()
+            })
+            .collect();
+        if ops.len() <= keep {
+            return Ok(0);
+        }
+        ops.sort();
+        let old = ops.len() - keep;
+        for op in &ops[..old] {
+            let dir = root.join(op);
+            remove_if_present(&dir.join(rel))?;
+            // Then any folders it leaves empty, up to and including the op's own.
+            let mut at = dir.join(rel);
+            while let Some(parent) = at.parent() {
+                if parent.starts_with(&root) && parent != root && fs::remove_dir(parent).is_ok() {
+                    at = parent.to_path_buf();
+                } else {
+                    break;
+                }
+            }
+        }
+        Ok(old)
     }
 
     fn finish_journal(&self, marker: &Path) -> Result<()> {
@@ -1044,6 +1098,12 @@ impl Vault {
             if f.existed {
                 let hist = self.path(&format!("{HISTORY}/{op}/{}", f.path));
                 let bytes = fs::read(&hist).map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::NotFound && is_board_file(&f.path) {
+                        return Error::Conflict(format!(
+                            "Can't undo {} ({op}): it's older than the last {BOARD_HISTORY_KEEP} changes to this board, and Inline keeps only those.",
+                            entry.action
+                        ));
+                    }
                     Error::Io(format!(
                         "Can't undo {} ({op}): history backup {} is unreadable ({e}).",
                         entry.action,
@@ -1115,6 +1175,10 @@ fn apply_planned_change(idx: usize, path: &std::path::Path, bytes: Option<&[u8]>
         Some(b) => atomic_write(path, b),
         None => fs::remove_file(path).map_err(|e| Error::io(path.display(), e)),
     }
+}
+
+fn is_board_file(rel: &str) -> bool {
+    rel.starts_with("boards/") && rel.ends_with(".canvas")
 }
 
 #[cfg(test)]
