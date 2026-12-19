@@ -214,3 +214,58 @@ pub fn follow(
     }
     value
 }
+
+/// A number easing from where it was to a new target, for things that slide (a sidebar
+/// place moving aside while another is dragged past it).
+#[derive(Debug, Clone, Copy)]
+pub struct Glide {
+    from: f32,
+    to: f32,
+    started: Option<Instant>,
+}
+
+impl Glide {
+    pub fn at(v: f32) -> Self {
+        Self {
+            from: v,
+            to: v,
+            started: None,
+        }
+    }
+
+    pub fn value(&self, dur: Duration) -> f32 {
+        let Some(t0) = self.started else {
+            return self.to;
+        };
+        if dur.is_zero() {
+            return self.to;
+        }
+        let t = (t0.elapsed().as_secs_f32() / dur.as_secs_f32()).clamp(0.0, 1.0);
+        self.from + (self.to - self.from) * theme::ease(t)
+    }
+
+    pub fn is_running(&self, dur: Duration) -> bool {
+        self.started.is_some_and(|t0| t0.elapsed() < dur)
+    }
+
+    pub fn target(&self) -> f32 {
+        self.to
+    }
+
+    /// Heads for `to` from wherever it is now.
+    pub fn set(&mut self, to: f32, dur: Duration) {
+        if (to - self.to).abs() < f32::EPSILON {
+            return;
+        }
+        self.from = self.value(dur);
+        self.to = to;
+        self.started = Some(Instant::now());
+    }
+
+    /// Jumps to `from` and eases to `to` (something dropped into a new place).
+    pub fn from_to(&mut self, from: f32, to: f32) {
+        self.from = from;
+        self.to = to;
+        self.started = Some(Instant::now());
+    }
+}

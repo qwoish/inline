@@ -56,6 +56,11 @@ pub fn drawn_scale(ui_scale: f32) -> f32 {
     LOOK * ui_scale.clamp(0.90, 1.50)
 }
 
+/// Design px that draw as at least `drawn_px` window px at the current scale.
+pub fn at_least(design_px: f32, drawn_px: f32) -> f32 {
+    design_px.max(drawn_px / current_drawn_scale())
+}
+
 fn current_drawn_scale() -> f32 {
     let bits = DRAWN_SCALE.load(std::sync::atomic::Ordering::Relaxed);
     if bits == 0 {
@@ -1158,25 +1163,49 @@ impl Palette {
         rgb(if light > 0.55 { 0x171717 } else { 0xFFFFFF }).into()
     }
 
-    /// Under a raised key (the open place, tab, row or choice): `0 1 2`.
+    /// A raised key's edge, drawn as shadows so it follows the corners: a soft shadow under
+    /// it, a hairline ring, and a light along the top edge over the ring.
     pub fn shadow_key(&self, window: &Window) -> Vec<BoxShadow> {
-        vec![BoxShadow {
-            color: Hsla::from(rgb(0x000000)).opacity(match self.mode {
-                ThemeMode::Night => 0.35,
-                ThemeMode::Day => 0.08,
-            }),
-            offset: point(px(0.0), to_pixels(window, 1.0)),
-            blur_radius: to_pixels(window, 2.0),
-            spread_radius: px(0.0),
-        }]
+        let line = hairline(window);
+        let night = self.mode == ThemeMode::Night;
+        vec![
+            BoxShadow {
+                color: Hsla::from(rgb(0x000000)).opacity(if night { 0.45 } else { 0.10 }),
+                offset: point(px(0.0), to_pixels(window, 1.0)),
+                blur_radius: to_pixels(window, 2.5),
+                spread_radius: px(0.0),
+            },
+            BoxShadow {
+                color: self.edge,
+                offset: point(px(0.0), px(0.0)),
+                blur_radius: px(0.0),
+                spread_radius: line,
+            },
+            BoxShadow {
+                color: Hsla::from(rgb(0xFFFFFF)).opacity(if night { 0.13 } else { 1.0 }),
+                offset: point(px(0.0), -line),
+                blur_radius: px(0.0),
+                spread_radius: px(0.0),
+            },
+        ]
     }
 
-    /// The light along a raised key's top edge.
-    pub fn key_light(&self) -> Hsla {
-        Hsla::from(rgb(0xFFFFFF)).opacity(match self.mode {
-            ThemeMode::Night => 0.07,
-            ThemeMode::Day => 1.0,
-        })
+    /// A key lifted off the rail while it's dragged.
+    pub fn shadow_lifted(&self, window: &Window) -> Vec<BoxShadow> {
+        let mut v = self.shadow_key(window);
+        v.insert(
+            0,
+            BoxShadow {
+                color: Hsla::from(rgb(0x000000)).opacity(match self.mode {
+                    ThemeMode::Night => 0.5,
+                    ThemeMode::Day => 0.16,
+                }),
+                offset: point(px(0.0), to_pixels(window, 6.0)),
+                blur_radius: to_pixels(window, 16.0),
+                spread_radius: px(0.0),
+            },
+        );
+        v
     }
 
     /// Floating things: `0 12 32`.

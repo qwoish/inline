@@ -59,11 +59,94 @@ where
     })
 }
 
+/// The places that can be dragged into another order. Settings stays at the foot.
+pub const RAIL: [Kind; 7] = [
+    Kind::Home,
+    Kind::Notes,
+    Kind::Saved,
+    Kind::Boards,
+    Kind::Profiles,
+    Kind::Projects,
+    Kind::Tools,
+];
+
+/// The words under the icons: as small as text goes, and not bold.
+const LABEL: theme::TextStyleToken = theme::TextStyleToken {
+    weight: gpui::FontWeight::NORMAL,
+    ..theme::TINY
+};
+/// Design px: the sidebar's own padding each side, and a place's inside its key.
+const RAIL_PAD: f32 = 7.0;
+const KEY_PAD: f32 = 5.0;
+/// The icons: a notch under the 21 before, never under 16 window px.
+fn icon() -> f32 {
+    theme::at_least(19.5, 16.0)
+}
+const KEY_TOP: f32 = 8.0;
+const KEY_UNDER_ICON: f32 = 4.0;
+const KEY_BOTTOM: f32 = 7.0;
+/// Between two places.
+const KEY_GAP: f32 = 6.0;
+/// How long a press is held before the place lifts to be dragged.
+pub const HOLD: std::time::Duration = std::time::Duration::from_millis(320);
+
+/// The sidebar's order from settings: names it knows, each once, then any it didn't list.
+pub fn rail_order(saved: &[String]) -> Vec<Kind> {
+    let mut out: Vec<Kind> = Vec::new();
+    for name in saved {
+        if let Some(k) = RAIL.iter().find(|k| k.label().eq_ignore_ascii_case(name))
+            && !out.contains(k)
+        {
+            out.push(*k);
+        }
+    }
+    for k in RAIL {
+        if !out.contains(&k) {
+            out.push(k);
+        }
+    }
+    out
+}
+
+/// How wide the sidebar is, in design px: wide enough that the longest word under an icon
+/// fits on one line at any size.
+pub fn rail_px(window: &Window) -> f32 {
+    let widest = RAIL
+        .iter()
+        .map(|k| theme::text_width(k.label(), LABEL, window))
+        .fold(0.0, f32::max);
+    theme::SIDEBAR_PX.max((widest + 2.0 * (RAIL_PAD + KEY_PAD) + 2.0).ceil())
+}
+
+/// From the top of one place to the top of the next, in design px.
+pub fn rail_pitch() -> f32 {
+    key_height(true) + KEY_GAP
+}
+
+fn key_height(word: bool) -> f32 {
+    let line = LABEL.line_px * LABEL.size_design() / LABEL.size_px;
+    if word {
+        KEY_TOP + icon() + KEY_UNDER_ICON + line + KEY_BOTTOM
+    } else {
+        KEY_TOP + icon() + KEY_TOP
+    }
+}
+
+/// A press on a place, and where it was (window px).
+type PressHandler = Rc<dyn Fn(&(Kind, f32), &mut Window, &mut App) + 'static>;
+type ReleaseHandler = Rc<dyn Fn(&(), &mut Window, &mut App) + 'static>;
+
 #[derive(IntoElement)]
 pub struct Sidebar {
     palette: Palette,
     current: Kind,
+    order: Vec<Kind>,
+    /// Each place's offset from its slot, in design px, in `order`'s order.
+    offsets: Vec<f32>,
+    lifted: Option<Kind>,
     on_kind: Option<KindHandler>,
+    on_press: Option<PressHandler>,
+    on_release: Option<ReleaseHandler>,
 }
 
 impl Sidebar {
@@ -71,8 +154,20 @@ impl Sidebar {
         Self {
             palette,
             current,
+            order: RAIL.to_vec(),
+            offsets: Vec::new(),
+            lifted: None,
             on_kind: None,
+            on_press: None,
+            on_release: None,
         }
+    }
+
+    pub fn order(mut self, order: Vec<Kind>, offsets: Vec<f32>, lifted: Option<Kind>) -> Self {
+        self.order = order;
+        self.offsets = offsets;
+        self.lifted = lifted;
+        self
     }
 
     pub fn on_kind(mut self, f: impl Fn(&Kind, &mut Window, &mut App) + 'static) -> Self {
@@ -80,48 +175,90 @@ impl Sidebar {
         self
     }
 
-    fn item(&self, kind: Kind, window: &mut Window, cx: &mut App) -> AnyElement {
+    /// A left press on a place that can be dragged.
+    pub fn on_press(mut self, f: impl Fn(&(Kind, f32), &mut Window, &mut App) + 'static) -> Self {
+        self.on_press = Some(Rc::new(f));
+        self
+    }
+
+    /// The button let go anywhere, so a press that never lifted is forgotten.
+    pub fn on_release(mut self, f: impl Fn(&(), &mut Window, &mut App) + 'static) -> Self {
+        self.on_release = Some(Rc::new(f));
+        self
+    }
+
+    fn item(&self, kind: Kind, offset: f32, window: &mut Window, cx: &mut App) -> AnyElement {
         let pal = self.palette;
         let on = kind == self.current;
+        let lifted = self.lifted == Some(kind);
         let id = ElementId::Name(format!("side-{}", kind.label()).into());
         let (h, on_hover) = motion::hover(id.clone(), window, cx);
-        let color = if on {
+        let h = if self.lifted.is_some() && !lifted {
+            0.0
+        } else {
+            h
+        };
+        let color = if on || lifted {
             pal.text
         } else {
             theme::mix(pal.muted, pal.text, h)
         };
         let cb = self.on_kind.clone();
+        let press = self.on_press.clone().filter(|_| kind != Kind::Settings);
+        let release = self.on_release.clone().filter(|_| kind != Kind::Settings);
         // A gear means settings everywhere, so it has no word under it.
         let word = kind != Kind::Settings;
         let el = keyboard_target(div().id(id), pal, window)
+            .relative()
+            .top(theme::r(offset))
             .w_full()
+            .h(theme::r(key_height(word)))
             .flex_shrink_0()
-            .pt(theme::sidebar_pad_top())
-            .pb(theme::menu_pad())
+            .pt(theme::r(KEY_TOP))
+            .px(theme::r(KEY_PAD))
             .flex()
             .flex_col()
             .items_center()
-            .gap(theme::seg_pad())
+            .gap(theme::r(KEY_UNDER_ICON))
             .rounded(theme::r_row())
-            .when(!word, |el| el.pb(theme::sidebar_pad_top()))
-            .when(!on, |el| {
+            .whitespace_nowrap()
+            .when(!on && !lifted, |el| {
                 el.bg(theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, h))
             })
             .cursor_pointer()
-            .text_token(theme::TINY)
+            .text_token(LABEL)
             .text_color(color)
             .on_hover(on_hover)
+            .when_some(press, |el, f| {
+                el.on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                    f(&(kind, f32::from(ev.position.y)), window, cx)
+                })
+            })
+            .when_some(release, |el, f| {
+                let out = f.clone();
+                el.on_mouse_up(MouseButton::Left, move |_, window, cx| f(&(), window, cx))
+                    .on_mouse_up_out(MouseButton::Left, move |_, window, cx| out(&(), window, cx))
+            })
             .when_some(cb, |el, f| {
                 el.on_click(move |_, window, cx| f(&kind, window, cx))
             })
             .child(
                 svg()
+                    .flex_shrink_0()
                     .path(kind_icon(kind))
-                    .size(theme::icon_size())
+                    .size(theme::r(icon()))
                     .text_color(color),
             )
             .when(word, |el| el.child(kind.label()));
-        if on {
+        if lifted {
+            gpui::deferred(
+                el.bg(pal.control)
+                    .shadow(pal.shadow_lifted(window))
+                    .cursor(gpui::CursorStyle::ClosedHand),
+            )
+            .with_priority(1)
+            .into_any_element()
+        } else if on {
             raised(el, pal, window).into_any_element()
         } else {
             el.into_any_element()
@@ -131,30 +268,24 @@ impl Sidebar {
 
 impl RenderOnce for Sidebar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let gap = || div().h(theme::s12()).flex_shrink_0().into_any_element();
-        let rows: Vec<AnyElement> = vec![
-            self.item(Kind::Home, window, cx),
-            self.item(Kind::Notes, window, cx),
-            self.item(Kind::Saved, window, cx),
-            self.item(Kind::Boards, window, cx),
-            gap(),
-            self.item(Kind::Profiles, window, cx),
-            self.item(Kind::Projects, window, cx),
-            self.item(Kind::Tools, window, cx),
-            div().flex_1().into_any_element(),
-            self.item(Kind::Settings, window, cx),
-        ];
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (i, kind) in self.order.iter().enumerate() {
+            let off = self.offsets.get(i).copied().unwrap_or(0.0);
+            rows.push(self.item(*kind, off, window, cx));
+        }
+        rows.push(div().flex_1().min_h(theme::r(KEY_GAP)).into_any_element());
+        rows.push(self.item(Kind::Settings, 0.0, window, cx));
         div()
             .id("sidebar")
             .flex_shrink_0()
-            .w(theme::sidebar_width())
+            .w(theme::r(rail_px(window)))
             .h_full()
-            .px(theme::s8())
+            .px(theme::r(RAIL_PAD))
             .pt(theme::s4())
-            .pb(theme::row_pad_y())
+            .pb(theme::r(RAIL_PAD))
             .flex()
             .flex_col()
-            .gap(theme::seg_gap())
+            .gap(theme::r(KEY_GAP))
             .overflow_y_scroll()
             .children(rows)
     }
@@ -435,7 +566,7 @@ impl RenderOnce for SideList {
             .flex_col()
             .when(self.floating, |el| {
                 el.absolute()
-                    .left(theme::sidebar_width())
+                    .left(theme::r(rail_px(window)))
                     .top_0()
                     .bg(pal.bar)
                     .shadow(pal.shadow_float(window))
@@ -444,5 +575,20 @@ impl RenderOnce for SideList {
             .child(header)
             .child(rows)
             .children(edge)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dragged_order_keeps_every_place_once() {
+        let saved = ["Tools", "notes", "Tools", "Settings", "Nowhere"].map(String::from);
+        let order = rail_order(&saved);
+        assert_eq!(order.len(), RAIL.len());
+        assert_eq!(&order[..3], &[Kind::Tools, Kind::Notes, Kind::Home]);
+        assert!(!order.contains(&Kind::Settings));
+        assert_eq!(rail_order(&[]), RAIL.to_vec());
     }
 }

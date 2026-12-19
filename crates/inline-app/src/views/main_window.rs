@@ -3868,10 +3868,11 @@ impl Render for MainWindow {
         self.tidy_boards(window, cx);
         let docked = self.list_docked(window);
         theme::set_beside_the_page(
-            theme::SIDEBAR_PX + if docked { self.settings.list_px } else { 0.0 },
+            crate::components::sidebar::rail_px(window)
+                + if docked { self.settings.list_px } else { 0.0 },
         );
         let title_bar = self.render_title_bar(window, cx);
-        let sidebar = self.render_sidebar(cx);
+        let sidebar = self.render_sidebar(window, cx);
         let mut list = self.render_list(window, cx);
         let list_over = (!docked).then(|| list.take()).flatten();
 
@@ -4314,6 +4315,7 @@ impl Render for MainWindow {
             .when(self.search_open, |el| el.child(self.render_go(cx)))
             .when_some(rename, |el, m| el.child(m))
             .when_some(self.render_list_drag(cx), |el, m| el.child(m))
+            .when_some(self.render_side_drag(cx), |el, m| el.child(m))
             .when(!self.toasts.is_empty(), |el| {
                 el.child(
                     ToastStack::new(pal, self.toasts.clone()).on_action(cx.listener(

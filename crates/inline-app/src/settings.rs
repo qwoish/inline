@@ -65,6 +65,8 @@ pub struct AppSettings {
     pub knock_exe: Option<String>,
     /// Tools kept at the front of the shelf, by address (tabs.rs).
     pub tools_pinned: Vec<String>,
+    /// The sidebar's places in the order you dragged them into, by name. Empty: as shipped.
+    pub sidebar_order: Vec<String>,
     /// The list beside the page is hidden.
     pub list_hidden: bool,
     /// How wide the list is, in px at 100%, as you dragged it.
@@ -94,6 +96,7 @@ impl Default for AppSettings {
             plugins_off: Vec::new(),
             knock_exe: None,
             tools_pinned: Vec::new(),
+            sidebar_order: Vec::new(),
             list_hidden: false,
             list_px: crate::theme::LIST_PX,
             note_size: crate::theme::READ_PX,
@@ -161,6 +164,7 @@ impl AppSettings {
         kept.tab = self.tab;
         kept.list_hidden = self.list_hidden;
         kept.list_px = self.list_px;
+        kept.sidebar_order = self.sidebar_order.clone();
         kept.note_size = self.note_size;
         kept.boards_for = self.boards_for.clone();
         kept.boards_seen = self.boards_seen.clone();
@@ -200,6 +204,7 @@ mod tests {
             plugins_off: vec!["snip".into()],
             knock_exe: None,
             tools_pinned: vec!["tool:units".into()],
+            sidebar_order: vec!["Tools".into(), "Home".into()],
             list_hidden: true,
             list_px: 300.0,
             note_size: 19.0,

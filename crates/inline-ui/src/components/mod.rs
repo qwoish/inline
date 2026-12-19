@@ -456,22 +456,7 @@ pub fn raised<E>(element: E, pal: Palette, window: &Window) -> E
 where
     E: Styled + ParentElement,
 {
-    let line = theme::hairline(window);
-    element
-        .relative()
-        .bg(pal.control)
-        .border(line)
-        .border_color(pal.edge)
-        .shadow(pal.shadow_key(window))
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left(theme::r(5.0))
-                .right(theme::r(5.0))
-                .h(line)
-                .bg(pal.key_light()),
-        )
+    element.bg(pal.control).shadow(pal.shadow_key(window))
 }
 
 /// Reserve the same border space in both states so focusing a control does not move it.

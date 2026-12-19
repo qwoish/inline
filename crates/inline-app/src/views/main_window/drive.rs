@@ -20,8 +20,8 @@ enum Step {
     Press(Option<MouseButton>, f32, f32),
     /// The left button pressed and held there, to see what a held press looks like.
     Down(f32, f32),
-    /// From, to, and how long it takes in ms.
-    Drag(f32, f32, f32, f32, u64),
+    /// From, to, how long it takes in ms, and how long the press is held before moving.
+    Drag(f32, f32, f32, f32, u64, u64),
     Wheel(f32, f32, i32),
     Wait(u64),
     /// What pasting this text would do, without the clipboard.
@@ -67,10 +67,11 @@ fn parse(word: &str) -> Option<Step> {
             let n: Vec<f32> = rest.split(',').filter_map(|v| v.parse().ok()).collect();
             let ms = match n.len() {
                 4 => 200,
-                5 if n[4] >= 0.0 => n[4] as u64,
+                5 | 6 if n[4] >= 0.0 => n[4] as u64,
                 _ => return None,
             };
-            Some(Step::Drag(n[0], n[1], n[2], n[3], ms))
+            let hold = n.get(5).filter(|h| **h >= 0.0).map_or(0, |h| *h as u64);
+            Some(Step::Drag(n[0], n[1], n[2], n[3], ms, hold))
         }
         "wheel" => {
             let mut it = rest.split(',');
@@ -139,7 +140,7 @@ impl MainWindow {
                             platform::post_wheel_to_own(own, at, notches);
                         });
                     }
-                    Step::Drag(x0, y0, x1, y1, ms) => {
+                    Step::Drag(x0, y0, x1, y1, ms, hold) => {
                         // By the clock, not by counting: a short timer can last twice as
                         // long on Windows, and a drag should take the time it says.
                         // The pointer gets there first, as a hand would bring it: GPUI
@@ -152,8 +153,9 @@ impl MainWindow {
                             }
                         });
                         pause(30).await;
-                        let began = std::time::Instant::now();
+                        let mut began = std::time::Instant::now();
                         let mut part = Mouse::Down;
+                        let mut held = hold == 0;
                         loop {
                             let gone = began.elapsed().as_millis() as f32 / ms.max(1) as f32;
                             let t = if part == Mouse::Down {
@@ -170,6 +172,11 @@ impl MainWindow {
                                 let at = ((x * scale) as i32, (y * scale) as i32);
                                 platform::post_mouse_to_own(own, part, Some(MouseButton::Left), at);
                             });
+                            if !held {
+                                held = true;
+                                pause(hold).await;
+                                began = std::time::Instant::now();
+                            }
                             part = match part {
                                 Mouse::Up => break,
                                 _ if t >= 1.0 => Mouse::Up,
@@ -232,11 +239,11 @@ mod tests {
         assert_eq!(parse("wait:90"), Some(Step::Wait(90)));
         assert_eq!(
             parse("drag:1,2,3,4"),
-            Some(Step::Drag(1.0, 2.0, 3.0, 4.0, 200))
+            Some(Step::Drag(1.0, 2.0, 3.0, 4.0, 200, 0))
         );
         assert_eq!(
             parse("drag:1,2,3,4,3000"),
-            Some(Step::Drag(1.0, 2.0, 3.0, 4.0, 3000))
+            Some(Step::Drag(1.0, 2.0, 3.0, 4.0, 3000, 0))
         );
         assert_eq!(parse("wheel:5,6,-2"), Some(Step::Wheel(5.0, 6.0, -2)));
         assert_eq!(parse("drag:1,2,3"), None);

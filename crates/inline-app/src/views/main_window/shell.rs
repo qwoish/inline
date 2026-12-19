@@ -15,9 +15,10 @@ use gpui::{
 use inline_core::NoteFilter;
 
 use super::{ActivePage, MainWindow};
+use crate::components::sidebar::{self, rail_order};
 use crate::components::{
     ActionMenu, GoHandler, GoMenuHandler, GoPanel, GoPanelRow, How, ListGroup, ListRow, SideList,
-    Sidebar, TitleBar, TitleBarTab, dismiss_layer, menu_at,
+    Sidebar, TitleBar, TitleBarTab, dismiss_layer, menu_at, motion,
 };
 use crate::settings::AppSettings;
 use crate::tabs::{Address, Kind, ProfileView, Tabs};
@@ -41,7 +42,26 @@ pub(super) struct ShellUi {
     new_tab: bool,
     found: Vec<Found>,
     found_scroll: ScrollHandle,
+    /// A sidebar place pressed, and once held, lifted and dragged.
+    side_drag: Option<SideDrag>,
+    /// Each sidebar place's slide out of the dragged one's way, in design px.
+    side_glides: HashMap<Kind, motion::Glide>,
+    /// A drag just ended, so the click its release makes isn't a click.
+    side_dropped: bool,
 }
+
+#[derive(Debug, Clone, Copy)]
+struct SideDrag {
+    kind: Kind,
+    /// Where the press was and where the mouse is, in window px.
+    from_y: f32,
+    y: f32,
+    lifted: bool,
+}
+
+/// How far the mouse can wander before a held press counts as not held.
+const HOLD_SLACK_PX: f32 = 6.0;
+const SIDE_SLIDE_MS: u64 = 180;
 
 impl ShellUi {
     pub fn new(settings: &AppSettings) -> Self {
@@ -54,6 +74,9 @@ impl ShellUi {
             new_tab: false,
             found: Vec::new(),
             found_scroll: ScrollHandle::new(),
+            side_drag: None,
+            side_glides: HashMap::new(),
+            side_dropped: false,
         }
     }
 
@@ -1187,13 +1210,157 @@ impl MainWindow {
         )
     }
 
-    pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> Sidebar {
-        Sidebar::new(self.theme_mode.palette(), self.kind()).on_kind(cx.listener(
-            |this, kind: &Kind, window, cx| {
+    pub(super) fn render_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> Sidebar {
+        let order = rail_order(&self.settings.sidebar_order);
+        let slide = motion::duration(SIDE_SLIDE_MS, cx);
+        let unit = f32::from(window.rem_size()) / theme::BASE_REM_PX;
+        let drag = self.shell.side_drag.filter(|d| d.lifted);
+        let mut moving = false;
+        let offsets = order
+            .iter()
+            .map(|k| match drag {
+                Some(d) if d.kind == *k => (d.y - d.from_y) / unit,
+                _ => self.shell.side_glides.get(k).map_or(0.0, |g| {
+                    moving |= g.is_running(slide);
+                    g.value(slide)
+                }),
+            })
+            .collect();
+        if moving {
+            window.request_animation_frame();
+        }
+        Sidebar::new(self.theme_mode.palette(), self.kind())
+            .order(order, offsets, drag.map(|d| d.kind))
+            .on_kind(cx.listener(|this, kind: &Kind, window, cx| {
+                // The lifted place is drawn over the drag layer, so letting go makes a click.
+                if this.shell.side_dropped || this.shell.side_drag.is_some_and(|d| d.lifted) {
+                    return;
+                }
                 this.keyboard_focus = false;
                 this.pick_kind(*kind, window, cx);
-            },
-        ))
+            }))
+            .on_press(cx.listener(|this, (kind, y): &(Kind, f32), window, cx| {
+                this.side_press(*kind, *y, window, cx);
+            }))
+            .on_release(cx.listener(|this, _: &(), _, _| {
+                if this.shell.side_drag.is_some_and(|d| !d.lifted) {
+                    this.shell.side_drag = None;
+                }
+            }))
+    }
+
+    /// A press on a sidebar place: held still for `HOLD`, it lifts to be dragged.
+    fn side_press(&mut self, kind: Kind, y: f32, window: &mut Window, cx: &mut Context<Self>) {
+        self.shell.side_dropped = false;
+        self.shell.side_drag = Some(SideDrag {
+            kind,
+            from_y: y,
+            y,
+            lifted: false,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(sidebar::HOLD).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let Some(d) = this.shell.side_drag.as_mut() else {
+                    return;
+                };
+                if d.kind != kind || d.lifted {
+                    return;
+                }
+                let at = window.mouse_position();
+                if (f32::from(at.y) - d.from_y).abs() > HOLD_SLACK_PX {
+                    this.shell.side_drag = None;
+                    return;
+                }
+                d.lifted = true;
+                d.y = f32::from(at.y);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Where the dragged place would land, as an index into the order.
+    fn side_target(&self, order: &[Kind], d: SideDrag, window: &Window) -> (usize, usize) {
+        let from = order.iter().position(|k| *k == d.kind).unwrap_or(0);
+        let unit = f32::from(window.rem_size()) / theme::BASE_REM_PX;
+        let steps = ((d.y - d.from_y) / unit / sidebar::rail_pitch()).round() as isize;
+        let to = (from as isize + steps).clamp(0, order.len() as isize - 1) as usize;
+        (from, to)
+    }
+
+    fn side_move(&mut self, y: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(d) = self.shell.side_drag.as_mut().filter(|d| d.lifted) else {
+            return;
+        };
+        d.y = y;
+        let d = *d;
+        let order = rail_order(&self.settings.sidebar_order);
+        let (from, to) = self.side_target(&order, d, window);
+        let slide = motion::duration(SIDE_SLIDE_MS, cx);
+        let pitch = sidebar::rail_pitch();
+        for (i, k) in order.iter().enumerate() {
+            if *k == d.kind {
+                continue;
+            }
+            let aside = if from < to && i > from && i <= to {
+                -pitch
+            } else if to < from && i >= to && i < from {
+                pitch
+            } else {
+                0.0
+            };
+            self.shell
+                .side_glides
+                .entry(*k)
+                .or_insert_with(|| motion::Glide::at(0.0))
+                .set(aside, slide);
+        }
+        cx.notify();
+    }
+
+    fn side_drop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(d) = self.shell.side_drag.take().filter(|d| d.lifted) else {
+            return;
+        };
+        self.shell.side_dropped = true;
+        let mut order = rail_order(&self.settings.sidebar_order);
+        let (from, to) = self.side_target(&order, d, window);
+        let unit = f32::from(window.rem_size()) / theme::BASE_REM_PX;
+        let left = (d.y - d.from_y) / unit - (to as f32 - from as f32) * sidebar::rail_pitch();
+        let k = order.remove(from);
+        order.insert(to, k);
+        // The others are already where the new order puts them; the dropped one eases home.
+        self.shell.side_glides.clear();
+        let mut home = motion::Glide::at(0.0);
+        home.from_to(left, 0.0);
+        self.shell.side_glides.insert(d.kind, home);
+        if from != to {
+            self.settings.sidebar_order = order.iter().map(|k| k.label().to_string()).collect();
+            self.keep_tabs();
+        }
+        cx.notify();
+    }
+
+    /// While a sidebar place is lifted: a layer over everything that takes the mouse.
+    pub(super) fn render_side_drag(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.shell.side_drag.filter(|d| d.lifted)?;
+        Some(
+            gpui::div()
+                .id("side-drag")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .cursor(gpui::CursorStyle::ClosedHand)
+                .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, window, cx| {
+                    this.side_move(f32::from(ev.position.y), window, cx);
+                }))
+                .on_mouse_up(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _, window, cx| this.side_drop(window, cx)),
+                )
+                .into_any_element(),
+        )
     }
 
     /// The right-click menu, where the mouse was.
