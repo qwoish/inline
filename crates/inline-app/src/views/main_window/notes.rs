@@ -33,6 +33,10 @@ use crate::theme;
 const LINK_PLACEHOLDER: &str = "Search, or paste a web address or a path";
 /// What a note is called until you name it.
 pub(super) const NEW_NOTE: &str = "New note";
+/// How many names a list starts with, and how many more each press of Show more adds. Every
+/// name drawn costs memory and time on every frame, and Go to anything finds the rest.
+const NAMES: usize = 20;
+const MORE_NAMES: usize = 100;
 /// How many notes show as paper at the top of All notes.
 const LATELY: usize = 6;
 const NO_NOTES: &str = "No notes yet. New note starts one, or use Quick capture.";
@@ -80,6 +84,8 @@ pub(super) struct NotesUi {
     /// What's about the open project or profile page.
     about: AboutLists,
     about_of: Option<Target>,
+    /// How many names each long list shows, once you've asked for more.
+    listed: std::collections::HashMap<String, usize>,
     /// Notes about the opened rule, by its id.
     item_notes: RefCell<Option<(String, Vec<TitleRow>)>>,
     _subs: Vec<Subscription>,
@@ -120,6 +126,7 @@ impl NotesUi {
             link_selected: 0,
             about: AboutLists::default(),
             about_of: None,
+            listed: std::collections::HashMap::new(),
             item_notes: RefCell::new(None),
             _subs: vec![sub],
         }
@@ -873,14 +880,44 @@ impl MainWindow {
             ));
         }
         for (i, g) in groups.iter().enumerate() {
-            out.push(
-                TitleList::new(format!("notes-group-{i}"), pal, title_rows(&g.rows))
-                    .heading(g.heading.clone())
-                    .notes(self.go_handler(cx), self.go_menu_handler(cx))
-                    .into_any_element(),
-            );
+            out.push(self.note_names(
+                format!("notes-{letters}-{}", g.heading),
+                format!("notes-group-{i}"),
+                Some(&g.heading),
+                &g.rows,
+                cx,
+            ));
         }
         out
+    }
+
+    /// Notes by name, the latest first, with Show more when the list is long. `key` says
+    /// which list it is, so each one remembers how far you've opened it.
+    fn note_names(
+        &self,
+        key: String,
+        id: String,
+        heading: Option<&str>,
+        rows: &[TitleRow],
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let pal = self.theme_mode.palette();
+        let shown = self.notes.listed.get(&key).copied().unwrap_or(NAMES);
+        // A few over is shown rather than hidden behind a press.
+        let cut = rows.len() > shown + NAMES / 2;
+        let first = if cut { &rows[..shown] } else { rows };
+        let mut list = TitleList::new(id, pal, title_rows(first))
+            .notes(self.go_handler(cx), self.go_menu_handler(cx));
+        if let Some(h) = heading {
+            list = list.heading(h.to_string());
+        }
+        if cut {
+            list = list.on_more(cx.listener(move |this, _, _, cx| {
+                this.notes.listed.insert(key.clone(), shown + MORE_NAMES);
+                cx.notify();
+            }));
+        }
+        list.into_any_element()
     }
 
     /// A note or letter page.
@@ -1324,11 +1361,7 @@ impl MainWindow {
                         title: p.title.clone(),
                     })
                     .collect();
-                body.push(
-                    TitleList::new(id, pal, title_rows(&rows))
-                        .notes(self.go_handler(cx), self.go_menu_handler(cx))
-                        .into_any_element(),
-                );
+                body.push(self.note_names(format!("{id}-{target:?}"), id.into(), None, &rows, cx));
             }
             out.push(guide_part(
                 heading,

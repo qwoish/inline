@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Bounds, ElementId, Entity, Image, InteractiveElement, IntoElement,
+    AnyElement, App, Bounds, ClickEvent, ElementId, Entity, Image, InteractiveElement, IntoElement,
     KeyDownEvent, ObjectFit, ParentElement, Pixels, RenderOnce, SharedString,
     StatefulInteractiveElement, Styled, StyledImage, Window, canvas, div, img,
     prelude::FluentBuilder,
@@ -104,6 +104,7 @@ pub struct TitleList {
     rows: Vec<TitleListRow>,
     on_open: Option<StrHandler>,
     notes: Option<(GoHandler, GoMenuHandler)>,
+    more: Option<ClickHandler>,
     on_relink: Option<StrHandler>,
     on_remove: Option<StrHandler>,
 }
@@ -117,6 +118,7 @@ impl TitleList {
             rows,
             on_open: None,
             notes: None,
+            more: None,
             on_relink: None,
             on_remove: None,
         }
@@ -139,6 +141,12 @@ impl TitleList {
         self
     }
 
+    /// There are more rows than these: a last line asks for them.
+    pub fn on_more(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.more = Some(Box::new(f));
+        self
+    }
+
     pub fn on_relink(mut self, f: StrHandler) -> Self {
         self.on_relink = Some(f);
         self
@@ -154,6 +162,14 @@ impl RenderOnce for TitleList {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pal = self.palette;
         let narrow = theme::layout_width(window) < theme::NARROW_WIDTH;
+        let more = self.more.map(|f| {
+            let id = ElementId::Name(format!("{}-more", self.id).into());
+            div().flex().py(theme::row_pad_y()).child(
+                Link::new(id, "Show more", LinkTone::Muted, pal)
+                    .style(theme::BODY_MEDIUM)
+                    .on_click(move |ev, w, cx| f(ev, w, cx)),
+            )
+        });
         let mut list = div().flex().flex_col();
         for (i, row) in self.rows.into_iter().enumerate() {
             let rid = ElementId::Name(format!("{}-{i}", self.id).into());
@@ -232,7 +248,8 @@ impl RenderOnce for TitleList {
                     .bg(pal.surface)
                     .border(theme::hairline(window))
                     .border_color(pal.edge)
-                    .child(list),
+                    .child(list)
+                    .children(more),
             )
     }
 }
