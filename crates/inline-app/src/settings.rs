@@ -65,11 +65,9 @@ pub struct AppSettings {
     pub knock_exe: Option<String>,
     /// Tools kept at the front of the shelf, by address (tabs.rs).
     pub tools_pinned: Vec<String>,
-    /// The sidebar's places in the order you dragged them into, by name. Empty: as shipped.
-    pub sidebar_order: Vec<String>,
-    /// The list beside the page is hidden.
-    pub list_hidden: bool,
-    /// How wide the list is, in px at 100%, as you dragged it.
+    /// The sidebar shows its places' names; hidden, it's pictures and icons alone.
+    pub sidebar_names: bool,
+    /// How wide the sidebar is with its names, in px at 100%, as you dragged it.
     pub list_px: f32,
     /// How big a note reads, in px.
     pub note_size: f32,
@@ -96,8 +94,7 @@ impl Default for AppSettings {
             plugins_off: Vec::new(),
             knock_exe: None,
             tools_pinned: Vec::new(),
-            sidebar_order: Vec::new(),
-            list_hidden: false,
+            sidebar_names: true,
             list_px: crate::theme::LIST_PX,
             note_size: crate::theme::READ_PX,
             boards_for: Vec::new(),
@@ -162,9 +159,8 @@ impl AppSettings {
         };
         kept.tabs = self.tabs.clone();
         kept.tab = self.tab;
-        kept.list_hidden = self.list_hidden;
+        kept.sidebar_names = self.sidebar_names;
         kept.list_px = self.list_px;
-        kept.sidebar_order = self.sidebar_order.clone();
         kept.note_size = self.note_size;
         kept.boards_for = self.boards_for.clone();
         kept.boards_seen = self.boards_seen.clone();
@@ -204,8 +200,7 @@ mod tests {
             plugins_off: vec!["snip".into()],
             knock_exe: None,
             tools_pinned: vec!["tool:units".into()],
-            sidebar_order: vec!["Tools".into(), "Home".into()],
-            list_hidden: true,
+            sidebar_names: false,
             list_px: 300.0,
             note_size: 19.0,
             boards_for: vec!["profile:ui".into()],
@@ -219,7 +214,7 @@ mod tests {
         assert_eq!(loaded.snip_hotkey.as_deref(), Some("F13"));
         assert_eq!(loaded.plugins_off, ["snip"]);
         assert_eq!((loaded.tab, loaded.tabs.len()), (1, 1));
-        assert!(loaded.list_hidden);
+        assert!(!loaded.sidebar_names);
         assert!((loaded.list_px - 300.0).abs() < 0.001);
         assert_eq!(loaded.boards_for, ["profile:ui"]);
         assert!((loaded.note_size - 19.0).abs() < 0.001);
@@ -242,7 +237,7 @@ mod old_files {
         // A window opened with a launch flag for Night.
         let flagged = AppSettings {
             appearance: Appearance::Night,
-            list_hidden: true,
+            sidebar_names: false,
             list_px: 9999.0,
             tabs: crate::tabs::Tabs::default().keep(),
             ..AppSettings::load(&path)
@@ -251,7 +246,7 @@ mod old_files {
         let kept = AppSettings::load(&path);
         assert_eq!(kept.appearance, Appearance::Day);
         assert_eq!(kept.hotkey, "Ctrl+Alt+I");
-        assert!(kept.list_hidden);
+        assert!(!kept.sidebar_names);
         // The list's width is kept, within its limits.
         assert!((kept.list_px - crate::theme::LIST_MAX_PX).abs() < 0.001);
         assert_eq!(kept.tabs.len(), 1);

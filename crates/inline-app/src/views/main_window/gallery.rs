@@ -550,7 +550,7 @@ impl MainWindow {
 
     /// The open picture over the page, with what it says beside it.
     pub(super) fn render_viewer(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let on_gallery = self.active_page == ActivePage::Gallery;
+        let on_gallery = matches!(self.active_page, ActivePage::Gallery | ActivePage::Profile);
         let panel = if on_gallery {
             self.render_photo_panel(false, cx)?
         } else {

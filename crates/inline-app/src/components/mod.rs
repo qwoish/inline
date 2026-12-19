@@ -45,8 +45,8 @@ pub use capture_panel::{CaptureKind, CaptureMenu, CapturePanelView, MenuRow};
 pub use gallery::{AddPhotoCard, PhotoPanel};
 pub use go_panel::{GoPanel, GoPanelRow, name_panel};
 pub use guide::{
-    Cover, GuideRule, RuleShape, Steps, card_pairs, guide_column, guide_part, guide_width,
-    said_stack, side_by_side,
+    Cover, GuideRule, PlaceTabs, RuleShape, Steps, card_pairs, guide_column, guide_part,
+    guide_width, said_stack, side_by_side,
 };
 pub use home_page::HomePage;
 pub use inline_editor::InlineEditor;
@@ -64,7 +64,7 @@ pub use request_page::{LineAnchors, NOTES_PLACEHOLDER, RequestPage};
 pub use rule_row::{RuleLead, RuleRow};
 pub use search_panel::{SearchPanel, SearchRow};
 pub use settings_page::{HotkeyNote, SettingsPage, SettingsViewData};
-pub use sidebar::{GoHandler, GoMenuHandler, How, ListGroup, ListRow, SideList, Sidebar, goes_to};
+pub use sidebar::{GoHandler, GoMenuHandler, How, PlaceRow, Sidebar, goes_to};
 pub use things::{Mini, at_the_edges, grid, page_stack};
 pub use title_bar::{TitleBar, TitleBarAnchors, TitleBarTab};
 pub use tool_page::read_colour;

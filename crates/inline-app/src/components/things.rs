@@ -91,6 +91,8 @@ pub struct ThingCard {
     menu: Option<GoMenuHandler>,
     star: Option<StarHandler>,
     tall: bool,
+    /// A board drawn big, this wide in design px, as on the Boards page.
+    board_px: Option<f32>,
     key: SharedString,
 }
 
@@ -109,6 +111,7 @@ impl ThingCard {
             menu: None,
             star: None,
             tall: false,
+            board_px: None,
             key: key.into(),
         }
     }
@@ -131,6 +134,12 @@ impl ThingCard {
 
     pub fn tall(mut self) -> Self {
         self.tall = true;
+        self
+    }
+
+    /// Draws a board big, for a tile this wide in design px.
+    pub fn board_px(mut self, width: f32) -> Self {
+        self.board_px = Some(width);
         self
     }
 }
@@ -161,7 +170,19 @@ impl RenderOnce for ThingCard {
                 // The map keeps the board's shape: at most this tall, and narrow enough
                 // for the narrowest tile.
                 let aspect = aspect.clamp(0.2, 8.0);
-                let map_h = (theme::PLACE_PX * 0.6).min(theme::PLACE_MIN_W_PX * 0.86 / aspect);
+                // Big, it fills the tile above its name, with a margin all round.
+                let (tile_h, map_h, map_top) = match self.board_px {
+                    Some(w) => {
+                        let tile_h = (w * 0.62).max(theme::PLACE_PX);
+                        let map_h = (tile_h - 76.0).min((w - 48.0) / aspect);
+                        (theme::r(tile_h), map_h, 22.0)
+                    }
+                    None => (
+                        theme::place_height(),
+                        (theme::PLACE_PX * 0.6).min(theme::PLACE_MIN_W_PX * 0.86 / aspect),
+                        theme::PLACE_PX * 0.08,
+                    ),
+                };
                 let map = div()
                     .relative()
                     .flex_shrink_0()
@@ -186,7 +207,7 @@ impl RenderOnce for ThingCard {
                 shell
                     .relative()
                     .flex_shrink_0()
-                    .h(theme::place_height())
+                    .h(tile_h)
                     .overflow_hidden()
                     .rounded(theme::r_card())
                     .border(line)
@@ -197,7 +218,7 @@ impl RenderOnce for ThingCard {
                             .absolute()
                             .left_0()
                             .right_0()
-                            .top(theme::r(theme::PLACE_PX * 0.08))
+                            .top(theme::r(map_top))
                             .flex()
                             .justify_center()
                             .child(map),

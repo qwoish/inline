@@ -1,11 +1,18 @@
-//! The sidebar (what kind of thing) and the list beside it (which one), the design
+//! The sidebar: one column for getting anywhere. Home at the top, then your
+//! projects and profiles, each by its own picture and name, then the library of things
+//! that belong to no one place (notes, saved things, boards, tools), and Settings at the foot.
+//!
+//! Its names can be hidden: it then narrows to the pictures and icons alone, each with its
+//! name as a tooltip. A board or a note is reached from its place or from the library, so
+//! there is no second list beside the page.
 
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, prelude::FluentBuilder, svg,
+    AnyElement, App, ElementId, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ObjectFit, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage, Window, div, img, prelude::FluentBuilder, svg,
 };
 
 use crate::assets;
@@ -14,11 +21,12 @@ use crate::components::{ClickHandler, icon_button, keyboard_target, motion, rais
 use crate::tabs::{Address, Kind};
 use crate::theme::{self, Palette, TextStyled};
 
-type KindHandler = Rc<dyn Fn(&Kind, &mut Window, &mut App) + 'static>;
 /// A click on somewhere to go.
 pub type GoHandler = Rc<dyn Fn(&Address, How, &mut Window, &mut App) + 'static>;
 /// A right-click on somewhere to go.
 pub type GoMenuHandler = Rc<dyn Fn(&Address, &MouseDownEvent, &mut Window, &mut App) + 'static>;
+/// A press on the sidebar's edge, which starts dragging it wider or narrower.
+pub type ResizeHandler = Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
 
 /// Where a click opens something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,377 +67,106 @@ where
     })
 }
 
-/// The places that can be dragged into another order. Settings stays at the foot.
-pub const RAIL: [Kind; 7] = [
-    Kind::Home,
-    Kind::Notes,
-    Kind::Saved,
-    Kind::Boards,
-    Kind::Profiles,
-    Kind::Projects,
-    Kind::Tools,
-];
+/// The library: what belongs to no one place.
+const LIBRARY: [Kind; 4] = [Kind::Notes, Kind::Saved, Kind::Boards, Kind::Tools];
 
-/// The words under the icons: as small as text goes, and not bold.
-const LABEL: theme::TextStyleToken = theme::TextStyleToken {
-    weight: gpui::FontWeight::NORMAL,
-    ..theme::TINY
-};
-/// Design px: the sidebar's own padding each side, and a place's inside its key.
-const RAIL_PAD: f32 = 7.0;
-const KEY_PAD: f32 = 5.0;
-/// The icons: a notch under the 21 before, never under 16 window px.
-fn icon() -> f32 {
-    theme::at_least(19.5, 16.0)
-}
-/// The key round an icon: only the icon is raised when it's the place you're in, so the
-/// sidebar reads as a column of icons with their names, not a stack of slabs.
-fn well_w() -> f32 {
-    icon() + 19.0
-}
-fn well_h() -> f32 {
-    icon() + 9.0
-}
-const KEY_TOP: f32 = 4.0;
-const KEY_UNDER_ICON: f32 = 4.0;
-const KEY_BOTTOM: f32 = 5.0;
-/// Between two places.
-const KEY_GAP: f32 = 8.0;
-/// How long a press is held before the place lifts to be dragged.
-pub const HOLD: std::time::Duration = std::time::Duration::from_millis(320);
+/// Design px. The sidebar with its names hidden.
+const BARE_PX: f32 = 60.0;
+/// A place's picture, or its initials, in a row and when the names are hidden.
+const THUMB_PX: f32 = 22.0;
+const BARE_THUMB_PX: f32 = 30.0;
+/// The key a place sits in when the names are hidden.
+const BARE_KEY_W: f32 = 42.0;
+const BARE_KEY_H: f32 = 38.0;
+/// A row: its left padding, the gap after its picture, its right padding.
+const ROW_PAD_L: f32 = 8.0;
+const ROW_GAP: f32 = 10.0;
+const ROW_PAD_R: f32 = 10.0;
+/// The sidebar's own padding each side.
+const SIDE_PAD_L: f32 = 8.0;
+const SIDE_PAD_R: f32 = 10.0;
 
-/// The sidebar's order from settings: names it knows, each once, then any it didn't list.
-pub fn rail_order(saved: &[String]) -> Vec<Kind> {
-    let mut out: Vec<Kind> = Vec::new();
-    for name in saved {
-        if let Some(k) = RAIL.iter().find(|k| k.label().eq_ignore_ascii_case(name))
-            && !out.contains(k)
-        {
-            out.push(*k);
-        }
+/// How wide the sidebar is, in design px: its own width with names, or the narrow one.
+pub fn width_px(names: bool, width: f32) -> f32 {
+    if names { width } else { BARE_PX }
+}
+
+/// A project or profile in the sidebar.
+#[derive(Debug, Clone)]
+pub struct PlaceRow {
+    pub address: Address,
+    pub title: String,
+    /// A profile inside another steps in.
+    pub depth: usize,
+    /// A small copy of its newest picture, when it has one.
+    pub picture: Option<PathBuf>,
+}
+
+/// One or two letters standing for a place with no picture: `Me`, `UI`, `S` for Sound.
+pub fn initials(title: &str) -> String {
+    let t = title.trim();
+    if t.chars().count() <= 2 {
+        return t.to_string();
     }
-    for k in RAIL {
-        if !out.contains(&k) {
-            out.push(k);
-        }
-    }
-    out
+    t.chars()
+        .next()
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_default()
 }
-
-/// How wide the sidebar is, in design px: wide enough that the longest word under an icon
-/// fits on one line at any size.
-pub fn rail_px(window: &Window) -> f32 {
-    let widest = RAIL
-        .iter()
-        .map(|k| theme::text_width(k.label(), LABEL, window))
-        .fold(0.0, f32::max);
-    theme::SIDEBAR_PX
-        .max((widest + 2.0 * (RAIL_PAD + KEY_PAD) + 2.0).ceil())
-        .max((well_w() + 2.0 * (RAIL_PAD + 2.0)).ceil())
-}
-
-/// From the top of one place to the top of the next, in design px.
-pub fn rail_pitch() -> f32 {
-    key_height(true) + KEY_GAP
-}
-
-fn key_height(word: bool) -> f32 {
-    let line = LABEL.line_px * LABEL.size_design() / LABEL.size_px;
-    if word {
-        KEY_TOP + well_h() + KEY_UNDER_ICON + line + KEY_BOTTOM
-    } else {
-        KEY_TOP + well_h() + KEY_TOP
-    }
-}
-
-/// A press on a place, and where it was (window px).
-type PressHandler = Rc<dyn Fn(&(Kind, f32), &mut Window, &mut App) + 'static>;
-type ReleaseHandler = Rc<dyn Fn(&(), &mut Window, &mut App) + 'static>;
 
 #[derive(IntoElement)]
 pub struct Sidebar {
     palette: Palette,
-    current: Kind,
-    order: Vec<Kind>,
-    /// Each place's offset from its slot, in design px, in `order`'s order.
-    offsets: Vec<f32>,
-    lifted: Option<Kind>,
+    here: Address,
+    names: bool,
+    /// Design px with its names showing.
+    width: f32,
     settings_open: bool,
-    on_kind: Option<KindHandler>,
-    on_press: Option<PressHandler>,
-    on_release: Option<ReleaseHandler>,
+    projects: Vec<PlaceRow>,
+    profiles: Vec<PlaceRow>,
+    on_go: Option<GoHandler>,
+    on_menu: Option<GoMenuHandler>,
+    on_settings: Option<ClickHandler>,
+    on_names: Option<ClickHandler>,
+    on_add_project: Option<ClickHandler>,
+    on_add_profile: Option<ClickHandler>,
+    on_resize: Option<ResizeHandler>,
 }
 
 impl Sidebar {
-    pub fn new(palette: Palette, current: Kind) -> Self {
+    pub fn new(palette: Palette, here: Address) -> Self {
         Self {
             palette,
-            current,
-            order: RAIL.to_vec(),
-            offsets: Vec::new(),
-            lifted: None,
+            here,
+            names: true,
+            width: theme::LIST_PX,
             settings_open: false,
-            on_kind: None,
-            on_press: None,
-            on_release: None,
+            projects: Vec::new(),
+            profiles: Vec::new(),
+            on_go: None,
+            on_menu: None,
+            on_settings: None,
+            on_names: None,
+            on_add_project: None,
+            on_add_profile: None,
+            on_resize: None,
         }
     }
 
-    pub fn order(mut self, order: Vec<Kind>, offsets: Vec<f32>, lifted: Option<Kind>) -> Self {
-        self.order = order;
-        self.offsets = offsets;
-        self.lifted = lifted;
+    pub fn names(mut self, names: bool, width: f32) -> Self {
+        self.names = names;
+        self.width = width;
         self
     }
 
-    pub fn on_kind(mut self, f: impl Fn(&Kind, &mut Window, &mut App) + 'static) -> Self {
-        self.on_kind = Some(Rc::new(f));
-        self
-    }
-
-    /// Settings is open over the page: the gear shows pressed.
     pub fn settings_open(mut self, open: bool) -> Self {
         self.settings_open = open;
         self
     }
 
-    /// A left press on a place that can be dragged.
-    pub fn on_press(mut self, f: impl Fn(&(Kind, f32), &mut Window, &mut App) + 'static) -> Self {
-        self.on_press = Some(Rc::new(f));
-        self
-    }
-
-    /// The button let go anywhere, so a press that never lifted is forgotten.
-    pub fn on_release(mut self, f: impl Fn(&(), &mut Window, &mut App) + 'static) -> Self {
-        self.on_release = Some(Rc::new(f));
-        self
-    }
-
-    fn item(&self, kind: Kind, offset: f32, window: &mut Window, cx: &mut App) -> AnyElement {
-        let pal = self.palette;
-        let on = if kind == Kind::Settings {
-            self.settings_open
-        } else {
-            kind == self.current
-        };
-        let lifted = self.lifted == Some(kind);
-        let id = ElementId::Name(format!("side-{}", kind.label()).into());
-        let (h, on_hover) = motion::hover(id.clone(), window, cx);
-        let h = if self.lifted.is_some() && !lifted {
-            0.0
-        } else {
-            h
-        };
-        let color = if on || lifted {
-            pal.text
-        } else {
-            theme::mix(pal.muted, pal.text, h)
-        };
-        let cb = self.on_kind.clone();
-        let press = self.on_press.clone().filter(|_| kind != Kind::Settings);
-        let release = self.on_release.clone().filter(|_| kind != Kind::Settings);
-        // A gear means settings everywhere, so it has no word under it.
-        let word = kind != Kind::Settings;
-        let well = div()
-            .flex_shrink_0()
-            .w(theme::r(well_w()))
-            .h(theme::r(well_h()))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(theme::r_row())
-            .when(!on && !lifted, |el| {
-                el.bg(theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, h))
-            })
-            .child(
-                svg()
-                    .flex_shrink_0()
-                    .path(kind_icon(kind))
-                    .size(theme::r(icon()))
-                    .text_color(color),
-            );
-        let well = if on && !lifted {
-            raised(well, pal, window)
-        } else {
-            well
-        };
-        let el = keyboard_target(div().id(id), pal, window)
-            .relative()
-            .top(theme::r(offset))
-            .w_full()
-            .h(theme::r(key_height(word)))
-            .flex_shrink_0()
-            .pt(theme::r(KEY_TOP))
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(theme::r(KEY_UNDER_ICON))
-            .rounded(theme::r_row())
-            .whitespace_nowrap()
-            .cursor_pointer()
-            .text_token(LABEL)
-            .text_color(color)
-            .on_hover(on_hover)
-            .when_some(press, |el, f| {
-                el.on_mouse_down(MouseButton::Left, move |ev, window, cx| {
-                    f(&(kind, f32::from(ev.position.y)), window, cx)
-                })
-            })
-            .when_some(release, |el, f| {
-                let out = f.clone();
-                el.on_mouse_up(MouseButton::Left, move |_, window, cx| f(&(), window, cx))
-                    .on_mouse_up_out(MouseButton::Left, move |_, window, cx| out(&(), window, cx))
-            })
-            .when_some(cb, |el, f| {
-                el.on_click(move |_, window, cx| f(&kind, window, cx))
-            })
-            .child(well)
-            .when(word, |el| el.child(kind.label()));
-        if lifted {
-            gpui::deferred(
-                el.bg(pal.control)
-                    .shadow(pal.shadow_lifted(window))
-                    .cursor(gpui::CursorStyle::ClosedHand),
-            )
-            .with_priority(1)
-            .into_any_element()
-        } else {
-            el.into_any_element()
-        }
-    }
-}
-
-impl RenderOnce for Sidebar {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let mut rows: Vec<AnyElement> = Vec::new();
-        for (i, kind) in self.order.iter().enumerate() {
-            let off = self.offsets.get(i).copied().unwrap_or(0.0);
-            rows.push(self.item(*kind, off, window, cx));
-        }
-        let gear = self.item(Kind::Settings, 0.0, window, cx);
-        // The places scroll in a short window; the gear always stays at the foot.
-        div()
-            .flex_shrink_0()
-            .w(theme::r(rail_px(window)))
-            .h_full()
-            .px(theme::r(RAIL_PAD))
-            .pt(theme::s4())
-            .pb(theme::r(RAIL_PAD))
-            .flex()
-            .flex_col()
-            .gap(theme::r(KEY_GAP))
-            .child(
-                div()
-                    .id("sidebar")
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .gap(theme::r(KEY_GAP))
-                    .overflow_y_scroll()
-                    .children(rows),
-            )
-            .child(gear)
-    }
-}
-
-/// One thing in the list.
-#[derive(Debug, Clone)]
-pub struct ListRow {
-    pub address: Address,
-    pub title: String,
-    pub depth: usize,
-    /// Something new arrived (an agent added to a board): a small dot before the colour.
-    pub news: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct ListGroup {
-    /// Empty for none.
-    pub heading: String,
-    pub rows: Vec<ListRow>,
-}
-
-#[derive(IntoElement)]
-pub struct SideList {
-    palette: Palette,
-    title: SharedString,
-    groups: Vec<ListGroup>,
-    here: Address,
-    floating: bool,
-    empty: SharedString,
-    add_label: SharedString,
-    on_add: Option<ClickHandler>,
-    on_hide: Option<ClickHandler>,
-    on_go: Option<GoHandler>,
-    on_menu: Option<GoMenuHandler>,
-    /// Width in px at 100%.
-    width: f32,
-    on_resize: Option<ResizeHandler>,
-}
-
-/// A press on the list's edge, which starts dragging it wider or narrower.
-pub type ResizeHandler = Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
-
-impl SideList {
-    pub fn new(
-        palette: Palette,
-        title: impl Into<SharedString>,
-        groups: Vec<ListGroup>,
-        here: Address,
-    ) -> Self {
-        Self {
-            palette,
-            title: title.into(),
-            groups,
-            here,
-            floating: false,
-            empty: SharedString::default(),
-            add_label: SharedString::default(),
-            on_add: None,
-            on_hide: None,
-            on_go: None,
-            on_menu: None,
-            width: theme::LIST_PX,
-            on_resize: None,
-        }
-    }
-
-    pub fn width(mut self, px: f32) -> Self {
-        self.width = px;
-        self
-    }
-
-    /// Its right edge drags, when it's beside the page.
-    pub fn on_resize(mut self, f: ResizeHandler) -> Self {
-        self.on_resize = Some(f);
-        self
-    }
-
-    /// Over the page rather than beside it, in a narrow window.
-    pub fn floating(mut self, floating: bool) -> Self {
-        self.floating = floating;
-        self
-    }
-
-    /// Said when there's nothing to list.
-    pub fn empty(mut self, sentence: impl Into<SharedString>) -> Self {
-        self.empty = sentence.into();
-        self
-    }
-
-    pub fn on_add(
-        mut self,
-        label: impl Into<SharedString>,
-        f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.add_label = label.into();
-        self.on_add = Some(Box::new(f));
-        self
-    }
-
-    pub fn on_hide(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.on_hide = Some(Box::new(f));
+    pub fn places(mut self, projects: Vec<PlaceRow>, profiles: Vec<PlaceRow>) -> Self {
+        self.projects = projects;
+        self.profiles = profiles;
         self
     }
 
@@ -443,134 +180,413 @@ impl SideList {
         self
     }
 
-    fn row(&self, group: usize, row: ListRow, window: &mut Window, cx: &mut App) -> AnyElement {
+    pub fn on_settings(mut self, f: ClickHandler) -> Self {
+        self.on_settings = Some(f);
+        self
+    }
+
+    /// Hides the names, or shows them again.
+    pub fn on_names(mut self, f: ClickHandler) -> Self {
+        self.on_names = Some(f);
+        self
+    }
+
+    pub fn on_add_project(mut self, f: ClickHandler) -> Self {
+        self.on_add_project = Some(f);
+        self
+    }
+
+    pub fn on_add_profile(mut self, f: ClickHandler) -> Self {
+        self.on_add_profile = Some(f);
+        self
+    }
+
+    /// Its right edge drags, while its names show.
+    pub fn on_resize(mut self, f: ResizeHandler) -> Self {
+        self.on_resize = Some(f);
+        self
+    }
+
+    /// The library place an address belongs to, so a note lights Notes.
+    fn library_on(&self, kind: Kind) -> bool {
+        match kind {
+            Kind::Home => self.here == Address::Home,
+            _ => {
+                !matches!(self.here, Address::Profile(..) | Address::Project(..))
+                    && self.here.kind() == kind
+            }
+        }
+    }
+
+    /// A place's picture, or its initials on a plain key.
+    fn thumb(&self, row: &PlaceRow, size: f32) -> AnyElement {
         let pal = self.palette;
-        let on = row.address.same_place(&self.here);
-        let id = ElementId::Name(format!("list-{group}-{}", row.address).into());
+        let base = div()
+            .flex_shrink_0()
+            .size(theme::r(size))
+            .rounded(theme::r(size * 0.27))
+            .overflow_hidden()
+            .border(theme::r(1.0))
+            .border_color(pal.line);
+        match &row.picture {
+            Some(p) => base
+                .relative()
+                .child(
+                    img(p.clone())
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Cover),
+                )
+                .into_any_element(),
+            None => base
+                .bg(pal.surface_hi)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_token(if size > 26.0 {
+                    theme::SMALL_MEDIUM
+                } else {
+                    theme::TINY
+                })
+                .text_color(pal.ink)
+                // Beside its name one letter is enough; a key alone gets two.
+                .child(SharedString::from(if size > 26.0 {
+                    initials(&row.title)
+                } else {
+                    initials(&row.title).chars().take(1).collect()
+                }))
+                .into_any_element(),
+        }
+    }
+
+    /// A row with its name, or a key without it, as the names are now.
+    fn entry(&self, e: Entry, window: &mut Window, cx: &mut App) -> gpui::Stateful<gpui::Div> {
+        if self.names {
+            self.row(e, window, cx)
+        } else {
+            self.key(e, window, cx)
+        }
+    }
+
+    /// One row with its name: a place's picture or a kind's icon, then the name.
+    fn row(&self, e: Entry, window: &mut Window, cx: &mut App) -> gpui::Stateful<gpui::Div> {
+        let pal = self.palette;
+        let Entry {
+            id,
+            lead,
+            title,
+            depth,
+            on,
+            ..
+        } = e;
+        let id = ElementId::Name(id.into());
         let (h, on_hover) = motion::hover(id.clone(), window, cx);
-        // The list's width changes, and a no-wrap line keeps its first measure: cut it here.
-        // What's left after the list's and the row's padding.
+        let indent = 14.0 * depth as f32;
+        // A no-wrap line keeps its first measure, so it's cut to the room it has here.
         let room = self.width
-            - 12.0
-            - (10.0 + 16.0 * row.depth as f32)
-            - 10.0
-            - if row.news { 15.0 } else { 0.0 }
+            - SIDE_PAD_L
+            - SIDE_PAD_R
+            - ROW_PAD_L
+            - indent
+            - THUMB_PX
+            - ROW_GAP
+            - ROW_PAD_R
             - 2.0;
-        let title = theme::cut_to(&row.title, theme::SMALL_MEDIUM, room, window);
-        let el = div()
-            .id(id)
+        let title = theme::cut_to(&title, theme::SMALL_MEDIUM, room, window);
+        let el = keyboard_target(div().id(id), pal, window)
             .w_full()
             .flex_shrink_0()
-            .h(theme::list_row_height())
-            .pl(theme::list_indent(row.depth))
-            .pr(theme::row_pad_y())
+            .h(theme::r(32.0))
+            .pl(theme::r(ROW_PAD_L + indent))
+            .pr(theme::r(ROW_PAD_R))
             .flex()
             .items_center()
-            .gap(theme::row_pad_y())
+            .gap(theme::r(ROW_GAP))
             .rounded(theme::r_ctl())
-            .border(theme::hairline(window))
-            .border_color(pal.edge.opacity(0.0))
             .when(!on, |el| {
                 el.bg(theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, h))
             })
             .cursor_pointer()
-            .text_token(theme::SMALL_MEDIUM)
-            .text_color(if on { pal.text } else { pal.ink })
             .on_hover(on_hover)
+            .text_token(theme::SMALL_MEDIUM)
+            .text_color(if on {
+                pal.text
+            } else {
+                theme::mix(pal.ink, pal.text, h)
+            })
+            .child(lead)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
-                    .text_ellipsis()
                     .whitespace_nowrap()
                     .child(SharedString::from(title)),
+            );
+        if on { raised(el, pal, window) } else { el }
+    }
+
+    fn icon(&self, path: &'static str, on: bool) -> AnyElement {
+        let pal = self.palette;
+        div()
+            .flex_shrink_0()
+            .size(theme::r(THUMB_PX))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                svg()
+                    .path(path)
+                    .size(theme::icon_small())
+                    .text_color(if on { pal.text } else { pal.muted }),
             )
-            .when(row.news, |el| {
+            .into_any_element()
+    }
+
+    /// A heading over a group of rows, with its add button.
+    fn caption(
+        &self,
+        label: &'static str,
+        add: Option<(ClickHandler, &'static str)>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let pal = self.palette;
+        div()
+            .flex_shrink_0()
+            .h(theme::r(30.0))
+            .mt(theme::s12())
+            .pl(theme::r(ROW_PAD_L))
+            .flex()
+            .items_center()
+            .text_token(theme::SMALL_MEDIUM)
+            .text_color(pal.muted)
+            .child(div().flex_1().child(label))
+            .when_some(add, |el, (f, tip)| {
                 el.child(
-                    div()
-                        .flex_shrink_0()
-                        .size(theme::r(7.0))
-                        .rounded_full()
-                        .bg(pal.text),
+                    icon_button(
+                        SharedString::from(format!("side-add-{label}")),
+                        assets::PLUS,
+                        pal,
+                        window,
+                        cx,
+                    )
+                    .tooltip(move |_, cx| tooltip_view(tip, None, pal, cx))
+                    .on_click(move |ev, window, cx| f(ev, window, cx)),
                 )
-            });
-        let el = if on { raised(el, pal, window) } else { el };
-        goes_to(el, row.address, self.on_go.clone(), self.on_menu.clone()).into_any_element()
+            })
+            .into_any_element()
+    }
+
+    /// One place or kind with its name hidden: its picture or icon in a key, its name as a
+    /// tooltip.
+    fn key(&self, e: Entry, window: &mut Window, cx: &mut App) -> gpui::Stateful<gpui::Div> {
+        let pal = self.palette;
+        let Entry {
+            id,
+            lead,
+            title,
+            on,
+            picture,
+            ..
+        } = e;
+        let id = ElementId::Name(id.into());
+        let (h, on_hover) = motion::hover(id.clone(), window, cx);
+        let el = keyboard_target(div().id(id), pal, window)
+            .flex_shrink_0()
+            .w(theme::r(BARE_KEY_W))
+            .h(theme::r(BARE_KEY_H))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(theme::r_row())
+            .cursor_pointer()
+            .on_hover(on_hover)
+            .tooltip(move |_, cx| tooltip_view(title.clone(), None, pal, cx))
+            .when(!on, |el| {
+                el.bg(theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, h))
+            })
+            .child(lead);
+        match (on, picture) {
+            // A picture you're in gets a ring; an icon you're in, a raised key.
+            (true, true) => el.border(theme::r(1.5)).border_color(pal.text),
+            (true, false) => raised(el, pal, window),
+            _ => el,
+        }
+    }
+
+    fn divider(&self) -> AnyElement {
+        div()
+            .flex_shrink_0()
+            .my(theme::s4())
+            .w(theme::r(26.0))
+            .h(theme::r(1.0))
+            .bg(self.palette.line)
+            .into_any_element()
     }
 }
 
-impl RenderOnce for SideList {
+/// One thing in the sidebar, before it's drawn as a row or a key.
+struct Entry {
+    id: String,
+    lead: AnyElement,
+    title: String,
+    depth: usize,
+    on: bool,
+    /// Its lead is a picture, so being in it shows as a ring.
+    picture: bool,
+}
+
+impl Entry {
+    /// A kind of place, with its icon.
+    fn kind(id: impl Into<String>, lead: AnyElement, title: &str, on: bool) -> Self {
+        Self {
+            id: id.into(),
+            lead,
+            title: title.into(),
+            depth: 0,
+            on,
+            picture: false,
+        }
+    }
+}
+
+impl RenderOnce for Sidebar {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pal = self.palette;
-        let add_label = self.add_label.clone();
-        let header = div()
-            .flex_shrink_0()
-            .pl(theme::row_pad_y())
-            .pb(theme::s8())
-            .flex()
-            .items_center()
-            .text_token(theme::BODY_STRONG)
-            .text_color(pal.text)
-            .child(div().flex_1().child(self.title.clone()))
-            .when_some(self.on_add.take(), |el, f| {
-                el.child(
-                    icon_button("list-add", assets::PLUS, pal, window, cx)
-                        .tooltip(move |_, cx| tooltip_view(add_label.clone(), None, pal, cx))
-                        .on_click(move |ev, window, cx| f(ev, window, cx)),
-                )
-            })
-            .when_some(self.on_hide.take(), |el, f| {
-                el.child(
-                    icon_button("list-hide", assets::SIDE_LIST, pal, window, cx)
-                        .tooltip(move |_, cx| {
-                            tooltip_view("Hide this list", Some("Ctrl+\\"), pal, cx)
-                        })
-                        .on_click(move |ev, window, cx| f(ev, window, cx)),
-                )
-            });
+        let go = self.on_go.clone();
+        let menu = self.on_menu.clone();
+        let names = self.names;
+        let mut rows: Vec<AnyElement> = Vec::new();
 
-        let mut rows = div()
-            .id("side-list-rows")
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .overflow_y_scroll();
-        let groups = std::mem::take(&mut self.groups);
-        if groups.iter().all(|g| g.rows.is_empty()) && !self.empty.is_empty() {
-            rows = rows.child(
-                div()
-                    .px(theme::row_pad_y())
-                    .text_token(theme::SMALL)
-                    .text_color(pal.muted)
-                    .child(self.empty.clone()),
-            );
-        }
-        for (g, group) in groups.into_iter().enumerate() {
-            if group.rows.is_empty() {
-                continue;
+        // Home.
+        let home_on = self.library_on(Kind::Home);
+        let home = self.entry(
+            Entry::kind(
+                "side-home",
+                self.icon(assets::HOME, home_on),
+                "Home",
+                home_on,
+            ),
+            window,
+            cx,
+        );
+        rows.push(goes_to(home, Address::Home, go.clone(), None).into_any_element());
+
+        // Projects, then profiles.
+        let add_project = self.on_add_project.take();
+        let add_profile = self.on_add_profile.take();
+        for (label, places, add, tip) in [
+            (
+                "Projects",
+                std::mem::take(&mut self.projects),
+                add_project,
+                "Add a project",
+            ),
+            (
+                "Profiles",
+                std::mem::take(&mut self.profiles),
+                add_profile,
+                "New profile",
+            ),
+        ] {
+            if names {
+                rows.push(self.caption(label, add.map(|f| (f, tip)), window, cx));
+            } else {
+                rows.push(self.divider());
             }
-            if !group.heading.is_empty() {
-                rows = rows.child(
-                    div()
-                        .flex_shrink_0()
-                        .px(theme::row_pad_y())
-                        .pt(if g == 0 { theme::s4() } else { theme::s16() })
-                        .pb(theme::s4())
-                        .text_token(theme::SMALL_MEDIUM)
-                        .text_color(pal.muted)
-                        .child(SharedString::from(group.heading)),
+            for (i, p) in places.iter().enumerate() {
+                let on = p.address.same_place(&self.here);
+                let id = format!("side-{label}-{i}-{}", p.address);
+                let lead = self.thumb(p, if names { THUMB_PX } else { BARE_THUMB_PX });
+                let el = self.entry(
+                    Entry {
+                        id,
+                        lead,
+                        title: p.title.clone(),
+                        depth: p.depth,
+                        on,
+                        picture: true,
+                    },
+                    window,
+                    cx,
+                );
+                rows.push(
+                    goes_to(el, p.address.clone(), go.clone(), menu.clone()).into_any_element(),
                 );
             }
-            for row in group.rows {
-                rows = rows.child(self.row(g, row, window, cx));
-            }
         }
 
-        let edge = self.on_resize.take().filter(|_| !self.floating).map(|f| {
+        // The library.
+        if names {
+            rows.push(self.caption("Library", None, window, cx));
+        } else {
+            rows.push(self.divider());
+        }
+        for kind in LIBRARY {
+            let on = self.library_on(kind);
+            let lead = self.icon(kind_icon(kind), on);
+            let id = format!("side-{}", kind.label());
+            let el = self.entry(Entry::kind(id, lead, kind.label(), on), window, cx);
+            let to = match kind {
+                Kind::Notes => Address::Notes,
+                Kind::Saved => Address::Saved,
+                Kind::Boards => Address::Boards,
+                _ => Address::Tools,
+            };
+            rows.push(goes_to(el, to, go.clone(), None).into_any_element());
+        }
+
+        // The foot: Settings, and hiding the names.
+        let settings_on = self.settings_open;
+        let gear = {
+            let lead = self.icon(assets::SETTINGS, settings_on);
+            let el = self.entry(
+                Entry::kind("side-settings", lead, "Settings", settings_on),
+                window,
+                cx,
+            );
+            el.when_some(self.on_settings.take(), |el, f| {
+                el.on_click(move |ev, window, cx| f(ev, window, cx))
+            })
+        };
+        let names_tip = if names { "Hide names" } else { "Show names" };
+        let toggle = self.on_names.take().map(|f| {
+            // One id for each way round, so the tooltip from before the click doesn't stay.
+            let id = if names {
+                "side-names-hide"
+            } else {
+                "side-names-show"
+            };
+            icon_button(id, assets::SIDE_LIST, pal, window, cx)
+                .tooltip(move |_, cx| tooltip_view(names_tip, Some("Ctrl+\\"), pal, cx))
+                .on_click(move |ev, window, cx| f(ev, window, cx))
+        });
+        let foot = if names {
             div()
-                .id("list-edge")
+                .flex_shrink_0()
+                .pt(theme::s8())
+                .flex()
+                .items_center()
+                .gap(theme::s4())
+                .child(div().flex_1().min_w_0().child(gear))
+                .children(toggle)
+        } else {
+            div()
+                .flex_shrink_0()
+                .pt(theme::s8())
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(theme::s4())
+                .child(gear)
+                .children(toggle)
+        };
+
+        let edge = self.on_resize.take().filter(|_| names).map(|f| {
+            div()
+                .id("side-edge")
                 .absolute()
                 .top_0()
                 .bottom_0()
@@ -586,24 +602,30 @@ impl RenderOnce for SideList {
         div()
             .relative()
             .flex_shrink_0()
-            .w(theme::r(self.width))
+            .w(theme::r(width_px(names, self.width)))
             .h_full()
-            .pt(theme::menu_pad())
+            .pt(theme::s4())
             .pb(theme::s8())
-            .pl(theme::s4())
-            .pr(theme::s8())
+            .when(names, |el| {
+                el.pl(theme::r(SIDE_PAD_L)).pr(theme::r(SIDE_PAD_R))
+            })
             .flex()
             .flex_col()
-            .when(self.floating, |el| {
-                el.absolute()
-                    .left(theme::r(rail_px(window)))
-                    .top_0()
-                    .bg(pal.bar)
-                    .shadow(pal.shadow_float(window))
-                    .occlude()
-            })
-            .child(header)
-            .child(rows)
+            .when(!names, |el| el.items_center())
+            .child(
+                div()
+                    .id("side-places")
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .when(!names, |el| el.items_center().gap(theme::s4()))
+                    .when(names, |el| el.gap(theme::r(2.0)))
+                    .overflow_y_scroll()
+                    .children(rows),
+            )
+            .child(foot)
             .children(edge)
     }
 }
@@ -613,12 +635,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_dragged_order_keeps_every_place_once() {
-        let saved = ["Tools", "notes", "Tools", "Settings", "Nowhere"].map(String::from);
-        let order = rail_order(&saved);
-        assert_eq!(order.len(), RAIL.len());
-        assert_eq!(&order[..3], &[Kind::Tools, Kind::Notes, Kind::Home]);
-        assert!(!order.contains(&Kind::Settings));
-        assert_eq!(rail_order(&[]), RAIL.to_vec());
+    fn a_place_with_no_picture_is_its_initials() {
+        assert_eq!(initials("Me"), "Me");
+        assert_eq!(initials("UI"), "UI");
+        assert_eq!(initials("sound"), "S");
+        assert_eq!(initials("3D and rendering"), "3");
+        assert_eq!(initials(""), "");
+    }
+
+    #[test]
+    fn hiding_the_names_narrows_the_sidebar() {
+        assert!(width_px(false, 300.0) < width_px(true, 180.0));
+        assert_eq!(width_px(true, 250.0), 250.0);
     }
 }

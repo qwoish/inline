@@ -58,7 +58,6 @@ pub struct TitleBar {
     on_back: Option<ClickHandler>,
     /// Shows the hidden list. Its place is kept when there's nothing to show, so the tabs
     /// never move.
-    on_show_list: Option<ClickHandler>,
     on_tab: Option<IndexHandler>,
     on_close: Option<IndexHandler>,
     on_tab_menu: Option<TabMenuHandler>,
@@ -86,7 +85,6 @@ impl TitleBar {
             live: Vec::new(),
             on_home: None,
             on_back: None,
-            on_show_list: None,
             on_tab: None,
             on_close: None,
             on_tab_menu: None,
@@ -114,12 +112,6 @@ impl TitleBar {
     /// Back in this tab; `None` while there's nowhere to go back to.
     pub fn on_back(mut self, f: Option<ClickHandler>) -> Self {
         self.on_back = f;
-        self
-    }
-
-    /// The list is hidden here: a button beside Back shows it again.
-    pub fn on_show_list(mut self, f: Option<ClickHandler>) -> Self {
-        self.on_show_list = f;
         self
     }
 
@@ -445,16 +437,6 @@ impl RenderOnce for TitleBar {
             .window_control_area(WindowControlArea::Drag);
 
         let back_off = self.on_back.is_none();
-        let show_list = match self.on_show_list.take() {
-            Some(f) => icon_button("title-show-list", assets::SIDE_LIST, pal, window, cx)
-                .tooltip(move |_, cx| tooltip_view("Show the list", Some("Ctrl+\\"), pal, cx))
-                .on_click(move |ev, window, cx| f(ev, window, cx))
-                .into_any_element(),
-            None => div()
-                .flex_shrink_0()
-                .size(theme::ctl_height())
-                .into_any_element(),
-        };
         div()
             .relative()
             .w_full()
@@ -475,7 +457,6 @@ impl RenderOnce for TitleBar {
                         el.on_click(move |ev, window, cx| f(ev, window, cx))
                     }),
             )
-            .child(show_list)
             .child(tabs)
             .child(
                 icon_button("title-new-tab", assets::PLUS, pal, window, cx)

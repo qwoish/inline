@@ -14,16 +14,21 @@ use inline_core::{BoardSummary, NodeKind, Target, Thing, Vault};
 
 use super::shell::MenuPick;
 use super::{ActivePage, MainWindow};
+use crate::components::things::{Thing as Tile, ThingCard, grid};
 use crate::components::{
-    BoardEvent, BoardView, How, ListGroup, ListRow, Mini, Viewer, empty_state, picture_panel,
+    BoardEvent, BoardView, Button, ButtonKind, How, Mini, PageHeader, Viewer, empty_state,
+    guide_part, guide_width, picture_panel,
 };
+use crate::theme;
 use crate::thumbs::ThumbCache;
 
 /// How many boards Home shows, and how many things each draws at most.
-const ON_HOME: usize = 1;
+pub(super) const ON_HOME: usize = 1;
 const MINIS: usize = 240;
 /// Of those, how many show their picture; the rest are plain tiles.
 const MINI_PICTURES: usize = 24;
+/// The Boards page puts two boards to a row while each can be at least this wide.
+const BOARD_MIN_PX: f32 = 300.0;
 
 /// A board as Home draws it.
 #[derive(Clone)]
@@ -72,10 +77,16 @@ impl MainWindow {
     /// Draws Home's board maps again when the boards changed, in the background and only
     /// while Home is showing, so an edit on a board never waits for them.
     fn refresh_home_boards(&mut self, cx: &mut Context<Self>) {
-        if self.active_page != ActivePage::Home || self.boards.home_busy {
+        let shown = match self.active_page {
+            ActivePage::Home => ON_HOME,
+            // The Boards page shows them all.
+            ActivePage::Boards => usize::MAX,
+            _ => return,
+        };
+        if self.boards.home_busy {
             return;
         }
-        let wanted: Vec<BoardSummary> = self.boards.list.iter().take(ON_HOME).cloned().collect();
+        let wanted: Vec<BoardSummary> = self.boards.list.iter().take(shown).cloned().collect();
         let fresh = wanted.len() == self.boards.home.len()
             && wanted
                 .iter()
@@ -104,8 +115,9 @@ impl MainWindow {
         .detach();
     }
 
-    /// A board drawn small: where its things sit, and the small copies of its pictures that
-    /// are already made. Nothing is made for Home.
+    /// A board drawn small: where its things sit, and small copies of its pictures. This runs
+    /// off the main thread, so copies that are missing are made here; a board you've never
+    /// opened still shows what's on it.
     fn home_board(vault: &Vault, s: &BoardSummary) -> Option<HomeBoard> {
         let b = vault.find_board(&s.slug).ok()?;
         let things = vault.board_things(&b);
@@ -137,15 +149,24 @@ impl MainWindow {
             // Frames first so what's in them draws over them.
             let mut order = shown.clone();
             order.sort_by_key(|n| n.kind != NodeKind::Frame);
-            for (i, n) in order.into_iter().take(MINIS).enumerate() {
-                let picture = n
-                    .item
+            let source = |n: &&inline_core::BoardNode| {
+                n.item
                     .as_ref()
                     .and_then(|i| things.get(&i.to_ascii_uppercase()))
-                    .and_then(|t| t.path.as_ref())
-                    .filter(|_| i < MINI_PICTURES)
+                    .and_then(|t| t.path.clone())
                     .filter(|_| matches!(n.kind, NodeKind::Picture | NodeKind::Gif))
-                    .and_then(|p| small.lookup(p).or_else(|| mid.lookup(p)));
+            };
+            let wanted: Vec<PathBuf> = order
+                .iter()
+                .take(MINI_PICTURES)
+                .filter_map(source)
+                .filter(|p| mid.lookup(p).is_none())
+                .collect();
+            small.ensure_all(&wanted);
+            for (i, n) in order.into_iter().take(MINIS).enumerate() {
+                let picture = source(&n)
+                    .filter(|_| i < MINI_PICTURES)
+                    .and_then(|p| small.lookup(&p).or_else(|| mid.lookup(&p)));
                 minis.push(Mini {
                     x: (n.x - x0) as f32 / bw,
                     y: (n.y - y0) as f32 / bh,
@@ -385,41 +406,87 @@ impl MainWindow {
     }
 
     /// The list: your own boards, then the ones that belong to a profile or project.
-    pub(super) fn board_groups(&self) -> Vec<ListGroup> {
-        let row = |b: &BoardSummary| ListRow {
-            address: Address::Board(b.slug.clone()),
-            title: b.title.clone(),
-            depth: 0,
-            news: self.board_news(&b.slug),
+    /// Every board, drawn small: your own, then the ones that belong to a profile or project.
+    pub(super) fn render_boards_index(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let pal = self.theme_mode.palette();
+        let drawn: HashMap<&str, &HomeBoard> = self
+            .boards
+            .home
+            .iter()
+            .map(|h| (h.slug.as_str(), h))
+            .collect();
+        // Two to a row, big enough to see what's on them; one in a narrow window.
+        let width = guide_width(window);
+        let cols = if width >= 2.0 * BOARD_MIN_PX + theme::PAPER_GAP_PX {
+            2.0
+        } else {
+            1.0
         };
-        let mut own: Vec<ListRow> = self
+        let tile_px = (width - theme::PAPER_GAP_PX * (cols - 1.0)) / cols;
+        let tile = |b: &BoardSummary, cx: &mut Context<Self>| {
+            let (minis, aspect) = drawn
+                .get(b.slug.as_str())
+                .map_or((Vec::new(), 1.6), |h| (h.minis.clone(), h.aspect));
+            ThingCard::new(
+                pal,
+                format!("boards-{}", b.slug),
+                Address::Board(b.slug.clone()),
+                Tile::Board {
+                    title: b.title.clone(),
+                    minis,
+                    aspect,
+                },
+            )
+            .board_px(tile_px)
+            .on_go(self.go_handler(cx))
+            .on_menu(self.go_menu_handler(cx))
+            .into_any_element()
+        };
+        let own: Vec<AnyElement> = self
             .boards
             .list
             .iter()
             .filter(|b| b.about.is_none())
-            .map(row)
+            .map(|b| tile(b, cx))
             .collect();
-        let mut places: Vec<ListRow> = self
+        let placed: Vec<AnyElement> = self
             .boards
             .list
             .iter()
             .filter(|b| b.about.is_some())
-            .map(row)
+            .map(|b| tile(b, cx))
             .collect();
-        own.sort_by_key(|r| r.title.to_lowercase());
-        places.sort_by_key(|r| r.title.to_lowercase());
-        let both = !own.is_empty() && !places.is_empty();
-        let heading = |h: &str| if both { h.to_string() } else { String::new() };
-        vec![
-            ListGroup {
-                heading: heading("Your own"),
-                rows: own,
-            },
-            ListGroup {
-                heading: heading("For a profile or project"),
-                rows: places,
-            },
-        ]
+        let new = Button::new("boards-new", "New board", pal)
+            .kind(ButtonKind::Main)
+            .on_click(cx.listener(|this, _, window, cx| this.new_board(window, cx)));
+        let mut parts = vec![
+            PageHeader::new(pal, "Boards")
+                .trailing(new)
+                .into_any_element(),
+        ];
+        if own.is_empty() && placed.is_empty() {
+            parts.push(empty_state(
+                "No boards yet. Make one with New board, or drop pictures on a profile's Board.",
+                pal,
+            ));
+        }
+        for (heading, tiles) in [("Your own", own), ("For a profile or project", placed)] {
+            if tiles.is_empty() {
+                continue;
+            }
+            parts.push(guide_part(
+                heading,
+                None,
+                pal,
+                // Just under a tile's width, so the grid makes exactly `cols` columns.
+                grid(tiles, tile_px - 1.0, width, theme::PAPER_GAP_PX, false),
+            ));
+        }
+        parts
     }
 
     /// The board in front, or the page that points at the list.

@@ -69,14 +69,6 @@ impl Kind {
             Kind::Settings => "Settings",
         }
     }
-
-    /// Whether it has a list beside the page.
-    pub fn has_list(self) -> bool {
-        matches!(
-            self,
-            Kind::Notes | Kind::Boards | Kind::Profiles | Kind::Projects
-        )
-    }
 }
 
 impl Address {

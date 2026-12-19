@@ -1,31 +1,30 @@
-//! The shell: tabs, the sidebar, the list beside the page, Go to anything,
-//! and getting from one place to another.
+//! The shell: tabs, the sidebar, Go to anything, and getting from one place
+//! to another.
 //!
 //! Pages still open themselves by setting `active_page`. Before each frame `sync_tabs` reads
 //! where the window is and records it, so every link, button and list keeps tabs and Back
 //! right without knowing about them.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, Pixels, Point, ScrollHandle, Styled,
     Window, point,
 };
-use inline_core::NoteFilter;
+use inline_core::Target;
 
 use super::{ActivePage, MainWindow};
-use crate::components::sidebar::{self, rail_order};
+use crate::components::sidebar;
 use crate::components::{
-    ActionMenu, GoHandler, GoMenuHandler, GoPanel, GoPanelRow, How, ListGroup, ListRow, Make,
-    SideList, Sidebar, TitleBar, TitleBarTab, dismiss_layer, menu_at, motion,
+    ActionMenu, GoHandler, GoMenuHandler, GoPanel, GoPanelRow, How, Make, PlaceRow, Sidebar,
+    TitleBar, TitleBarTab, dismiss_layer, menu_at,
 };
 use crate::settings::AppSettings;
 use crate::tabs::{Address, Kind, ProfileView, Tabs};
 use crate::theme;
 
-/// How many notes the list shows before it points at all of them.
-const LISTED: usize = 60;
 /// How many rows Go to anything shows.
 const FOUND: usize = 40;
 
@@ -33,61 +32,28 @@ pub(super) struct ShellUi {
     pub tabs: Tabs,
     /// Where each kind was last, so its sidebar button goes back there.
     last: HashMap<Kind, Address>,
-    /// The Notes list, kept until a note changes.
-    notes: Option<Vec<ListGroup>>,
     menu: Option<(MenuFor, Point<Pixels>)>,
-    /// In a narrow window, the list is open over the page.
-    list_over: bool,
     /// What Go to anything picks opens in a new tab (`+` and Ctrl+T).
     new_tab: bool,
     found: Vec<Found>,
     found_scroll: ScrollHandle,
-    /// A sidebar place pressed, and once held, lifted and dragged.
-    side_drag: Option<SideDrag>,
-    /// Each sidebar place's slide out of the dragged one's way, in design px.
-    side_glides: HashMap<Kind, motion::Glide>,
-    /// A drag just ended, so the click its release makes isn't a click.
-    side_dropped: bool,
 }
-
-#[derive(Debug, Clone, Copy)]
-struct SideDrag {
-    kind: Kind,
-    /// Where the press was and where the mouse is, in window px.
-    from_y: f32,
-    y: f32,
-    lifted: bool,
-}
-
-/// How far the mouse can wander before a held press counts as not held.
-const HOLD_SLACK_PX: f32 = 6.0;
-const SIDE_SLIDE_MS: u64 = 180;
 
 impl ShellUi {
     pub fn new(settings: &AppSettings) -> Self {
         Self {
             tabs: Tabs::restore(&settings.tabs, settings.tab),
             last: HashMap::new(),
-            notes: None,
             menu: None,
-            list_over: false,
             new_tab: false,
             found: Vec::new(),
             found_scroll: ScrollHandle::new(),
-            side_drag: None,
-            side_glides: HashMap::new(),
-            side_dropped: false,
         }
     }
 
     /// Where this kind was last.
     pub fn last(&self, kind: Kind) -> Option<&Address> {
         self.last.get(&kind)
-    }
-
-    /// A note changed, so the list is read again when it's next drawn.
-    pub fn notes_changed(&mut self) {
-        self.notes = None;
     }
 }
 
@@ -222,12 +188,6 @@ impl MainWindow {
                 .as_ref()
                 .filter(|p| p.id == *id)
                 .map(|p| p.title.clone())
-                .or_else(|| {
-                    let groups = self.shell.notes.as_ref()?;
-                    let mut rows = groups.iter().flat_map(|g| &g.rows);
-                    rows.find(|r| r.address == *address)
-                        .map(|r| r.title.clone())
-                })
                 .or_else(|| {
                     self.vault
                         .find_note(&format!("id:{id}"))
@@ -537,7 +497,6 @@ impl MainWindow {
     pub(super) fn close_floats(&mut self) {
         self.make.open = false;
         self.shell.menu = None;
-        self.shell.list_over = false;
         self.search_open = false;
         self.inbox_open = false;
         self.profile_add_open = false;
@@ -545,64 +504,38 @@ impl MainWindow {
         self.notes.link_open = false;
     }
 
-    fn pick_kind(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
-        if kind == Kind::Settings {
-            if self.settings_open {
-                self.close_settings(cx);
-            } else {
-                self.open_settings(cx);
-            }
-            return;
+    fn pick_settings(&mut self, cx: &mut Context<Self>) {
+        if self.settings_open {
+            self.close_settings(cx);
+        } else {
+            self.open_settings(cx);
         }
-        self.close_settings(cx);
-        if kind == self.kind() && kind.has_list() && self.project_editor.is_none() {
-            self.toggle_list(window, cx);
-            return;
-        }
-        let floats = theme::window_width(window) < theme::LIST_FLOATS_PX;
-        let to = match kind {
-            Kind::Home => Address::Home,
-            Kind::Saved => Address::Saved,
-            Kind::Tools => Address::Tools,
-            Kind::Settings => Address::Settings,
-            Kind::Notes | Kind::Boards | Kind::Profiles | Kind::Projects => {
-                self.shell.last.get(&kind).cloned().unwrap_or_else(|| {
-                    let first = |groups: Vec<ListGroup>| {
-                        let mut rows = groups.into_iter().flat_map(|g| g.rows);
-                        rows.next().map(|r| r.address)
-                    };
-                    match kind {
-                        Kind::Notes => first(self.note_groups()).unwrap_or(Address::Notes),
-                        Kind::Boards => first(self.board_groups()).unwrap_or(Address::Boards),
-                        Kind::Profiles => {
-                            Address::Profile(self.page.profile_name.clone(), ProfileView::Guide)
-                        }
-                        _ => first(self.project_groups()).unwrap_or(Address::Projects),
-                    }
-                })
-            }
-        };
-        self.go_to(&to, How::Here, window, cx);
-        self.shell.list_over = floats && kind.has_list() && self.kind() == kind;
     }
 
-    pub(super) fn toggle_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.kind().has_list() {
-            return;
+    /// Whether the sidebar shows its names: as you left it, and never in a narrow window,
+    /// where the page needs the room.
+    pub(super) fn sidebar_names(&self, window: &Window) -> bool {
+        self.settings.sidebar_names && theme::window_width(window) >= theme::LIST_FLOATS_PX
+    }
+
+    /// How wide the sidebar is now, in design px.
+    pub(super) fn sidebar_px(&self, window: &Window) -> f32 {
+        sidebar::width_px(self.sidebar_names(window), self.settings.list_px)
+    }
+
+    /// Hides the sidebar's names, or shows them again.
+    pub(super) fn toggle_names(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let was = self.sidebar_px(window);
+        self.settings.sidebar_names = !self.settings.sidebar_names;
+        // The board beside the sidebar keeps what it shows where it is on screen.
+        let unit = f32::from(window.rem_size()) / theme::BASE_REM_PX;
+        let dx = (self.sidebar_px(window) - was) * unit;
+        if dx != 0.0
+            && let Some(b) = self.front_board()
+        {
+            b.update(cx, |b, cx| b.left_moves(dx, cx));
         }
-        if theme::window_width(window) < theme::LIST_FLOATS_PX {
-            self.shell.list_over = !self.shell.list_over;
-        } else {
-            // The board beside the list keeps what it shows where it is on screen.
-            let unit = f32::from(window.rem_size()) / theme::BASE_REM_PX;
-            let w = self.settings.list_px * unit;
-            let dx = if self.settings.list_hidden { w } else { -w };
-            if let Some(b) = self.front_board() {
-                b.update(cx, |b, cx| b.left_moves(dx, cx));
-            }
-            self.settings.list_hidden = !self.settings.list_hidden;
-            self.keep_tabs();
-        }
+        self.keep_tabs();
         cx.notify();
     }
 
@@ -624,9 +557,8 @@ impl MainWindow {
             self.close_settings(cx);
             return true;
         }
-        if key == "escape" && (self.shell.menu.is_some() || self.shell.list_over) {
+        if key == "escape" && self.shell.menu.is_some() {
             self.shell.menu = None;
-            self.shell.list_over = false;
             cx.notify();
             return true;
         }
@@ -646,98 +578,44 @@ impl MainWindow {
                     self.show_tab(window, cx);
                 }
             }
-            "\\" if !mods.shift => self.toggle_list(window, cx),
+            "\\" if !mods.shift => self.toggle_names(window, cx),
             _ => return false,
         }
         cx.stop_propagation();
         true
     }
 
-    // ---- The list ------------------------------------------------------------------------
+    // ---- The sidebar's places --------------------------------------------------------------
 
-    fn note_groups(&mut self) -> Vec<ListGroup> {
-        if let Some(groups) = &self.shell.notes {
-            return groups.clone();
-        }
-        let mut all = self.vault.note_list(NoteFilter::All);
-        all.reverse(); // newest first
-        let row = |s: &inline_core::NoteSummary| ListRow {
-            address: Address::Note(s.id.clone()),
-            title: s.title.clone(),
-            depth: 0,
-            news: false,
-        };
-        let group = |heading: &str, rows: Vec<ListRow>| ListGroup {
-            heading: heading.into(),
-            rows,
-        };
-        let notes = || all.iter().filter(|s| !s.letter);
-        let letters: Vec<_> = all.iter().filter(|s| s.letter).collect();
-        let pinned: Vec<ListRow> = notes().filter(|s| s.pinned).map(row).collect();
-        let mut recent: Vec<ListRow> = notes()
-            .filter(|s| !s.pinned)
-            .take(LISTED)
-            .map(row)
-            .collect();
-        if recent.len() == LISTED || letters.len() > LISTED {
-            recent.push(ListRow {
-                address: Address::Notes,
-                title: "All notes and letters".into(),
-                depth: 0,
-                news: false,
-            });
-        }
-        let groups = vec![
-            group("Pinned", pinned),
-            group("Recent", recent),
-            group(
-                "Letters",
-                letters.into_iter().take(LISTED).map(row).collect(),
-            ),
-        ];
-        self.shell.notes = Some(groups.clone());
-        groups
-    }
-
-    fn profile_groups(&self) -> Vec<ListGroup> {
-        let rows = self.page.switcher.iter().map(|e| ListRow {
-            address: Address::Profile(e.name.clone(), ProfileView::Guide),
-            title: e.title.clone(),
-            depth: e.depth,
-            news: false,
-        });
-        vec![ListGroup {
-            heading: String::new(),
-            rows: rows.collect(),
-        }]
-    }
-
-    fn project_groups(&self) -> Vec<ListGroup> {
-        let mut rows: Vec<ListRow> = self
+    /// Projects by name, and profiles in their tree, each with its newest picture.
+    fn place_rows(&self) -> (Vec<PlaceRow>, Vec<PlaceRow>) {
+        let picture = |t: Target| -> Option<PathBuf> { self.place_pictures(&t).into_iter().next() };
+        let mut projects: Vec<PlaceRow> = self
             .projects_cache
             .iter()
-            .map(|p| ListRow {
+            .map(|p| PlaceRow {
                 address: Address::Project(p.name.clone(), false),
                 title: p.title(),
                 depth: 0,
-                news: false,
+                picture: picture(Target::Project(p.name.clone())),
             })
             .collect();
-        rows.sort_by_key(|r| r.title.to_lowercase());
-        vec![ListGroup {
-            heading: String::new(),
-            rows,
-        }]
+        projects.sort_by_key(|r| r.title.to_lowercase());
+        let profiles = self
+            .page
+            .switcher
+            .iter()
+            .map(|e| PlaceRow {
+                address: Address::Profile(e.name.clone(), ProfileView::Guide),
+                title: e.title.clone(),
+                depth: e.depth,
+                picture: picture(Target::Profile(e.name.clone())),
+            })
+            .collect();
+        (projects, profiles)
     }
 
-    /// Whether the list is beside the page, rather than hidden or over it.
-    pub(super) fn list_docked(&self, window: &Window) -> bool {
-        self.kind().has_list()
-            && !self.settings.list_hidden
-            && theme::window_width(window) >= theme::LIST_FLOATS_PX
-    }
-
-    /// What a click on somewhere to go does, for the list and for pages.
+    /// What a click on somewhere to go does, for the sidebar and for pages.
     pub(super) fn go_handler(&self, cx: &mut Context<Self>) -> GoHandler {
         let view = cx.entity().downgrade();
         Rc::new(move |address, how, window, cx| {
@@ -792,60 +670,8 @@ impl MainWindow {
         })
     }
 
-    pub(super) fn render_list(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<SideList> {
-        let docked = self.list_docked(window);
-        if !docked && !self.shell.list_over {
-            return None;
-        }
-        let kind = self.kind();
-        let groups = match kind {
-            Kind::Notes => self.note_groups(),
-            Kind::Boards => self.board_groups(),
-            Kind::Profiles => self.profile_groups(),
-            Kind::Projects => self.project_groups(),
-            _ => return None,
-        };
-        let here = self.shell.tabs.here().clone();
-        let list = SideList::new(self.theme_mode.palette(), kind.label(), groups, here)
-            .floating(!docked)
-            .width(self.settings.list_px)
-            .on_resize({
-                let view = cx.entity().downgrade();
-                Rc::new(move |ev, _, cx| {
-                    let _ = view.update(cx, |this, cx| {
-                        this.list_drag = Some((ev.position.x, this.settings.list_px));
-                        cx.notify();
-                    });
-                })
-            })
-            .on_hide(cx.listener(|this, _, window, cx| this.toggle_list(window, cx)))
-            .on_go(self.go_handler(cx))
-            .on_menu(self.go_menu_handler(cx));
-        Some(match kind {
-            Kind::Notes => list.empty("Notes you write land here.").on_add(
-                "New note",
-                cx.listener(|this, _, window, cx| this.new_note(None, window, cx)),
-            ),
-            Kind::Boards => list.empty("Boards you make land here.").on_add(
-                "New board",
-                cx.listener(|this, _, window, cx| this.new_board(window, cx)),
-            ),
-            Kind::Projects => list
-                .empty("Add a project folder and it shows here.")
-                .on_add(
-                    "Add a project",
-                    cx.listener(|this, _, window, cx| this.browse_project_folders(window, cx)),
-                ),
-            _ => list,
-        })
-    }
-
-    /// While the list's edge is dragged, a layer over everything follows the mouse, keeps the
-    /// two-way arrow, and keeps the width when you let go.
+    /// While the sidebar's edge is dragged, a layer over everything follows the mouse, keeps
+    /// the two-way arrow, and keeps the width when you let go.
     pub(super) fn render_list_drag(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.list_drag?;
         Some(
@@ -1218,14 +1044,6 @@ impl MainWindow {
                 }));
             f
         });
-        // Hidden, or over the page and closed: a way back that you can see.
-        let list_away =
-            self.kind().has_list() && !self.list_docked(window) && !self.shell.list_over;
-        let show_list = list_away.then(|| {
-            let f: crate::components::ClickHandler =
-                Box::new(cx.listener(|this, _, window, cx| this.toggle_list(window, cx)));
-            f
-        });
         TitleBar::new(
             self.theme_mode.palette(),
             self.anchors.clone(),
@@ -1236,7 +1054,6 @@ impl MainWindow {
         .live(self.live_controls(window, cx))
         .on_home(cx.listener(|this, _, _, cx| this.toggle_make_menu(cx)))
         .on_back(back)
-        .on_show_list(show_list)
         .on_tab(cx.listener(|this, i: &usize, window, cx| this.select_tab(*i, window, cx)))
         .on_close(cx.listener(|this, i: &usize, window, cx| this.close_tab(*i, window, cx)))
         .on_tab_menu({
@@ -1269,157 +1086,36 @@ impl MainWindow {
     }
 
     pub(super) fn render_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> Sidebar {
-        let order = rail_order(&self.settings.sidebar_order);
-        let slide = motion::duration(SIDE_SLIDE_MS, cx);
-        let unit = f32::from(window.rem_size()) / theme::BASE_REM_PX;
-        let drag = self.shell.side_drag.filter(|d| d.lifted);
-        let mut moving = false;
-        let offsets = order
-            .iter()
-            .map(|k| match drag {
-                Some(d) if d.kind == *k => (d.y - d.from_y) / unit,
-                _ => self.shell.side_glides.get(k).map_or(0.0, |g| {
-                    moving |= g.is_running(slide);
-                    g.value(slide)
-                }),
-            })
-            .collect();
-        if moving {
-            window.request_animation_frame();
-        }
-        Sidebar::new(self.theme_mode.palette(), self.kind())
+        let (projects, profiles) = self.place_rows();
+        Sidebar::new(self.theme_mode.palette(), self.shell.tabs.here().clone())
+            .names(self.sidebar_names(window), self.settings.list_px)
             .settings_open(self.settings_open)
-            .order(order, offsets, drag.map(|d| d.kind))
-            .on_kind(cx.listener(|this, kind: &Kind, window, cx| {
-                // The lifted place is drawn over the drag layer, so letting go makes a click.
-                if this.shell.side_dropped || this.shell.side_drag.is_some_and(|d| d.lifted) {
-                    return;
-                }
+            .places(projects, profiles)
+            .on_go(self.go_handler(cx))
+            .on_menu(self.go_menu_handler(cx))
+            .on_settings(Box::new(cx.listener(|this, _, _, cx| {
                 this.keyboard_focus = false;
-                this.pick_kind(*kind, window, cx);
-            }))
-            .on_press(cx.listener(|this, (kind, y): &(Kind, f32), window, cx| {
-                this.side_press(*kind, *y, window, cx);
-            }))
-            .on_release(cx.listener(|this, _: &(), _, _| {
-                if this.shell.side_drag.is_some_and(|d| !d.lifted) {
-                    this.shell.side_drag = None;
-                }
-            }))
-    }
-
-    /// A press on a sidebar place: held still for `HOLD`, it lifts to be dragged.
-    fn side_press(&mut self, kind: Kind, y: f32, window: &mut Window, cx: &mut Context<Self>) {
-        self.shell.side_dropped = false;
-        self.shell.side_drag = Some(SideDrag {
-            kind,
-            from_y: y,
-            y,
-            lifted: false,
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(sidebar::HOLD).await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                let Some(d) = this.shell.side_drag.as_mut() else {
-                    return;
-                };
-                if d.kind != kind || d.lifted {
-                    return;
-                }
-                let at = window.mouse_position();
-                if (f32::from(at.y) - d.from_y).abs() > HOLD_SLACK_PX {
-                    this.shell.side_drag = None;
-                    return;
-                }
-                d.lifted = true;
-                d.y = f32::from(at.y);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// Where the dragged place would land, as an index into the order.
-    fn side_target(&self, order: &[Kind], d: SideDrag, window: &Window) -> (usize, usize) {
-        let from = order.iter().position(|k| *k == d.kind).unwrap_or(0);
-        let unit = f32::from(window.rem_size()) / theme::BASE_REM_PX;
-        let steps = ((d.y - d.from_y) / unit / sidebar::rail_pitch()).round() as isize;
-        let to = (from as isize + steps).clamp(0, order.len() as isize - 1) as usize;
-        (from, to)
-    }
-
-    fn side_move(&mut self, y: f32, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(d) = self.shell.side_drag.as_mut().filter(|d| d.lifted) else {
-            return;
-        };
-        d.y = y;
-        let d = *d;
-        let order = rail_order(&self.settings.sidebar_order);
-        let (from, to) = self.side_target(&order, d, window);
-        let slide = motion::duration(SIDE_SLIDE_MS, cx);
-        let pitch = sidebar::rail_pitch();
-        for (i, k) in order.iter().enumerate() {
-            if *k == d.kind {
-                continue;
-            }
-            let aside = if from < to && i > from && i <= to {
-                -pitch
-            } else if to < from && i >= to && i < from {
-                pitch
-            } else {
-                0.0
-            };
-            self.shell
-                .side_glides
-                .entry(*k)
-                .or_insert_with(|| motion::Glide::at(0.0))
-                .set(aside, slide);
-        }
-        cx.notify();
-    }
-
-    fn side_drop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(d) = self.shell.side_drag.take().filter(|d| d.lifted) else {
-            return;
-        };
-        self.shell.side_dropped = true;
-        let mut order = rail_order(&self.settings.sidebar_order);
-        let (from, to) = self.side_target(&order, d, window);
-        let unit = f32::from(window.rem_size()) / theme::BASE_REM_PX;
-        let left = (d.y - d.from_y) / unit - (to as f32 - from as f32) * sidebar::rail_pitch();
-        let k = order.remove(from);
-        order.insert(to, k);
-        // The others are already where the new order puts them; the dropped one eases home.
-        self.shell.side_glides.clear();
-        let mut home = motion::Glide::at(0.0);
-        home.from_to(left, 0.0);
-        self.shell.side_glides.insert(d.kind, home);
-        if from != to {
-            self.settings.sidebar_order = order.iter().map(|k| k.label().to_string()).collect();
-            self.keep_tabs();
-        }
-        cx.notify();
-    }
-
-    /// While a sidebar place is lifted: a layer over everything that takes the mouse.
-    pub(super) fn render_side_drag(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.shell.side_drag.filter(|d| d.lifted)?;
-        Some(
-            gpui::div()
-                .id("side-drag")
-                .absolute()
-                .inset_0()
-                .occlude()
-                .cursor(gpui::CursorStyle::ClosedHand)
-                .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, window, cx| {
-                    this.side_move(f32::from(ev.position.y), window, cx);
-                }))
-                .on_mouse_up(
-                    gpui::MouseButton::Left,
-                    cx.listener(|this, _, window, cx| this.side_drop(window, cx)),
-                )
-                .into_any_element(),
-        )
+                this.pick_settings(cx);
+            })))
+            .on_names(Box::new(cx.listener(|this, _, window, cx| {
+                this.keyboard_focus = false;
+                this.toggle_names(window, cx);
+            })))
+            .on_add_project(Box::new(cx.listener(|this, _, window, cx| {
+                this.browse_project_folders(window, cx)
+            })))
+            .on_add_profile(Box::new(cx.listener(|this, _, window, cx| {
+                this.make_new(Make::Profile, None, window, cx)
+            })))
+            .on_resize({
+                let view = cx.entity().downgrade();
+                Rc::new(move |ev, _, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.list_drag = Some((ev.position.x, this.settings.list_px));
+                        cx.notify();
+                    });
+                })
+            })
     }
 
     /// The right-click menu, where the mouse was.
@@ -1463,14 +1159,11 @@ impl MainWindow {
                 picks
             }
             MenuFor::Place(Address::Note(id)) => {
-                let pinned = self.shell.notes.as_ref().is_some_and(|groups| {
-                    groups.iter().any(|g| {
-                        g.heading == "Pinned"
-                            && g.rows
-                                .iter()
-                                .any(|r| matches!(&r.address, Address::Note(n) if n == id))
-                    })
-                });
+                let pinned = self
+                    .vault
+                    .note_list(inline_core::NoteFilter::All)
+                    .iter()
+                    .any(|n| n.pinned && n.id == *id);
                 vec![
                     MenuPick::OpenInTab,
                     MenuPick::Pin(!pinned),

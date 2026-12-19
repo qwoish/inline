@@ -21,11 +21,11 @@ use crate::clipboard::ClipboardTracker;
 use crate::components::{
     AgentLine, AgentSheet, Button, ButtonKind, CaptureKind, Cover, FloatAlign, GuideRule,
     HotkeyNote, IndexHandler, InlineEditor, LineAnchors, MotionPrefs, NOTES_PLACEHOLDER,
-    OpenedRule, PageFrame, PluginPage, ProfileSection, ProjectOverview, RequestPage, RuleRow,
-    RuleShape, Segmented, SettingsPage, SettingsViewData, Steps, StrHandler, TitleBarAnchors,
-    ToastItem, ToastStack, WaitingLine, Wall, card_pairs, count_word, dismiss_layer, empty_state,
-    float_at, guide_column, guide_part, guide_width, page_stack, said_stack, sentence_case,
-    side_by_side, sync_component_theme,
+    OpenedRule, PageFrame, PlaceTabs, PluginPage, ProfileSection, ProjectOverview, RequestPage,
+    RuleRow, RuleShape, Segmented, SettingsPage, SettingsViewData, Steps, StrHandler,
+    TitleBarAnchors, ToastItem, ToastStack, WaitingLine, Wall, card_pairs, count_word,
+    dismiss_layer, empty_state, float_at, guide_column, guide_part, guide_width, page_stack,
+    said_stack, sentence_case, side_by_side, sync_component_theme,
 };
 use crate::hotkey_tray::{AppEvent, HotkeySlot, HotkeyTrayHandle};
 use crate::keys::{self, Hotkey, Mods};
@@ -1237,7 +1237,6 @@ impl MainWindow {
                 return;
             }
         }
-        self.shell.notes_changed();
         self.local_search = None;
         self.local_search_pending = false;
         self.local_search_revision += 1;
@@ -3217,7 +3216,9 @@ impl MainWindow {
         match key {
             "escape" => {
                 self.keyboard_focus = true;
-                if self.active_page == ActivePage::Gallery {
+                if self.active_page == ActivePage::Profile && self.gallery.selected_id.is_some() {
+                    self.close_photo_panel(cx);
+                } else if self.active_page == ActivePage::Gallery {
                     if self.gallery.selected_id.is_some() {
                         self.close_photo_panel(cx);
                     } else {
@@ -3469,8 +3470,31 @@ impl MainWindow {
             focused: is_focused,
             opened: opened.filter(|_| !matches!(shape, RuleShape::Step(_))),
             on_click: Box::new(on_click),
+            on_picture: self.photo_of(row).map(|photo| {
+                let f: crate::components::ClickHandler =
+                    Box::new(cx.listener(move |this, _, window, cx| {
+                        this.keyboard_focus = false;
+                        // Over the guide when there's room; in a narrow window the picture
+                        // opens among the references, where its details fit.
+                        if theme::layout_width(window) < theme::PANEL_BREAKPOINT {
+                            this.open_gallery(cx);
+                        }
+                        this.select_photo(&photo, cx);
+                    }));
+                f
+            }),
         }
         .into_any_element()
+    }
+
+    /// The id of the picture a rule was made from, to open it large.
+    fn photo_of(&self, row: &RowData) -> Option<String> {
+        let shot = row.screenshot.as_ref()?;
+        self.page
+            .photos
+            .iter()
+            .find(|p| &p.image_path == shot)
+            .map(|p| p.id.clone())
     }
 
     /// The small copy of a rule's picture, when it's made.
@@ -3532,7 +3556,7 @@ impl MainWindow {
             .iter()
             .position(|p| p == &self.active_page)
             .unwrap_or(0);
-        let modes = Segmented::new("profile-modes", mode_labels, selected, pal).on_select(
+        let modes = PlaceTabs::new("profile-modes", mode_labels, selected, pal).on_select(
             cx.listener(move |this, i: &usize, _, cx| {
                 this.keyboard_focus = false;
                 let Some(target) = mode_pages.get(*i) else {
@@ -3586,7 +3610,7 @@ impl MainWindow {
             .editor(when_editor)
             .on_edit(on_edit_when)
             .pictures(liked)
-            .action(modes)
+            .tabs(modes)
             .action(add);
         // References as a grid or as a board, remembered for each profile. After Add, so
         // nothing before it moves.
@@ -3762,7 +3786,7 @@ impl MainWindow {
             }
             match shape {
                 RuleShape::Step(_) => {
-                    let body = Steps::new(pal, rows).under(under);
+                    let body = Steps::new(rows).under(under);
                     steps = Some(guide_part(sec.label.clone(), None, pal, body));
                 }
                 RuleShape::Said { liked } => taste.push(guide_part(
@@ -3842,7 +3866,7 @@ impl MainWindow {
         } else {
             usize::from(self.boards.project_board)
         };
-        let modes = Segmented::new(
+        let modes = PlaceTabs::new(
             "project-modes",
             vec!["Overview".into(), "Board".into(), "What agents read".into()],
             selected,
@@ -3863,7 +3887,7 @@ impl MainWindow {
         if self.project_editor.is_none() {
             // Edit stays on both views, so the switch beside it never moves. From What
             // agents read it goes back to the Overview to edit there.
-            cover = cover.action(modes).action(
+            cover = cover.tabs(modes).action(
                 Button::new("project-edit", "Edit project", pal)
                     .keyboard()
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -4084,20 +4108,16 @@ impl Render for MainWindow {
         let pal = self.theme_mode.palette();
         self.sync_tabs();
         self.tidy_boards(window, cx);
-        let docked = self.list_docked(window);
-        theme::set_beside_the_page(
-            crate::components::sidebar::rail_px(window)
-                + if docked { self.settings.list_px } else { 0.0 },
-        );
+        theme::set_beside_the_page(self.sidebar_px(window));
         let title_bar = self.render_title_bar(window, cx);
         let sidebar = self.render_sidebar(window, cx);
-        let mut list = self.render_list(window, cx);
-        let list_over = (!docked).then(|| list.take()).flatten();
 
         let frame = PageFrame::new(self.scroll_handle.clone());
         let content = match &self.active_page {
             ActivePage::Board(_) => frame,
-            ActivePage::Boards => frame.child(self.render_board_page()),
+            ActivePage::Boards => frame
+                .wide()
+                .child(guide_column(self.render_boards_index(window, cx))),
             ActivePage::Home => frame.wide().child(self.render_home(cx)),
 
             ActivePage::NewProject => frame.children(self.render_project_editor(cx)),
@@ -4224,8 +4244,10 @@ impl Render for MainWindow {
         };
 
         // One open picture lies over the page. A narrow window shows it in place instead.
-        let viewer = (matches!(self.active_page, ActivePage::Gallery | ActivePage::Saved)
-            && theme::layout_width(window) >= theme::PANEL_BREAKPOINT
+        let viewer = (matches!(
+            self.active_page,
+            ActivePage::Gallery | ActivePage::Saved | ActivePage::Profile
+        ) && theme::layout_width(window) >= theme::PANEL_BREAKPOINT
             && !self.saved.has_draft())
         .then(|| self.render_viewer(cx))
         .flatten()
@@ -4313,15 +4335,7 @@ impl Render for MainWindow {
             .flex()
             .overflow_hidden()
             .child(sidebar)
-            .children(list)
-            .child(body)
-            .children(list_over.map(|list| {
-                dismiss_layer(
-                    "side-list-layer",
-                    list.into_any_element(),
-                    cx.listener(|this, _, window, cx| this.toggle_list(window, cx)),
-                )
-            }));
+            .child(body);
 
         let profile_add = (self.profile_add_open
             && matches!(
@@ -4425,7 +4439,6 @@ impl Render for MainWindow {
             .when_some(self.render_profile_naming(window, cx), |el, m| el.child(m))
             .when_some(self.render_settings_float(window, cx), |el, m| el.child(m))
             .when_some(self.render_list_drag(cx), |el, m| el.child(m))
-            .when_some(self.render_side_drag(cx), |el, m| el.child(m))
             .when(!self.toasts.is_empty(), |el| {
                 el.child(
                     ToastStack::new(pal, self.toasts.clone()).on_action(cx.listener(

@@ -12,8 +12,86 @@ use gpui::{
 
 use crate::assets;
 use crate::components::things::filled_picture;
-use crate::components::{ClickHandler, focus_ring, motion};
+use crate::components::{ClickHandler, focus_ring, keyboard_target, motion};
 use crate::theme::{self, Palette, TextStyled};
+
+/// The views of a place, as words along the foot of its cover: the one you're on is bright
+/// with a bar under it. A place's parts read as parts of it, not as a switch beside it.
+#[derive(IntoElement)]
+pub struct PlaceTabs {
+    id: SharedString,
+    labels: Vec<SharedString>,
+    selected: usize,
+    palette: Palette,
+    on_select: Option<TabHandler>,
+}
+
+type TabHandler = std::rc::Rc<dyn Fn(&usize, &mut Window, &mut App) + 'static>;
+
+impl PlaceTabs {
+    pub fn new(
+        id: impl Into<SharedString>,
+        labels: Vec<SharedString>,
+        selected: usize,
+        palette: Palette,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            labels,
+            selected,
+            palette,
+            on_select: None,
+        }
+    }
+
+    pub fn on_select(mut self, f: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_select = Some(std::rc::Rc::new(f));
+        self
+    }
+}
+
+impl RenderOnce for PlaceTabs {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let pal = self.palette;
+        let mut row = div().flex().items_end().gap(theme::s20()).flex_shrink_0();
+        for (i, label) in self.labels.into_iter().enumerate() {
+            let on = i == self.selected;
+            let tab_id = ElementId::NamedInteger(self.id.clone(), i as u64);
+            let (h, on_hover) = motion::hover(tab_id.clone(), window, cx);
+            let cb = self.on_select.clone();
+            row = row.child(
+                keyboard_target(div().id(tab_id), pal, window)
+                    .relative()
+                    .pt(theme::s4())
+                    .pb(theme::s12())
+                    .whitespace_nowrap()
+                    .cursor_pointer()
+                    .text_token(theme::BODY_MEDIUM)
+                    .text_color(if on {
+                        pal.text
+                    } else {
+                        theme::mix(pal.muted, pal.text, h)
+                    })
+                    .on_hover(on_hover)
+                    .when_some(cb, |el, cb| {
+                        el.on_click(move |_, window, cx| cb(&i, window, cx))
+                    })
+                    .child(label)
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .h(theme::r(2.0))
+                            .rounded_t(theme::r(1.0))
+                            .bg(pal.text.opacity(if on { 1.0 } else { 0.0 })),
+                    ),
+            );
+        }
+        row
+    }
+}
 
 /// The top of a profile or project: its name, when to use it, what you can do, and up to
 /// three pictures you like at the right. Its band runs the page's width; what's in it keeps
@@ -31,6 +109,8 @@ pub struct Cover {
     low: bool,
     /// What kind of place it is, above its name: an icon and a word.
     kind: Option<(&'static str, &'static str)>,
+    /// Its views, along the cover's foot.
+    tabs: Option<AnyElement>,
 }
 
 impl Cover {
@@ -50,7 +130,14 @@ impl Cover {
             pictures: Vec::new(),
             low: false,
             kind: None,
+            tabs: None,
         }
+    }
+
+    /// Its views, along the foot of the cover, with the actions at the other end.
+    pub fn tabs(mut self, tabs: impl IntoElement) -> Self {
+        self.tabs = Some(tabs.into_any_element());
+        self
     }
 
     /// Says what kind of place this is above its name, so a profile and a project never
@@ -189,77 +276,113 @@ impl RenderOnce for Cover {
             .mx_auto()
             .px(theme::r(theme::COVER_PAD_PX))
             .flex();
+        // With tabs, the actions move to the foot of the cover, at the far end from the tabs,
+        // and the tabs sit on the cover's lower edge.
+        let (actions, foot) = match self.tabs {
+            Some(tabs) => (
+                None,
+                Some(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_wrap()
+                        .items_end()
+                        .justify_between()
+                        .gap_x(theme::s16())
+                        .child(tabs)
+                        .children(actions.map(|a| a.pb(theme::s8()))),
+                ),
+            ),
+            None => (actions, None),
+        };
+        let tabbed = foot.is_some();
+        let pictures = self.pictures;
         if self.low {
             return band.child(
                 column
-                    .py(theme::s20())
-                    .flex_wrap()
-                    .items_center()
-                    .gap(theme::s16())
+                    .flex_col()
+                    .pt(theme::s20())
+                    .when(!tabbed, |el| el.pb(theme::s20()))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w(theme::r(theme::COVER_WORDS_PX))
-                            .child(name)
-                            .children(line),
+                            .w_full()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(theme::s16())
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(theme::r(theme::COVER_WORDS_PX))
+                                    .child(name)
+                                    .children(line),
+                            )
+                            .children(actions),
                     )
-                    .children(actions),
+                    .when_some(foot, |el, f| el.child(div().pt(theme::s16()).child(f))),
             );
         }
-        let strip = !self.pictures.is_empty() && !narrow;
-        band.child(
-            column
-                // Only pictures make the cover tall; words alone keep it as low as they are.
-                .when(strip, |el| el.min_h(theme::r(theme::COVER_PX)))
-                .child(
-                    div()
-                        // The words and the switches keep their width; the pictures take
-                        // what's left.
-                        .when(strip, |el| el.flex_shrink_0())
-                        .when(!strip, |el| el.flex_1())
-                        .min_w_0()
-                        .pt(theme::s32())
-                        .pb(theme::s24())
-                        .flex()
-                        .flex_col()
-                        .child(name)
-                        .children(line)
-                        .child(
+        let strip = !pictures.is_empty() && !narrow;
+        let top = div()
+            .w_full()
+            .flex()
+            // Only pictures make the cover tall; words alone keep it as low as they are.
+            .when(strip, |el| {
+                el.min_h(theme::r(theme::COVER_PX - if tabbed { 48.0 } else { 0.0 }))
+            })
+            .child(
+                div()
+                    // The words and the switches keep their width; the pictures take what's left.
+                    .when(strip, |el| el.flex_shrink_0())
+                    .when(!strip, |el| el.flex_1())
+                    .min_w_0()
+                    .pt(theme::s32())
+                    .when(!tabbed, |el| el.pb(theme::s24()))
+                    .when(tabbed, |el| el.pb(theme::s12()))
+                    .flex()
+                    .flex_col()
+                    .child(name)
+                    .children(line)
+                    .when(actions.is_some(), |el| {
+                        el.child(
                             div()
                                 .when(strip, |el| el.flex_1())
                                 .min_h(theme::s20())
                                 .flex_shrink_0(),
                         )
-                        .children(actions),
+                    })
+                    .children(actions),
+            )
+            .when(strip, |el| {
+                el.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .pl(theme::s20())
+                        .pt(theme::s20())
+                        .when(!tabbed, |el| el.pb(theme::s20()))
+                        .when(tabbed, |el| el.pb(theme::s12()))
+                        .flex()
+                        .justify_end()
+                        .gap(theme::r(theme::WALL_GAP_PX))
+                        .children(pictures.into_iter().take(3).map(|path| {
+                            div()
+                                .relative()
+                                .flex_1()
+                                .max_w(theme::r(theme::COVER_PICTURE_PX))
+                                .overflow_hidden()
+                                .rounded(theme::r_card())
+                                .child(
+                                    img(path)
+                                        .absolute()
+                                        .inset_0()
+                                        .size_full()
+                                        .object_fit(ObjectFit::Cover),
+                                )
+                        })),
                 )
-                .when(strip, |el| {
-                    el.child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .pl(theme::s20())
-                            .py(theme::s20())
-                            .flex()
-                            .justify_end()
-                            .gap(theme::r(theme::WALL_GAP_PX))
-                            .children(self.pictures.into_iter().take(3).map(|path| {
-                                div()
-                                    .relative()
-                                    .flex_1()
-                                    .max_w(theme::r(theme::COVER_PICTURE_PX))
-                                    .overflow_hidden()
-                                    .rounded(theme::r_card())
-                                    .child(
-                                        img(path)
-                                            .absolute()
-                                            .inset_0()
-                                            .size_full()
-                                            .object_fit(ObjectFit::Cover),
-                                    )
-                            })),
-                    )
-                }),
-        )
+            });
+        band.child(column.flex_col().child(top).children(foot))
     }
 }
 
@@ -427,6 +550,8 @@ pub struct GuideRule {
     /// The details, present while it's open or closing. A step's go under all the steps.
     pub opened: Option<AnyElement>,
     pub on_click: ClickHandler,
+    /// Opens the picture itself, large, when there is one.
+    pub on_picture: Option<ClickHandler>,
 }
 
 impl RenderOnce for GuideRule {
@@ -436,6 +561,7 @@ impl RenderOnce for GuideRule {
         let (h, on_hover) = motion::hover(id.clone(), window, cx);
         let on = if self.open { 1.0 } else { h };
         let on_click = self.on_click;
+        let on_picture = self.on_picture;
         let line = theme::hairline(window);
         let head = div()
             .id(id.clone())
@@ -446,7 +572,7 @@ impl RenderOnce for GuideRule {
             .on_click(move |ev: &ClickEvent, window, cx| on_click(ev, window, cx));
         let opened = self.opened.map(|body| {
             motion::reveal(
-                ElementId::NamedChild(Box::new(id), "reveal".into()),
+                ElementId::NamedChild(Box::new(id.clone()), "reveal".into()),
                 self.open,
                 body,
                 window,
@@ -455,24 +581,29 @@ impl RenderOnce for GuideRule {
         });
         let focused = self.focused;
         match self.shape {
+            // A numbered line, read top to bottom: its number in a narrow column, then the step.
             RuleShape::Step(n) => head
-                .flex_1()
                 .relative()
-                .p(theme::s20())
+                .px(theme::s12())
+                .py(theme::s12())
                 .rounded(theme::r_row())
-                .bg(theme::mix(pal.control.opacity(0.0), pal.control, on))
+                .bg(theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, on))
                 .flex()
-                .flex_col()
-                .gap(theme::s12())
+                .items_start()
+                .gap(theme::s16())
                 .when(focused, |el| el.child(focus_ring(pal, theme::r_row())))
                 .child(
                     div()
-                        .text_token(theme::DISPLAY)
+                        .flex_shrink_0()
+                        .w(theme::r(22.0))
+                        .text_token(theme::LEAD_STRONG)
                         .text_color(theme::mix(pal.muted, pal.text, on))
                         .child(SharedString::from(n.to_string())),
                 )
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .text_token(theme::LEAD.with_weight(FontWeight::NORMAL))
                         .text_color(pal.text)
                         .child(self.text),
@@ -504,11 +635,22 @@ impl RenderOnce for GuideRule {
                     .child(
                         head.pb(theme::s16())
                             .when_some(self.picture, |el, path| {
+                                // The picture opens large; the words open the rule.
+                                let pic_id =
+                                    ElementId::NamedChild(Box::new(id.clone()), "picture".into());
                                 el.child(
                                     div()
+                                        .id(pic_id)
                                         .relative()
                                         .m(theme::s4())
                                         .h(theme::r(theme::SAID_PICTURE_PX))
+                                        .cursor(gpui::CursorStyle::PointingHand)
+                                        .when_some(on_picture, |el, f| {
+                                            el.on_click(move |ev: &ClickEvent, window, cx| {
+                                                cx.stop_propagation();
+                                                f(ev, window, cx)
+                                            })
+                                        })
                                         .child(filled_picture(
                                             path,
                                             pal.surface,
@@ -594,18 +736,16 @@ impl RenderOnce for GuideRule {
     }
 }
 
-/// The numbered steps, pressed into the page, with the open one's details under them.
+/// The numbered steps, one under another, with the open one's details under them.
 #[derive(IntoElement)]
 pub struct Steps {
-    palette: Palette,
     cards: Vec<AnyElement>,
     under: Vec<AnyElement>,
 }
 
 impl Steps {
-    pub fn new(palette: Palette, cards: Vec<AnyElement>) -> Self {
+    pub fn new(cards: Vec<AnyElement>) -> Self {
         Self {
-            palette,
             cards,
             under: Vec::new(),
         }
@@ -618,36 +758,14 @@ impl Steps {
 }
 
 impl RenderOnce for Steps {
-    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
-        let pal = self.palette;
-        let room = guide_width(window);
-        let most = ((room / theme::STEP_MIN_PX).floor() as usize).max(1);
-        let n = self.cards.len();
-        // Six steps read better as two rows of three than as five and one.
-        let cols = (1..=most)
-            .rev()
-            .find(|c| n <= most || n.is_multiple_of(*c) || n % c > c / 2)
-            .unwrap_or(1)
-            .min(n.max(1));
-        let mut rows = div()
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div()
             .w_full()
-            .p(theme::s4())
-            .rounded(theme::r_card())
-            .bg(pal.well)
-            .border(theme::hairline(window))
-            .border_color(pal.line)
             .flex()
             .flex_col()
-            .gap(theme::s4());
-        let mut cards = self.cards.into_iter().peekable();
-        while cards.peek().is_some() {
-            let mut row = div().w_full().flex().gap(theme::s4());
-            for _ in 0..cols {
-                row = row.child(div().flex_1().w_0().flex().children(cards.next()));
-            }
-            rows = rows.child(row);
-        }
-        div().w_full().child(rows).children(self.under)
+            .gap(theme::r(2.0))
+            .children(self.cards)
+            .children(self.under)
     }
 }
 
