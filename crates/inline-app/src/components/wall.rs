@@ -229,6 +229,7 @@ impl Wall {
                                     .text_token(theme::LEAD)
                                     .text_color(theme::on_picture())
                                     .line_clamp(5)
+                                    .text_ellipsis()
                                     .child(SharedString::from(words)),
                             )
                             .when(!under.is_empty(), |el| {
@@ -239,6 +240,7 @@ impl Wall {
                                         .text_token(theme::SMALL)
                                         .text_color(theme::on_picture().opacity(0.76))
                                         .line_clamp(2)
+                                        .text_ellipsis()
                                         .child(SharedString::from(under.clone())),
                                 )
                             }),
@@ -274,6 +276,7 @@ impl Wall {
                         .text_token(theme::LARGE)
                         .text_color(pal.text)
                         .line_clamp(3)
+                        .text_ellipsis()
                         .child(SharedString::from(title.clone())),
                 )
                 .when(!text.is_empty(), |el| {
@@ -284,6 +287,7 @@ impl Wall {
                             .text_token(theme::BODY)
                             .text_color(pal.muted)
                             .line_clamp(3)
+                            .text_ellipsis()
                             .child(SharedString::from(text.clone())),
                     )
                 })

@@ -244,6 +244,7 @@ impl RenderOnce for ThingCard {
                         .text_token(theme::LEAD_STRONG)
                         .text_color(pal.text)
                         .line_clamp(2)
+                        .text_ellipsis()
                         .child(SharedString::from(title)),
                 )
                 .child(
@@ -290,6 +291,7 @@ impl RenderOnce for ThingCard {
                                 .text_token(theme::BODY)
                                 .text_color(pal.ink)
                                 .line_clamp(2)
+                                .text_ellipsis()
                                 .child(SharedString::from(when)),
                         ),
                 ),
@@ -347,6 +349,7 @@ impl RenderOnce for ThingCard {
                                 .text_token(theme::BODY)
                                 .text_color(pal.ink)
                                 .line_clamp(3)
+                                .text_ellipsis()
                                 .child(SharedString::from(text)),
                         )
                     })
@@ -553,6 +556,7 @@ fn tool_face(
                 .text_color(pal.muted)
                 .text_center()
                 .line_clamp(4)
+                .text_ellipsis()
                 .child(SharedString::from(words)),
         ),
     }

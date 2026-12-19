@@ -167,7 +167,9 @@ impl RenderOnce for Cover {
             ),
         };
         // Beside the pictures the switches stay on one line, and the pictures give way.
-        let one_line = !self.pictures.is_empty() && !narrow && !self.low;
+        // A project's low cover moves its switches under its name as one group when there's
+        // no room, so they never break apart either.
+        let one_line = self.low || (!self.pictures.is_empty() && !narrow);
         let actions = (!self.actions.is_empty()).then(|| {
             div()
                 .flex()

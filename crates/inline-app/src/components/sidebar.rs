@@ -285,10 +285,9 @@ impl RenderOnce for Sidebar {
             let off = self.offsets.get(i).copied().unwrap_or(0.0);
             rows.push(self.item(*kind, off, window, cx));
         }
-        rows.push(div().flex_1().min_h(theme::r(KEY_GAP)).into_any_element());
-        rows.push(self.item(Kind::Settings, 0.0, window, cx));
+        let gear = self.item(Kind::Settings, 0.0, window, cx);
+        // The places scroll in a short window; the gear always stays at the foot.
         div()
-            .id("sidebar")
             .flex_shrink_0()
             .w(theme::r(rail_px(window)))
             .h_full()
@@ -298,8 +297,18 @@ impl RenderOnce for Sidebar {
             .flex()
             .flex_col()
             .gap(theme::r(KEY_GAP))
-            .overflow_y_scroll()
-            .children(rows)
+            .child(
+                div()
+                    .id("sidebar")
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .gap(theme::r(KEY_GAP))
+                    .overflow_y_scroll()
+                    .children(rows),
+            )
+            .child(gear)
     }
 }
 
