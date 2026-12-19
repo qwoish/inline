@@ -140,6 +140,11 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         rest: Vec<String>,
     },
+    /// Boards: pictures, notes, websites, words and arrows laid out on open ground.
+    Board {
+        #[command(subcommand)]
+        cmd: BoardCmd,
+    },
     /// Plugins: tool screens for you and commands for agents. Start with `inl plugin guide`.
     Plugin {
         #[command(subcommand)]
@@ -159,6 +164,70 @@ enum Cmd {
         #[command(subcommand)]
         cmd: SetupCmd,
     },
+}
+
+#[derive(Subcommand)]
+enum BoardCmd {
+    /// Make a board. One about a profile or project is shared with agents; a loose one is private.
+    New {
+        title: String,
+        /// profile:<name> or project:<name>.
+        #[arg(long)]
+        about: Option<String>,
+        /// Share it with agents, or with --private keep it to yourself.
+        #[arg(long, conflicts_with = "private")]
+        shared: bool,
+        #[arg(long)]
+        private: bool,
+    },
+    /// Every board you may see, most recently changed first.
+    List,
+    /// A board in words: what's on it, where, its arrows and what waits in To place.
+    Show { board: String },
+    /// Put something on a board. An agent's things wait in To place, unless they go in a frame it made.
+    Add {
+        board: String,
+        /// A saved picture, website or note, or a reference, by id.
+        id: Option<String>,
+        /// A picture file: saved first, about the board's place.
+        #[arg(long)]
+        image: Option<PathBuf>,
+        /// A website: linked to the saved one, else saved first.
+        #[arg(long)]
+        url: Option<String>,
+        /// Words.
+        #[arg(long)]
+        text: Option<String>,
+        /// A frame with this name.
+        #[arg(long)]
+        frame: Option<String>,
+        /// A box or a circle, with --text for its words.
+        #[arg(long, value_parser = ["box", "circle"])]
+        shape: Option<String>,
+        /// Put it in this frame (its id).
+        #[arg(long = "in")]
+        inside: Option<String>,
+        /// Where: x,y on the board.
+        #[arg(long)]
+        at: Option<String>,
+        /// How big: width,height.
+        #[arg(long)]
+        size: Option<String>,
+        /// A title for a picture or website saved on the way.
+        #[arg(long)]
+        title: Option<String>,
+    },
+    /// Join two things on a board with an arrow.
+    Connect {
+        board: String,
+        from: String,
+        to: String,
+        /// Words on the arrow.
+        #[arg(long)]
+        label: Option<String>,
+    },
+    /// Take something off a board. A picture stays in Inline.
+    Remove { board: String, id: String },
 }
 
 #[derive(Subcommand)]
@@ -993,6 +1062,7 @@ fn run(cli: Cli) -> Result<i32, Error> {
             }
         },
         Cmd::Note { cmd } => return note(open()?, cmd, json),
+        Cmd::Board { cmd } => return board(open()?, cmd, json),
         Cmd::Ack { id } => {
             let r = open()?.ack(&id)?;
             if json {
@@ -1095,6 +1165,169 @@ fn note_line(n: &NoteSummary) {
         parts.push(format!("Remind {r}."));
     }
     println!("    {}", parts.join(" "));
+}
+
+/// `x,y` as two numbers.
+fn pair(s: Option<&str>, what: &str) -> Result<Option<(f64, f64)>, Error> {
+    let Some(s) = s else { return Ok(None) };
+    let bad = || Error::Invalid(format!("Give {what} as two numbers, such as 120,80."));
+    let (a, b) = s.split_once(',').ok_or_else(bad)?;
+    let a: f64 = a.trim().parse().map_err(|_| bad())?;
+    let b: f64 = b.trim().parse().map_err(|_| bad())?;
+    Ok(Some((a, b)))
+}
+
+fn board_edited(r: &inline_core::BoardEdited, json: bool, done: &str) -> Result<i32, Error> {
+    if json {
+        print_json(r)?;
+    } else {
+        for s in &r.skipped {
+            println!("{s}");
+        }
+        if r.to_place > 0 {
+            println!(
+                "Waiting in To place on {} until the user puts it on the board.",
+                r.board.title
+            );
+        } else if r.op.is_some() {
+            println!("{done}");
+        }
+    }
+    Ok(0)
+}
+
+fn board(v: Vault, cmd: BoardCmd, json: bool) -> Result<i32, Error> {
+    use inline_core::{BoardEdit, End, NewNode, What};
+    match cmd {
+        BoardCmd::New {
+            title,
+            about,
+            shared,
+            private,
+        } => {
+            let share = if shared {
+                Some(true)
+            } else if private {
+                Some(false)
+            } else {
+                None
+            };
+            let b = v.new_board(&title, about.as_deref(), share)?;
+            if json {
+                print_json(&b)?;
+            } else {
+                let who = if b.shared {
+                    "shared with agents"
+                } else {
+                    "private"
+                };
+                println!("Made the board {} ({}), {who}.", b.title, b.slug);
+            }
+        }
+        BoardCmd::List => {
+            let list = v.boards();
+            if json {
+                print_json(&list)?;
+            } else if list.is_empty() {
+                println!("No boards yet. Make one with: inl board new <name>");
+            } else {
+                for b in list {
+                    let about = b.about.map(|a| format!("  about {a}")).unwrap_or_default();
+                    let wait = if b.waiting > 0 {
+                        format!(", {} to place", b.waiting)
+                    } else {
+                        String::new()
+                    };
+                    println!("{}  {} ({} on it{wait}){about}", b.slug, b.title, b.items);
+                }
+            }
+        }
+        BoardCmd::Show { board } => {
+            if json {
+                let (b, things) = v.board_for_caller(&board)?;
+                print_json(&serde_json::json!({ "board": b, "things": things }))?;
+            } else {
+                print!("{}", v.board_text(&board)?);
+            }
+        }
+        BoardCmd::Add {
+            board,
+            id,
+            image,
+            url,
+            text,
+            frame,
+            shape,
+            inside,
+            at,
+            size,
+            title,
+        } => {
+            let what = match (id, image, url, frame, shape) {
+                (Some(id), None, None, None, None) => What::Item(id),
+                (None, Some(p), None, None, None) => What::Image(ImageInput::Path(p)),
+                (None, None, Some(u), None, None) => What::Url(u),
+                (None, None, None, Some(f), None) => What::Frame(f),
+                (None, None, None, None, Some(s)) => {
+                    let words = text.clone().unwrap_or_default();
+                    if s == "circle" {
+                        What::Circle(words)
+                    } else {
+                        What::Box(words)
+                    }
+                }
+                (None, None, None, None, None) if text.is_some() => {
+                    What::Text(text.clone().unwrap_or_default())
+                }
+                _ => {
+                    return Err(Error::Invalid(
+                        "Add one thing: an id, --image, --url, --text, --frame or --shape.".into(),
+                    ));
+                }
+            };
+            let mut n = NewNode::new(what);
+            if let Some((x, y)) = pair(at.as_deref(), "--at")? {
+                n = n.at(x, y);
+            }
+            if let Some((w, h)) = pair(size.as_deref(), "--size")? {
+                n = n.size(w, h);
+            }
+            n.frame = inside;
+            n.title = title;
+            let r = v.edit_board(&board, vec![BoardEdit::Add(n)])?;
+            let id = r.ids.first().cloned().flatten().unwrap_or_default();
+            return board_edited(&r, json, &format!("Added {id} to {}.", r.board.title));
+        }
+        BoardCmd::Connect {
+            board,
+            from,
+            to,
+            label,
+        } => {
+            let r = v.edit_board(
+                &board,
+                vec![BoardEdit::Connect {
+                    from: End::Node(from),
+                    to: End::Node(to),
+                    label,
+                }],
+            )?;
+            let id = r.ids.first().cloned().flatten().unwrap_or_default();
+            return board_edited(&r, json, &format!("Added the arrow {id}."));
+        }
+        BoardCmd::Remove { board, id } => {
+            let r = v.edit_board(&board, vec![BoardEdit::Remove { id: id.clone() }])?;
+            return board_edited(
+                &r,
+                json,
+                &format!(
+                    "Took {id} off {}. Anything it showed is still in Inline.",
+                    r.board.title
+                ),
+            );
+        }
+    }
+    Ok(0)
 }
 
 fn note(v: Vault, cmd: NoteCmd, json: bool) -> Result<i32, Error> {

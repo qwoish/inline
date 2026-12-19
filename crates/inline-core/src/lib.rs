@@ -4,6 +4,7 @@
 //! `inl` and the app only call into this crate.
 
 pub mod account;
+mod boards;
 mod changes;
 mod clips;
 mod content_mark;
@@ -37,6 +38,10 @@ mod util;
 mod vault;
 
 pub use account::{AccountCheck, AccountFacts, CheckState, Expected, PushSignIn};
+pub use boards::{
+    BOARDS_DIR, Board, BoardEdge, BoardEdit, BoardEdited, BoardNode, BoardSummary, End, NewNode,
+    NodeKind, Thing, TrayEntry, What,
+};
 pub use clips::Clip;
 pub use content_mark::{ContentChange, ContentMark};
 pub use error::{Error, Result};

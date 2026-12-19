@@ -868,3 +868,82 @@ fn notes_index_follows_edits_between_processes() {
     assert_eq!(start_letters(vault), ["INDEX-LETTER"]);
     assert!(index.is_file());
 }
+
+/// `inl board new | list | show | add | connect | remove`, as the user and as an agent.
+#[test]
+fn boards_from_the_command_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let vault = tmp.path();
+    let run = |args: &[&str]| {
+        let out = inl(vault, args);
+        assert!(
+            out.status.success(),
+            "inl {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert!(run(&["board", "new", "Moods", "--shared"]).contains("shared with agents"));
+    let added: serde_json::Value = serde_json::from_str(&run(&[
+        "--json",
+        "board",
+        "add",
+        "moods",
+        "--text",
+        "Warm light",
+        "--at",
+        "10,20",
+    ]))
+    .unwrap();
+    let words = added["ids"][0].as_str().unwrap().to_string();
+    let frame: serde_json::Value = serde_json::from_str(&run(&[
+        "--json", "board", "add", "moods", "--frame", "Lighting",
+    ]))
+    .unwrap();
+    let frame = frame["ids"][0].as_str().unwrap().to_string();
+    assert!(
+        run(&[
+            "board", "connect", "moods", &frame, &words, "--label", "why"
+        ])
+        .contains("Added the arrow")
+    );
+    let shown = run(&["board", "show", "moods"]);
+    assert!(shown.contains("Text \"Warm light\" at 10,20"), "{shown}");
+    assert!(shown.contains("\"why\""), "{shown}");
+    assert!(run(&["board", "list"]).contains("moods  Moods (2 on it)"));
+
+    // An agent can't remove the user's words, and its picture waits in To place.
+    let refused = inl(
+        vault,
+        &["--agent", "codex", "board", "remove", "moods", &words],
+    );
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("never move, change or remove"));
+    let png = vault.join("pic.png");
+    std::fs::write(&png, PNG_BYTES).unwrap();
+    let out = run(&[
+        "--agent",
+        "codex",
+        "board",
+        "add",
+        "moods",
+        "--image",
+        png.to_str().unwrap(),
+        "--title",
+        "Lamp",
+    ]);
+    assert!(out.contains("Waiting in To place"), "{out}");
+    assert!(run(&["board", "show", "moods"]).contains("## To place"));
+
+    assert!(run(&["board", "remove", "moods", &words]).contains("still in Inline"));
+    assert!(!run(&["board", "show", "moods"]).contains("Warm light"));
+}
+
+/// A 1x1 PNG.
+const PNG_BYTES: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+    0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0xF0,
+    0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99, 0x3D, 0x1D, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+    0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+];
