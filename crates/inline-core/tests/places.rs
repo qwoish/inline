@@ -88,7 +88,8 @@ fn a_picture_has_one_set_of_marks_the_original_never_changes_and_agents_cant_mar
     // The same marks again change nothing.
     assert_eq!(v.set_picture_marks(&rel, &[circle()]).unwrap(), None);
 
-    // Agents can't mark pictures, and nothing they read mentions marks.
+    // Agents can't mark pictures, but they see the user's marks
+    // in words on a board and in get, and drawn on the picture get sends.
     let a = agent(tmp.path());
     assert!(a.set_picture_marks(&rel, &[]).is_err());
     let b = v.new_board("Refs", None, Some(true)).unwrap();
@@ -101,7 +102,18 @@ fn a_picture_has_one_set_of_marks_the_original_never_changes_and_agents_cant_mar
     .unwrap();
     let text = a.board_text(&b.slug).unwrap();
     assert!(text.contains("Arch"));
-    assert!(!text.to_lowercase().contains("mark"), "{text}");
+    assert!(
+        text.contains("The user marked it in red: a circle around 0-100% across and 0-100% down"),
+        "{text}"
+    );
+    let got = a.get_many(&[id.as_str()]).unwrap().remove(0);
+    assert!(
+        got.text.contains("The user marked it in red: a circle"),
+        "{}",
+        got.text
+    );
+    assert_eq!(got.mime.as_deref(), Some("image/png"));
+    assert_ne!(got.image.as_deref(), Some(original.as_slice()));
 
     // Undo takes the marks off again; taking every mark off leaves no file behind.
     v.undo(Some(&op)).unwrap();

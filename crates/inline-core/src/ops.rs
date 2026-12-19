@@ -336,16 +336,26 @@ impl Vault {
                     _ => String::new(),
                 };
                 let (image_path, mime, image) = if let Some((_, path)) = self.note_first_image(&n) {
-                    let bytes = fs::read(&path).map_err(|e| Error::io(path.display(), e))?;
-                    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-                    let mime = crate::util::image_ext(&bytes)
-                        .map(|(_, m)| m)
-                        .unwrap_or_else(|| mime_for_ext(ext));
-                    (
-                        Some(path.to_string_lossy().into_owned()),
-                        Some(mime.to_string()),
-                        Some(bytes),
-                    )
+                    // A marked picture comes with the marks drawn on, and says where they are.
+                    if let Some((words, png)) = self.marks_for_agents(&path) {
+                        text = format!("{}\n{words}\n", text.trim_end());
+                        (
+                            Some(path.to_string_lossy().into_owned()),
+                            Some("image/png".to_string()),
+                            Some(png),
+                        )
+                    } else {
+                        let bytes = fs::read(&path).map_err(|e| Error::io(path.display(), e))?;
+                        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+                        let mime = crate::util::image_ext(&bytes)
+                            .map(|(_, m)| m)
+                            .unwrap_or_else(|| mime_for_ext(ext));
+                        (
+                            Some(path.to_string_lossy().into_owned()),
+                            Some(mime.to_string()),
+                            Some(bytes),
+                        )
+                    }
                 } else {
                     (None, None, None)
                 };
@@ -429,11 +439,17 @@ impl Vault {
                     }
                     let dir = item.rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
                     let path = self.path(&format!("{dir}/{file}"));
-                    let bytes = fs::read(&path).map_err(|e| Error::io(path.display(), e))?;
-                    let ext = file.rsplit('.').next().unwrap_or("");
-                    mime = Some(mime_for_ext(ext).to_string());
+                    if let Some((words, png)) = self.marks_for_agents(&path) {
+                        t.push_str(&format!("\n{words}\n"));
+                        mime = Some("image/png".to_string());
+                        image = Some(png);
+                    } else {
+                        let bytes = fs::read(&path).map_err(|e| Error::io(path.display(), e))?;
+                        let ext = file.rsplit('.').next().unwrap_or("");
+                        mime = Some(mime_for_ext(ext).to_string());
+                        image = Some(bytes);
+                    }
                     image_path = Some(path.to_string_lossy().into_owned());
-                    image = Some(bytes);
                 }
                 t.trim_end().to_string()
             }

@@ -2234,6 +2234,11 @@ fn render_text(v: &Vault, b: &Board, things: &HashMap<String, Thing>) -> String 
                 if let Some(u) = &t.url {
                     s.push_str(&format!(" {u}"));
                 }
+                if k == NodeKind::Picture
+                    && let Some(words) = t.path.as_deref().and_then(|p| v.marks_words_for(p))
+                {
+                    s.push_str(&format!(". {}", words.trim_end_matches('.')));
+                }
                 s
             }
             (k, None) => match &n.item {

@@ -289,6 +289,72 @@ impl Vault {
     }
 }
 
+impl Vault {
+    /// What agents are told of a picture's marks, and the picture with them drawn on, when
+    /// the user has marked it.
+    pub(crate) fn marks_for_agents(&self, path: &Path) -> Option<(String, Vec<u8>)> {
+        let rel = path.strip_prefix(self.root()).ok()?;
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        let marks = self.picture_marks(&rel);
+        if marks.is_empty() {
+            return None;
+        }
+        let size = image_size(path).ok()?;
+        let png = self.markup_png(&rel, &marks).ok()?;
+        Some((marks_words(&marks, size), png))
+    }
+
+    /// Only the words, for a board read as text.
+    pub(crate) fn marks_words_for(&self, path: &Path) -> Option<String> {
+        let rel = path.strip_prefix(self.root()).ok()?;
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        let marks = self.picture_marks(&rel);
+        if marks.is_empty() {
+            return None;
+        }
+        Some(marks_words(&marks, image_size(path).ok()?))
+    }
+}
+
+/// The user's marks in words, placed as parts of the picture: "a circle around 40-60%
+/// across and 10-45% down".
+pub(crate) fn marks_words(marks: &[Mark], (w, h): (u32, u32)) -> String {
+    let (w, h) = (w.max(1) as f32, h.max(1) as f32);
+    let pct = |v: f32, of: f32| ((v / of * 100.0).round() as i32).clamp(0, 100);
+    let span = |a: f32, b: f32, of: f32| {
+        let (lo, hi) = (pct(a.min(b), of), pct(a.max(b), of));
+        if lo == hi {
+            format!("{lo}%")
+        } else {
+            format!("{lo}-{hi}%")
+        }
+    };
+    let at = |x: f32, y: f32| format!("{}% across, {}% down", pct(x, w), pct(y, h));
+    let parts: Vec<String> = marks
+        .iter()
+        .map(|m| match m.kind {
+            MarkKind::Box | MarkKind::Circle | MarkKind::Highlight => format!(
+                "{} around {} across and {} down",
+                match m.kind {
+                    MarkKind::Box => "a box",
+                    MarkKind::Circle => "a circle",
+                    _ => "a highlight",
+                },
+                span(m.x1, m.x2, w),
+                span(m.y1, m.y2, h)
+            ),
+            MarkKind::Arrow => format!("an arrow from {} to {}", at(m.x1, m.y1), at(m.x2, m.y2)),
+            MarkKind::Line => format!("a line from {} to {}", at(m.x1, m.y1), at(m.x2, m.y2)),
+            MarkKind::Text => format!(
+                "the words \"{}\" at {}",
+                crate::util::one_line(m.text.as_deref().unwrap_or("")),
+                at(m.x1, m.y1)
+            ),
+        })
+        .collect();
+    format!("The user marked it in red: {}.", parts.join("; "))
+}
+
 fn stem_of(file: &str) -> String {
     Path::new(file)
         .file_stem()
@@ -727,5 +793,39 @@ mod tests {
         assert_eq!(b.0, 84.0);
         assert_eq!(a.1, -b.1);
         assert!(arrow_shaft_end(&m).0 < 100.0);
+    }
+}
+
+#[cfg(test)]
+mod words_for_agents {
+    use super::*;
+
+    fn mark(kind: MarkKind, x1: f32, y1: f32, x2: f32, y2: f32) -> Mark {
+        Mark {
+            kind,
+            x1,
+            y1,
+            x2,
+            y2,
+            colour: MARK_RED.into(),
+            width: 4.0,
+            text: None,
+        }
+    }
+
+    #[test]
+    fn marks_read_as_parts_of_the_picture() {
+        let words = marks_words(
+            &[
+                mark(MarkKind::Box, 600.0, 90.0, 400.0, 450.0),
+                mark(MarkKind::Arrow, 100.0, 450.0, 500.0, 225.0),
+            ],
+            (1000, 900),
+        );
+        assert_eq!(
+            words,
+            "The user marked it in red: a box around 40-60% across and 10-50% down; \
+             an arrow from 10% across, 50% down to 50% across, 25% down."
+        );
     }
 }
