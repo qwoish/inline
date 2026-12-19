@@ -101,14 +101,38 @@ impl RenderOnce for RuleRow {
             window.request_animation_frame();
         }
 
-        let text: AnyElement = match self.lead {
-            RuleLead::None => div()
+        // A plain list reads as one: each line after a small dot, on the line's first row.
+        let bullet = |t: AnyElement| {
+            // The dot sits in the padding, out of the text's way: in a flex row beside it, a
+            // line that wraps was measured as one line and the rows below crept up.
+            let line = theme::BODY.line_px * theme::BODY.size_design() / theme::BODY.size_px;
+            div()
+                .relative()
                 .w_full()
                 .min_w_0()
-                .text_token(theme::BODY)
-                .text_color(pal.text)
-                .child(SharedString::from(self.text))
-                .into_any_element(),
+                .pl(theme::r(17.0))
+                .child(
+                    div()
+                        .absolute()
+                        .left(theme::r(1.0))
+                        .top(theme::r((line - 5.0) / 2.0))
+                        .size(theme::r(5.0))
+                        .rounded_full()
+                        .bg(pal.muted),
+                )
+                .child(t)
+                .into_any_element()
+        };
+        let text: AnyElement = match self.lead {
+            RuleLead::None => bullet(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .text_token(theme::BODY)
+                    .text_color(pal.text)
+                    .child(SharedString::from(self.text))
+                    .into_any_element(),
+            ),
             RuleLead::Strong(lead) => {
                 let full = if self.text.is_empty() {
                     lead.clone()
@@ -119,13 +143,14 @@ impl RenderOnce for RuleRow {
                     font_weight: Some(FontWeight::MEDIUM),
                     ..Default::default()
                 };
-                div()
+                let t = div()
                     .w_full()
                     .min_w_0()
                     .text_token(theme::BODY)
                     .text_color(pal.text)
                     .child(StyledText::new(full).with_highlights(vec![(0..lead.len(), strong)]))
-                    .into_any_element()
+                    .into_any_element();
+                bullet(t)
             }
             RuleLead::Profile(name) => div()
                 .w_full()
