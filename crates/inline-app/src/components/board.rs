@@ -47,19 +47,7 @@ const MIN_ZOOM: f32 = 0.12;
 const MAX_ZOOM: f32 = 4.0;
 
 /// The board's own sizes, in board units at 100% (they grow and shrink with the zoom).
-mod unit {
-    pub const TEXT: f32 = 17.0;
-    pub const TEXT_BIG: f32 = 34.0;
-    pub const CARD_TITLE: f32 = 16.0;
-    pub const CARD_TEXT: f32 = 15.0;
-    pub const PICTURE_CORNER: f32 = 8.0;
-    pub const CARD_CORNER: f32 = 12.0;
-    pub const FRAME_CORNER: f32 = 18.0;
-    pub const SHAPE_CORNER: f32 = 10.0;
-    pub const LINE: f32 = 2.0;
-    /// A frame is picked up by its name: this much at its top.
-    pub const FRAME_GRIP: f32 = 48.0;
-}
+use crate::theme::board as unit;
 
 /// Where the board is looking: board point `p` shows at `p * k + (x, y)` within the board,
 /// where `k` is the zoom times the UI scale.
@@ -345,6 +333,8 @@ pub struct BoardView {
     pub slug: String,
     board: Option<Board>,
     things: HashMap<String, Thing>,
+    /// What note cards show of their notes, by item id, read with the things.
+    excerpts: HashMap<String, String>,
     /// The place's name, for the tag in the corner.
     place: Option<(String, String)>,
     error: Option<String>,
@@ -391,6 +381,7 @@ impl BoardView {
             slug,
             board: None,
             things: HashMap::new(),
+            excerpts: HashMap::new(),
             place: None,
             error: None,
             view: View::default(),
@@ -482,7 +473,7 @@ impl BoardView {
 
     /// Reads the board file again: after a change from outside, or after saving.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        if self.drag.is_some() || self.writing || !self.queue.is_empty() {
+        if self.drag.is_some() || self.writing || !self.queue.is_empty() || self.nudge.is_some() {
             self.stale = true;
             return;
         }
@@ -535,11 +526,20 @@ impl BoardView {
         let Some(b) = self.board.clone() else { return };
         let vault = self.vault.clone();
         cx.spawn(async move |this, cx| {
-            let things = cx
-                .background_spawn(async move { vault.board_things(&b) })
+            let (things, excerpts) = cx
+                .background_spawn(async move {
+                    let things = vault.board_things(&b);
+                    let excerpts = things
+                        .iter()
+                        .filter(|(_, t)| t.note || !t.words.is_empty())
+                        .map(|(id, t)| (id.clone(), note_excerpt(t)))
+                        .collect();
+                    (things, excerpts)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.things = things;
+                this.excerpts = excerpts;
                 cx.notify();
             });
         })
@@ -1195,6 +1195,11 @@ impl BoardView {
         }
         cx.emit(BoardEvent::Refocus);
         cx.notify();
+    }
+
+    /// Words are being written: keys and pastes are theirs.
+    pub fn is_writing(&self) -> bool {
+        self.pen.is_some()
     }
 
     fn writing_on(&self, id: &str) -> bool {
@@ -2092,7 +2097,7 @@ impl BoardView {
                     .overflow_hidden()
                     .rounded(s(unit::PICTURE_CORNER))
                     .shadow(vec![gpui::BoxShadow {
-                        color: Hsla::black().opacity(0.2),
+                        color: Hsla::black().opacity(unit::PICTURE_SHADOW),
                         offset: point(px(0.0), s(2.0)),
                         blur_radius: s(10.0),
                         spread_radius: px(0.0),
@@ -2106,7 +2111,7 @@ impl BoardView {
                                 .bottom(s(10.0))
                                 .size(s(26.0))
                                 .rounded_full()
-                                .bg(Hsla::black().opacity(0.6))
+                                .bg(Hsla::black().opacity(unit::PLAY_BADGE))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -2132,7 +2137,13 @@ impl BoardView {
                             .unwrap_or_default(),
                     ),
                     (NodeKind::Website, None) => (n.url.clone().unwrap_or_default(), String::new()),
-                    (_, Some(t)) => (t.title.clone(), note_excerpt(t)),
+                    (_, Some(t)) => (
+                        t.title.clone(),
+                        self.excerpts
+                            .get(&t.id.to_ascii_uppercase())
+                            .cloned()
+                            .unwrap_or_default(),
+                    ),
                     (_, None) => (
                         n.file
                             .as_deref()
@@ -2519,14 +2530,14 @@ impl Render for BoardView {
                     }
                     mover.update(cx, |b, cx| b.mouse_move(ev.position, window, cx));
                 });
-                if dragging {
-                    let upper = me.clone();
-                    window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
-                        if phase == DispatchPhase::Bubble {
-                            upper.update(cx, |b, cx| b.mouse_up(window, cx));
-                        }
-                    });
-                }
+                // Always, not only while a drag was painted: a quick tap can press and let go
+                // before the next frame, and the drag must still end.
+                let upper = me.clone();
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        upper.update(cx, |b, cx| b.mouse_up(window, cx));
+                    }
+                });
                 if let Some(c) = &costs {
                     c.borrow_mut()
                         .costs

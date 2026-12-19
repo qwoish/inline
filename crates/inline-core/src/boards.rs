@@ -362,6 +362,10 @@ pub enum BoardEdit {
         w: f64,
         h: f64,
     },
+    /// Puts an item back in To place as it was, for undo. For the user.
+    BackToTray {
+        entry: TrayEntry,
+    },
 }
 
 /// What one call to [`Vault::edit_board`] did.
@@ -807,6 +811,41 @@ impl Vault {
         out
     }
 
+    /// The note or saved item whose own file this is (a note's Markdown, a saved picture's
+    /// image), if any.
+    fn item_with_file(&self, rel: &str) -> Option<String> {
+        let want = self.path(rel);
+        let (notes, _) = self.notes_by_meta(|_| true);
+        notes
+            .iter()
+            .find(|n| self.path(&n.rel) == want || self.note_thing(n).path.as_ref() == Some(&want))
+            .map(|n| n.id.clone())
+    }
+
+    /// What these items are, as `board_things` finds them.
+    fn board_things_for_ids(&self, ids: &[String]) -> Option<HashMap<String, Thing>> {
+        let probe = Board {
+            slug: String::new(),
+            rel: String::new(),
+            id: String::new(),
+            title: String::new(),
+            about: None,
+            shared: false,
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            tray: ids
+                .iter()
+                .map(|i| TrayEntry {
+                    item: i.clone(),
+                    by: String::new(),
+                    at: String::new(),
+                })
+                .collect(),
+            modified: None,
+        };
+        Some(self.board_things(&probe))
+    }
+
     fn note_thing(&self, n: &Note) -> Thing {
         let saved = n.saved_kind();
         let path = match saved {
@@ -847,12 +886,45 @@ impl Vault {
             )
         });
         if needs_save {
-            let (b, _, _) = self.read_board_file(&slug)?;
+            let (b, mut probe_root, _) = self.read_board_file(&slug)?;
             if !user && !b.shared {
                 return Err(Error::NotFound(format!(
                     "There's no board {}.",
                     spec.trim()
                 )));
+            }
+            // Try the batch first, on a copy, without what's to be saved: one refused edit
+            // stops the batch, and then nothing should have been saved either.
+            let is_save = |e: &BoardEdit| {
+                matches!(
+                    e,
+                    BoardEdit::Add(NewNode {
+                        what: What::Image(_) | What::Url(_),
+                        ..
+                    })
+                )
+            };
+            let rest: Vec<BoardEdit> = edits.iter().filter(|e| !is_save(e)).cloned().collect();
+            let mut probe = Editor {
+                vault: self,
+                user,
+                agent: self.agent().to_string(),
+                parts: Parts::take(&mut probe_root),
+                things: self.board_things_for(&b, &rest),
+                skipped: Vec::new(),
+                undo: Vec::new(),
+                to_place: 0,
+                changed: false,
+            };
+            for e in &edits {
+                if let BoardEdit::Add(n) = e
+                    && is_save(e)
+                {
+                    probe.frame_for(&n.frame)?;
+                }
+            }
+            for e in rest {
+                probe.apply(e)?;
             }
             for e in &mut edits {
                 if let BoardEdit::Add(n) = e {
@@ -1164,8 +1236,30 @@ impl Editor<'_> {
             .filter(|t| self.user || !t.private)
     }
 
-    fn node_visible(&self, n: &BoardNode) -> bool {
+    fn item_visible(&self, n: &BoardNode) -> bool {
         self.user || n.item.as_ref().is_none_or(|i| self.thing(i).is_some())
+    }
+
+    /// An arrow end this caller may see: a point, or a node whose item it may see.
+    fn end_visible(&self, node_id: &str) -> bool {
+        self.user
+            || self
+                .parts
+                .nodes
+                .iter()
+                .filter_map(read_node)
+                .find(|n| n.id == node_id)
+                .is_none_or(|n| self.item_visible(&n))
+    }
+
+    /// A node this caller may see: its item, and for an arrow both of its ends. What agents
+    /// read leaves the rest out (`hide_private`), so editing it must answer as if it's gone.
+    fn node_visible(&self, n: &BoardNode) -> bool {
+        self.item_visible(n)
+            && n.ends.as_ref().is_none_or(|(a, z)| {
+                a.node().is_none_or(|i| self.end_visible(i))
+                    && z.node().is_none_or(|i| self.end_visible(i))
+            })
     }
 
     /// A node this caller may see, with its place in the stacking order.
@@ -1177,7 +1271,8 @@ impl Editor<'_> {
 
     fn find_edge(&self, id: &str) -> Option<(usize, BoardEdge)> {
         let i = self.parts.edges.iter().position(|v| id_of(v) == Some(id))?;
-        Some((i, read_edge(&self.parts.edges[i])?))
+        let e = read_edge(&self.parts.edges[i])?;
+        (self.end_visible(&e.from) && self.end_visible(&e.to)).then_some((i, e))
     }
 
     fn node_mut(&mut self, i: usize) -> Option<&mut Map<String, Value>> {
@@ -1218,24 +1313,26 @@ impl Editor<'_> {
             BoardEdit::Connect { from, to, label } => self.connect(from, to, label),
             BoardEdit::Restore { nodes, edges } => self.restore(nodes, edges),
             BoardEdit::FromTray { item, x, y, w, h } => self.take_from_tray(&item, x, y, w, h),
+            BoardEdit::BackToTray { entry } => self.back_to_tray(entry),
         }
     }
 
-    fn add(&mut self, n: NewNode) -> Result<Option<String>> {
-        let frame = match &n.frame {
-            Some(f) => match self.find_node(f).filter(|(_, o)| o.kind == NodeKind::Frame) {
-                Some((_, fr)) => Some(fr),
-                None => {
-                    return Err(Error::NotFound(format!(
-                        "There's no frame {f} on this board."
-                    )));
-                }
-            },
-            None => None,
+    /// The frame something goes in, if this caller may put things in it.
+    fn frame_for(&self, frame: &Option<String>) -> Result<Option<BoardNode>> {
+        let Some(f) = frame else {
+            return Ok(None);
         };
-        if let Some(fr) = &frame {
-            self.refuse_unless_mine(&fr.by, &format!("The frame {}", fr.id))?;
-        }
+        let Some((_, fr)) = self.find_node(f).filter(|(_, o)| o.kind == NodeKind::Frame) else {
+            return Err(Error::NotFound(format!(
+                "There's no frame {f} on this board."
+            )));
+        };
+        self.refuse_unless_mine(&fr.by, &format!("The frame {}", fr.id))?;
+        Ok(Some(fr))
+    }
+
+    fn add(&mut self, n: NewNode) -> Result<Option<String>> {
+        let frame = self.frame_for(&n.frame)?;
         let id = short_id(&self.taken());
         let mut node = Map::new();
         node.insert("id".into(), json!(id));
@@ -1265,6 +1362,18 @@ impl Editor<'_> {
                     return Err(Error::NotFound(format!(
                         "There's no file {rel} in the vault."
                     )));
+                }
+                // A saved picture's or a note's own file goes on as that item, so its
+                // privacy follows it and agents never see a private one.
+                if let Some(id) = self.vault.item_with_file(&rel) {
+                    let n = NewNode {
+                        what: What::Item(id.clone()),
+                        ..n
+                    };
+                    if let Some(t) = self.vault.board_things_for_ids(&[id]) {
+                        self.things.extend(t);
+                    }
+                    return self.add(n);
                 }
                 node.insert("type".into(), json!("file"));
                 node.insert("file".into(), json!(rel));
@@ -1743,19 +1852,53 @@ impl Editor<'_> {
             ));
         }
         let tray = tray_of(&self.parts.meta);
-        if !tray.iter().any(|t| t.item.eq_ignore_ascii_case(item)) {
+        let Some(entry) = tray
+            .iter()
+            .find(|t| t.item.eq_ignore_ascii_case(item))
+            .cloned()
+        else {
             self.skipped
                 .push(format!("{item} isn't waiting in To place."));
             return Ok(None);
-        }
+        };
         let left: Vec<TrayEntry> = tray
             .into_iter()
             .filter(|t| !t.item.eq_ignore_ascii_case(item))
             .collect();
         self.parts.meta.insert("tray".into(), tray_json(&left));
+        self.changed = true;
+        // Gone from Inline since: off To place, or it would wait there for ever.
+        if self.thing(item).is_none() {
+            self.skipped.push(format!(
+                "{item} isn't in Inline any more, so it's off To place."
+            ));
+            self.undo.push(BoardEdit::BackToTray { entry });
+            return Ok(None);
+        }
         // No size: the thing's own.
         let n = NewNode::new(What::Item(item.into())).at(x, y);
-        self.add(if w > 0.0 && h > 0.0 { n.size(w, h) } else { n })
+        let made = self.add(if w > 0.0 && h > 0.0 { n.size(w, h) } else { n })?;
+        // Undone, it goes back to To place, not out of the board altogether.
+        self.undo.push(BoardEdit::BackToTray { entry });
+        Ok(made)
+    }
+
+    fn back_to_tray(&mut self, entry: TrayEntry) -> Result<Option<String>> {
+        if !self.user {
+            return Err(Error::Invalid(
+                "Agents add to To place by adding the item.".into(),
+            ));
+        }
+        let mut tray = tray_of(&self.parts.meta);
+        if !tray
+            .iter()
+            .any(|t| t.item.eq_ignore_ascii_case(&entry.item))
+        {
+            tray.push(entry);
+            self.parts.meta.insert("tray".into(), tray_json(&tray));
+            self.changed = true;
+        }
+        Ok(None)
     }
 }
 

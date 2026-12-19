@@ -590,3 +590,162 @@ fn what_waits_in_to_place_goes_on_at_its_own_size_and_selects_by_its_id() {
     assert_eq!(n.kind, NodeKind::Picture);
     assert!(NodeKind::Text.takes_words() && !NodeKind::Picture.takes_words());
 }
+
+#[test]
+fn undoing_a_place_from_to_place_puts_it_back_there() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = user(tmp.path());
+    let ag = agent(tmp.path());
+    v.new_board("Refs", None, Some(true)).unwrap();
+    let pic = picture(&v, "Shared pic", true);
+    ag.edit_board(
+        "refs",
+        vec![BoardEdit::Add(NewNode::new(What::Item(pic.clone())))],
+    )
+    .unwrap();
+    let placed = v
+        .edit_board(
+            "refs",
+            vec![BoardEdit::FromTray {
+                item: pic.clone(),
+                x: 0.0,
+                y: 0.0,
+                w: 0.0,
+                h: 0.0,
+            }],
+        )
+        .unwrap();
+    assert!(placed.board.tray.is_empty());
+    let back = v.edit_board("refs", placed.undo).unwrap();
+    assert!(back.board.nodes.is_empty(), "off the board again");
+    assert_eq!(
+        back.board.tray.len(),
+        1,
+        "and waiting in To place, not lost"
+    );
+    assert_eq!(back.board.tray[0].by, "claude-code", "still the agent's");
+}
+
+#[test]
+fn something_gone_from_inline_leaves_to_place_when_picked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = user(tmp.path());
+    let ag = agent(tmp.path());
+    v.new_board("Refs", None, Some(true)).unwrap();
+    let pic = picture(&v, "Soon gone", true);
+    ag.edit_board(
+        "refs",
+        vec![BoardEdit::Add(NewNode::new(What::Item(pic.clone())))],
+    )
+    .unwrap();
+    // Deleted outside Inline, as from Explorer.
+    fs::remove_file(tmp.path().join("notes").join("soon-gone.md")).unwrap();
+    let r = v
+        .edit_board(
+            "refs",
+            vec![BoardEdit::FromTray {
+                item: pic.clone(),
+                x: 0.0,
+                y: 0.0,
+                w: 0.0,
+                h: 0.0,
+            }],
+        )
+        .unwrap();
+    assert!(r.board.tray.is_empty(), "it no longer waits for ever");
+    assert!(r.board.nodes.is_empty());
+    assert_eq!(r.skipped.len(), 1, "{:?}", r.skipped);
+}
+
+#[test]
+fn a_hidden_arrow_answers_like_a_removed_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = user(tmp.path());
+    v.new_board("Moods", None, Some(true)).unwrap();
+    let secret = picture(&v, "Holiday photo", false);
+    let open = picture(&v, "Poster", true);
+    let s = add(&v, "moods", What::Item(secret), 0.0, 0.0);
+    let o = add(&v, "moods", What::Item(open), 400.0, 0.0);
+    let r = v
+        .edit_board(
+            "moods",
+            vec![
+                BoardEdit::Connect {
+                    from: End::Node(o.clone()),
+                    to: End::Node(s.clone()),
+                    label: None,
+                },
+                BoardEdit::Connect {
+                    from: End::Node(s.clone()),
+                    to: End::Point(900, 900),
+                    label: None,
+                },
+            ],
+        )
+        .unwrap();
+    let ag = agent(tmp.path());
+    for id in r.ids.into_iter().flatten() {
+        for e in [
+            BoardEdit::Remove { id: id.clone() },
+            BoardEdit::Words {
+                id: id.clone(),
+                text: "probe".into(),
+            },
+            BoardEdit::Flip { id: id.clone() },
+        ] {
+            let done = ag.edit_board("moods", vec![e]).unwrap();
+            assert!(
+                done.skipped.iter().all(|m| m.contains("already removed")),
+                "{:?}",
+                done.skipped
+            );
+        }
+    }
+}
+
+#[test]
+fn a_refused_batch_saves_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = user(tmp.path());
+    v.new_board("Refs", None, Some(true)).unwrap();
+    let ag = agent(tmp.path());
+    let before = v.saved_items().len();
+    let refused = ag.edit_board(
+        "refs",
+        vec![
+            BoardEdit::Add(NewNode::new(What::Image(ImageInput::Bytes(PNG.to_vec())))),
+            // Agents write only inside a frame they made: this stops the batch.
+            BoardEdit::Add(NewNode::new(What::Text("hi".into()))),
+        ],
+    );
+    assert!(refused.is_err());
+    assert_eq!(
+        v.saved_items().len(),
+        before,
+        "no picture was saved on the way"
+    );
+}
+
+#[test]
+fn a_file_already_in_inline_goes_on_as_its_item_and_keeps_its_privacy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = user(tmp.path());
+    v.new_board("Moods", None, Some(true)).unwrap();
+    let secret = picture(&v, "Holiday photo", false);
+    let image = fs::read_dir(tmp.path().join("notes").join("holiday-photo"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .file_name();
+    let rel = format!("notes/holiday-photo/{}", image.to_string_lossy());
+    let id = add(&v, "moods", What::File(rel), 0.0, 0.0);
+    let b = v.find_board("moods").unwrap();
+    let n = b.node(&id).unwrap();
+    assert_eq!(
+        n.item.as_deref().map(str::to_ascii_uppercase),
+        Some(secret.to_ascii_uppercase())
+    );
+    let text = agent(tmp.path()).board_text("moods").unwrap();
+    assert!(!text.contains("Holiday") && !text.contains(&id), "{text}");
+}

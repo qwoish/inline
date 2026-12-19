@@ -15,6 +15,25 @@ use gpui::{
 
 pub const BASE_REM_PX: f32 = 16.0;
 
+/// A board's own sizes, in board units at 100%: they grow and shrink with its zoom, so they
+/// aren't rems.
+pub mod board {
+    pub const TEXT: f32 = 17.0;
+    pub const TEXT_BIG: f32 = 34.0;
+    pub const CARD_TITLE: f32 = 16.0;
+    pub const CARD_TEXT: f32 = 15.0;
+    pub const PICTURE_CORNER: f32 = 8.0;
+    pub const CARD_CORNER: f32 = 12.0;
+    pub const FRAME_CORNER: f32 = 18.0;
+    pub const SHAPE_CORNER: f32 = 10.0;
+    pub const LINE: f32 = 2.0;
+    /// A frame is picked up by its name: this much at its top.
+    pub const FRAME_GRIP: f32 = 48.0;
+    /// How dark the shadow under a picture is, and the round mark on a video.
+    pub const PICTURE_SHADOW: f32 = 0.2;
+    pub const PLAY_BADGE: f32 = 0.6;
+}
+
 /// Converts logical px at 100% UI scale into `Rems`.
 #[inline]
 pub fn r(logical_px: f32) -> Rems {

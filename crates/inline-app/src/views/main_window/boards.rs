@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use gpui::{AnyElement, AppContext, Context, Entity, IntoElement, Subscription, Window};
-use inline_core::{BoardSummary, NodeKind, Target, Thing};
+use inline_core::{BoardSummary, NodeKind, Target, Thing, Vault};
 
 use super::{ActivePage, MainWindow};
 use crate::components::{
@@ -43,26 +43,55 @@ pub(super) struct BoardsUi {
     viewer: Option<(PathBuf, Option<Thing>)>,
     /// The boards changed last, drawn small for Home.
     pub home: Vec<HomeBoard>,
+    /// A map for Home is being drawn in the background.
+    home_busy: bool,
 }
 
 impl MainWindow {
     pub(super) fn refresh_board_list(&mut self) {
         self.boards.list = self.vault.boards();
-        let mut home = Vec::new();
-        for b in self.boards.list.iter().take(ON_HOME) {
-            match self.boards.home.iter().find(|h| h.slug == b.slug) {
-                Some(h) if h.stamp == b.modified && h.title == b.title => home.push(h.clone()),
-                _ => home.extend(self.home_board(b)),
-            }
+    }
+
+    /// Draws Home's board maps again when the boards changed, in the background and only
+    /// while Home is showing, so an edit on a board never waits for them.
+    fn refresh_home_boards(&mut self, cx: &mut Context<Self>) {
+        if self.active_page != ActivePage::Home || self.boards.home_busy {
+            return;
         }
-        self.boards.home = home;
+        let wanted: Vec<BoardSummary> = self.boards.list.iter().take(ON_HOME).cloned().collect();
+        let fresh = wanted.len() == self.boards.home.len()
+            && wanted
+                .iter()
+                .zip(&self.boards.home)
+                .all(|(b, h)| h.slug == b.slug && h.stamp == b.modified && h.title == b.title);
+        if fresh {
+            return;
+        }
+        self.boards.home_busy = true;
+        let vault = self.vault.clone();
+        cx.spawn(async move |this, cx| {
+            let home = cx
+                .background_spawn(async move {
+                    wanted
+                        .iter()
+                        .filter_map(|s| MainWindow::home_board(&vault, s))
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.boards.home = home;
+                this.boards.home_busy = false;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// A board drawn small: where its things sit, and the small copies of its pictures that
     /// are already made. Nothing is made for Home.
-    fn home_board(&self, s: &BoardSummary) -> Option<HomeBoard> {
-        let b = self.vault.find_board(&s.slug).ok()?;
-        let things = self.vault.board_things(&b);
+    fn home_board(vault: &Vault, s: &BoardSummary) -> Option<HomeBoard> {
+        let b = vault.find_board(&s.slug).ok()?;
+        let things = vault.board_things(&b);
         let (mid, small) = (ThumbCache::default(), ThumbCache::default().smaller());
         let shown: Vec<_> = b
             .nodes
@@ -314,6 +343,7 @@ impl MainWindow {
 
     /// Boards that aren't in front let their pictures go; ones no tab shows are closed.
     pub(super) fn tidy_boards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_home_boards(cx);
         let front = match &self.active_page {
             ActivePage::Board(s) => Some(s.clone()),
             _ => None,
@@ -399,7 +429,10 @@ impl MainWindow {
     /// Ctrl+V on a board: a link becomes a saved website on it, a picture a saved picture.
     /// Says whether a board took it.
     pub(super) fn paste_on_board(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.front_board().is_none() || !self.clipboard_allowed {
+        let Some(board) = self.front_board() else {
+            return false;
+        };
+        if !self.clipboard_allowed || board.read(cx).is_writing() {
             return false;
         }
         cx.spawn_in(window, async move |this, cx| {
