@@ -3587,6 +3587,7 @@ impl MainWindow {
             self.page.when.clone(),
         )
         .prefix(self.page.parent_prefix.clone())
+        .kind(assets::PROFILES, "Profile")
         .editor(when_editor)
         .on_edit(on_edit_when)
         .pictures(liked)
@@ -3872,6 +3873,7 @@ impl MainWindow {
             m.title.clone(),
             m.purpose.clone().unwrap_or_default(),
         )
+        .kind(assets::PROJECTS, "Project")
         .low();
         if self.project_editor.is_none() {
             // Edit stays on both views, so the switch beside it never moves. From What

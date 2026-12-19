@@ -29,6 +29,8 @@ pub struct Cover {
     actions: Vec<AnyElement>,
     pictures: Vec<PathBuf>,
     low: bool,
+    /// What kind of place it is, above its name: an icon and a word.
+    kind: Option<(&'static str, &'static str)>,
 }
 
 impl Cover {
@@ -49,7 +51,15 @@ impl Cover {
             actions: Vec::new(),
             pictures: Vec::new(),
             low: false,
+            kind: None,
         }
+    }
+
+    /// Says what kind of place this is above its name, so a profile and a project never
+    /// look alike: `Profile`, `Profile in UI`, `Project`.
+    pub fn kind(mut self, icon: &'static str, word: &'static str) -> Self {
+        self.kind = Some((icon, word));
+        self
     }
 
     /// `UI / ` above a profile inside another.
@@ -92,29 +102,53 @@ impl RenderOnce for Cover {
         let narrow = theme::layout_width(window) < theme::COVER_STRIP_FROM_PX;
         let (h, on_hover) = motion::hover("cover-line", window, cx);
         let editable = self.on_edit.is_some();
-        let name = div()
-            .flex()
-            .flex_col()
-            .when_some(self.prefix, |el, p| {
-                el.child(
-                    div()
-                        .text_token(theme::BODY_MEDIUM)
-                        .text_color(pal.ink)
-                        .child(SharedString::from(
-                            p.trim_end_matches([' ', '/']).to_string(),
-                        )),
-                )
-            })
-            .child(
+        let parent = self
+            .prefix
+            .map(|p| p.trim_end_matches([' ', '/']).to_string());
+        let eyebrow = match (self.kind, parent) {
+            (Some((icon, word)), parent) => Some(
                 div()
-                    .text_token(if self.low || narrow {
-                        theme::DISPLAY
-                    } else {
-                        theme::COVER
-                    })
-                    .text_color(pal.text)
-                    .child(self.title),
-            );
+                    .mb(theme::s4())
+                    .flex()
+                    .items_center()
+                    .gap(theme::r(6.0))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_token(theme::SMALL_MEDIUM)
+                    .text_color(pal.ink)
+                    .child(
+                        gpui::svg()
+                            .flex_shrink_0()
+                            .path(icon)
+                            .size(theme::icon_small())
+                            .text_color(pal.ink),
+                    )
+                    .child(SharedString::from(match parent {
+                        Some(p) => format!("{word} in {p}"),
+                        None => word.to_string(),
+                    }))
+                    .into_any_element(),
+            ),
+            (None, Some(p)) => Some(
+                div()
+                    .text_token(theme::BODY_MEDIUM)
+                    .text_color(pal.ink)
+                    .child(SharedString::from(p))
+                    .into_any_element(),
+            ),
+            (None, None) => None,
+        };
+        let name = div().flex().flex_col().children(eyebrow).child(
+            div()
+                .text_token(if self.low || narrow {
+                    theme::DISPLAY
+                } else {
+                    theme::COVER
+                })
+                .text_color(pal.text)
+                .child(self.title),
+        );
         let line = match self.editor {
             Some(editor) => Some(div().pt(theme::s8()).child(editor).into_any_element()),
             None if self.line.is_empty() => None,
