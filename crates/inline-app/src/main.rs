@@ -429,7 +429,7 @@ fn main() {
     app.run(move |cx: &mut App| {
         gpui_component::init(cx);
         if let Err(e) = assets::register_fonts(cx) {
-            eprintln!("Warning: failed to register embedded IBM Plex fonts: {e}");
+            eprintln!("Warning: failed to register embedded Geist fonts: {e}");
         }
 
         // Standalone Capture window mode (used for deterministic screenshot capture & testing).

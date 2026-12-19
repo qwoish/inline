@@ -1,14 +1,14 @@
-//! Embedded fonts (IBM Plex Sans & Mono) and drawn SVG icons (Lucide + Windows caption shapes).
+//! Embedded fonts (Geist Sans & Mono) and drawn SVG icons (Lucide + Windows caption shapes).
 
 use std::borrow::Cow;
 
 use gpui::{App, AssetSource, Result, SharedString};
 
-const SANS_400: &[u8] = include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf");
-const SANS_500: &[u8] = include_bytes!("../assets/fonts/IBMPlexSans-Medium.ttf");
-const SANS_600: &[u8] = include_bytes!("../assets/fonts/IBMPlexSans-SemiBold.ttf");
-const MONO_400: &[u8] = include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf");
-const MONO_500: &[u8] = include_bytes!("../assets/fonts/IBMPlexMono-Medium.ttf");
+const SANS_400: &[u8] = include_bytes!("../assets/fonts/Geist-Regular.ttf");
+const SANS_500: &[u8] = include_bytes!("../assets/fonts/Geist-Medium.ttf");
+const SANS_600: &[u8] = include_bytes!("../assets/fonts/Geist-SemiBold.ttf");
+const MONO_400: &[u8] = include_bytes!("../assets/fonts/GeistMono-Regular.ttf");
+const MONO_500: &[u8] = include_bytes!("../assets/fonts/GeistMono-Medium.ttf");
 
 // Drawn SVG icons: Lucide (ISC) normalized to 1.5 px stroke with round caps,
 // plus the 10 px Windows 11 caption button shapes. GPUI tints the rendered alpha mask via text_color.
@@ -143,7 +143,7 @@ impl AssetSource for InlineAssets {
     }
 }
 
-/// Registers the embedded IBM Plex Sans and IBM Plex Mono typefaces with GPUI.
+/// Registers the embedded Geist and Geist Mono typefaces with GPUI.
 pub fn register_fonts(cx: &App) -> Result<()> {
     cx.text_system().add_fonts(vec![
         Cow::Borrowed(SANS_400),

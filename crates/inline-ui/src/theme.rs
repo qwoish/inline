@@ -80,8 +80,8 @@ pub fn min_window_size() -> Size<Pixels> {
 // Type: one typeface
 // ---------------------------------------------------------------------------
 
-pub const SANS: &str = "IBM Plex Sans";
-pub const MONO: &str = "IBM Plex Mono";
+pub const SANS: &str = "Geist";
+pub const MONO: &str = "Geist Mono";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextStyleToken {
