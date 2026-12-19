@@ -921,3 +921,27 @@ fn a_note_can_be_just_a_title() {
     assert!(n.body().trim().is_empty());
     assert!(v.add_note(note("  ", None)).is_err());
 }
+
+#[test]
+fn a_deleted_note_is_gone_until_undo() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = Vault::open(tmp.path()).unwrap().with_agent("you");
+    let made = v
+        .add_note(NewNote {
+            title: Some("Short lived".into()),
+            body: "Words".into(),
+            ..NewNote::default()
+        })
+        .unwrap();
+    let typed = format!("id:{}", made.id);
+    let gone = v.delete_note(&typed).unwrap();
+    assert_eq!(gone.message, "Deleted Short lived.");
+    assert!(!Path::new(&made.path).exists());
+    assert!(matches!(v.find_note(&typed), Err(Error::NotFound(_))));
+    assert!(v.note_list(NoteFilter::All).iter().all(|n| n.id != made.id));
+
+    v.undo(gone.op.as_deref()).unwrap();
+    let back = v.find_note(&typed).unwrap();
+    assert_eq!(back.title(), "Short lived");
+    assert!(back.body().contains("Words"));
+}

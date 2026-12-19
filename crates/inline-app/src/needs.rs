@@ -44,12 +44,6 @@ pub struct NeedItem {
     pub open_label: Option<String>,
 }
 
-#[derive(Debug, Clone)]
-pub struct ProjectRow {
-    pub name: String,
-    pub title: String,
-}
-
 /// Needs you, newest requests first, then mismatches, letters, rules and reminders
 ///. `today` is the local date, `YYYY-MM-DD`.
 pub fn build_needs(
@@ -370,16 +364,6 @@ fn first_line(body: &str) -> Option<String> {
         .map(|l| l.trim().trim_start_matches('#').trim())
         .find(|l| !l.is_empty())
         .map(|l| l.to_string())
-}
-
-pub fn project_rows(projects: &[Project]) -> Vec<ProjectRow> {
-    projects
-        .iter()
-        .map(|p| ProjectRow {
-            name: p.name.clone(),
-            title: p.title(),
-        })
-        .collect()
 }
 
 /// A profile a project lists: its name, title and "when", or that it's missing.

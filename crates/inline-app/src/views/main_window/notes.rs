@@ -50,6 +50,7 @@ enum MenuAction {
     OpenInEditor,
     SendAgain,
     Archive,
+    Delete,
 }
 
 /// One row of the `Link…` panel: how it reads, and the target it links.
@@ -422,6 +423,7 @@ impl MainWindow {
             out.push(("Open in editor".to_string(), MenuAction::OpenInEditor));
         }
         out.push(("Archive".to_string(), MenuAction::Archive));
+        out.push(("Delete".to_string(), MenuAction::Delete));
         out
     }
 
@@ -460,6 +462,27 @@ impl MainWindow {
                 }
                 Err(e) => self.push_toast(e.to_string(), None, None, cx),
             },
+            MenuAction::Delete => self.delete_note(&id, window, cx),
+        }
+    }
+
+    /// Deletes a note, with Undo on the toast, and leaves it if it's open.
+    pub(super) fn delete_note(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match self.vault.delete_note(&format!("id:{id}")) {
+            Ok(saved) => {
+                if self.active_page == ActivePage::Note(id.to_string()) {
+                    self.leave_note(id, window, cx);
+                } else {
+                    // Another note may be mid-edit; only the tabs that held this one change.
+                    let tabs = self.shell.tabs.all().len();
+                    self.shell.tabs.forget(&Address::Note(id.to_string()));
+                    if self.shell.tabs.all().len() != tabs {
+                        self.show_tab(window, cx);
+                    }
+                }
+                self.saved(Ok(saved), cx);
+            }
+            Err(e) => self.push_toast(e.to_string(), None, None, cx),
         }
     }
 

@@ -67,6 +67,8 @@ pub struct AppSettings {
     pub tools_pinned: Vec<String>,
     /// The sidebar shows its places' names; hidden, it's pictures and icons alone.
     pub sidebar_names: bool,
+    /// The sidebar's groups folded away: `projects`, `profiles`, `library`.
+    pub sidebar_folded: Vec<String>,
     /// How wide the sidebar is with its names, in px at 100%, as you dragged it.
     pub list_px: f32,
     /// How big a note reads, in px.
@@ -95,6 +97,7 @@ impl Default for AppSettings {
             knock_exe: None,
             tools_pinned: Vec::new(),
             sidebar_names: true,
+            sidebar_folded: Vec::new(),
             list_px: crate::theme::LIST_PX,
             note_size: crate::theme::READ_PX,
             boards_for: Vec::new(),
@@ -160,6 +163,7 @@ impl AppSettings {
         kept.tabs = self.tabs.clone();
         kept.tab = self.tab;
         kept.sidebar_names = self.sidebar_names;
+        kept.sidebar_folded = self.sidebar_folded.clone();
         kept.list_px = self.list_px;
         kept.note_size = self.note_size;
         kept.boards_for = self.boards_for.clone();
@@ -201,6 +205,7 @@ mod tests {
             knock_exe: None,
             tools_pinned: vec!["tool:units".into()],
             sidebar_names: false,
+            sidebar_folded: vec!["library".into()],
             list_px: 300.0,
             note_size: 19.0,
             boards_for: vec!["profile:ui".into()],
@@ -215,6 +220,7 @@ mod tests {
         assert_eq!(loaded.plugins_off, ["snip"]);
         assert_eq!((loaded.tab, loaded.tabs.len()), (1, 1));
         assert!(!loaded.sidebar_names);
+        assert_eq!(loaded.sidebar_folded, ["library"]);
         assert!((loaded.list_px - 300.0).abs() < 0.001);
         assert_eq!(loaded.boards_for, ["profile:ui"]);
         assert!((loaded.note_size - 19.0).abs() < 0.001);

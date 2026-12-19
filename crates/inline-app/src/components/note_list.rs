@@ -40,6 +40,8 @@ pub struct NoteList {
 const PAD_L: f32 = 8.0;
 const PAD_R: f32 = 8.0;
 const ROW_PAD: f32 = 10.0;
+/// How far the list's ground goes from the page's towards the sidebar's.
+const LIST_SHADE: f32 = 0.6;
 
 impl NoteList {
     pub fn new(palette: Palette, groups: Vec<ListGroup>, here: Address) -> Self {
@@ -169,14 +171,13 @@ impl RenderOnce for NoteList {
             }
         }
 
-        // It sits inside the page's panel, split from the page by a line that meets the
-        // panel's own top edge, so it reads as part of Notes rather than more sidebar.
+        // It sits inside the page's panel on a shade between the page and the sidebar: a
+        // shelf the panel holds, set apart by its tone rather than a drawn line.
         div()
             .flex_shrink_0()
             .w(theme::r(theme::LIST_PX))
             .h_full()
-            .border_r(theme::hairline(window))
-            .border_color(pal.line)
+            .bg(theme::mix(pal.shell, pal.bar, LIST_SHADE))
             .pt(theme::s12())
             .pb(theme::s8())
             .pl(theme::r(PAD_L))

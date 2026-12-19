@@ -2,6 +2,9 @@
 //! projects and profiles, each by its own picture and name, then the library of things
 //! that belong to no one place (notes, saved things, boards, tools), and Settings at the foot.
 //!
+//! Each group folds away under its arrow, keeping only the place you're in. The name over
+//! Projects and Profiles opens the page of every one of them.
+//!
 //! Its names can be hidden: it then narrows to the pictures and icons alone, each with its
 //! name as a tooltip. A board or a note is reached from its place or from the library, so
 //! there is no second list beside the page.
@@ -27,6 +30,8 @@ pub type GoHandler = Rc<dyn Fn(&Address, How, &mut Window, &mut App) + 'static>;
 pub type GoMenuHandler = Rc<dyn Fn(&Address, &MouseDownEvent, &mut Window, &mut App) + 'static>;
 /// A press on the sidebar's edge, which starts dragging it wider or narrower.
 pub type ResizeHandler = Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
+/// A group folded away or opened again, by its key: `projects`, `profiles`, `library`.
+pub type FoldHandler = Rc<dyn Fn(&'static str, &mut Window, &mut App) + 'static>;
 
 /// Where a click opens something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,6 +129,8 @@ pub struct Sidebar {
     settings_open: bool,
     projects: Vec<PlaceRow>,
     profiles: Vec<PlaceRow>,
+    /// The groups folded away, by key.
+    folded: Vec<String>,
     on_go: Option<GoHandler>,
     on_menu: Option<GoMenuHandler>,
     on_settings: Option<ClickHandler>,
@@ -131,6 +138,7 @@ pub struct Sidebar {
     on_add_project: Option<ClickHandler>,
     on_add_profile: Option<ClickHandler>,
     on_resize: Option<ResizeHandler>,
+    on_fold: Option<FoldHandler>,
 }
 
 impl Sidebar {
@@ -143,6 +151,7 @@ impl Sidebar {
             settings_open: false,
             projects: Vec::new(),
             profiles: Vec::new(),
+            folded: Vec::new(),
             on_go: None,
             on_menu: None,
             on_settings: None,
@@ -150,7 +159,18 @@ impl Sidebar {
             on_add_project: None,
             on_add_profile: None,
             on_resize: None,
+            on_fold: None,
         }
+    }
+
+    pub fn folded(mut self, folded: Vec<String>) -> Self {
+        self.folded = folded;
+        self
+    }
+
+    pub fn on_fold(mut self, f: FoldHandler) -> Self {
+        self.on_fold = Some(f);
+        self
     }
 
     pub fn names(mut self, names: bool, width: f32) -> Self {
@@ -344,25 +364,104 @@ impl Sidebar {
             .into_any_element()
     }
 
-    /// A heading over a group of rows, with its add button.
+    fn is_folded(&self, key: &str) -> bool {
+        self.folded.iter().any(|f| f == key)
+    }
+
+    /// A heading over a group of rows: its name, the arrow that folds it, and its add button.
+    /// A name with a page of its own (`to`) lights under the mouse and opens that page; one
+    /// without, such as Library, folds the group like its arrow.
     fn caption(
         &self,
         label: &'static str,
+        key: &'static str,
+        to: Option<Address>,
         add: Option<(ClickHandler, &'static str)>,
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
         let pal = self.palette;
+        let folded = self.is_folded(key);
+        let on = to.as_ref().is_some_and(|a| *a == self.here);
+        let name_id = ElementId::Name(format!("side-cap-{key}").into());
+        let (h, on_hover) = motion::hover(name_id.clone(), window, cx);
+        let name = div()
+            .id(name_id)
+            .flex_shrink_0()
+            .h(theme::r(24.0))
+            .px(theme::r(ROW_PAD_L))
+            .flex()
+            .items_center()
+            .rounded(theme::r_ctl())
+            .cursor_pointer()
+            .on_hover(on_hover)
+            .bg(if on {
+                pal.surface_hi
+            } else {
+                theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, h)
+            })
+            .text_color(if on {
+                pal.text
+            } else {
+                theme::mix(pal.muted, pal.text, h)
+            })
+            .child(label);
+        let fold = self.on_fold.clone();
+        let name = match to {
+            Some(to) => {
+                let tip = match key {
+                    "projects" => "All projects",
+                    _ => "All profiles",
+                };
+                goes_to(name, to, self.on_go.clone(), None)
+                    .tooltip(move |_, cx| tooltip_view(tip, None, pal, cx))
+            }
+            None => name.when_some(fold.clone(), |el, f| {
+                el.on_click(move |_, window, cx| f(key, window, cx))
+            }),
+        };
+        let arrow = fold.map(|f| {
+            // One id for each way round, so the tooltip from before the click doesn't stay.
+            let id = ElementId::Name(
+                format!("side-fold-{key}-{}", if folded { "open" } else { "shut" }).into(),
+            );
+            let (ah, on_arrow_hover) = motion::hover(id.clone(), window, cx);
+            let tip = if folded { "Show them" } else { "Fold away" };
+            div()
+                .id(id)
+                .flex_shrink_0()
+                .size(theme::r(22.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(theme::r_ctl())
+                .cursor_pointer()
+                .on_hover(on_arrow_hover)
+                .bg(theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, ah))
+                .tooltip(move |_, cx| tooltip_view(tip, None, pal, cx))
+                .on_click(move |_, window, cx| f(key, window, cx))
+                .child(
+                    svg()
+                        .path(if folded {
+                            assets::CHEVRON_RIGHT
+                        } else {
+                            assets::CHEVRON_DOWN
+                        })
+                        .size(theme::r(12.0))
+                        .text_color(theme::mix(pal.muted, pal.text, ah)),
+                )
+        });
         div()
             .flex_shrink_0()
             .h(theme::r(30.0))
             .mt(theme::s12())
-            .pl(theme::r(ROW_PAD_L))
             .flex()
             .items_center()
+            .gap(theme::r(2.0))
             .text_token(theme::SMALL_MEDIUM)
-            .text_color(pal.muted)
-            .child(div().flex_1().child(label))
+            .child(name)
+            .children(arrow)
+            .child(div().flex_1())
             .when_some(add, |el, (f, tip)| {
                 el.child(
                     icon_button(
@@ -477,27 +576,37 @@ impl RenderOnce for Sidebar {
         // Projects, then profiles.
         let add_project = self.on_add_project.take();
         let add_profile = self.on_add_profile.take();
-        for (label, places, add, tip) in [
+        for (label, key, to, places, add, tip) in [
             (
                 "Projects",
+                "projects",
+                Address::Projects,
                 std::mem::take(&mut self.projects),
                 add_project,
                 "Add a project",
             ),
             (
                 "Profiles",
+                "profiles",
+                Address::Profiles,
                 std::mem::take(&mut self.profiles),
                 add_profile,
                 "New profile",
             ),
         ] {
+            // Folded, a group keeps only the place you're in. Without names there's no arrow
+            // to open it again, so everything shows.
+            let folded = names && self.is_folded(key);
             if names {
-                rows.push(self.caption(label, add.map(|f| (f, tip)), window, cx));
+                rows.push(self.caption(label, key, Some(to), add.map(|f| (f, tip)), window, cx));
             } else {
                 rows.push(self.divider());
             }
             for (i, p) in places.iter().enumerate() {
                 let on = p.address.same_place(&self.here);
+                if folded && !on {
+                    continue;
+                }
                 let id = format!("side-{label}-{i}-{}", p.address);
                 let lead = self.thumb(p, if names { THUMB_PX } else { BARE_THUMB_PX });
                 let el = self.entry(
@@ -519,13 +628,17 @@ impl RenderOnce for Sidebar {
         }
 
         // The library.
+        let folded = names && self.is_folded("library");
         if names {
-            rows.push(self.caption("Library", None, window, cx));
+            rows.push(self.caption("Library", "library", None, None, window, cx));
         } else {
             rows.push(self.divider());
         }
         for kind in LIBRARY {
             let on = self.library_on(kind);
+            if folded && !on {
+                continue;
+            }
             let lead = self.icon(kind_icon(kind), on);
             let id = format!("side-{}", kind.label());
             let el = self.entry(Entry::kind(id, lead, kind.label(), on), window, cx);

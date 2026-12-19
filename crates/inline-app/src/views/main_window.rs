@@ -209,6 +209,8 @@ enum ActivePage {
     Gallery,
     Plugin(String),
     AgentView,
+    /// Every profile.
+    Profiles,
     /// Every project.
     Projects,
     /// A project's Overview, by name.
@@ -1911,7 +1913,7 @@ impl MainWindow {
         let ww = theme::window_width(window);
         let wh = f32::from(window.viewport_size().height)
             / (f32::from(window.rem_size()) / theme::BASE_REM_PX);
-        let w = (ww - 48.0).clamp(320.0, 720.0);
+        let w = (ww - 48.0).clamp(320.0, 820.0);
         let h = (wh - 96.0).clamp(280.0, 820.0);
         let page = self.render_settings_page(pal, cx).floating(w - 48.0);
         let close =
@@ -3231,6 +3233,7 @@ impl MainWindow {
                         | ActivePage::Tool
                         | ActivePage::Tools
                         | ActivePage::Projects
+                        | ActivePage::Profiles
                         | ActivePage::AgentView
                         | ActivePage::Project(_)
                         | ActivePage::ProjectAgent(_)
@@ -4124,7 +4127,16 @@ impl Render for MainWindow {
 
             ActivePage::NewProject => frame.children(self.render_project_editor(cx)),
 
-            ActivePage::Projects => frame.child(self.render_projects(cx)),
+            ActivePage::Projects => frame.wide().child(guide_column(self.render_place_index(
+                crate::tabs::Kind::Projects,
+                window,
+                cx,
+            ))),
+            ActivePage::Profiles => frame.wide().child(guide_column(self.render_place_index(
+                crate::tabs::Kind::Profiles,
+                window,
+                cx,
+            ))),
 
             ActivePage::Tools => frame.wide().child(self.render_shelf(window, cx)),
 

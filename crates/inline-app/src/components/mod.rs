@@ -52,7 +52,7 @@ pub use guide::{
 pub use home_page::HomePage;
 pub use inline_editor::InlineEditor;
 pub use make_menu::{Make, MakeMenu};
-pub use needs_you::{FixBox, ProjectList};
+pub use needs_you::FixBox;
 pub use notes::{
     ActionMenu, AddBox, Anchor, DatedParts, KeyHandler, PartLook, PasteHandler, TitleList,
     TitleListRow, anchored, back_link,

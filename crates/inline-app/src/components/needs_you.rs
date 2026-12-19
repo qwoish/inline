@@ -1,13 +1,11 @@
-//! Needs you on Home, the command box and the Projects title list.
+//! Needs you on Home and the command box.
 
 use gpui::{
-    AnimationExt, AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder,
+    AnimationExt, AnyElement, App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString,
+    Styled, Window, div, prelude::FluentBuilder,
 };
 
-use crate::components::{Button, ButtonKind, ClickHandler, Link, LinkTone, StrHandler, motion};
-use crate::needs::ProjectRow;
+use crate::components::{ClickHandler, Link, LinkTone, motion};
 use crate::theme::{self, Palette, TextStyled};
 
 /// A block heading (`Profiles`, `Projects`, `Disliked`, `Liked`, …) above its content.
@@ -108,130 +106,5 @@ impl RenderOnce for FixBox {
             .with_animation(self.id, motion::animation(theme::T_OPEN_MS, cx), |el, t| {
                 el.opacity(t)
             })
-    }
-}
-
-/// Needs you on Home: always one slim waiting strip at rest so Profiles
-/// lead Home; when several items wait, `Show all <count>` expands every row in place.
-#[derive(IntoElement)]
-pub struct ProjectList {
-    palette: Palette,
-    rows: Vec<ProjectRow>,
-    problems: Vec<String>,
-    on_open: Option<StrHandler>,
-    on_add: Option<ClickHandler>,
-}
-
-impl ProjectList {
-    pub fn new(palette: Palette, rows: Vec<ProjectRow>) -> Self {
-        Self {
-            palette,
-            rows,
-            problems: Vec::new(),
-            on_open: None,
-            on_add: None,
-        }
-    }
-
-    /// Project files that couldn't be read, one muted line each under the list.
-    pub fn problems(mut self, problems: Vec<String>) -> Self {
-        self.problems = problems;
-        self
-    }
-
-    pub fn on_add(mut self, f: ClickHandler) -> Self {
-        self.on_add = Some(f);
-        self
-    }
-
-    pub fn on_open(mut self, f: StrHandler) -> Self {
-        self.on_open = Some(f);
-        self
-    }
-}
-
-pub const NO_PROJECTS: &str = "No projects yet. Add a folder to start one.";
-
-impl RenderOnce for ProjectList {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let pal = self.palette;
-        let narrow = theme::layout_width(window) < theme::NARROW_WIDTH;
-        let mut list = div().flex().flex_col();
-        if self.rows.is_empty() && self.problems.is_empty() {
-            list = list.child(
-                div()
-                    .py(theme::row_pad_y())
-                    .text_token(theme::BODY)
-                    .text_color(pal.muted)
-                    .child(NO_PROJECTS),
-            );
-        }
-        for (i, row) in self.rows.into_iter().enumerate() {
-            let id = ElementId::NamedInteger("home-project".into(), i as u64);
-            let (h, on_hover) = motion::hover(id.clone(), window, cx);
-            let cb = self.on_open.clone();
-            let name = row.name.clone();
-            list = list.child(
-                div()
-                    .id(id)
-                    .mx(-theme::row_pad_x())
-                    .px(theme::row_pad_x())
-                    .py(theme::row_pad_y())
-                    .rounded(theme::r_row())
-                    .bg(theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, h))
-                    .cursor_pointer()
-                    .on_hover(on_hover)
-                    .when(cb.is_some(), |el| super::keyboard_target(el, pal, window))
-                    .when_some(cb, |el, cb| {
-                        el.on_click(move |_, window, cx| cb(&name, window, cx))
-                    })
-                    .child(
-                        div()
-                            .w_full()
-                            .text_token(theme::BODY)
-                            .text_color(pal.text)
-                            .truncate()
-                            .child(SharedString::from(row.title)),
-                    ),
-            );
-        }
-        for p in self.problems {
-            list = list.child(
-                div()
-                    .py(theme::row_pad_y())
-                    .text_token(theme::BODY)
-                    .text_color(pal.muted)
-                    .child(SharedString::from(p)),
-            );
-        }
-        div()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(block_heading("Projects", pal))
-                    .when_some(self.on_add, |el, add| {
-                        el.child(
-                            Button::new("add-project", "Add project", pal)
-                                .keyboard()
-                                .kind(ButtonKind::Quiet)
-                                .on_click_opt(Some(add)),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .px(theme::sheet_pad_x(narrow))
-                    .py(theme::s12())
-                    .rounded(theme::r_card())
-                    .bg(pal.surface)
-                    .border(theme::hairline(window))
-                    .border_color(pal.edge)
-                    .child(list),
-            )
     }
 }

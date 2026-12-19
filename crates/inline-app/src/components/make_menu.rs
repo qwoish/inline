@@ -1,5 +1,5 @@
-//! What the Inline name opens: one place to make anything new, each with a line that says
-//! what it is, so a board, a profile and a project are told apart before you make one.
+//! What the Inline name opens: one place to make anything new. A plain menu like the
+//! right-click one; what each thing is waits in its tooltip.
 
 use std::rc::Rc;
 
@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use crate::components::title_bar::kind_icon;
-use crate::components::{float_panel, motion};
+use crate::components::{float_panel, motion, tooltip_view};
 use crate::tabs::Kind;
 use crate::theme::{self, Palette, TextStyled};
 
@@ -87,7 +87,7 @@ impl MakeMenu {
 }
 
 /// Design px.
-pub const MAKE_MENU_PX: f32 = 340.0;
+pub const MAKE_MENU_PX: f32 = 220.0;
 
 impl RenderOnce for MakeMenu {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -103,19 +103,23 @@ impl RenderOnce for MakeMenu {
             let rid = ElementId::Name(format!("make-{}", make.title()).into());
             let (h, on_hover) = motion::hover(rid.clone(), window, cx);
             let cb = self.on_pick.clone();
+            let tip = make.sentence();
             list = list.child(
                 div()
                     .id(rid)
-                    .w_full()
-                    .px(theme::s12())
-                    .py(theme::s8())
+                    .h(theme::menu_row_height())
+                    .flex_shrink_0()
+                    .px(theme::s8())
                     .rounded(theme::r_ctl())
                     .flex()
-                    .items_start()
-                    .gap(theme::s12())
+                    .items_center()
+                    .gap(theme::s8())
                     .cursor_pointer()
                     .bg(theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, h))
+                    .text_token(theme::SMALL)
+                    .text_color(theme::mix(pal.muted, pal.text, h.max(0.6)))
                     .on_hover(on_hover)
+                    .tooltip(move |_, cx| tooltip_view(tip, None, pal, cx))
                     .when_some(cb, |el, cb| {
                         el.on_click(move |_, w, cx| {
                             cx.stop_propagation();
@@ -123,61 +127,21 @@ impl RenderOnce for MakeMenu {
                         })
                     })
                     .child(
-                        div()
+                        svg()
                             .flex_shrink_0()
-                            .mt(theme::r(2.0))
-                            .size(theme::r(30.0))
-                            .rounded(theme::r_ctl())
-                            .bg(pal.well)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                svg()
-                                    .path(kind_icon(make.kind()))
-                                    .size(theme::icon_small())
-                                    .text_color(theme::mix(pal.muted, pal.text, h)),
-                            ),
+                            .path(kind_icon(make.kind()))
+                            .size(theme::icon_small())
+                            .text_color(theme::mix(pal.muted, pal.text, h)),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(theme::s8())
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .whitespace_nowrap()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .text_token(theme::SMALL_MEDIUM)
-                                            .text_color(pal.text)
-                                            .child(make.title()),
-                                    )
-                                    .when_some(make.bang(), |el, b| {
-                                        el.child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .text_token(theme::SMALL)
-                                                .text_color(pal.muted)
-                                                .child(SharedString::from(b)),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_token(theme::SMALL)
-                                    .text_color(pal.muted)
-                                    .child(make.sentence()),
-                            ),
-                    ),
+                    .child(div().flex_1().min_w_0().child(make.title()))
+                    .when_some(make.bang(), |el, b| {
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(pal.muted)
+                                .child(SharedString::from(b)),
+                        )
+                    }),
             );
         }
         list

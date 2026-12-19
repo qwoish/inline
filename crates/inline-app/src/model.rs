@@ -9,7 +9,7 @@ use inline_core::{
 };
 
 use crate::components::{ReviewActions, RuleLead, SwitcherEntry, count_word, sentence_case};
-use crate::needs::{NeedItem, ProjectRow, build_needs, project_rows};
+use crate::needs::{NeedItem, build_needs};
 use crate::plugin_ui::{PluginUiSpec, sample_knock_plugin};
 use crate::thumbs::ThumbCache;
 
@@ -19,7 +19,6 @@ pub struct HomeModel {
     /// Needs you: requests, account mismatches, then rules waiting.
     pub needs: Vec<NeedItem>,
     pub saved: Vec<inline_core::Note>,
-    pub projects: Vec<ProjectRow>,
     /// Project files Inline couldn't read, said under Projects.
     pub project_problems: Vec<String>,
 }
@@ -107,7 +106,6 @@ impl HomeModel {
             plugins,
             needs,
             saved,
-            projects: project_rows(&projects),
             project_problems,
         };
         (home, loaded, projects)
@@ -1186,7 +1184,6 @@ mod tests {
                 ),
             ]
         );
-        assert!(home_plain.projects.is_empty());
 
         let home_with_sample = HomeModel::load(&vault, true, &[]);
         assert_eq!(home_with_sample.plugins.len(), 1);

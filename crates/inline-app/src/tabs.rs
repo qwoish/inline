@@ -31,6 +31,8 @@ pub enum Address {
     /// Every board, and one board by its file name.
     Boards,
     Board(String),
+    /// Every profile, and one profile with the part of it showing.
+    Profiles,
     Profile(String, ProfileView),
     Projects,
     /// A project, and whether what agents read is showing.
@@ -78,7 +80,7 @@ impl Address {
             Address::Notes | Address::Note(_) => Kind::Notes,
             Address::Saved => Kind::Saved,
             Address::Boards | Address::Board(_) => Kind::Boards,
-            Address::Profile(..) => Kind::Profiles,
+            Address::Profiles | Address::Profile(..) => Kind::Profiles,
             Address::Projects | Address::Project(..) => Kind::Projects,
             Address::Tools | Address::Tool(_) | Address::Plugin(_) => Kind::Tools,
             Address::Settings => Kind::Settings,
@@ -117,6 +119,7 @@ impl Address {
                     _ => ProfileView::Guide,
                 },
             ),
+            "profiles" => Address::Profiles,
             "projects" => Address::Projects,
             "project" => Address::Project(named()?, view == "agent"),
             "request" => Address::Request(named()?),
@@ -147,6 +150,7 @@ impl fmt::Display for Address {
                     ProfileView::Agent => write!(f, ":agent"),
                 }
             }
+            Address::Profiles => write!(f, "profiles"),
             Address::Projects => write!(f, "projects"),
             Address::Project(p, agent) => {
                 write!(f, "project:{p}{}", if *agent { ":agent" } else { "" })
@@ -401,6 +405,7 @@ mod tests {
             Address::Profile("ui".into(), ProfileView::References),
             Address::Profile("ui".into(), ProfileView::Workflows),
             Address::Profile("ui".into(), ProfileView::Agent),
+            Address::Profiles,
             Address::Projects,
             Address::Project("inline".into(), false),
             Address::Project("inline".into(), true),

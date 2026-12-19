@@ -1679,6 +1679,24 @@ impl Vault {
         Ok(self.note_saved(&n, Some(op), msg))
     }
 
+    /// Deletes a note or letter. Its file goes to history, so Undo brings it back; pictures
+    /// and recordings it holds stay where they are, for that Undo.
+    pub fn delete_note(&self, spec: &str) -> Result<Saved> {
+        let lock = self.write_lock()?;
+        let n = self.find_note(spec)?;
+        let original = self.current_doc_bytes(&n.rel, &n.doc)?;
+        let op = self.commit_locked(
+            &lock,
+            "delete_note",
+            Vec::new(),
+            vec![n.id.clone()],
+            vec![Change::delete(n.rel.clone()).if_unchanged(Some(sha256_hex(original.as_bytes())))],
+            None,
+        )?;
+        let msg = format!("Deleted {}.", n.title());
+        Ok(self.note_saved(&n, Some(op), msg))
+    }
+
     fn summary(&self, n: &Note, labels: &mut Labels) -> NoteSummary {
         let about = n.about();
         let state = if n.is_letter() {

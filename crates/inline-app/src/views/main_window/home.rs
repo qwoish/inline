@@ -1,4 +1,4 @@
-//! Home, the Tools shelf and the list of projects.
+//! Home, the Tools shelf, and every project or profile.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -9,7 +9,7 @@ use inline_core::{FieldKind, NewNote, NewSaved, Note, Target};
 use super::{ActivePage, MainWindow};
 use crate::components::things::{Thing, ThingCard, ToolFace, at_the_edges, grid};
 use crate::components::{
-    Button, ButtonKind, GoHandler, HomePage, How, PageTop, ProjectList, StrHandler,
+    Button, ButtonKind, GoHandler, HomePage, How, PageHeader, PageTop, empty_state, guide_width,
 };
 use crate::notes_model::first_words;
 use crate::tabs::{Address, Kind, ProfileView};
@@ -422,19 +422,94 @@ impl MainWindow {
         self.push_toast(said.into(), None, None, cx);
     }
 
-    // ---- Projects ------------------------------------------------------------------------
+    // ---- Every project, every profile ----------------------------------------------------
 
-    /// Every project, for when there's no one project to show.
-    pub(super) fn render_projects(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let open: StrHandler = Rc::new(cx.listener(|this, name: &str, window, cx| {
-            this.go_to(&Address::Project(name.into(), false), How::Here, window, cx);
-        }));
-        ProjectList::new(self.theme_mode.palette(), self.home.projects.clone())
-            .problems(self.home.project_problems.clone())
-            .on_open(open)
-            .on_add(Box::new(cx.listener(|this, _, window, cx| {
-                this.browse_project_folders(window, cx)
-            })))
+    /// Every project or every profile, as the same cards Home shows, under a header that makes
+    /// a new one. Where the sidebar's Projects and Profiles go.
+    pub(super) fn render_place_index(
+        &self,
+        kind: Kind,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let pal = self.theme_mode.palette();
+        let projects = kind == Kind::Projects;
+        let cards: Vec<AnyElement> = if projects {
+            let mut all: Vec<_> = self.projects_cache.iter().collect();
+            all.sort_by_key(|p| p.title().to_lowercase());
+            all.into_iter()
+                .map(|p| {
+                    self.place_card(
+                        "all",
+                        Address::Project(p.name.clone(), false),
+                        p.title(),
+                        p.purpose().unwrap_or_default(),
+                        cx,
+                    )
+                })
+                .collect()
+        } else {
+            // In the sidebar's order, so one inside another follows it.
+            self.page
+                .switcher
+                .iter()
+                .map(|e| {
+                    let when = self
+                        .profiles_cache
+                        .iter()
+                        .find(|p| p.name == e.name)
+                        .map(|p| p.when())
+                        .unwrap_or_default();
+                    self.place_card(
+                        "all",
+                        Address::Profile(e.name.clone(), ProfileView::Guide),
+                        e.title.clone(),
+                        when,
+                        cx,
+                    )
+                })
+                .collect()
+        };
+        let (title, add, empty) = if projects {
+            (
+                "Projects",
+                Button::new("places-add", "Add project", pal)
+                    .kind(ButtonKind::Main)
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.browse_project_folders(window, cx)),
+                    ),
+                "No projects yet. Add a folder you work in with Add project.",
+            )
+        } else {
+            (
+                "Profiles",
+                Button::new("places-add", "New profile", pal)
+                    .kind(ButtonKind::Main)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.make_new(crate::components::Make::Profile, None, window, cx)
+                    })),
+                "No profiles yet. Make one with New profile.",
+            )
+        };
+        let mut parts = vec![PageHeader::new(pal, title).trailing(add).into_any_element()];
+        if cards.is_empty() {
+            parts.push(empty_state(empty, pal));
+        } else {
+            let width = guide_width(window);
+            parts.push(grid(
+                cards,
+                theme::PLACE_MIN_W_PX,
+                width,
+                theme::PAPER_GAP_PX,
+                false,
+            ));
+        }
+        if projects {
+            for p in &self.home.project_problems {
+                parts.push(empty_state(p.clone(), pal));
+            }
+        }
+        parts
     }
 }
 

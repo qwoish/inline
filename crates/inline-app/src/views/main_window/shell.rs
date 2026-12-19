@@ -93,6 +93,7 @@ pub(super) enum MenuPick {
     /// Share a board with agents (true) or make it private.
     Share(bool),
     Remove,
+    Delete,
 }
 
 /// How many boards "Put on a board" lists, most recently changed first.
@@ -166,6 +167,7 @@ impl MainWindow {
             ActivePage::Tool => Address::Tool(self.tools.open.clone()?),
             ActivePage::Tools => Address::Tools,
             ActivePage::Projects => Address::Projects,
+            ActivePage::Profiles => Address::Profiles,
             ActivePage::Project(n) => Address::Project(n.clone(), false),
             ActivePage::ProjectAgent(n) => Address::Project(n.clone(), true),
             ActivePage::Request(id) => Address::Request(id.clone()),
@@ -423,6 +425,11 @@ impl MainWindow {
             Address::Projects => {
                 self.leave_page_state();
                 self.active_page = ActivePage::Projects;
+                cx.notify();
+            }
+            Address::Profiles => {
+                self.leave_page_state();
+                self.active_page = ActivePage::Profiles;
                 cx.notify();
             }
             Address::Project(name, agent) => {
@@ -746,6 +753,7 @@ impl MainWindow {
             MenuPick::Share(true) => "Share with agents".into(),
             MenuPick::Share(false) => "Make private".into(),
             MenuPick::Remove => "Remove".into(),
+            MenuPick::Delete => "Delete".into(),
         }
     }
 
@@ -882,6 +890,7 @@ impl MainWindow {
                     (Kind::Saved, Address::Saved),
                     (Kind::Boards, Address::Boards),
                     (Kind::Projects, Address::Projects),
+                    (Kind::Profiles, Address::Profiles),
                     (Kind::Tools, Address::Tools),
                     (Kind::Settings, Address::Settings),
                 ]
@@ -1181,6 +1190,24 @@ impl MainWindow {
             .names(self.sidebar_names(window), self.settings.list_px)
             .settings_open(self.settings_open)
             .places(projects, profiles)
+            .folded(self.settings.sidebar_folded.clone())
+            .on_fold({
+                let view = cx.entity().downgrade();
+                Rc::new(move |key, _, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.keyboard_focus = false;
+                        let folded = &mut this.settings.sidebar_folded;
+                        match folded.iter().position(|f| f == key) {
+                            Some(i) => {
+                                folded.remove(i);
+                            }
+                            None => folded.push(key.to_string()),
+                        }
+                        this.keep_tabs();
+                        cx.notify();
+                    });
+                })
+            })
             .on_go(self.go_handler(cx))
             .on_menu(self.go_menu_handler(cx))
             .on_settings(Box::new(cx.listener(|this, _, _, cx| {
@@ -1258,6 +1285,7 @@ impl MainWindow {
                     MenuPick::OpenInTab,
                     MenuPick::Pin(!pinned),
                     MenuPick::OnBoard,
+                    MenuPick::Delete,
                 ]
             }
             MenuFor::Place(_) => vec![MenuPick::OpenInTab],
@@ -1281,6 +1309,9 @@ impl MainWindow {
                 match (&of, pick) {
                     (MenuFor::Place(a), MenuPick::OpenInTab) => {
                         this.go_to(a, How::NewTab, window, cx)
+                    }
+                    (MenuFor::Place(Address::Note(id)), MenuPick::Delete) => {
+                        this.delete_note(id, window, cx)
                     }
                     (MenuFor::Place(Address::Note(id)), MenuPick::Pin(on)) => {
                         let r = this.vault.pin_note(&format!("id:{id}"), on);

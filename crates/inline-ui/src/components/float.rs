@@ -87,7 +87,8 @@ pub fn menu_at(
         .into_any_element()
 }
 
-/// A clear layer over the window that closes a float when you click outside it.
+/// A clear layer over the window that closes a float when you click outside it. It takes the
+/// click, so pressing what opened the float closes it rather than opening it again.
 pub fn dismiss_layer(
     id: impl Into<ElementId>,
     content: AnyElement,
@@ -97,6 +98,7 @@ pub fn dismiss_layer(
         .id(id)
         .absolute()
         .inset_0()
+        .occlude()
         .on_click(on_dismiss)
         .child(content)
         .into_any_element()
