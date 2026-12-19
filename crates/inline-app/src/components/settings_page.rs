@@ -87,6 +87,8 @@ const SCALES: [(&str, f32); 4] = [
 #[derive(IntoElement)]
 pub struct SettingsPage {
     palette: Palette,
+    /// In its floating panel this wide (design px), which has its own title and frame.
+    floating: Option<f32>,
     data: SettingsViewData,
     on_record: Option<SlotHandler>,
     on_cancel_record: Option<ClickHandler>,
@@ -114,9 +116,15 @@ macro_rules! click_setter {
 }
 
 impl SettingsPage {
+    pub fn floating(mut self, width_px: f32) -> Self {
+        self.floating = Some(width_px);
+        self
+    }
+
     pub fn new(palette: Palette, data: SettingsViewData) -> Self {
         Self {
             palette,
+            floating: None,
             data,
             on_record: None,
             on_cancel_record: None,
@@ -477,12 +485,20 @@ impl RenderOnce for SettingsPage {
             .flex()
             .flex_col()
             .gap(theme::block_gap())
-            .child(PageHeader::new(pal, "Settings").when("Saved to settings.toml."))
-            .child(Sheet::new(pal).groups(if has_plugins {
-                vec![general, appearance, vault_group, ai, plugins]
-            } else {
-                vec![general, appearance, vault_group, ai]
-            }))
+            .when(self.floating.is_none(), |el| {
+                el.child(PageHeader::new(pal, "Settings").when("Saved to settings.toml."))
+            })
+            .child({
+                let sheet = Sheet::new(pal).groups(if has_plugins {
+                    vec![general, appearance, vault_group, ai, plugins]
+                } else {
+                    vec![general, appearance, vault_group, ai]
+                });
+                match self.floating {
+                    Some(w) => sheet.inside(w),
+                    None => sheet,
+                }
+            })
     }
 }
 

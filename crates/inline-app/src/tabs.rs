@@ -217,7 +217,9 @@ impl Tabs {
         let mut at = 0;
         let mut tabs: Vec<Tab> = Vec::new();
         for (i, k) in kept.iter().enumerate() {
+            // Settings floats over a page now, so a tab kept on it from before is let go.
             if let Some(a) = Address::parse(&k.at)
+                && a != Address::Settings
                 && !tabs.iter().any(|t| t.here().same_place(&a))
             {
                 if i == current {

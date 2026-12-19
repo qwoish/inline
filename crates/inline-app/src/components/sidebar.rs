@@ -144,6 +144,7 @@ pub struct Sidebar {
     /// Each place's offset from its slot, in design px, in `order`'s order.
     offsets: Vec<f32>,
     lifted: Option<Kind>,
+    settings_open: bool,
     on_kind: Option<KindHandler>,
     on_press: Option<PressHandler>,
     on_release: Option<ReleaseHandler>,
@@ -157,6 +158,7 @@ impl Sidebar {
             order: RAIL.to_vec(),
             offsets: Vec::new(),
             lifted: None,
+            settings_open: false,
             on_kind: None,
             on_press: None,
             on_release: None,
@@ -175,6 +177,12 @@ impl Sidebar {
         self
     }
 
+    /// Settings is open over the page: the gear shows pressed.
+    pub fn settings_open(mut self, open: bool) -> Self {
+        self.settings_open = open;
+        self
+    }
+
     /// A left press on a place that can be dragged.
     pub fn on_press(mut self, f: impl Fn(&(Kind, f32), &mut Window, &mut App) + 'static) -> Self {
         self.on_press = Some(Rc::new(f));
@@ -189,7 +197,11 @@ impl Sidebar {
 
     fn item(&self, kind: Kind, offset: f32, window: &mut Window, cx: &mut App) -> AnyElement {
         let pal = self.palette;
-        let on = kind == self.current;
+        let on = if kind == Kind::Settings {
+            self.settings_open
+        } else {
+            kind == self.current
+        };
         let lifted = self.lifted == Some(kind);
         let id = ElementId::Name(format!("side-{}", kind.label()).into());
         let (h, on_hover) = motion::hover(id.clone(), window, cx);

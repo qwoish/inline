@@ -208,7 +208,6 @@ enum ActivePage {
     Gallery,
     Plugin(String),
     AgentView,
-    Settings,
     /// Every project.
     Projects,
     /// A project's Overview, by name.
@@ -355,6 +354,8 @@ pub struct MainWindow {
     keyboard_focus: bool,
     /// The list's edge is being dragged: where the press was, and the width then.
     list_drag: Option<(gpui::Pixels, f32)>,
+    /// Settings floats over the page, which stays as it was underneath.
+    settings_open: bool,
     copied: bool,
     toasts: Vec<ToastItem>,
     next_toast_id: u64,
@@ -523,9 +524,7 @@ impl MainWindow {
             }
         });
 
-        let active_page = if opts.start_settings_open {
-            ActivePage::Settings
-        } else if let Some(ref tab_id) = opts.start_plugin_tab {
+        let active_page = if let Some(ref tab_id) = opts.start_plugin_tab {
             ActivePage::Plugin(tab_id.clone())
         } else if opts.start_agent_view {
             ActivePage::AgentView
@@ -626,6 +625,7 @@ impl MainWindow {
             focused_row: None,
             keyboard_focus: false,
             list_drag: None,
+            settings_open: opts.start_settings_open,
             copied: false,
             toasts: Vec::new(),
             next_toast_id: 1,
@@ -1753,17 +1753,249 @@ impl MainWindow {
         cb(start, cx);
     }
 
+    /// What Settings shows, for its floating panel.
+    fn render_settings_page(
+        &mut self,
+        pal: theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> SettingsPage {
+        let data = SettingsViewData {
+            hotkey: self.settings.hotkey.clone(),
+            snip_hotkey: self.settings.snip_hotkey.clone(),
+            recording: self.recording,
+            hotkey_notes: self.hotkey_notes.clone(),
+            start_at_login: self.settings.start_at_login,
+            appearance: self.settings.appearance,
+            ui_scale: self.settings.ui_scale,
+            vault_path: self.vault.root().display().to_string(),
+            claude_connected: self.claude_connected,
+            claude_preview: self.claude_preview.clone(),
+            claude_error: self.claude_error.clone(),
+            plugins: self.plugin_settings(),
+        };
+        SettingsPage::new(pal, data)
+            .on_plugin(cx.listener(|this, p: &(String, bool), _, cx| {
+                this.set_plugin_on(&p.0, p.1, cx);
+            }))
+            .on_plugin_action(cx.listener(|this, id: &str, window, cx| {
+                this.plugin_action(id, window, cx);
+            }))
+            .on_record(cx.listener(|this, slot: &HotkeySlot, _, cx| {
+                this.start_recording(*slot, cx);
+            }))
+            .on_cancel_record(cx.listener(|this, _, _, cx| this.cancel_recording(cx)))
+            .on_snip_off(cx.listener(|this, _, _, cx| this.turn_off_snip_hotkey(cx)))
+            .on_login(cx.listener(|this, on: &bool, _, cx| {
+                this.set_start_at_login(*on, cx);
+            }))
+            .on_appearance(cx.listener(|this, app: &Appearance, window, cx| {
+                this.set_appearance(*app, window, cx);
+            }))
+            .on_scale(cx.listener(|this, sc: &f32, window, cx| {
+                this.set_scale(*sc, window, cx);
+            }))
+            .on_open_vault(cx.listener(|this, _, _, cx| {
+                if let Err(e) = platform::reveal_in_explorer(this.vault.root()) {
+                    this.push_toast(e, None, None, cx);
+                }
+            }))
+            .on_claude_preview(cx.listener(|this, _, _, cx| {
+                let paths = ClaudePaths::default_paths();
+                let Some(exe) = find_stable_inl_exe() else {
+                    this.claude_preview = None;
+                    this.claude_error = Some(INSTALL_INL_FIRST.to_string());
+                    cx.notify();
+                    return;
+                };
+                match setup::claude_code(&paths, &exe, true) {
+                    Ok(plan) if plan.is_empty() => {
+                        this.claude_connected = true;
+                        this.claude_preview = None;
+                        this.claude_error = None;
+                    }
+                    Ok(plan) => {
+                        this.claude_preview = Some(plan.describe());
+                        this.claude_error = None;
+                    }
+                    Err(e) => {
+                        this.claude_error = Some(e.to_string());
+                    }
+                }
+                cx.notify();
+            }))
+            .on_claude_apply(cx.listener(|this, _, _, cx| {
+                let paths = ClaudePaths::default_paths();
+                let Some(exe) = find_stable_inl_exe() else {
+                    this.claude_error = Some(INSTALL_INL_FIRST.to_string());
+                    cx.notify();
+                    return;
+                };
+                match setup::claude_code(&paths, &exe, true).and_then(|p| p.apply()) {
+                    Ok(_) => {
+                        this.claude_connected = true;
+                        this.claude_preview = None;
+                        this.claude_error = None;
+                        this.push_toast(
+                            "Claude Code is connected. The old files are in backups.".into(),
+                            None,
+                            None,
+                            cx,
+                        );
+                    }
+                    Err(e) => {
+                        this.claude_error = Some(e.to_string());
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_claude_cancel(cx.listener(|this, _, _, cx| {
+                this.claude_preview = None;
+                this.claude_error = None;
+                cx.notify();
+            }))
+            .on_copy_mcp(cx.listener(|this, _, _, cx| {
+                let snippet = setup::mcp_snippet(&inl_exe_for_snippets());
+                cx.write_to_clipboard(ClipboardItem::new_string(snippet));
+                this.push_toast("Copied the MCP snippet.".into(), None, None, cx);
+            }))
+            .on_copy_agents(cx.listener(|this, _, _, cx| {
+                let block = setup::agents_block(&setup::inl_command(&inl_exe_for_snippets()));
+                cx.write_to_clipboard(ClipboardItem::new_string(block));
+                this.push_toast("Copied the AGENTS.md block.".into(), None, None, cx);
+            }))
+    }
+
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {
         if self.block_for_project_editor(cx) {
             return;
         }
-        self.active_page = ActivePage::Settings;
-        self.search_open = false;
-        self.inbox_open = false;
-        self.profile_add_open = false;
+        self.close_floats();
+        self.settings_open = true;
         self.claude_connected = check_claude_connected();
-        self.scroll_handle.set_offset(gpui::Point::default());
         cx.notify();
+    }
+
+    /// Settings over the page: a card in the middle, the page dimmed behind it. A click
+    /// outside it, Esc, its close button or the gear again puts it away.
+    fn render_settings_float(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        use crate::components::motion;
+        use crate::theme::TextStyled as _;
+        use gpui::StatefulInteractiveElement as _;
+        let dur = motion::duration(140, cx);
+        let (t, _) = motion::use_tween(
+            "settings-float",
+            || motion::Tween::new(false),
+            dur,
+            window,
+            cx,
+        );
+        let open = self.settings_open;
+        let (shown, running) = t.update(cx, |t, _| {
+            t.set(open, dur);
+            (t.value(dur), t.is_running(dur))
+        });
+        if running {
+            window.request_animation_frame();
+        }
+        if shown <= 0.001 {
+            return None;
+        }
+        let pal = self.theme_mode.palette();
+        let ww = theme::window_width(window);
+        let wh = f32::from(window.viewport_size().height)
+            / (f32::from(window.rem_size()) / theme::BASE_REM_PX);
+        let w = (ww - 48.0).clamp(320.0, 720.0);
+        let h = (wh - 96.0).clamp(280.0, 820.0);
+        let page = self.render_settings_page(pal, cx).floating(w - 48.0);
+        let close =
+            crate::components::icon_button("settings-close", assets::CLOSE, pal, window, cx)
+                .tooltip(move |_, cx| {
+                    crate::components::tooltip_view("Close", Some("Esc"), pal, cx)
+                })
+                .on_click(cx.listener(|this, _, _, cx| this.close_settings(cx)));
+        let card = div()
+            .id("settings-card")
+            .occlude()
+            .w(theme::r(w))
+            .h(theme::r(h))
+            .mt(theme::r(12.0 * (1.0 - shown)))
+            .flex()
+            .flex_col()
+            .rounded(theme::r_card())
+            .border(theme::hairline(window))
+            .border_color(pal.edge)
+            .bg(pal.shell)
+            .shadow(pal.shadow_float(window))
+            .overflow_hidden()
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .h(theme::r(52.0))
+                    .pl(theme::s24())
+                    .pr(theme::s12())
+                    .flex()
+                    .items_center()
+                    .border_b(theme::hairline(window))
+                    .border_color(pal.line)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .text_token(theme::BODY_STRONG)
+                            .text_color(pal.text)
+                            .child("Settings"),
+                    )
+                    .child(close),
+            )
+            .child(
+                div()
+                    .id("settings-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .pl(theme::s24())
+                    .pr(theme::s24())
+                    .pt(theme::s8())
+                    .pb(theme::s24())
+                    .child(page),
+            );
+        Some(
+            div()
+                .id("settings-float")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(gpui::black().opacity(
+                    match self.theme_mode {
+                        ThemeMode::Night => 0.45,
+                        ThemeMode::Day => 0.22,
+                    } * shown,
+                ))
+                .opacity(shown)
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.close_settings(cx)),
+                )
+                .child(card)
+                .into_any_element(),
+        )
+    }
+
+    pub(super) fn close_settings(&mut self, cx: &mut Context<Self>) {
+        if self.settings_open {
+            self.settings_open = false;
+            self.cancel_recording(cx);
+            cx.notify();
+        }
     }
 
     fn go_home(&mut self, cx: &mut Context<Self>) {
@@ -2990,8 +3222,7 @@ impl MainWindow {
                     }
                 } else if matches!(
                     self.active_page,
-                    ActivePage::Settings
-                        | ActivePage::Plugin(_)
+                    ActivePage::Plugin(_)
                         | ActivePage::Tool
                         | ActivePage::Tools
                         | ActivePage::Projects
@@ -3870,7 +4101,7 @@ impl Render for MainWindow {
             }
         }
         // Leaving Settings while recording a hotkey cancels it.
-        if self.active_page != ActivePage::Settings {
+        if !self.settings_open {
             self.cancel_recording(cx);
         }
         let pal = self.theme_mode.palette();
@@ -3991,117 +4222,6 @@ impl Render for MainWindow {
                     ),
                     None => frame.child(empty_state("This plugin isn't loaded.", pal)),
                 }
-            }
-
-            ActivePage::Settings => {
-                let data = SettingsViewData {
-                    hotkey: self.settings.hotkey.clone(),
-                    snip_hotkey: self.settings.snip_hotkey.clone(),
-                    recording: self.recording,
-                    hotkey_notes: self.hotkey_notes.clone(),
-                    start_at_login: self.settings.start_at_login,
-                    appearance: self.settings.appearance,
-                    ui_scale: self.settings.ui_scale,
-                    vault_path: self.vault.root().display().to_string(),
-                    claude_connected: self.claude_connected,
-                    claude_preview: self.claude_preview.clone(),
-                    claude_error: self.claude_error.clone(),
-                    plugins: self.plugin_settings(),
-                };
-                frame.child(
-                    SettingsPage::new(pal, data)
-                        .on_plugin(cx.listener(|this, p: &(String, bool), _, cx| {
-                            this.set_plugin_on(&p.0, p.1, cx);
-                        }))
-                        .on_plugin_action(cx.listener(|this, id: &str, window, cx| {
-                            this.plugin_action(id, window, cx);
-                        }))
-                        .on_record(cx.listener(|this, slot: &HotkeySlot, _, cx| {
-                            this.start_recording(*slot, cx);
-                        }))
-                        .on_cancel_record(cx.listener(|this, _, _, cx| this.cancel_recording(cx)))
-                        .on_snip_off(cx.listener(|this, _, _, cx| this.turn_off_snip_hotkey(cx)))
-                        .on_login(cx.listener(|this, on: &bool, _, cx| {
-                            this.set_start_at_login(*on, cx);
-                        }))
-                        .on_appearance(cx.listener(|this, app: &Appearance, window, cx| {
-                            this.set_appearance(*app, window, cx);
-                        }))
-                        .on_scale(cx.listener(|this, sc: &f32, window, cx| {
-                            this.set_scale(*sc, window, cx);
-                        }))
-                        .on_open_vault(cx.listener(|this, _, _, cx| {
-                            if let Err(e) = platform::reveal_in_explorer(this.vault.root()) {
-                                this.push_toast(e, None, None, cx);
-                            }
-                        }))
-                        .on_claude_preview(cx.listener(|this, _, _, cx| {
-                            let paths = ClaudePaths::default_paths();
-                            let Some(exe) = find_stable_inl_exe() else {
-                                this.claude_preview = None;
-                                this.claude_error = Some(INSTALL_INL_FIRST.to_string());
-                                cx.notify();
-                                return;
-                            };
-                            match setup::claude_code(&paths, &exe, true) {
-                                Ok(plan) if plan.is_empty() => {
-                                    this.claude_connected = true;
-                                    this.claude_preview = None;
-                                    this.claude_error = None;
-                                }
-                                Ok(plan) => {
-                                    this.claude_preview = Some(plan.describe());
-                                    this.claude_error = None;
-                                }
-                                Err(e) => {
-                                    this.claude_error = Some(e.to_string());
-                                }
-                            }
-                            cx.notify();
-                        }))
-                        .on_claude_apply(cx.listener(|this, _, _, cx| {
-                            let paths = ClaudePaths::default_paths();
-                            let Some(exe) = find_stable_inl_exe() else {
-                                this.claude_error = Some(INSTALL_INL_FIRST.to_string());
-                                cx.notify();
-                                return;
-                            };
-                            match setup::claude_code(&paths, &exe, true).and_then(|p| p.apply()) {
-                                Ok(_) => {
-                                    this.claude_connected = true;
-                                    this.claude_preview = None;
-                                    this.claude_error = None;
-                                    this.push_toast(
-                                        "Claude Code is connected. The old files are in backups."
-                                            .into(),
-                                        None,
-                                        None,
-                                        cx,
-                                    );
-                                }
-                                Err(e) => {
-                                    this.claude_error = Some(e.to_string());
-                                    cx.notify();
-                                }
-                            }
-                        }))
-                        .on_claude_cancel(cx.listener(|this, _, _, cx| {
-                            this.claude_preview = None;
-                            this.claude_error = None;
-                            cx.notify();
-                        }))
-                        .on_copy_mcp(cx.listener(|this, _, _, cx| {
-                            let snippet = setup::mcp_snippet(&inl_exe_for_snippets());
-                            cx.write_to_clipboard(ClipboardItem::new_string(snippet));
-                            this.push_toast("Copied the MCP snippet.".into(), None, None, cx);
-                        }))
-                        .on_copy_agents(cx.listener(|this, _, _, cx| {
-                            let block =
-                                setup::agents_block(&setup::inl_command(&inl_exe_for_snippets()));
-                            cx.write_to_clipboard(ClipboardItem::new_string(block));
-                            this.push_toast("Copied the AGENTS.md block.".into(), None, None, cx);
-                        })),
-                )
             }
 
             ActivePage::Profile
@@ -4324,6 +4444,7 @@ impl Render for MainWindow {
             .when_some(shell_menu, |el, m| el.child(m))
             .when(self.search_open, |el| el.child(self.render_go(cx)))
             .when_some(rename, |el, m| el.child(m))
+            .when_some(self.render_settings_float(window, cx), |el, m| el.child(m))
             .when_some(self.render_list_drag(cx), |el, m| el.child(m))
             .when_some(self.render_side_drag(cx), |el, m| el.child(m))
             .when(!self.toasts.is_empty(), |el| {

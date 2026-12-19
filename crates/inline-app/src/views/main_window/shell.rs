@@ -186,7 +186,6 @@ impl MainWindow {
             ActivePage::Plugin(id) => Address::Plugin(id.clone()),
             ActivePage::Tool => Address::Tool(self.tools.open.clone()?),
             ActivePage::Tools => Address::Tools,
-            ActivePage::Settings => Address::Settings,
             ActivePage::Projects => Address::Projects,
             ActivePage::Project(n) => Address::Project(n.clone(), false),
             ActivePage::ProjectAgent(n) => Address::Project(n.clone(), true),
@@ -363,6 +362,11 @@ impl MainWindow {
     ) {
         self.keyboard_focus = false;
         self.close_floats();
+        if *address == Address::Settings {
+            self.open_settings(cx);
+            return;
+        }
+        self.close_settings(cx);
         self.sync_tabs();
         if how == How::Behind {
             let title = self.title_of(address);
@@ -539,6 +543,15 @@ impl MainWindow {
     }
 
     fn pick_kind(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        if kind == Kind::Settings {
+            if self.settings_open {
+                self.close_settings(cx);
+            } else {
+                self.open_settings(cx);
+            }
+            return;
+        }
+        self.close_settings(cx);
         if kind == self.kind() && kind.has_list() && self.project_editor.is_none() {
             self.toggle_list(window, cx);
             return;
@@ -599,6 +612,10 @@ impl MainWindow {
     ) -> bool {
         let key = ev.keystroke.key.as_str();
         let mods = ev.keystroke.modifiers;
+        if key == "escape" && self.settings_open && self.recording.is_none() {
+            self.close_settings(cx);
+            return true;
+        }
         if key == "escape" && (self.shell.menu.is_some() || self.shell.list_over) {
             self.shell.menu = None;
             self.shell.list_over = false;
@@ -1237,6 +1254,7 @@ impl MainWindow {
             window.request_animation_frame();
         }
         Sidebar::new(self.theme_mode.palette(), self.kind())
+            .settings_open(self.settings_open)
             .order(order, offsets, drag.map(|d| d.kind))
             .on_kind(cx.listener(|this, kind: &Kind, window, cx| {
                 // The lifted place is drawn over the drag layer, so letting go makes a click.

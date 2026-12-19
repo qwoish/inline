@@ -332,6 +332,8 @@ impl SheetGroup {
 pub struct Sheet {
     palette: Palette,
     groups: Vec<SheetGroup>,
+    /// Inside a panel this wide (design px), which is its frame: no card of its own.
+    inside: Option<f32>,
 }
 
 impl Sheet {
@@ -339,7 +341,14 @@ impl Sheet {
         Self {
             palette,
             groups: Vec::new(),
+            inside: None,
         }
+    }
+
+    /// Drawn straight onto a panel of this width instead of on a card of its own.
+    pub fn inside(mut self, width_px: f32) -> Self {
+        self.inside = Some(width_px);
+        self
     }
 
     pub fn group(mut self, group: SheetGroup) -> Self {
@@ -363,19 +372,22 @@ impl RenderOnce for Sheet {
         let line = theme::hairline(window);
         let width = theme::layout_width(window);
         let narrow = width < theme::NARROW_WIDTH;
-        let sheet_inner = theme::column_width_for(width) - if narrow { 40.0 } else { 64.0 };
+        let sheet_inner = match self.inside {
+            Some(w) => w,
+            None => theme::column_width_for(width) - if narrow { 40.0 } else { 64.0 },
+        };
         let stacked = sheet_inner < theme::SHEET_STACK_WIDTH;
 
-        let mut sheet = div()
-            .w_full()
-            .px(theme::sheet_pad_x(narrow))
-            .py(theme::sheet_pad_y())
-            .rounded(theme::r_card())
-            .bg(pal.surface)
-            .border(line)
-            .border_color(pal.edge)
-            .flex()
-            .flex_col();
+        let mut sheet = div().w_full().flex().flex_col();
+        if self.inside.is_none() {
+            sheet = sheet
+                .px(theme::sheet_pad_x(narrow))
+                .py(theme::sheet_pad_y())
+                .rounded(theme::r_card())
+                .bg(pal.surface)
+                .border(line)
+                .border_color(pal.edge);
+        }
 
         for (i, group) in self.groups.into_iter().enumerate() {
             let heading = group.heading.map(|h| {
