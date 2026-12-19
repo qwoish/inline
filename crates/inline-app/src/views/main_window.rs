@@ -1237,6 +1237,7 @@ impl MainWindow {
                 return;
             }
         }
+        self.shell.notes_changed();
         self.local_search = None;
         self.local_search_pending = false;
         self.local_search_revision += 1;
@@ -4108,9 +4109,10 @@ impl Render for MainWindow {
         let pal = self.theme_mode.palette();
         self.sync_tabs();
         self.tidy_boards(window, cx);
-        theme::set_beside_the_page(self.sidebar_px(window));
+        theme::set_beside_the_page(self.beside_the_page_px(window));
         let title_bar = self.render_title_bar(window, cx);
         let sidebar = self.render_sidebar(window, cx);
+        let note_list = self.render_note_list(window, cx);
 
         let frame = PageFrame::new(self.scroll_handle.clone());
         let content = match &self.active_page {
@@ -4335,6 +4337,7 @@ impl Render for MainWindow {
             .flex()
             .overflow_hidden()
             .child(sidebar)
+            .children(note_list)
             .child(body);
 
         let profile_add = (self.profile_add_open

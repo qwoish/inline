@@ -16,6 +16,7 @@ pub mod make_menu;
 pub mod markup_stage;
 pub mod markup_tools;
 pub mod needs_you;
+pub mod note_list;
 pub mod notes;
 pub mod opened_rule;
 pub mod plugin_page;

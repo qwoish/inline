@@ -13,9 +13,10 @@ use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, Pixels, Point, ScrollHandle, Styled,
     Window, point,
 };
-use inline_core::Target;
+use inline_core::{NoteFilter, Target};
 
 use super::{ActivePage, MainWindow};
+use crate::components::note_list::{ListGroup, ListRow, NoteList};
 use crate::components::sidebar;
 use crate::components::{
     ActionMenu, GoHandler, GoMenuHandler, GoPanel, GoPanelRow, How, Make, PlaceRow, Sidebar,
@@ -27,12 +28,16 @@ use crate::theme;
 
 /// How many rows Go to anything shows.
 const FOUND: usize = 40;
+/// How many notes the list beside the page shows before it points at all of them.
+const LISTED: usize = 60;
 
 pub(super) struct ShellUi {
     pub tabs: Tabs,
     /// Where each kind was last, so its sidebar button goes back there.
     last: HashMap<Kind, Address>,
     menu: Option<(MenuFor, Point<Pixels>)>,
+    /// The notes beside the page, kept until a note changes.
+    notes: Option<Vec<ListGroup>>,
     /// What Go to anything picks opens in a new tab (`+` and Ctrl+T).
     new_tab: bool,
     found: Vec<Found>,
@@ -45,6 +50,7 @@ impl ShellUi {
             tabs: Tabs::restore(&settings.tabs, settings.tab),
             last: HashMap::new(),
             menu: None,
+            notes: None,
             new_tab: false,
             found: Vec::new(),
             found_scroll: ScrollHandle::new(),
@@ -54,6 +60,11 @@ impl ShellUi {
     /// Where this kind was last.
     pub fn last(&self, kind: Kind) -> Option<&Address> {
         self.last.get(&kind)
+    }
+
+    /// A note changed, so the list beside the page is read again when it's next drawn.
+    pub fn notes_changed(&mut self) {
+        self.notes = None;
     }
 }
 
@@ -583,6 +594,85 @@ impl MainWindow {
         }
         cx.stop_propagation();
         true
+    }
+
+    // ---- The notes beside the page ---------------------------------------------------------
+
+    /// Whether the notes show beside the page: in Notes, when the window has the room.
+    pub(super) fn note_list_shown(&self, window: &Window) -> bool {
+        matches!(self.active_page, ActivePage::Notes | ActivePage::Note(_))
+            && theme::window_width(window) >= theme::LIST_FLOATS_PX
+    }
+
+    /// Everything beside the page, in design px: the sidebar, and the notes when they show.
+    pub(super) fn beside_the_page_px(&self, window: &Window) -> f32 {
+        self.sidebar_px(window)
+            + if self.note_list_shown(window) {
+                theme::LIST_PX
+            } else {
+                0.0
+            }
+    }
+
+    fn note_groups(&mut self) -> Vec<ListGroup> {
+        if let Some(groups) = &self.shell.notes {
+            return groups.clone();
+        }
+        let mut all = self.vault.note_list(NoteFilter::All);
+        all.reverse(); // newest first
+        let row = |s: &inline_core::NoteSummary| ListRow {
+            address: Address::Note(s.id.clone()),
+            title: s.title.clone(),
+        };
+        let group = |heading: &str, rows: Vec<ListRow>| ListGroup {
+            heading: heading.into(),
+            rows,
+        };
+        let notes = || all.iter().filter(|s| !s.letter);
+        let letters: Vec<_> = all.iter().filter(|s| s.letter).collect();
+        let pinned: Vec<ListRow> = notes().filter(|s| s.pinned).map(row).collect();
+        let mut recent: Vec<ListRow> = notes()
+            .filter(|s| !s.pinned)
+            .take(LISTED)
+            .map(row)
+            .collect();
+        if recent.len() == LISTED || letters.len() > LISTED {
+            recent.push(ListRow {
+                address: Address::Notes,
+                title: "All notes and letters".into(),
+            });
+        }
+        let groups = vec![
+            group("Pinned", pinned),
+            group("Recent", recent),
+            group(
+                "Letters",
+                letters.into_iter().take(LISTED).map(row).collect(),
+            ),
+        ];
+        self.shell.notes = Some(groups.clone());
+        groups
+    }
+
+    pub(super) fn render_note_list(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<NoteList> {
+        if !self.note_list_shown(window) {
+            return None;
+        }
+        let groups = self.note_groups();
+        let here = self.shell.tabs.here().clone();
+        Some(
+            NoteList::new(self.theme_mode.palette(), groups, here)
+                .on_add(Box::new(cx.listener(|this, _, window, cx| {
+                    this.keyboard_focus = false;
+                    this.new_note(None, window, cx)
+                })))
+                .on_go(self.go_handler(cx))
+                .on_menu(self.go_menu_handler(cx)),
+        )
     }
 
     // ---- The sidebar's places --------------------------------------------------------------

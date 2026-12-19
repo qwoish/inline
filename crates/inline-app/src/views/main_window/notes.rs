@@ -231,6 +231,7 @@ impl MainWindow {
     /// Reloads whatever notes the open page shows, after a save or a change on disk.
     pub(super) fn reload_notes(&mut self, cx: &mut Context<Self>) {
         *self.notes.item_notes.borrow_mut() = None;
+        self.shell.notes_changed();
         match self.active_page.clone() {
             ActivePage::Notes => self.notes.model = NotesModel::load(&self.vault),
             ActivePage::Note(id) => {
