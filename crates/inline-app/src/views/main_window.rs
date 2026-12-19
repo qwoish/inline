@@ -4312,6 +4312,8 @@ impl Render for MainWindow {
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, _, _| this.strip_up()),
             )
+            // The notes list is part of the Notes page, so it sits inside the page's panel.
+            .children(note_list)
             .child(
                 div()
                     .flex_1()
@@ -4337,7 +4339,6 @@ impl Render for MainWindow {
             .flex()
             .overflow_hidden()
             .child(sidebar)
-            .children(note_list)
             .child(body);
 
         let profile_add = (self.profile_add_open

@@ -169,15 +169,15 @@ impl RenderOnce for NoteList {
             }
         }
 
-        // A line down its left edge keeps it apart from the sidebar's names: two columns of
-        // words side by side otherwise read as one.
+        // It sits inside the page's panel, split from the page by a line that meets the
+        // panel's own top edge, so it reads as part of Notes rather than more sidebar.
         div()
             .flex_shrink_0()
             .w(theme::r(theme::LIST_PX))
             .h_full()
-            .border_l(theme::hairline(window))
+            .border_r(theme::hairline(window))
             .border_color(pal.line)
-            .pt(theme::s4())
+            .pt(theme::s12())
             .pb(theme::s8())
             .pl(theme::r(PAD_L))
             .pr(theme::r(PAD_R))
