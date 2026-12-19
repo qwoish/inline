@@ -156,6 +156,39 @@ pub fn shape(path: &Path) -> f32 {
     s
 }
 
+/// What to show for the first `most` different pictures, from each original and what stands
+/// for it. A rule and a saved picture often share one, and a cover that shows it twice looks
+/// broken. Originals are compared, since only some have a small copy yet, and read once.
+pub fn different<'a>(
+    pictures: impl IntoIterator<Item = (&'a Path, &'a Path)>,
+    most: usize,
+) -> Vec<PathBuf> {
+    static PRINTS: LazyLock<Mutex<HashMap<PathBuf, u64>>> = LazyLock::new(Mutex::default);
+    let mut prints = PRINTS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut seen = Vec::new();
+    let mut out = Vec::new();
+    for (path, shown) in pictures {
+        if out.len() == most {
+            break;
+        }
+        let print = prints.get(path).copied().or_else(|| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            std::hash::Hash::hash(&fs::read(path).ok()?, &mut h);
+            let print = std::hash::Hasher::finish(&h);
+            prints.insert(path.to_path_buf(), print);
+            Some(print)
+        });
+        if let Some(print) = print {
+            if seen.contains(&print) {
+                continue;
+            }
+            seen.push(print);
+        }
+        out.push(shown.to_path_buf());
+    }
+    out
+}
+
 fn build_thumb(dir: &Path, src: &Path, key: &str) -> Option<PathBuf> {
     let _ = fs::create_dir_all(dir);
     let img = image::open(src).ok()?;
@@ -253,6 +286,21 @@ mod tests {
             Rgba([(x % 255) as u8, (y % 255) as u8, 128, alpha])
         });
         img.save(path).unwrap();
+    }
+
+    #[test]
+    fn a_picture_kept_twice_counts_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let put = |name: &str, body: &str| {
+            let p = dir.path().join(name);
+            fs::write(&p, body).unwrap();
+            p
+        };
+        let (a, again, b) = (put("a", "dunes"), put("b", "dunes"), put("c", "metal"));
+        let (small, gone) = (dir.path().join("small"), dir.path().join("gone"));
+        let all: [(&Path, &Path); 4] = [(&a, &small), (&again, &again), (&b, &b), (&gone, &gone)];
+        assert_eq!(different(all, 3), [small.clone(), b.clone(), gone.clone()]);
+        assert_eq!(different(all, 1), [small]);
     }
 
     #[test]

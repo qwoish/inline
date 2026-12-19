@@ -3297,9 +3297,8 @@ impl MainWindow {
             .photos
             .iter()
             .filter(|p| p.kind == inline_core::PhotoKind::Liked)
-            .take(3)
-            .map(|p| p.thumb_path.clone())
-            .collect();
+            .map(|p| (p.image_path.as_path(), p.thumb_path.as_path()));
+        let liked = crate::thumbs::different(liked, 3);
         let cover = Cover::new(
             pal,
             self.page.profile_name.clone(),
