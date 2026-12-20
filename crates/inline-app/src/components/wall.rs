@@ -1,5 +1,5 @@
-//! Pictures and websites as a wall: each at its own shape, close together,
-//! with your words on top when you point at one. Opening one shows it large over the page,
+//! Pictures and websites as a wall: each at its own shape, close together.
+//! Pointed at, a picture eases up and its words come in under it, inside the tile. Opening one shows it large over the page,
 //! so nothing on the wall moves.
 
 use std::path::PathBuf;
@@ -41,6 +41,9 @@ pub struct WallTile {
     pub id: String,
     pub face: TileFace,
 }
+
+/// The room a picture's words take at the foot of its tile while it's pointed at.
+const WORDS_PX: f32 = 46.0;
 
 #[derive(IntoElement)]
 pub struct Wall {
@@ -155,7 +158,6 @@ impl Wall {
     ) -> AnyElement {
         let id = ElementId::Name(format!("wall-{}", tile.id).into());
         let (h, on_hover) = motion::hover(id.clone(), window, cx);
-        let line = theme::hairline(window);
         let pick = self.on_select.clone();
         let menu = self.on_menu.clone();
         let key = tile.id.clone();
@@ -191,62 +193,64 @@ impl Wall {
                 } else {
                     words.clone()
                 };
+                // Pointed at, the picture eases up and its words come into the room it leaves
+                // at the foot of the tile, on the tile's own ground: the tile keeps its size and
+                // nothing covers the picture.
+                let cap = WORDS_PX.min(height * 0.45);
                 el.h(theme::r(height))
                     .bg(pal.surface)
                     .child(
-                        img(path.clone())
-                            .size_full()
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(theme::r(height - cap * h))
+                            .overflow_hidden()
                             .rounded(theme::r(theme::WALL_CORNER_PX))
-                            .object_fit(ObjectFit::Cover)
-                            .grayscale(*disliked && h < 0.5),
+                            .child(
+                                img(path.clone())
+                                    .size_full()
+                                    .object_fit(ObjectFit::Cover)
+                                    .grayscale(*disliked && h < 0.5),
+                            )
+                            .children(marks.as_deref().and_then(|p| {
+                                crate::components::markup_stage::marks_over(
+                                    p,
+                                    crate::components::markup_stage::Fit::Cover,
+                                )
+                            })),
                     )
-                    .children(marks.as_deref().and_then(|p| {
-                        crate::components::markup_stage::marks_over(
-                            p,
-                            crate::components::markup_stage::Fit::Cover,
-                        )
-                    }))
                     .child(
                         div()
                             .absolute()
-                            .inset_0()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .h(theme::r(cap))
                             .opacity(h)
-                            .px(theme::s16())
-                            .py(theme::s16())
+                            .px(theme::s12())
                             .flex()
                             .flex_col()
-                            .justify_end()
-                            .rounded(theme::r(theme::WALL_CORNER_PX))
-                            .bg(theme::under_words())
+                            .justify_center()
                             .child(
                                 div()
                                     .w_full()
-                                    .text_token(theme::LEAD)
-                                    .text_color(theme::on_picture())
-                                    .line_clamp(5)
-                                    .text_ellipsis()
+                                    .text_token(theme::SMALL_MEDIUM)
+                                    .text_color(pal.text)
+                                    .truncate()
                                     .child(SharedString::from(words)),
                             )
                             .when(!under.is_empty(), |el| {
                                 el.child(
                                     div()
                                         .w_full()
-                                        .pt(theme::s4())
                                         .text_token(theme::SMALL)
-                                        .text_color(theme::on_picture().opacity(0.76))
-                                        .line_clamp(2)
-                                        .text_ellipsis()
+                                        .text_color(pal.muted)
+                                        .truncate()
                                         .child(SharedString::from(under.clone())),
                                 )
                             }),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .rounded(theme::r(theme::WALL_CORNER_PX))
-                            .border(line)
-                            .border_color(pal.line),
                     )
                     .into_any_element()
             }
