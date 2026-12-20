@@ -784,6 +784,8 @@ impl MainWindow {
         }
         self.boards.place_asked = None;
         self.persist_settings();
+        // Grid or Board, it opens at its top, so the cover doesn't move.
+        self.scroll_handle.set_offset(gpui::Point::default());
         cx.notify();
     }
 

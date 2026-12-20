@@ -105,6 +105,9 @@ pub struct Cover {
     editor: Option<AnyElement>,
     on_edit: Option<ClickHandler>,
     actions: Vec<AnyElement>,
+    /// Kept room after the actions for what another view of the place shows there, drawn
+    /// as nothing: every view then wraps at the same width and keeps the same height.
+    room: Vec<AnyElement>,
     pictures: Vec<PathBuf>,
     low: bool,
     /// What kind of place it is, above its name: an icon and a word.
@@ -127,6 +130,7 @@ impl Cover {
             editor: None,
             on_edit: None,
             actions: Vec::new(),
+            room: Vec::new(),
             pictures: Vec::new(),
             low: false,
             kind: None,
@@ -166,6 +170,13 @@ impl Cover {
 
     pub fn action(mut self, el: impl IntoElement) -> Self {
         self.actions.push(el.into_any_element());
+        self
+    }
+
+    /// Room for an action another view of this place shows: the element is laid out for its
+    /// width and never drawn, clicked or reached with Tab.
+    pub fn action_room(mut self, el: impl IntoElement) -> Self {
+        self.room.push(el.into_any_element());
         self
     }
 
@@ -262,6 +273,7 @@ impl RenderOnce for Cover {
                 .items_center()
                 .gap(theme::s12())
                 .children(self.actions)
+                .children(self.room.into_iter().map(|r| div().invisible().child(r)))
         });
         // The band, and inside it the same column as the guide under it.
         let band = div()
@@ -290,7 +302,10 @@ impl RenderOnce for Cover {
                         .justify_between()
                         .gap_x(theme::s16())
                         .child(tabs)
-                        .children(actions.map(|a| a.pb(theme::s8()))),
+                        // One height for the actions on every view, whatever they hold: a
+                        // switch's hairline border is taller than a button, and the tabs'
+                        // underline and the body under the cover would move by it.
+                        .children(actions.map(|a| a.h(theme::ctl_height()).mb(theme::s8()))),
                 ),
             ),
             None => (actions, None),

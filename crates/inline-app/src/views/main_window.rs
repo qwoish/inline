@@ -2210,6 +2210,8 @@ impl MainWindow {
         self.inbox_open = false;
         self.profile_add_open = false;
         self.copied = false;
+        // Every view of a place opens at its top, so the cover is where it was on the last.
+        self.scroll_handle.set_offset(gpui::Point::default());
         cx.notify();
     }
 
@@ -3617,21 +3619,21 @@ impl MainWindow {
             .tabs(modes)
             .action(add);
         // References as a grid or as a board, remembered for each profile. After Add, so
-        // nothing before it moves.
+        // nothing before it moves. The other views keep its room, drawn as nothing, so the
+        // cover wraps at the same width and keeps one height on every view.
+        let as_board = Segmented::new(
+            "references-as",
+            vec!["Grid".into(), "Board".into()],
+            usize::from(self.place_shown().is_some()),
+            pal,
+        );
         let cover = if self.active_page == ActivePage::Gallery {
-            let on = self.place_shown().is_some();
-            cover.action(
-                Segmented::new(
-                    "references-as",
-                    vec!["Grid".into(), "Board".into()],
-                    usize::from(on),
-                    pal,
-                )
-                .on_select(cx.listener(|this, i: &usize, _, cx| {
-                    this.keyboard_focus = false;
-                    this.set_references_board(*i == 1, cx);
-                })),
-            )
+            cover.action(as_board.on_select(cx.listener(|this, i: &usize, _, cx| {
+                this.keyboard_focus = false;
+                this.set_references_board(*i == 1, cx);
+            })))
+        } else if has_photos {
+            cover.action_room(as_board)
         } else {
             cover
         };
@@ -3883,6 +3885,8 @@ impl MainWindow {
             if want_agent != matches!(this.active_page, ActivePage::ProjectAgent(_)) {
                 this.toggle_project_agent(cx);
             }
+            // Every view opens at its top, so the cover stays where it was.
+            this.scroll_handle.set_offset(gpui::Point::default());
             cx.notify();
         }));
         let mut cover = Cover::new(pal, m.title.clone(), m.purpose.clone().unwrap_or_default())
