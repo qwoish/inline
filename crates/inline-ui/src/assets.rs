@@ -1,4 +1,5 @@
-//! Embedded fonts (Geist Sans & Mono) and drawn SVG icons (Lucide + Windows caption shapes).
+//! Embedded fonts (Geist Sans & Mono, and a board's Excalifont, Nunito and Comic Shanns) and
+//! drawn SVG icons (Lucide + Windows caption shapes).
 
 use std::borrow::Cow;
 
@@ -9,6 +10,11 @@ const SANS_500: &[u8] = include_bytes!("../assets/fonts/Geist-Medium.ttf");
 const SANS_600: &[u8] = include_bytes!("../assets/fonts/Geist-SemiBold.ttf");
 const MONO_400: &[u8] = include_bytes!("../assets/fonts/GeistMono-Regular.ttf");
 const MONO_500: &[u8] = include_bytes!("../assets/fonts/GeistMono-Medium.ttf");
+// A board's hand fonts, from Excalidraw 0.18.1's package:
+// Excalifont, its hand-drawn default; Nunito (OFL); Comic Shanns (MIT), for code.
+const HAND: &[u8] = include_bytes!("../assets/fonts/Excalifont-Regular.ttf");
+const NUNITO: &[u8] = include_bytes!("../assets/fonts/Nunito-Regular.ttf");
+const COMIC_SHANNS: &[u8] = include_bytes!("../assets/fonts/ComicShanns-Regular.ttf");
 
 // Drawn SVG icons: Lucide (ISC) normalized to 1.5 px stroke with round caps,
 // plus the 10 px Windows 11 caption button shapes. GPUI tints the rendered alpha mask via text_color.
@@ -191,5 +197,8 @@ pub fn register_fonts(cx: &App) -> Result<()> {
         Cow::Borrowed(SANS_600),
         Cow::Borrowed(MONO_400),
         Cow::Borrowed(MONO_500),
+        Cow::Borrowed(HAND),
+        Cow::Borrowed(NUNITO),
+        Cow::Borrowed(COMIC_SHANNS),
     ])
 }

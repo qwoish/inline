@@ -1,0 +1,48 @@
+Board fonts: where they come from and their licences
+=====================================================
+
+These three fonts are the ones Excalidraw draws text with. They came from the
+@excalidraw/excalidraw@0.18.1 npm package (dist/prod/fonts/*), which ships each
+family as split WOFF2 files. Each family's pieces were turned into TTF with
+fontTools (+ brotli) and merged into one file, because GPUI loads TTF.
+
+Excalifont-Regular.ttf
+  Excalidraw's hand-drawn font. Name table: "Copyright (c) 2024 by Excalidraw.
+  All rights reserved." The font file names no licence; Excalidraw ships it in
+  its MIT-licensed package (github.com/excalidraw/excalidraw). See
+  DECISIONS.md: fine for this personal build; check its licence before Inline
+  is distributed.
+
+Nunito-Regular.ttf
+  Copyright 2014 The Nunito Project Authors (github.com/googlefonts/nunito).
+  SIL Open Font License 1.1 (https://openfontlicense.org), the same licence
+  as Geist; its full text is in OFL-Geist.txt beside this file.
+
+ComicShanns-Regular.ttf
+  MIT licence, as written in the font's own name table:
+
+  MIT License
+  
+  Copyright (c) 2018 Shannon Miwa
+  Copyright (c) 2023 Jesus Gonzalez
+  Copyright (c) 2023 Rodrigo Batista de Moraes
+  Copyright (c) 2024 Fini Jastrow
+  Copyright (c) 2024 Kyle Beechly
+  
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+  
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+  
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
