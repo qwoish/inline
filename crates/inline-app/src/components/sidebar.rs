@@ -368,7 +368,8 @@ impl Sidebar {
         self.folded.iter().any(|f| f == key)
     }
 
-    /// A heading over a group of rows: its name, the arrow that folds it, and its add button.
+    /// A heading over a group of rows: its name, the arrow that folds it (shown while the mouse
+    /// is over the heading), and its add button.
     /// A name with a page of its own (`to`) lights under the mouse and opens that page; one
     /// without, such as Library, folds the group like its arrow.
     fn caption(
@@ -406,6 +407,9 @@ impl Sidebar {
                 theme::mix(pal.muted, pal.text, h)
             })
             .child(label);
+        // The arrow shows only while the mouse is over the heading.
+        let row_id = ElementId::Name(format!("side-caprow-{key}").into());
+        let (row_h, on_row_hover) = motion::hover(row_id.clone(), window, cx);
         let fold = self.on_fold.clone();
         let name = match to {
             Some(to) => {
@@ -430,6 +434,7 @@ impl Sidebar {
             div()
                 .id(id)
                 .flex_shrink_0()
+                .opacity(row_h)
                 .size(theme::r(22.0))
                 .flex()
                 .items_center()
@@ -452,6 +457,8 @@ impl Sidebar {
                 )
         });
         div()
+            .id(row_id)
+            .on_hover(on_row_hover)
             .flex_shrink_0()
             .h(theme::r(30.0))
             .mt(theme::s12())
