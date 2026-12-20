@@ -23,9 +23,9 @@ use crate::components::{
     HotkeyNote, IndexHandler, InlineEditor, LineAnchors, MotionPrefs, NOTES_PLACEHOLDER,
     OpenedRule, PageFrame, PlaceTabs, PluginPage, ProfileSection, ProjectOverview, RequestPage,
     RuleRow, RuleShape, Segmented, SettingsPage, SettingsViewData, Steps, StrHandler,
-    TitleBarAnchors, ToastItem, ToastStack, WaitingLine, Wall, card_pairs, count_word,
-    dismiss_layer, empty_state, float_at, guide_column, guide_part, guide_width, page_stack,
-    said_stack, sentence_case, side_by_side, sync_component_theme,
+    TitleBarAnchors, ToastItem, ToastStack, Vow, WaitingLine, Wall, count_word, dismiss_layer,
+    empty_state, float_at, guide_column, guide_part, guide_width, page_stack, reading_column,
+    reading_width, said_stack, sentence_case, side_by_side, sync_component_theme, vow_lines,
 };
 use crate::hotkey_tray::{AppEvent, HotkeySlot, HotkeyTrayHandle};
 use crate::keys::{self, Hotkey, Mods};
@@ -3650,6 +3650,15 @@ impl MainWindow {
             return self.render_place_page(cover.into_any_element());
         }
         let body = self.profile_body(window, cx);
+        // The guide's words read in one narrow column; the other views keep the wide one.
+        if self.active_page == ActivePage::Profile {
+            let about = self.profile_about(window, cx);
+            let mut parts = vec![cover.into_any_element(), reading_column(body)];
+            if !about.is_empty() {
+                parts.push(guide_column(about));
+            }
+            return page_stack(parts);
+        }
         page_stack(vec![cover.into_any_element(), guide_column(body)])
     }
 
@@ -3762,7 +3771,7 @@ impl MainWindow {
         }
 
         let mut flat_idx = 0usize;
-        let room = guide_width(window);
+        let room = reading_width(window);
         let (mut taste, mut vows, mut lists) = (Vec::new(), Vec::new(), Vec::new());
         let mut steps = None;
         let mut ask = None;
@@ -3771,8 +3780,9 @@ impl MainWindow {
                 "How to work" => RuleShape::Step(0),
                 "Likes" => RuleShape::Said { liked: true },
                 "Dislikes" => RuleShape::Said { liked: false },
-                "Always" | "Ask me first" => RuleShape::Vow { raised: true },
-                "Never" => RuleShape::Vow { raised: false },
+                "Always" => RuleShape::Vow(Vow::Always),
+                "Never" => RuleShape::Vow(Vow::Never),
+                "Ask me first" => RuleShape::Vow(Vow::Ask),
                 _ => RuleShape::Plain,
             };
             let mut rows = Vec::with_capacity(sec.rows.len());
@@ -3810,27 +3820,14 @@ impl MainWindow {
                     pal,
                     said_stack(rows),
                 )),
-                RuleShape::Vow { .. } => {
-                    let icon = match sec.label.as_str() {
-                        "Always" => assets::CHECK,
-                        "Never" => assets::CLOSE,
-                        _ => assets::INBOX,
-                    };
-                    // Always and Never side by side; Ask me first under them, its cards in pairs.
-                    if sec.label == "Ask me first" {
-                        ask = Some(guide_part(
-                            sec.label.clone(),
-                            Some(icon),
-                            pal,
-                            card_pairs(rows, theme::VOW_MIN_PX, room),
-                        ));
+                // Always, Never, then Ask me first, one under another: each rule a line with
+                // its mark, so the heading needs none.
+                RuleShape::Vow(vow) => {
+                    let part = guide_part(sec.label.clone(), None, pal, vow_lines(rows));
+                    if vow == Vow::Ask {
+                        ask = Some(part);
                     } else {
-                        vows.push(guide_part(
-                            sec.label.clone(),
-                            Some(icon),
-                            pal,
-                            said_stack(rows),
-                        ));
+                        vows.push(part);
                     }
                 }
                 RuleShape::Plain => {
@@ -3842,9 +3839,7 @@ impl MainWindow {
         if !taste.is_empty() {
             out.push(side_by_side(taste, theme::TASTE_MIN_PX, room));
         }
-        if !vows.is_empty() {
-            out.push(side_by_side(vows, theme::VOW_MIN_PX, room));
-        }
+        out.extend(vows);
         out.extend(ask);
         out.extend(lists);
         if !rendered_edit_row
@@ -3858,11 +3853,19 @@ impl MainWindow {
                     .into_any_element(),
             );
         }
-        if !self.review_mode {
-            let target = inline_core::Target::Profile(self.page.profile_name.clone());
-            out.extend(self.render_about(&target, window, cx));
-        }
         out
+    }
+
+    /// What's about this profile elsewhere in Inline, under its guide at full width.
+    fn profile_about(&self, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        if self.review_mode
+            || self.active_page != ActivePage::Profile
+            || self.page.load_error.is_some()
+        {
+            return Vec::new();
+        }
+        let target = inline_core::Target::Profile(self.page.profile_name.clone());
+        self.render_about(&target, window, cx)
     }
 }
 

@@ -705,6 +705,9 @@ pub const COVER_WORDS_PX: f32 = 260.0;
 /// the height of a picture over your words.
 pub const GUIDE_MAX_PX: f32 = 1188.0;
 pub const GUIDE_GAP_PX: f32 = 40.0;
+/// A guide's words: how wide they run at most, and the room between their parts.
+pub const GUIDE_READ_PX: f32 = 640.0;
+pub const GUIDE_READ_GAP_PX: f32 = 28.0;
 pub const STEP_MIN_PX: f32 = 200.0;
 pub const TASTE_MIN_PX: f32 = 320.0;
 pub const VOW_MIN_PX: f32 = 220.0;

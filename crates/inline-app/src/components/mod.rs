@@ -46,8 +46,8 @@ pub use capture_panel::{CaptureKind, CaptureMenu, CapturePanelView, MenuRow};
 pub use gallery::{AddPhotoCard, PhotoPanel};
 pub use go_panel::{GoPanel, GoPanelRow, name_panel};
 pub use guide::{
-    Cover, GuideRule, PlaceTabs, RuleShape, Steps, card_pairs, guide_column, guide_part,
-    guide_width, said_stack, side_by_side,
+    Cover, GuideRule, PlaceTabs, RuleShape, Steps, Vow, guide_column, guide_part, guide_width,
+    reading_column, reading_width, said_stack, side_by_side, vow_lines,
 };
 pub use home_page::HomePage;
 pub use inline_editor::InlineEditor;

@@ -416,6 +416,34 @@ pub fn guide_column(parts: Vec<AnyElement>) -> AnyElement {
         .into_any_element()
 }
 
+/// A guide's words, in a column narrow enough to read: it starts on the same edge as the
+/// cover's words and the page's other parts, and stops at a reading width.
+pub fn reading_column(parts: Vec<AnyElement>) -> AnyElement {
+    div()
+        .w_full()
+        .max_w(theme::r(theme::GUIDE_MAX_PX))
+        .mx_auto()
+        .px(theme::r(theme::COVER_PAD_PX))
+        .pt(theme::r(theme::GUIDE_READ_GAP_PX))
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .w(theme::r(theme::GUIDE_READ_PX))
+                .max_w_full()
+                .flex()
+                .flex_col()
+                .gap(theme::r(theme::GUIDE_READ_GAP_PX))
+                .children(parts),
+        )
+        .into_any_element()
+}
+
+/// The reading column's inside width in design px.
+pub fn reading_width(window: &Window) -> f32 {
+    guide_width(window).min(theme::GUIDE_READ_PX)
+}
+
 /// The guide column's inside width in design px, for laying cards out.
 pub fn guide_width(window: &Window) -> f32 {
     theme::layout_width(window).min(theme::GUIDE_MAX_PX) - theme::COVER_PAD_PX * 2.0
@@ -479,28 +507,15 @@ pub fn side_by_side(columns: Vec<AnyElement>, min_px: f32, width_px: f32) -> Any
         .into_any_element()
 }
 
-/// Cards in two columns, filled row by row, one column when there's no room.
-pub fn card_pairs(cards: Vec<AnyElement>, min_px: f32, width_px: f32) -> AnyElement {
-    let gap = theme::COVER_PAD_PX;
-    if (width_px - gap) / 2.0 < min_px {
-        return said_stack(cards).into_any_element();
-    }
-    let (mut left, mut right) = (Vec::new(), Vec::new());
-    for (i, c) in cards.into_iter().enumerate() {
-        if i % 2 == 0 {
-            left.push(c)
-        } else {
-            right.push(c)
-        }
-    }
-    side_by_side(
-        vec![
-            said_stack(left).into_any_element(),
-            said_stack(right).into_any_element(),
-        ],
-        min_px,
-        width_px,
-    )
+/// Always, Never or Ask me first: its rules as lines, close together.
+pub fn vow_lines(rows: Vec<AnyElement>) -> AnyElement {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(theme::r(2.0))
+        .children(rows)
+        .into_any_element()
 }
 
 /// Cards of what you said, one under another.
@@ -522,9 +537,17 @@ pub enum RuleShape {
     Step(usize),
     /// Something you like, or don't: its picture and your words.
     Said { liked: bool },
-    /// A rule that always holds, as a card: raised for Always and Ask me first, outlined
-    /// for Never, like You like and You don't.
-    Vow { raised: bool },
+    /// A rule that always holds, as a line with its mark: Always, Never or Ask me first. Its
+    /// first line reads in full, the rest small and grey under it.
+    Vow(Vow),
+}
+
+/// Which promise a rule is, and so its mark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Vow {
+    Always,
+    Never,
+    Ask,
 }
 
 /// A rule's first line and the rest: the first line runs to the first colon or full stop
@@ -600,7 +623,7 @@ impl RenderOnce for GuideRule {
             RuleShape::Step(n) => head
                 .relative()
                 .px(theme::s12())
-                .py(theme::s12())
+                .py(theme::s8())
                 .rounded(theme::r_row())
                 .bg(theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, on))
                 .flex()
@@ -696,41 +719,56 @@ impl RenderOnce for GuideRule {
                     .when_some(opened, |el, o| el.child(div().px(theme::s20()).child(o)))
                     .into_any_element()
             }
-            RuleShape::Vow { raised } => {
+            RuleShape::Vow(vow) => {
                 let (first, rest) = first_line(&self.text);
+                let (mark, tint) = match vow {
+                    Vow::Always => (assets::CHECK, pal.ink),
+                    Vow::Never => (assets::CLOSE, pal.danger),
+                    Vow::Ask => (assets::INBOX, pal.muted),
+                };
                 div()
                     .relative()
                     .w_full()
-                    .rounded(theme::r_card())
-                    .border(line)
-                    .border_color(theme::mix(
-                        if raised { pal.line } else { pal.line_strong },
-                        pal.muted,
-                        on * 0.5,
-                    ))
-                    .when(raised, |el| el.bg(pal.surface))
-                    .when(focused, |el| el.child(focus_ring(pal, theme::r_card())))
+                    .rounded(theme::r_row())
+                    .bg(theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, on))
+                    .when(focused, |el| el.child(focus_ring(pal, theme::r_row())))
                     .child(
-                        head.px(theme::s16())
-                            .pt(theme::s12())
-                            .pb(theme::s16())
+                        head.px(theme::s12())
+                            .py(theme::s8())
+                            .flex()
+                            .items_start()
+                            .gap(theme::s12())
                             .child(
                                 div()
-                                    .text_token(theme::QUOTE)
-                                    .text_color(pal.text)
-                                    .child(SharedString::from(first)),
+                                    .flex_shrink_0()
+                                    .w(theme::r(16.0))
+                                    .pt(theme::r(4.0))
+                                    .child(
+                                        svg().path(mark).size(theme::icon_small()).text_color(tint),
+                                    ),
                             )
-                            .when_some(rest, |el, t| {
-                                el.child(
-                                    div()
-                                        .pt(theme::s4())
-                                        .text_token(theme::BODY)
-                                        .text_color(pal.muted)
-                                        .child(SharedString::from(t)),
-                                )
-                            }),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_token(theme::LEAD.with_weight(FontWeight::NORMAL))
+                                            .text_color(pal.text)
+                                            .child(SharedString::from(first)),
+                                    )
+                                    .when_some(rest, |el, t| {
+                                        el.child(
+                                            div()
+                                                .pt(theme::r(2.0))
+                                                .text_token(theme::SMALL)
+                                                .text_color(pal.muted)
+                                                .child(SharedString::from(t)),
+                                        )
+                                    }),
+                            ),
                     )
-                    .when_some(opened, |el, o| el.child(div().px(theme::s16()).child(o)))
+                    .when_some(opened, |el, o| el.child(div().pl(theme::r(40.0)).child(o)))
                     .into_any_element()
             }
             RuleShape::Plain => div()
