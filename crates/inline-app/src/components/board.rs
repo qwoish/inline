@@ -715,42 +715,59 @@ impl BoardView {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.writing = false;
-                match done {
-                    Ok(done) => {
-                        if record && !done.undo.is_empty() {
-                            this.undo.push(Undo::Edits(done.undo));
-                        }
-                        for s in done.skipped {
-                            cx.emit(BoardEvent::Say(s));
-                        }
-                        if done.to_place > 0 {
-                            this.tray_open = true;
-                        }
-                        let made: Vec<String> = done.ids.into_iter().flatten().collect();
-                        if select && !made.is_empty() {
-                            let edges: Vec<String> = made
-                                .iter()
-                                .filter(|id| done.board.edges.iter().any(|e| &e.id == *id))
-                                .cloned()
-                                .collect();
-                            this.sel = made.into_iter().filter(|m| !edges.contains(m)).collect();
-                            this.edge = edges.into_iter().next();
-                        }
-                        if this.queue.is_empty() && this.drag.is_none() {
-                            this.stale = false;
-                            this.take(done.board, cx);
-                        }
-                    }
-                    Err(e) => {
-                        cx.emit(BoardEvent::Say(e.to_string()));
-                        this.queue.clear();
-                        this.stale = true;
-                    }
-                }
+                this.saved_job(done, record, select, cx);
                 this.pump(cx);
             });
         })
         .detach();
+    }
+
+    /// A save came back. What it wrote is shown, unless the file changed from outside while
+    /// it was out: then the board is read again, so another writer's edit that landed just
+    /// after ours isn't hidden behind the copy our save returned.
+    fn saved_job(
+        &mut self,
+        done: inline_core::Result<inline_core::BoardEdited>,
+        record: bool,
+        select: bool,
+        cx: &mut Context<Self>,
+    ) {
+        match done {
+            Ok(done) => {
+                if record && !done.undo.is_empty() {
+                    self.undo.push(Undo::Edits(done.undo));
+                }
+                for s in done.skipped {
+                    cx.emit(BoardEvent::Say(s));
+                }
+                if done.to_place > 0 {
+                    self.tray_open = true;
+                }
+                let made: Vec<String> = done.ids.into_iter().flatten().collect();
+                if select && !made.is_empty() {
+                    let edges: Vec<String> = made
+                        .iter()
+                        .filter(|id| done.board.edges.iter().any(|e| &e.id == *id))
+                        .cloned()
+                        .collect();
+                    self.sel = made.into_iter().filter(|m| !edges.contains(m)).collect();
+                    self.edge = edges.into_iter().next();
+                }
+                if self.queue.is_empty() && self.drag.is_none() {
+                    let changed_meanwhile = self.stale;
+                    self.stale = false;
+                    self.take(done.board, cx);
+                    if changed_meanwhile {
+                        self.reload(cx);
+                    }
+                }
+            }
+            Err(e) => {
+                cx.emit(BoardEvent::Say(e.to_string()));
+                self.queue.clear();
+                self.stale = true;
+            }
+        }
     }
 
     /// Moves nodes here at once, before the file has them.
@@ -3645,6 +3662,71 @@ fn on_picture(node: Rect, (iw, ih): (u32, u32), p: (f32, f32)) -> (f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Another writer's edit that lands after our save wrote, but before the app heard back
+    /// from it, still shows: the vault's notice came while the save was out, so the board is
+    /// read again instead of showing only the copy our save returned.
+    #[gpui::test]
+    fn an_edit_landing_during_our_save_still_shows(cx: &mut gpui::TestAppContext) {
+        let tmp = tempfile::tempdir().unwrap();
+        let user = Vault::open(tmp.path()).unwrap().with_agent("app");
+        let agent = Vault::open(tmp.path()).unwrap().with_agent("claude-code");
+        user.new_board("Shared", None, Some(true)).unwrap();
+        // A shared picture for the agent to add: agents' additions wait in To place.
+        let png = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/pictures/shot.png"
+        ))
+        .unwrap();
+        let theirs = user
+            .save_item(inline_core::NewSaved {
+                title: Some("Theirs".into()),
+                image: Some(ImageInput::Bytes(png)),
+                share: Some(true),
+                ..Default::default()
+            })
+            .unwrap()
+            .id;
+        let view = cx.update(|cx| {
+            cx.new(|cx| BoardView::new(user.clone(), "shared".into(), Palette::night(), cx))
+        });
+        cx.run_until_parked();
+        view.update(cx, |b, cx| b.reload(cx));
+
+        // Our save is out: it writes, and before the app hears back, the agent writes too.
+        view.update(cx, |b, _| b.writing = true);
+        let ours = user.edit_board(
+            "shared",
+            vec![BoardEdit::Add(
+                NewNode::new(What::Text("mine".into())).at(0.0, 0.0),
+            )],
+        );
+        agent
+            .edit_board(
+                "shared",
+                vec![BoardEdit::Add(NewNode::new(What::Item(theirs)))],
+            )
+            .unwrap();
+        // The vault says something changed while our save is still out.
+        view.update(cx, |b, cx| b.reload(cx));
+        // Our save comes back, with the board as it was when we wrote.
+        view.update(cx, |b, cx| {
+            b.writing = false;
+            b.saved_job(ours, true, false, cx);
+            b.pump(cx);
+        });
+        cx.run_until_parked();
+
+        view.read_with(cx, |b, _| {
+            let board = b.board.as_ref().expect("the board is open");
+            assert!(
+                board.nodes.iter().any(|n| n.text == "mine"),
+                "our edit shows"
+            );
+            assert_eq!(board.tray.len(), 1, "the agent's edit shows, in To place");
+            assert!(!b.stale, "nothing is left waiting to be read");
+        });
+    }
 
     #[test]
     fn a_mark_lands_where_the_picture_shows_under_the_pointer() {
