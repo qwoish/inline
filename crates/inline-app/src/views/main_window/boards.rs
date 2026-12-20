@@ -74,6 +74,17 @@ impl MainWindow {
         self.boards.list = self.vault.boards();
     }
 
+    /// The board you were last on that's still there, else the first in the list.
+    pub(super) fn last_board(&self) -> Option<String> {
+        let there = |slug: &String| self.boards.list.iter().any(|b| &b.slug == slug);
+        self.boards
+            .recent
+            .iter()
+            .find(|s| there(s))
+            .or_else(|| self.boards.list.first().map(|b| &b.slug))
+            .cloned()
+    }
+
     /// Draws Home's board maps again when the boards changed, in the background and only
     /// while Home is showing, so an edit on a board never waits for them.
     fn refresh_home_boards(&mut self, cx: &mut Context<Self>) {

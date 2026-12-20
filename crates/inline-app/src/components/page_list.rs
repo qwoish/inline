@@ -1,5 +1,5 @@
-//! The notes beside the page while you're in Notes: pinned, recent, then
-//! letters, so going from one note to the next is one click.
+//! The list beside the page in Notes and Boards: the notes or boards in
+//! groups, so going from one to the next is one click.
 
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
@@ -13,7 +13,7 @@ use crate::components::{
 use crate::tabs::Address;
 use crate::theme::{self, Palette, TextStyled};
 
-/// One note in the list.
+/// One note or board in the list.
 #[derive(Debug, Clone)]
 pub struct ListRow {
     pub address: Address,
@@ -27,11 +27,15 @@ pub struct ListGroup {
 }
 
 #[derive(IntoElement)]
-pub struct NoteList {
+pub struct PageList {
     palette: Palette,
+    /// What the list holds, as its heading: "Notes" or "Boards".
+    title: &'static str,
+    /// What the list says while it's empty.
+    empty: &'static str,
     groups: Vec<ListGroup>,
     here: Address,
-    on_add: Option<ClickHandler>,
+    on_add: Option<(ClickHandler, &'static str)>,
     on_go: Option<GoHandler>,
     on_menu: Option<GoMenuHandler>,
 }
@@ -43,10 +47,18 @@ const ROW_PAD: f32 = 10.0;
 /// How far the list's ground goes from the page's towards the sidebar's.
 const LIST_SHADE: f32 = 0.6;
 
-impl NoteList {
-    pub fn new(palette: Palette, groups: Vec<ListGroup>, here: Address) -> Self {
+impl PageList {
+    pub fn new(
+        palette: Palette,
+        title: &'static str,
+        empty: &'static str,
+        groups: Vec<ListGroup>,
+        here: Address,
+    ) -> Self {
         Self {
             palette,
+            title,
+            empty,
             groups,
             here,
             on_add: None,
@@ -55,8 +67,9 @@ impl NoteList {
         }
     }
 
-    pub fn on_add(mut self, f: ClickHandler) -> Self {
-        self.on_add = Some(f);
+    /// The + by the heading, with its tooltip.
+    pub fn on_add(mut self, f: ClickHandler, tip: &'static str) -> Self {
+        self.on_add = Some((f, tip));
         self
     }
 
@@ -73,7 +86,7 @@ impl NoteList {
     fn row(&self, group: usize, row: ListRow, window: &mut Window, cx: &mut App) -> AnyElement {
         let pal = self.palette;
         let on = row.address.same_place(&self.here);
-        let id = ElementId::Name(format!("note-list-{group}-{}", row.address).into());
+        let id = ElementId::Name(format!("page-list-{group}-{}", row.address).into());
         let (h, on_hover) = motion::hover(id.clone(), window, cx);
         // A no-wrap line keeps its first measure, so it's cut to the room it has here.
         let room = theme::LIST_PX - PAD_L - PAD_R - ROW_PAD * 2.0 - 2.0;
@@ -111,7 +124,7 @@ impl NoteList {
     }
 }
 
-impl RenderOnce for NoteList {
+impl RenderOnce for PageList {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pal = self.palette;
         let header = div()
@@ -123,17 +136,17 @@ impl RenderOnce for NoteList {
             .items_center()
             .text_token(theme::BODY_STRONG)
             .text_color(pal.text)
-            .child(div().flex_1().child("Notes"))
-            .when_some(self.on_add.take(), |el, f| {
+            .child(div().flex_1().child(self.title))
+            .when_some(self.on_add.take(), |el, (f, tip)| {
                 el.child(
-                    icon_button("note-list-add", assets::PLUS, pal, window, cx)
-                        .tooltip(move |_, cx| tooltip_view("New note", None, pal, cx))
+                    icon_button("page-list-add", assets::PLUS, pal, window, cx)
+                        .tooltip(move |_, cx| tooltip_view(tip, None, pal, cx))
                         .on_click(move |ev, window, cx| f(ev, window, cx)),
                 )
             });
 
         let mut rows = div()
-            .id("note-list-rows")
+            .id("page-list-rows")
             .flex_1()
             .min_h_0()
             .flex()
@@ -147,7 +160,7 @@ impl RenderOnce for NoteList {
                     .px(theme::r(ROW_PAD))
                     .text_token(theme::SMALL)
                     .text_color(pal.muted)
-                    .child("Notes you write land here."),
+                    .child(self.empty),
             );
         }
         let mut first = true;

@@ -411,26 +411,16 @@ impl Sidebar {
         let row_id = ElementId::Name(format!("side-caprow-{key}").into());
         let (row_h, on_row_hover) = motion::hover(row_id.clone(), window, cx);
         let fold = self.on_fold.clone();
+        // No tooltips here: the word and its highlight say enough.
         let name = match to {
-            Some(to) => {
-                let tip = match key {
-                    "projects" => "All projects",
-                    _ => "All profiles",
-                };
-                goes_to(name, to, self.on_go.clone(), None)
-                    .tooltip(move |_, cx| tooltip_view(tip, None, pal, cx))
-            }
+            Some(to) => goes_to(name, to, self.on_go.clone(), None),
             None => name.when_some(fold.clone(), |el, f| {
                 el.on_click(move |_, window, cx| f(key, window, cx))
             }),
         };
         let arrow = fold.map(|f| {
-            // One id for each way round, so the tooltip from before the click doesn't stay.
-            let id = ElementId::Name(
-                format!("side-fold-{key}-{}", if folded { "open" } else { "shut" }).into(),
-            );
+            let id = ElementId::Name(format!("side-fold-{key}").into());
             let (ah, on_arrow_hover) = motion::hover(id.clone(), window, cx);
-            let tip = if folded { "Show them" } else { "Fold away" };
             div()
                 .id(id)
                 .flex_shrink_0()
@@ -443,7 +433,6 @@ impl Sidebar {
                 .cursor_pointer()
                 .on_hover(on_arrow_hover)
                 .bg(theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, ah))
-                .tooltip(move |_, cx| tooltip_view(tip, None, pal, cx))
                 .on_click(move |_, window, cx| f(key, window, cx))
                 .child(
                     svg()

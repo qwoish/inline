@@ -4115,7 +4115,7 @@ impl Render for MainWindow {
         theme::set_beside_the_page(self.beside_the_page_px(window));
         let title_bar = self.render_title_bar(window, cx);
         let sidebar = self.render_sidebar(window, cx);
-        let note_list = self.render_note_list(window, cx);
+        let page_list = self.render_page_list(window, cx);
 
         let frame = PageFrame::new(self.scroll_handle.clone());
         let content = match &self.active_page {
@@ -4324,8 +4324,8 @@ impl Render for MainWindow {
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, _, _| this.strip_up()),
             )
-            // The notes list is part of the Notes page, so it sits inside the page's panel.
-            .children(note_list)
+            // The list is part of the Notes or Boards page, so it sits inside the page's panel.
+            .children(page_list)
             .child(
                 div()
                     .flex_1()

@@ -16,7 +16,7 @@ use gpui::{
 use inline_core::{NoteFilter, Target};
 
 use super::{ActivePage, MainWindow};
-use crate::components::note_list::{ListGroup, ListRow, NoteList};
+use crate::components::page_list::{ListGroup, ListRow, PageList};
 use crate::components::sidebar;
 use crate::components::{
     ActionMenu, GoHandler, GoMenuHandler, GoPanel, GoPanelRow, How, Make, PlaceRow, Sidebar,
@@ -401,6 +401,13 @@ impl MainWindow {
             Address::Boards => {
                 self.leave_page_state();
                 self.refresh_board_list();
+                // With the list beside it, Boards opens the board you were last on; the
+                // list is how you get to the others.
+                if Self::page_list_fits(window)
+                    && let Some(slug) = self.last_board()
+                {
+                    return self.open_board(&slug, window, cx);
+                }
                 self.active_page = ActivePage::Boards;
                 cx.notify();
             }
@@ -603,18 +610,25 @@ impl MainWindow {
         true
     }
 
-    // ---- The notes beside the page ---------------------------------------------------------
+    // ---- The list beside the page ----------------------------------------------------------
 
-    /// Whether the notes show beside the page: in Notes, when the window has the room.
-    pub(super) fn note_list_shown(&self, window: &Window) -> bool {
-        matches!(self.active_page, ActivePage::Notes | ActivePage::Note(_))
-            && theme::window_width(window) >= theme::LIST_FLOATS_PX
+    /// Whether the list shows beside the page: in Notes and Boards, when the window has the
+    /// room.
+    pub(super) fn page_list_shown(&self, window: &Window) -> bool {
+        matches!(
+            self.active_page,
+            ActivePage::Notes | ActivePage::Note(_) | ActivePage::Boards | ActivePage::Board(_)
+        ) && Self::page_list_fits(window)
     }
 
-    /// Everything beside the page, in design px: the sidebar, and the notes when they show.
+    pub(super) fn page_list_fits(window: &Window) -> bool {
+        theme::window_width(window) >= theme::LIST_FLOATS_PX
+    }
+
+    /// Everything beside the page, in design px: the sidebar, and the list when it shows.
     pub(super) fn beside_the_page_px(&self, window: &Window) -> f32 {
         self.sidebar_px(window)
-            + if self.note_list_shown(window) {
+            + if self.page_list_shown(window) {
                 theme::LIST_PX
             } else {
                 0.0
@@ -661,23 +675,68 @@ impl MainWindow {
         groups
     }
 
-    pub(super) fn render_note_list(
+    /// Your own boards, then the ones that belong to a profile or project.
+    fn board_groups(&self) -> Vec<ListGroup> {
+        let rows = |placed: bool| -> Vec<ListRow> {
+            self.boards
+                .list
+                .iter()
+                .filter(|b| b.about.is_some() == placed)
+                .map(|b| ListRow {
+                    address: Address::Board(b.slug.clone()),
+                    title: b.title.clone(),
+                })
+                .collect()
+        };
+        vec![
+            ListGroup {
+                heading: "Your own".into(),
+                rows: rows(false),
+            },
+            ListGroup {
+                heading: "For a profile or project".into(),
+                rows: rows(true),
+            },
+        ]
+    }
+
+    pub(super) fn render_page_list(
         &mut self,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> Option<NoteList> {
-        if !self.note_list_shown(window) {
+    ) -> Option<PageList> {
+        if !self.page_list_shown(window) {
             return None;
         }
-        let groups = self.note_groups();
+        let pal = self.theme_mode.palette();
         let here = self.shell.tabs.here().clone();
-        Some(
-            NoteList::new(self.theme_mode.palette(), groups, here)
-                .on_add(Box::new(cx.listener(|this, _, window, cx| {
+        let list = if matches!(self.active_page, ActivePage::Boards | ActivePage::Board(_)) {
+            PageList::new(
+                pal,
+                "Boards",
+                "Boards you make land here.",
+                self.board_groups(),
+                here,
+            )
+            .on_add(
+                Box::new(cx.listener(|this, _, window, cx| {
+                    this.keyboard_focus = false;
+                    this.new_board(window, cx)
+                })),
+                "New board",
+            )
+        } else {
+            let groups = self.note_groups();
+            PageList::new(pal, "Notes", "Notes you write land here.", groups, here).on_add(
+                Box::new(cx.listener(|this, _, window, cx| {
                     this.keyboard_focus = false;
                     this.new_note(None, window, cx)
-                })))
-                .on_go(self.go_handler(cx))
+                })),
+                "New note",
+            )
+        };
+        Some(
+            list.on_go(self.go_handler(cx))
                 .on_menu(self.go_menu_handler(cx)),
         )
     }
