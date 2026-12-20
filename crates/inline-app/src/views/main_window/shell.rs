@@ -94,6 +94,8 @@ pub(super) enum MenuPick {
     Share(bool),
     Remove,
     Delete,
+    /// Bookmark a profile or project (true) or take its bookmark off.
+    Bookmark(bool),
 }
 
 /// How many boards "Put on a board" lists, most recently changed first.
@@ -754,6 +756,7 @@ impl MainWindow {
                 title: p.title(),
                 depth: 0,
                 picture: picture(Target::Project(p.name.clone())),
+                bookmarked: self.settings.bookmarked(&format!("project:{}", p.name)),
             })
             .collect();
         projects.sort_by_key(|r| r.title.to_lowercase());
@@ -766,9 +769,19 @@ impl MainWindow {
                 title: e.title.clone(),
                 depth: e.depth,
                 picture: picture(Target::Profile(e.name.clone())),
+                bookmarked: self.settings.bookmarked(&format!("profile:{}", e.name)),
             })
             .collect();
         (projects, profiles)
+    }
+
+    /// Bookmarks a profile or project, or takes its bookmark off, and keeps that.
+    fn set_bookmark(&mut self, a: &Address, on: bool, cx: &mut Context<Self>) {
+        if let Some(key) = a.place_key() {
+            self.settings.set_bookmark(&key, on);
+            self.keep_tabs();
+            cx.notify();
+        }
     }
 
     /// What a click on somewhere to go does, for the sidebar and for pages.
@@ -813,6 +826,8 @@ impl MainWindow {
             MenuPick::Share(false) => "Make private".into(),
             MenuPick::Remove => "Remove".into(),
             MenuPick::Delete => "Delete".into(),
+            MenuPick::Bookmark(true) => "Bookmark".into(),
+            MenuPick::Bookmark(false) => "Remove bookmark".into(),
         }
     }
 
@@ -1315,14 +1330,16 @@ impl MainWindow {
                 ]
             })
         };
+        // A profile or project offers its bookmark, from the sidebar and from its tab.
+        let bookmark_pick = |a: &Address| {
+            a.place_key()
+                .map(|k| MenuPick::Bookmark(!self.settings.bookmarked(&k)))
+        };
         let picks = match &of {
             MenuFor::Tab(i) => {
-                let mut picks = self
-                    .shell
-                    .tabs
-                    .all()
-                    .get(*i)
-                    .map_or_else(Vec::new, |t| board_picks(t.here()));
+                let here = self.shell.tabs.all().get(*i).map(|t| t.here().clone());
+                let mut picks = here.as_ref().map_or_else(Vec::new, board_picks);
+                picks.extend(here.as_ref().and_then(bookmark_pick));
                 picks.push(MenuPick::Close);
                 if self.shell.tabs.all().len() > 1 {
                     picks.push(MenuPick::CloseOthers);
@@ -1347,7 +1364,11 @@ impl MainWindow {
                     MenuPick::Delete,
                 ]
             }
-            MenuFor::Place(_) => vec![MenuPick::OpenInTab],
+            MenuFor::Place(a) => {
+                let mut picks = vec![MenuPick::OpenInTab];
+                picks.extend(bookmark_pick(a));
+                picks
+            }
             MenuFor::Item(_) => vec![MenuPick::OnBoard],
             MenuFor::Boards(_) => {
                 let n = self.boards.list.len().min(MENU_BOARDS);
@@ -1368,6 +1389,12 @@ impl MainWindow {
                 match (&of, pick) {
                     (MenuFor::Place(a), MenuPick::OpenInTab) => {
                         this.go_to(a, How::NewTab, window, cx)
+                    }
+                    (MenuFor::Place(a), MenuPick::Bookmark(on)) => this.set_bookmark(a, on, cx),
+                    (MenuFor::Tab(i), MenuPick::Bookmark(on)) => {
+                        if let Some(a) = this.shell.tabs.all().get(*i).map(|t| t.here().clone()) {
+                            this.set_bookmark(&a, on, cx);
+                        }
                     }
                     (MenuFor::Place(Address::Note(id)), MenuPick::Delete) => {
                         this.delete_note(id, window, cx)

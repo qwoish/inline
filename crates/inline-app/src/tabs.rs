@@ -87,6 +87,15 @@ impl Address {
         }
     }
 
+    /// A profile's or project's identity, whichever view it's on: what a bookmark keeps.
+    pub fn place_key(&self) -> Option<String> {
+        match self {
+            Address::Profile(name, _) => Some(format!("profile:{name}")),
+            Address::Project(name, _) => Some(format!("project:{name}")),
+            _ => None,
+        }
+    }
+
     /// The same thing, whichever part of it is showing.
     pub fn same_place(&self, other: &Address) -> bool {
         match (self, other) {

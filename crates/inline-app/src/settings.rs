@@ -69,6 +69,9 @@ pub struct AppSettings {
     pub sidebar_names: bool,
     /// The sidebar's groups folded away: `projects`, `profiles`, `library`.
     pub sidebar_folded: Vec<String>,
+    /// Bookmarked profiles and projects, by identity (`profile:ui`, `project:lantern`): they
+    /// stay in the sidebar when their group is folded.
+    pub bookmarks: Vec<String>,
     /// How wide the sidebar is with its names, in px at 100%, as you dragged it.
     pub list_px: f32,
     /// How big a note reads, in px.
@@ -98,6 +101,7 @@ impl Default for AppSettings {
             tools_pinned: Vec::new(),
             sidebar_names: true,
             sidebar_folded: Vec::new(),
+            bookmarks: Vec::new(),
             list_px: crate::theme::LIST_PX,
             note_size: crate::theme::READ_PX,
             boards_for: Vec::new(),
@@ -164,11 +168,25 @@ impl AppSettings {
         kept.tab = self.tab;
         kept.sidebar_names = self.sidebar_names;
         kept.sidebar_folded = self.sidebar_folded.clone();
+        kept.bookmarks = self.bookmarks.clone();
         kept.list_px = self.list_px;
         kept.note_size = self.note_size;
         kept.boards_for = self.boards_for.clone();
         kept.boards_seen = self.boards_seen.clone();
         kept.save(path)
+    }
+
+    pub fn bookmarked(&self, key: &str) -> bool {
+        self.bookmarks.iter().any(|b| b == key)
+    }
+
+    /// Bookmarks a place or takes its bookmark off. Each place is kept once, however often
+    /// it's asked, and a file edited by hand with a place twice is tidied here.
+    pub fn set_bookmark(&mut self, key: &str, on: bool) {
+        self.bookmarks.retain(|b| b != key);
+        if on {
+            self.bookmarks.push(key.to_string());
+        }
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -206,6 +224,7 @@ mod tests {
             tools_pinned: vec!["tool:units".into()],
             sidebar_names: false,
             sidebar_folded: vec!["library".into()],
+            bookmarks: vec!["profile:ui".into()],
             list_px: 300.0,
             note_size: 19.0,
             boards_for: vec!["profile:ui".into()],
@@ -221,6 +240,7 @@ mod tests {
         assert_eq!((loaded.tab, loaded.tabs.len()), (1, 1));
         assert!(!loaded.sidebar_names);
         assert_eq!(loaded.sidebar_folded, ["library"]);
+        assert_eq!(loaded.bookmarks, ["profile:ui"]);
         assert!((loaded.list_px - 300.0).abs() < 0.001);
         assert_eq!(loaded.boards_for, ["profile:ui"]);
         assert!((loaded.note_size - 19.0).abs() < 0.001);
@@ -298,5 +318,20 @@ mod old_files {
         };
         s.save(&path).unwrap();
         assert!((AppSettings::load(&path).ui_scale - 0.9).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_place_is_bookmarked_once() {
+        let mut s = AppSettings::default();
+        s.set_bookmark("project:lantern", true);
+        s.set_bookmark("project:lantern", true);
+        s.set_bookmark("profile:ui", true);
+        assert_eq!(s.bookmarks, ["project:lantern", "profile:ui"]);
+        s.bookmarks.push("profile:ui".into());
+        s.set_bookmark("profile:ui", true);
+        assert_eq!(s.bookmarks, ["project:lantern", "profile:ui"]);
+        s.set_bookmark("project:lantern", false);
+        assert!(!s.bookmarked("project:lantern"));
+        assert!(s.bookmarked("profile:ui"));
     }
 }

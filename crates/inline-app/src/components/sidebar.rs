@@ -86,6 +86,8 @@ const BARE_KEY_H: f32 = 38.0;
 /// A row: its left padding, the gap after its picture, its right padding.
 const ROW_PAD_L: f32 = 8.0;
 const ROW_GAP: f32 = 10.0;
+/// The bookmark beside a bookmarked place's name.
+const MARK_PX: f32 = 12.0;
 const ROW_PAD_R: f32 = 10.0;
 /// The sidebar's own padding each side.
 const SIDE_PAD_L: f32 = 8.0;
@@ -105,6 +107,8 @@ pub struct PlaceRow {
     pub depth: usize,
     /// A small copy of its newest picture, when it has one.
     pub picture: Option<PathBuf>,
+    /// Bookmarked: it carries a small mark and stays when its group is folded.
+    pub bookmarked: bool,
 }
 
 /// One or two letters standing for a place with no picture: `Me`, `UI`, `S` for Sound.
@@ -298,11 +302,13 @@ impl Sidebar {
             title,
             depth,
             on,
+            bookmarked,
             ..
         } = e;
         let id = ElementId::Name(id.into());
         let (h, on_hover) = motion::hover(id.clone(), window, cx);
         let indent = 14.0 * depth as f32;
+        let mark_room = if bookmarked { MARK_PX + ROW_GAP } else { 0.0 };
         // A no-wrap line keeps its first measure, so it's cut to the room it has here.
         let room = self.width
             - SIDE_PAD_L
@@ -312,8 +318,16 @@ impl Sidebar {
             - THUMB_PX
             - ROW_GAP
             - ROW_PAD_R
+            - mark_room
             - 2.0;
         let title = theme::cut_to(&title, theme::SMALL_MEDIUM, room, window);
+        let mark = bookmarked.then(|| {
+            svg()
+                .flex_shrink_0()
+                .path(assets::BOOKMARK)
+                .size(theme::r(MARK_PX))
+                .text_color(theme::mix(pal.muted, pal.text, if on { 1.0 } else { h }))
+        });
         let el = keyboard_target(div().id(id), pal, window)
             .w_full()
             .flex_shrink_0()
@@ -343,7 +357,8 @@ impl Sidebar {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .child(SharedString::from(title)),
-            );
+            )
+            .children(mark);
         if on { raised(el, pal, window) } else { el }
     }
 
@@ -531,6 +546,7 @@ struct Entry {
     on: bool,
     /// Its lead is a picture, so being in it shows as a ring.
     picture: bool,
+    bookmarked: bool,
 }
 
 impl Entry {
@@ -543,6 +559,7 @@ impl Entry {
             depth: 0,
             on,
             picture: false,
+            bookmarked: false,
         }
     }
 }
@@ -590,8 +607,8 @@ impl RenderOnce for Sidebar {
                 "New profile",
             ),
         ] {
-            // Folded, a group keeps only the place you're in. Without names there's no arrow
-            // to open it again, so everything shows.
+            // Folded, a group keeps the place you're in and its bookmarks. Without names
+            // there's no arrow to open it again, so everything shows.
             let folded = names && self.is_folded(key);
             if names {
                 rows.push(self.caption(label, key, Some(to), add.map(|f| (f, tip)), window, cx));
@@ -600,7 +617,7 @@ impl RenderOnce for Sidebar {
             }
             for (i, p) in places.iter().enumerate() {
                 let on = p.address.same_place(&self.here);
-                if folded && !on {
+                if folded && !on && !p.bookmarked {
                     continue;
                 }
                 let id = format!("side-{label}-{i}-{}", p.address);
@@ -613,6 +630,7 @@ impl RenderOnce for Sidebar {
                         depth: p.depth,
                         on,
                         picture: true,
+                        bookmarked: p.bookmarked,
                     },
                     window,
                     cx,
