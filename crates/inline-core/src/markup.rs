@@ -397,7 +397,7 @@ fn is_version(file: &str) -> bool {
         .is_some_and(|(stem, _)| version_number(stem, file).is_some())
 }
 
-fn check_marks(marks: &[Mark]) -> Result<()> {
+pub(crate) fn check_marks(marks: &[Mark]) -> Result<()> {
     if marks.is_empty() {
         return Err(Error::Invalid("There are no marks to save.".into()));
     }
@@ -461,6 +461,16 @@ pub fn arrow_shaft_end(m: &Mark) -> (f32, f32) {
     let [tip, a, b] = arrow_head(m);
     let base = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
     ((tip.0 + base.0) / 2.0, (tip.1 + base.1) / 2.0)
+}
+
+/// Flattens `marks` over the picture at `original` and returns the PNG, using `work` for
+/// the file in between.
+pub(crate) fn flatten_to_png(original: &Path, marks: &[Mark], work: &Path) -> Result<Vec<u8>> {
+    let out = work.join(format!("{}.png", crate::util::new_id()));
+    let png = flatten(original, marks, &out)
+        .and_then(|_| fs::read(&out).map_err(|e| Error::io(out.display(), e)));
+    let _ = fs::remove_file(&out);
+    png
 }
 
 #[cfg(windows)]

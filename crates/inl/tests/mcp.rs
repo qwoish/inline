@@ -262,7 +262,8 @@ fn start_load_profile_add_rule_over_stdio() {
             "load_plugin",
             "run_plugin",
             "board",
-            "message"
+            "message",
+            "preview"
         ]
     );
 

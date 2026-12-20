@@ -26,6 +26,7 @@ pub const ACTIVITY_DIR: &str = "activity";
 pub const MESSAGES_DIR: &str = "activity/messages";
 pub const ANSWERED_DIR: &str = "activity/answered";
 pub const LISTENING_DIR: &str = "activity/listening";
+pub const PREVIEWS_DIR: &str = "activity/previews";
 /// The longest message Inline takes.
 pub const MESSAGE_CHARS: usize = 8_000;
 /// About how long one message may be in `start` text.
@@ -92,6 +93,12 @@ pub struct Message {
     pub project: Option<String>,
     pub created: String,
     pub text: String,
+    /// The preview it's about: a new version, or the user's feedback on one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+    /// Which version of the preview.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<u32>,
     /// Who answered it, by a reply or an acknowledgement, oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub answered: Vec<Answer>,
@@ -158,6 +165,26 @@ impl Conversation {
 }
 
 /// What `send_message` and `reply_message` return.
+/// A message about to be written, and what goes with it in the same operation.
+#[derive(Default)]
+pub(crate) struct Outgoing<'a> {
+    pub id: &'a str,
+    pub thread: &'a str,
+    pub reply_to: Option<&'a str>,
+    pub from: &'a str,
+    pub to: &'a str,
+    pub project: Option<&'a str>,
+    pub text: &'a str,
+    pub preview: Option<&'a str>,
+    pub version: Option<u32>,
+    /// More files written with it, such as a preview's picture.
+    pub changes: Vec<Change>,
+    /// Nothing waits on it: it's answered for whoever it's for as it's written.
+    pub answered_now: bool,
+    /// The log's name for the operation, when it isn't a plain send or reply.
+    pub action: Option<&'static str>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Sent {
     pub id: String,
@@ -269,6 +296,8 @@ impl Vault {
                 project: opt(&doc, "project"),
                 created: opt(&doc, "created").unwrap_or_default(),
                 text: doc.body.trim_end().to_string(),
+                preview: opt(&doc, "preview"),
+                version: doc.get_u64("version").map(|v| v as u32),
                 answered: Vec::new(),
                 rel: format!("{MESSAGES_DIR}/{fname}"),
                 id,
@@ -446,7 +475,16 @@ impl Vault {
             None => self.my_project(),
         };
         let id = new_id();
-        self.write_message(&id, &id, None, &me, &to, project.as_deref(), text)
+        self.write_message(Outgoing {
+            id: &id,
+            thread: &id,
+            reply_to: None,
+            from: &me,
+            to: &to,
+            project: project.as_deref(),
+            text,
+            ..Outgoing::default()
+        })
     }
 
     /// Answers a message in words. The answer goes to whoever wrote it, or, when the caller
@@ -471,28 +509,34 @@ impl Vault {
                 parent.id, parent.id
             )));
         }
-        self.write_message(
-            &new_id(),
-            &parent.thread,
-            Some(&parent.id),
-            &me,
-            &to,
-            parent.project.as_deref(),
+        self.write_message(Outgoing {
+            id: &new_id(),
+            thread: &parent.thread,
+            reply_to: Some(&parent.id),
+            from: &me,
+            to: &to,
+            project: parent.project.as_deref(),
             text,
-        )
+            preview: parent.preview.as_deref(),
+            ..Outgoing::default()
+        })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn write_message(
-        &self,
-        id: &str,
-        thread: &str,
-        reply_to: Option<&str>,
-        from: &str,
-        to: &str,
-        project: Option<&str>,
-        text: &str,
-    ) -> Result<Sent> {
+    pub(crate) fn write_message(&self, out: Outgoing) -> Result<Sent> {
+        let Outgoing {
+            id,
+            thread,
+            reply_to,
+            from,
+            to,
+            project,
+            text,
+            preview,
+            version,
+            changes: extra,
+            answered_now,
+            action,
+        } = out;
         let text = text.trim();
         if text.is_empty() {
             return Err(Error::Invalid("A message needs words.".into()));
@@ -511,6 +555,10 @@ impl Vault {
         doc.set("from", from.to_string());
         doc.set("to", to.to_string());
         doc.set_opt("project", project);
+        doc.set_opt("preview", preview);
+        if let Some(v) = version {
+            doc.set("version", v as u64);
+        }
         doc.set("created", now_rfc3339());
         doc.body = format!("{text}\n");
         // Whom it's for is in the name, so a reader opens only what's for it.
@@ -529,13 +577,26 @@ impl Vault {
                 changes.push(Change::write(answered, a.to_text()?).if_unchanged(None));
             }
         }
+        // Something that needs no answer, such as a preview still being worked on, is
+        // answered for whoever it's for as it's written.
+        if answered_now {
+            let mut a = Doc::default();
+            a.set("id", id.to_string());
+            a.set("by", to.to_string());
+            a.set("at", now_rfc3339());
+            changes.push(
+                Change::write(format!("{ANSWERED_DIR}/{id}.{}.md", slug(to)), a.to_text()?)
+                    .if_unchanged(None),
+            );
+        }
+        changes.extend(extra);
         let op = self.commit_locked(
             &lock,
-            if reply_to.is_some() {
+            action.unwrap_or(if reply_to.is_some() {
                 "reply_message"
             } else {
                 "send_message"
-            },
+            }),
             Vec::new(),
             vec![id.to_string()],
             changes,
@@ -724,7 +785,7 @@ impl Vault {
             "# Messages for you\nAnswer each one as it says, or with the MCP tool message (action reply or ack, and its id).\n",
         );
         for (i, m) in messages.iter().enumerate() {
-            let block = format!("{}\n", message_block(m, agent, false));
+            let block = format!("{}\n", message_block(self, m, agent, false));
             let left = messages.len() - i;
             let tail = format!(
                 "And {} more: `inl msg wait{flag} --timeout 0` lists them.\n",
@@ -760,10 +821,20 @@ impl Vault {
         }
         let mut changes = Vec::new();
         let mut gone = Vec::new();
+        let mut previews = Vec::new();
         for msgs in threads.values() {
             let last = msgs.iter().map(Message::millis).max().unwrap_or(0);
             if msgs.iter().any(Message::is_open) || now_ms.saturating_sub(last) < keep_ms {
                 continue;
+            }
+            // A preview is its conversation's: a kept one stays, any other goes with it.
+            let thread = &msgs[0].thread;
+            if self.preview_kept(thread) {
+                continue;
+            }
+            if let Some(files) = self.preview_files(thread) {
+                changes.extend(files.into_iter().map(Change::delete));
+                previews.push(thread.clone());
             }
             for m in msgs {
                 changes.push(Change::delete(m.rel.clone()));
@@ -785,6 +856,24 @@ impl Vault {
             changes,
             None,
         )?;
+        drop(lock);
+        // Cleared previews come off the boards they were on.
+        if !previews.is_empty() {
+            for summary in self.boards() {
+                let Ok(board) = self.find_board(&summary.slug) else {
+                    continue;
+                };
+                let edits: Vec<crate::BoardEdit> = board
+                    .nodes
+                    .iter()
+                    .filter(|n| n.preview.as_ref().is_some_and(|p| previews.contains(p)))
+                    .map(|n| crate::BoardEdit::Remove { id: n.id.clone() })
+                    .collect();
+                if !edits.is_empty() {
+                    self.edit_board(&board.slug, edits)?;
+                }
+            }
+        }
         Ok(gone.len())
     }
 }
@@ -823,7 +912,7 @@ fn how(agent: &str, mcp: bool) -> (String, String, String) {
 }
 
 /// One message as an agent reads it, ending in how to answer it.
-fn message_block(m: &Message, agent: &str, mcp: bool) -> String {
+fn message_block(vault: &Vault, m: &Message, agent: &str, mcp: bool) -> String {
     let place = m
         .project
         .as_deref()
@@ -847,8 +936,9 @@ fn message_block(m: &Message, agent: &str, mcp: bool) -> String {
         None => String::new(),
     };
     let (reply, ack, _) = how(agent, mcp);
+    let preview = preview_words(vault, m);
     format!(
-        "## From {}{place}{to} ({}{about})\n{text}\nAnswer with {}, or {} if it needs no words.\n",
+        "## From {}{place}{to} ({}{about})\n{text}\n{preview}Answer with {}, or {} if it needs no words.\n",
         from_words(m),
         m.id,
         reply.replace("{id}", &m.id),
@@ -856,11 +946,44 @@ fn message_block(m: &Message, agent: &str, mcp: bool) -> String {
     )
 }
 
+/// For the user's message about a preview: which version, where the marks are and the
+/// picture with them drawn on. Empty for any other message.
+fn preview_words(vault: &Vault, m: &Message) -> String {
+    let (Some(p), Some(v)) = (&m.preview, m.version) else {
+        return String::new();
+    };
+    if m.from != YOU {
+        return String::new();
+    }
+    let title = vault
+        .read_preview(p)
+        .map(|p| format!("“{}”", p.title))
+        .unwrap_or_else(|| "the preview".into());
+    let mut out = format!("(About version {v} of {title}, preview {p}.)\n");
+    if let Some(f) = vault.feedback_of(p, &m.id) {
+        let size = vault
+            .read_preview(p)
+            .and_then(|p| p.version(v).map(|x| x.path.clone()))
+            .and_then(|path| crate::markup::image_size(&path).ok());
+        if let Some(size) = size {
+            out.push_str(&crate::markup::marks_words(&f.marks, size));
+            out.push('\n');
+        }
+        if let Some(pic) = f.picture {
+            out.push_str(&format!(
+                "The version with their marks drawn on: {}\n",
+                pic.display()
+            ));
+        }
+    }
+    out
+}
+
 /// Messages as `inl msg wait` (or, with `mcp`, the MCP tool) gives them to an agent.
-pub fn messages_text(messages: &[Message], agent: &str, mcp: bool) -> String {
+pub fn messages_text(vault: &Vault, messages: &[Message], agent: &str, mcp: bool) -> String {
     let mut out = String::new();
     for m in messages {
-        out.push_str(&message_block(m, agent, mcp));
+        out.push_str(&message_block(vault, m, agent, mcp));
         out.push('\n');
     }
     if let Some(last) = messages.last() {

@@ -26,6 +26,7 @@ pub mod plancheck;
 mod plugin_run;
 mod plugin_tier2;
 mod plugins;
+mod previews;
 mod profile_text;
 mod project;
 mod render;
@@ -61,8 +62,8 @@ pub use markup::{
 };
 pub use media::{VideoPreview, video_preview};
 pub use messages::{
-    ACTIVITY_DIR, ANYONE, Answer, Conversation, KEEP_DAYS, Listener, MESSAGE_CHARS, Message, Sent,
-    YOU, messages_text, who,
+    ACTIVITY_DIR, ANYONE, Answer, Conversation, KEEP_DAYS, Listener, MESSAGE_CHARS, Message,
+    PREVIEWS_DIR, Sent, YOU, messages_text, who,
 };
 pub use notes::{
     HomeNotes, LETTER_CHARS, NewNote, NewSaved, Note, NoteFilter, NotePart, NotePartEdit,
@@ -81,6 +82,9 @@ pub use plugins::{
     Action as PluginAction, Audience, BUILT_IN as BUILT_IN_PLUGINS, Field as PluginField,
     FieldKind, PLUGIN_FILE, PLUGINS_DIR, Plugin, PluginState, RANGE_PARTS, ResultKind,
     check_plugin_id,
+};
+pub use previews::{
+    Feedback, NewPreview, PREVIEW_BYTES, Preview, PreviewState, PreviewVersion, Published,
 };
 pub use profile_text::{ProfileText, ProfileTextKind};
 pub use project::{

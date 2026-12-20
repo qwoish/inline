@@ -1,6 +1,7 @@
 //! `inl mcp`: the MCP server AI clients launch over stdio. Six tools for guidance
 //! (save also takes notes and letters), ack for letters, two for requests for review,
-//! two for plugins, one for boards and one for messages (new tools go last, so the order stays).
+//! two for plugins, one for boards, one for messages and one for previews (new tools go last, so
+//! the order stays).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -225,6 +226,23 @@ fn tools() -> Vec<Tool> {
                     "after": {"type": "string", "description": "wait: skip messages up to and including this id."}
                 },
                 "required": ["action"]
+            })),
+        ),
+        Tool::new(
+            "preview",
+            "Show the user a picture of your work on its project's board. Publish each new version with of (the preview's id): it takes the old one's place. Inline keeps a copy and gives you its path. The user's feedback (words, and marks drawn on a copy) comes back to the message tool's wait.",
+            schema(json!({
+                "type": "object",
+                "properties": {
+                    "file": {"type": "string", "description": "A PNG, JPEG, WebP or GIF file's path."},
+                    "project": {"type": "string", "description": "The project it's for. Default: this folder's project."},
+                    "title": {"type": "string", "description": "Its name. Default: the file's name."},
+                    "caption": {"type": "string", "description": "What this version is or what changed: what the user reads."},
+                    "tags": {"type": "array", "items": {"type": "string"}},
+                    "state": {"type": "string", "enum": ["wip", "review", "done"], "description": "wip: still working on it, waits for nobody. review (default): ready for the user. done: finished."},
+                    "of": {"type": "string", "description": "A new version of this preview, by its id."}
+                },
+                "required": ["file"]
             })),
         ),
     ]
@@ -652,13 +670,42 @@ impl Server {
                         if found.is_empty() {
                             text("Nothing yet. Call wait again to keep listening.".into())
                         } else {
-                            text(inline_core::messages_text(&found, v.agent(), true))
+                            text(inline_core::messages_text(&v, &found, v.agent(), true))
                         }
                     }
                     other => Err(inline_core::Error::Invalid(format!(
                         "Unknown action \"{other}\": use send, list, show, reply, ack or wait."
                     ))),
                 }
+            }
+            "preview" => {
+                let v = vault()?;
+                let tags = args
+                    .get("tags")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|t| t.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let p = v.publish_preview(inline_core::NewPreview {
+                    file: PathBuf::from(need(args, "file")?),
+                    project: arg(args, "project"),
+                    title: arg(args, "title"),
+                    caption: arg(args, "caption"),
+                    tags,
+                    state: arg(args, "state")
+                        .as_deref()
+                        .map(inline_core::PreviewState::parse)
+                        .transpose()?,
+                    of: arg(args, "of"),
+                })?;
+                text(
+                    p.message
+                        .replace("`inl msg wait`", "the message tool's wait")
+                        .replace(&format!("--of {}", p.id), &format!("of {}", p.id)),
+                )
             }
             "board" => {
                 use inline_core::{BoardEdit, End, NewNode, What};

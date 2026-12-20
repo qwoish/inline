@@ -145,6 +145,30 @@ enum Cmd {
         #[command(subcommand)]
         cmd: MsgCmd,
     },
+    /// Show the user a picture of your work on its project's board, version by version. Their
+    /// feedback comes back to `inl msg wait`. Prints the preview's id and the copy's path.
+    Preview {
+        /// A PNG, JPEG, WebP or GIF.
+        file: PathBuf,
+        /// The project it's for. Default: the project of this folder.
+        #[arg(long)]
+        project: Option<String>,
+        /// Its name, shown under it. Default: the file's name.
+        #[arg(long)]
+        title: Option<String>,
+        /// What this version is or what changed: the message the user reads.
+        #[arg(long)]
+        caption: Option<String>,
+        /// A tag; give it again for more.
+        #[arg(long = "tag")]
+        tags: Vec<String>,
+        /// wip (still working on it, waits for nobody), review (ready, the default) or done.
+        #[arg(long)]
+        state: Option<String>,
+        /// A new version of this earlier preview, by its id.
+        #[arg(long)]
+        of: Option<String>,
+    },
     /// Boards: pictures, notes, websites, words and arrows laid out on open ground.
     Board {
         #[command(subcommand)]
@@ -1105,6 +1129,41 @@ fn run(cli: Cli) -> Result<i32, Error> {
         Cmd::Note { cmd } => return note(open()?, cmd, json),
         Cmd::Board { cmd } => return board(open()?, cmd, json),
         Cmd::Msg { cmd } => return msg(open()?, cmd, json),
+        Cmd::Preview {
+            file,
+            project,
+            title,
+            caption,
+            tags,
+            state,
+            of,
+        } => {
+            let v = open()?;
+            // As for messages: without `--agent` and without a terminal, it's `agent`.
+            let v = if v.agent() == "cli" && !std::io::stdin().is_terminal() {
+                v.with_agent("agent".to_string())
+            } else {
+                v
+            };
+            let p = v.publish_preview(inline_core::NewPreview {
+                file,
+                project,
+                title,
+                caption,
+                tags,
+                state: state
+                    .as_deref()
+                    .map(inline_core::PreviewState::parse)
+                    .transpose()?,
+                of,
+            })?;
+            if json {
+                print_json(&p)?;
+            } else {
+                println!("{}", p.id);
+                println!("{}", p.message);
+            }
+        }
         Cmd::Ack { id } => {
             let r = open()?.ack(&id)?;
             if json {
@@ -1340,7 +1399,10 @@ fn msg(v: Vault, cmd: MsgCmd, json: bool) -> Result<i32, Error> {
             } else if found.is_empty() {
                 println!("Nothing yet. Run it again to keep listening.");
             } else {
-                print!("{}", inline_core::messages_text(&found, v.agent(), false));
+                print!(
+                    "{}",
+                    inline_core::messages_text(&v, &found, v.agent(), false)
+                );
             }
             return Ok(if found.is_empty() { 7 } else { 0 });
         }

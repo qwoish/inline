@@ -1049,3 +1049,89 @@ fn messages_survive_a_stopped_wait_and_a_running_one_hears_at_once() {
     assert!(text(&out).contains("Now version 2."));
     assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
 }
+
+/// `inl preview` publishes a copy for a project's board and prints its id and path; `--of`
+/// adds a version; the user's reply on it comes back to the agent's wait.
+#[test]
+fn a_preview_is_published_versioned_and_answered_from_the_command_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let vault = tmp.path().join("vault");
+    let work = tmp.path().join("work");
+    std::fs::create_dir_all(vault.join("projects")).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(
+        vault.join("projects/market.md"),
+        "---\ntitle: Night market\ntests: cargo test\ndata: none\n---\n",
+    )
+    .unwrap();
+    // A 1x1 PNG.
+    let png: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8,
+        0xCF, 0xC0, 0xF0, 0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99, 0x3D, 0x1D, 0x00, 0x00,
+        0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    let pic = work.join("arch.png");
+    std::fs::write(&pic, png).unwrap();
+    let run = |args: &[&str]| inl(&vault, args);
+    let text = |o: &Output| String::from_utf8_lossy(&o.stdout).into_owned();
+    let pic = pic.to_string_lossy().into_owned();
+
+    let out = run(&[
+        "--agent",
+        "claude",
+        "preview",
+        &pic,
+        "--project",
+        "market",
+        "--title",
+        "The arch",
+        "--caption",
+        "First light.",
+        "--tag",
+        "lighting",
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let said = text(&out);
+    let id = said.lines().next().unwrap().to_string();
+    assert!(said.contains("Published version 1 of “The arch”"), "{said}");
+    assert!(said.contains("activity"), "the copy's path: {said}");
+
+    let out = run(&[
+        "--agent", "claude", "preview", &pic, "--of", &id, "--state", "wip",
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(text(&out).contains("version 2"));
+
+    // The user answers on it like any message, and the agent's wait hears it.
+    let show = text(&run(&["--agent", "you", "msg", "show", &id]));
+    assert!(show.contains("First light."), "{show}");
+    let reply = run(&["--agent", "you", "msg", "reply", &id, "Warmer, please."]);
+    assert!(
+        reply.status.success(),
+        "{}",
+        String::from_utf8_lossy(&reply.stderr)
+    );
+    let heard = text(&run(&[
+        "--agent",
+        "claude",
+        "msg",
+        "wait",
+        "--timeout",
+        "5",
+    ]));
+    assert!(heard.contains("Warmer, please."), "{heard}");
+
+    let bad = run(&["--agent", "claude", "preview", &pic, "--state", "later"]);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("wip, review or done"));
+}

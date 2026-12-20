@@ -448,6 +448,10 @@ pub struct BoardNode {
     /// The agent that added it. None when the user did.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
+    /// The preview it shows: its newest version, so a new version takes the old
+    /// one's place. `file` is that version's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
     /// A JSON Canvas colour: "1" to "6" or `#rrggbb`. "1" is red.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
@@ -604,6 +608,9 @@ pub enum What {
     /// A pen stroke: its points in board units, anywhere; the node is fitted round them.
     /// For the user.
     Drawing(Vec<(f32, f32)>),
+    /// An agent's preview, by its id: it shows the newest version. For the user (the app
+    /// puts previews on their project's board).
+    Preview(String),
 }
 
 /// A node to add. Positions are in board units; missing ones are chosen for you.
@@ -845,6 +852,7 @@ fn read_node(v: &Value) -> Option<BoardNode> {
         file,
         url: str_of(o, "url"),
         by: inline_str(o, "by"),
+        preview: inline_str(o, "preview"),
         color: str_of(o, "color"),
         big: matches!(inline_str(o, "size").as_deref(), Some("l" | "xl")),
         ends,
@@ -957,7 +965,87 @@ impl Vault {
             )));
         }
         let modified = fs::metadata(&path).and_then(|m| m.modified()).ok();
-        Ok((read_board(slug, &root, modified), root, bytes))
+        let mut board = read_board(slug, &root, modified);
+        self.newest_previews(&mut board);
+        Ok((board, root, bytes))
+    }
+
+    /// A preview's node shows its newest version, whatever version it went on with.
+    fn newest_previews(&self, board: &mut Board) {
+        for n in board.nodes.iter_mut() {
+            let Some(id) = &n.preview else { continue };
+            if let Some(v) = self.read_preview(id).and_then(|p| p.latest().cloned()) {
+                n.kind = ext_kind(&v.file);
+                n.file = Some(v.file);
+            }
+        }
+    }
+
+    /// When the newest version of a preview on the board came, if any.
+    fn newest_preview_on(&self, board: &Board) -> Option<String> {
+        board
+            .nodes
+            .iter()
+            .filter_map(|n| n.preview.as_deref())
+            .filter_map(|id| self.read_preview(id))
+            .filter_map(|p| p.latest().map(|v| v.created.clone()))
+            .max()
+    }
+
+    /// Puts every preview that isn't on its project's board yet there, in a free spot to the
+    /// right of what's on it, without moving anything. One the user took off doesn't come
+    /// back. For the user. Returns how many went on.
+    pub fn place_previews(&self) -> Result<usize> {
+        if !self.caller_is_user() {
+            return Err(Error::Invalid(
+                "Only the app puts previews on boards.".into(),
+            ));
+        }
+        let mut by_project: std::collections::BTreeMap<String, Vec<crate::Preview>> =
+            Default::default();
+        for p in self.previews() {
+            if let Some(project) = p.project.clone() {
+                by_project.entry(project).or_default().push(p);
+            }
+        }
+        let mut placed = 0;
+        for (project, mut previews) in by_project {
+            let about = format!("project:{project}");
+            let found = self
+                .boards()
+                .into_iter()
+                .filter(|b| b.about.as_deref() == Some(about.as_str()))
+                .min_by(|a, b| a.slug.cmp(&b.slug));
+            let board = match found {
+                Some(b) => self.find_board(&b.slug)?,
+                None => match self.place_board(&Target::Project(project.clone())) {
+                    Ok(b) => b,
+                    Err(_) => continue,
+                },
+            };
+            let have: HashSet<String> = board
+                .nodes
+                .iter()
+                .filter_map(|n| n.preview.clone())
+                .chain(board.seen.iter().cloned())
+                .map(|i| i.to_ascii_uppercase())
+                .collect();
+            previews.retain(|p| !have.contains(&p.id.to_ascii_uppercase()));
+            if previews.is_empty() {
+                continue;
+            }
+            previews.sort_by(|a, b| a.id.cmp(&b.id));
+            let mut seen = board.seen.clone();
+            seen.extend(previews.iter().map(|p| p.id.clone()));
+            let edits: Vec<BoardEdit> = previews
+                .iter()
+                .map(|p| BoardEdit::Add(NewNode::new(What::Preview(p.id.clone()))))
+                .chain(std::iter::once(BoardEdit::Seen { items: seen }))
+                .collect();
+            placed += previews.len();
+            self.edit_board(&board.slug, edits)?;
+        }
+        Ok(placed)
     }
 
     fn caller_is_user(&self) -> bool {
@@ -972,7 +1060,8 @@ impl Vault {
             .into_iter()
             .filter_map(|(slug, _)| self.read_board_file(&slug).ok())
             .filter(|(b, _, _)| user || b.shared)
-            .map(|(b, _, _)| BoardSummary {
+            .map(|(b, _, _)| (self.newest_preview_on(&b), b))
+            .map(|(preview, b)| BoardSummary {
                 slug: b.slug,
                 id: b.id,
                 title: b.title,
@@ -985,6 +1074,7 @@ impl Vault {
                     .iter()
                     .filter(|t| !is_user(&t.by))
                     .map(|t| t.at.clone())
+                    .chain(preview)
                     .max(),
                 modified: b.modified,
             })
@@ -1818,6 +1908,39 @@ impl Editor<'_> {
                 node.insert("file".into(), json!(rel));
                 (w, h) = media_size(&self.vault.path(&rel), 340);
             }
+            What::Preview(pid) => {
+                if !self.user {
+                    return Err(Error::Invalid(
+                        "Publish a preview with `inl preview`; it goes on its project's board by itself."
+                            .into(),
+                    ));
+                }
+                let Some(p) = self.vault.read_preview(pid) else {
+                    return Err(Error::NotFound(format!("There's no preview {pid}.")));
+                };
+                let Some(v) = p.latest() else {
+                    return Err(Error::NotFound(format!("{pid} has no versions.")));
+                };
+                node.insert("type".into(), json!("file"));
+                node.insert("file".into(), json!(v.file));
+                set_inline(&mut node, "preview", Some(json!(p.id)));
+                set_inline(&mut node, "by", Some(json!(p.from)));
+                (w, h) = media_size(&v.path, 340);
+                // To the right of everything, near the top, clear of the user's things.
+                let n = match (n.x, n.y, self.bounds()) {
+                    (None, None, Some((_, top, right, _))) => {
+                        let (x, y) =
+                            free_spot(&self.nodes(), (right + 48 + w / 2, top + h / 2), w, h);
+                        NewNode {
+                            x: Some(x as f64),
+                            y: Some(y as f64),
+                            ..n.clone()
+                        }
+                    }
+                    _ => n.clone(),
+                };
+                return self.place_new(node, &n, frame, w, h, false);
+            }
             What::Drawing(points) => {
                 if !self.user {
                     return Err(Error::Invalid(
@@ -2568,12 +2691,21 @@ impl Vault {
             .filter(|p| !have.contains(&p.id.to_ascii_uppercase()))
             .map(|p| BoardEdit::Wait { item: p.id })
             .collect();
-        let mut seen = ids.clone();
+        // Previews it was given stay seen, so one the user took off doesn't come back.
+        let previews: Vec<String> = b
+            .seen
+            .iter()
+            .filter(|i| self.read_preview(i).is_some())
+            .cloned()
+            .collect();
+        let mut seen: Vec<String> = ids.iter().cloned().chain(previews).collect();
         seen.sort();
-        if edits.is_empty() && seen == b.seen {
+        let mut was = b.seen.clone();
+        was.sort();
+        if edits.is_empty() && seen == was {
             return Ok(b);
         }
-        edits.push(BoardEdit::Seen { items: ids });
+        edits.push(BoardEdit::Seen { items: seen });
         Ok(self.edit_board(&b.slug, edits)?.board)
     }
 }
