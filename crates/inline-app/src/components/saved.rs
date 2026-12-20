@@ -18,7 +18,8 @@ use crate::theme::{self, Palette, TextStyled};
 
 #[derive(IntoElement)]
 struct SavedField {
-    label: SharedString,
+    /// Shown over the field; a compact field has none, and says what it's for inside.
+    label: Option<SharedString>,
     input: Entity<InputState>,
     multiline: bool,
     pal: Palette,
@@ -44,12 +45,14 @@ impl RenderOnce for SavedField {
             .flex()
             .flex_col()
             .gap(theme::s4())
-            .child(
-                div()
-                    .text_token(theme::SMALL)
-                    .text_color(pal.muted)
-                    .child(self.label),
-            )
+            .when_some(self.label, |el, label| {
+                el.child(
+                    div()
+                        .text_token(theme::SMALL)
+                        .text_color(pal.muted)
+                        .child(label),
+                )
+            })
             .child(
                 div()
                     .w_full()
@@ -67,7 +70,7 @@ impl RenderOnce for SavedField {
 
 pub fn saved_input(label: &str, input: &Entity<InputState>, pal: Palette) -> AnyElement {
     SavedField {
-        label: SharedString::from(label.to_string()),
+        label: Some(SharedString::from(label.to_string())),
         input: input.clone(),
         multiline: false,
         pal,
@@ -75,9 +78,37 @@ pub fn saved_input(label: &str, input: &Entity<InputState>, pal: Palette) -> Any
     .into_any_element()
 }
 
+/// A field with no label over it: its placeholder says what it's for.
+pub fn saved_compact(input: &Entity<InputState>, multiline: bool, pal: Palette) -> AnyElement {
+    SavedField {
+        label: None,
+        input: input.clone(),
+        multiline,
+        pal,
+    }
+    .into_any_element()
+}
+
+/// Fields side by side, sharing the width; a lone control keeps its own width.
+pub fn saved_row(fields: Vec<AnyElement>, fixed: Vec<AnyElement>) -> AnyElement {
+    div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(theme::s8())
+        .children(
+            fields
+                .into_iter()
+                .map(|f| div().flex_1().min_w_0().child(f)),
+        )
+        .children(fixed)
+        .into_any_element()
+}
+
 pub fn saved_multiline(label: &str, input: &Entity<InputState>, pal: Palette) -> AnyElement {
     SavedField {
-        label: SharedString::from(label.to_string()),
+        label: Some(SharedString::from(label.to_string())),
         input: input.clone(),
         multiline: true,
         pal,

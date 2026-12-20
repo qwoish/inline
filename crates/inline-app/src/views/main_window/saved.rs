@@ -3,16 +3,17 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, AppContext, Context, Entity, IntoElement, PathPromptOptions, SharedString, Window,
+    AnyElement, App, AppContext, Context, Entity, IntoElement, PathPromptOptions, SharedString,
+    Window,
 };
 use gpui_component::input::InputState;
 use inline_core::{ImageInput, NewSaved, Note, NotePart, Saved, SavedKind, Target};
 
 use super::{ActivePage, MainWindow};
 use crate::components::saved::{
-    SavedDetails, saved_actions, saved_button, saved_button_kind, saved_detail_title, saved_error,
-    saved_input, saved_multiline, saved_muted, saved_pasted_preview, saved_picture, saved_surface,
-    saved_text, saved_url_link,
+    SavedDetails, saved_actions, saved_button, saved_button_kind, saved_compact,
+    saved_detail_title, saved_error, saved_muted, saved_pasted_preview, saved_picture, saved_row,
+    saved_surface, saved_text, saved_url_link,
 };
 use crate::components::{
     Button, ButtonKind, Hero, PageTop, Segmented, StrHandler, TileFace, Wall, WallTile,
@@ -29,6 +30,8 @@ pub(super) struct SavedUi {
     about: Option<String>,
     selected: Option<String>,
     editor: Option<SavedEditor>,
+    /// Forms put away with edits in them, kept until you go back to one or discard it.
+    drafts: Vec<SavedEditor>,
     entries: Vec<SavedEntryView>,
     confirm_remove: Option<String>,
     thumb_gen: u64,
@@ -50,11 +53,77 @@ struct SavedEditor {
     screenshot_path: Entity<InputState>,
     title: Entity<InputState>,
     body: Entity<InputState>,
-    about: Entity<InputState>,
+    /// The profile or project it's about, as `profile:name` or `project:name`.
+    about: Option<String>,
     original: Option<Note>,
     error: Option<String>,
     conflict: bool,
     pasted: Option<crate::clipboard::CapturedImage>,
+    /// What the fields held when the form opened, to tell whether it has edits.
+    start: [String; 4],
+    start_about: Option<String>,
+}
+
+impl SavedEditor {
+    fn values(&self, cx: &App) -> [String; 4] {
+        [
+            &self.address,
+            &self.screenshot_path,
+            &self.title,
+            &self.body,
+        ]
+        .map(|i| i.read(cx).value().to_string())
+    }
+
+    /// Whether anything was typed, picked or pasted since it opened.
+    fn edited(&self, cx: &App) -> bool {
+        self.pasted.is_some() || self.about != self.start_about || self.values(cx) != self.start
+    }
+
+    /// How a kept draft is named: what it is, then what's in it.
+    fn label(&self, cx: &App) -> String {
+        let [address, _, title, body] = self.values(cx);
+        let what = match (&self.original, self.kind) {
+            (Some(n), _) => format!("Edit of {}", n.title()),
+            (None, SavedKind::Picture) => "Picture".into(),
+            (None, _) => "Website".into(),
+        };
+        let first = [title, address, body]
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .find(|s| !s.is_empty())
+            .or_else(|| self.pasted.as_ref().map(|_| "a pasted picture".into()));
+        match first {
+            Some(f) => format!("{what} draft: {}", short(&f, 60)),
+            None => format!("{what} draft"),
+        }
+    }
+}
+
+/// At most `n` characters, with an ellipsis when it was longer.
+fn short(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(n.saturating_sub(1)).collect();
+    out.push('\u{2026}');
+    out
+}
+
+fn address_placeholder(kind: SavedKind) -> &'static str {
+    match kind {
+        SavedKind::Picture => "Picture file, or paste one with Ctrl+V",
+        _ => "Website address",
+    }
+}
+
+/// The kind of thing the Pictures and Websites modes add; Everything leaves it to the form.
+fn kind_for_mode(index: usize) -> Option<SavedKind> {
+    match index {
+        1 => Some(SavedKind::Picture),
+        2 => Some(SavedKind::Website),
+        _ => None,
+    }
 }
 
 impl SavedUi {
@@ -104,15 +173,15 @@ impl MainWindow {
     }
 
     fn set_saved_draft_about(
-        &self,
+        &mut self,
         about: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let (Some(editor), Some(about)) = (&self.saved.editor, about) {
-            editor
-                .about
-                .update(cx, |input, cx| input.set_value(about, window, cx));
+        let _ = window;
+        if let (Some(editor), Some(about)) = (&mut self.saved.editor, about) {
+            editor.about = Some(about);
+            cx.notify();
         }
     }
 
@@ -479,49 +548,129 @@ impl MainWindow {
         if self.saved.has_draft() {
             return;
         }
-        let make = |value: String, window: &mut Window, cx: &mut Context<Self>| {
-            cx.new(|cx| {
-                let mut input = InputState::new(window, cx);
-                input.set_value(value, window, cx);
-                input
-            })
-        };
+        let editor = self.saved_editor(kind, original, input, window, cx);
+        self.saved.editor = Some(editor);
+        cx.notify();
+    }
+
+    /// A form, empty or holding a saved thing to edit, with its first field focused.
+    fn saved_editor(
+        &self,
+        kind: SavedKind,
+        original: Option<Note>,
+        input: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> SavedEditor {
+        let make =
+            |value: String, hint: &'static str, window: &mut Window, cx: &mut Context<Self>| {
+                cx.new(|cx| {
+                    let mut input = InputState::new(window, cx).placeholder(hint);
+                    input.set_value(value, window, cx);
+                    input
+                })
+            };
         let title = original.as_ref().map(Note::title).unwrap_or_default();
         let about = original
             .as_ref()
             .and_then(Note::about)
-            .map(|target| target.to_string())
-            .unwrap_or_default();
+            .map(|target| target.to_string());
         let body = original.as_ref().map(Note::saved_note).unwrap_or_default();
         let kind = original.as_ref().and_then(Note::saved_kind).unwrap_or(kind);
         let address = input
             .or_else(|| original.as_ref().and_then(Note::saved_url))
             .unwrap_or_default();
-        let address_input = make(address, window, cx);
-        let title_input = make(title, window, cx);
+        let address_input = make(address, address_placeholder(kind), window, cx);
+        let title_input = make(title, "Title (optional)", window, cx);
         if original.is_some() {
             title_input.update(cx, |s, cx| s.focus(window, cx));
         } else {
             address_input.update(cx, |s, cx| s.focus(window, cx));
         }
-        let editor = SavedEditor {
+        let body_input = cx.new(|cx| {
+            let mut input = InputState::new(window, cx)
+                .auto_grow(1, 8)
+                .placeholder("Note (optional)");
+            input.set_value(body, window, cx);
+            input
+        });
+        let mut editor = SavedEditor {
             kind,
             address: address_input,
-            screenshot_path: make(String::new(), window, cx),
+            screenshot_path: make(String::new(), "Screenshot file (optional)", window, cx),
             title: title_input,
-            body: cx.new(|cx| {
-                let mut input = InputState::new(window, cx).auto_grow(2, 10);
-                input.set_value(body, window, cx);
-                input
-            }),
-            about: make(about, window, cx),
+            body: body_input,
+            start_about: about.clone(),
+            about,
             original,
             error: None,
             conflict: false,
             pasted: None,
+            start: Default::default(),
         };
-        self.saved.editor = Some(editor);
+        editor.start = editor.values(cx);
+        editor
+    }
+
+    /// Puts the open form away: kept as a draft when it has edits, let go when it hasn't.
+    fn put_saved_form_away(&mut self, cx: &mut Context<Self>) {
+        if let Some(editor) = self.saved.editor.take()
+            && editor.edited(cx)
+        {
+            self.saved.drafts.push(editor);
+        }
+    }
+
+    /// Everything, Pictures or Websites. A form for the other kind gives way at once to an
+    /// empty one; if it had edits it's kept as a draft to go back to.
+    pub(super) fn switch_saved_mode(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.saved.index = index;
+        self.close_saved();
+        if let (Some(want), Some(editor)) = (kind_for_mode(index), &self.saved.editor)
+            && editor.kind != want
+        {
+            self.put_saved_form_away(cx);
+            let fresh = self.saved_editor(want, None, None, window, cx);
+            self.saved.editor = Some(fresh);
+        }
         cx.notify();
+    }
+
+    /// Back to a kept draft. The form that was open is kept in its turn if it had edits.
+    fn resume_saved_draft(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if i >= self.saved.drafts.len() {
+            return;
+        }
+        let draft = self.saved.drafts.remove(i);
+        self.put_saved_form_away(cx);
+        if self.saved.index != 0 {
+            self.saved.index = if draft.kind == SavedKind::Picture {
+                1
+            } else {
+                2
+            };
+        }
+        self.close_saved();
+        let first = if draft.original.is_some() {
+            &draft.title
+        } else {
+            &draft.address
+        };
+        first.update(cx, |s, cx| s.focus(window, cx));
+        self.saved.editor = Some(draft);
+        cx.notify();
+    }
+
+    fn discard_saved_draft(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i < self.saved.drafts.len() {
+            self.saved.drafts.remove(i);
+            cx.notify();
+        }
     }
 
     fn browse_saved_image(
@@ -605,7 +754,9 @@ impl MainWindow {
     }
 
     pub(super) fn dismiss_saved(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.saved.editor.take().is_some() {
+        // Escape never loses typing: a form with edits is kept as a draft.
+        if self.saved.editor.is_some() {
+            self.put_saved_form_away(cx);
             cx.notify();
             return true;
         }
@@ -624,8 +775,7 @@ impl MainWindow {
         let address = editor.address.read(cx).value().trim().to_string();
         let title = editor.title.read(cx).value().to_string();
         let body = editor.body.read(cx).value().to_string();
-        let about = editor.about.read(cx).value().trim().to_string();
-        let about = (!about.is_empty()).then_some(about);
+        let about = editor.about.clone();
         let kind = editor.kind;
         let result = if let Some(original) = &editor.original {
             let url =
@@ -733,20 +883,17 @@ impl MainWindow {
 
     pub(super) fn render_saved(&self, wide: bool, cx: &mut Context<Self>) -> AnyElement {
         let pal = self.theme_mode.palette();
-        let switch = Segmented::new(
-            "saved-modes",
-            vec!["Everything".into(), "Pictures".into(), "Websites".into()],
-            self.saved.index,
-            pal,
-        )
-        .keyboard()
-        .on_select(cx.listener(|this, index: &usize, _, cx| {
-            if this.saved.editor.is_none() {
-                this.saved.index = *index;
-                this.close_saved();
-                cx.notify();
-            }
-        }));
+        let switch =
+            Segmented::new(
+                "saved-modes",
+                vec!["Everything".into(), "Pictures".into(), "Websites".into()],
+                self.saved.index,
+                pal,
+            )
+            .keyboard()
+            .on_select(cx.listener(|this, index: &usize, window, cx| {
+                this.switch_saved_mode(*index, window, cx)
+            }));
         let mut top = PageTop::new(pal, "Saved").beside(switch);
         let abouts: std::collections::BTreeSet<(bool, &str)> = self
             .saved
@@ -789,166 +936,11 @@ impl MainWindow {
                 })),
         );
         let mut out = vec![top.into_any_element()];
+        if let Some(bar) = self.render_saved_drafts(cx) {
+            out.push(at_the_edges(bar).into_any_element());
+        }
         if let Some(editor) = &self.saved.editor {
-            let mut fields = Vec::new();
-            if editor.original.is_none() {
-                fields.push(saved_actions(vec![
-                    Segmented::new(
-                        "saved-editor-kind",
-                        vec!["Website".into(), "Thing I like".into()],
-                        usize::from(editor.kind == SavedKind::Picture),
-                        pal,
-                    )
-                    .keyboard()
-                    .on_select(cx.listener(|this, idx: &usize, _, cx| {
-                        if let Some(editor) = &mut this.saved.editor {
-                            editor.kind = if *idx == 0 {
-                                SavedKind::Website
-                            } else {
-                                SavedKind::Picture
-                            };
-                            editor.error = None;
-                            cx.notify();
-                        }
-                    }))
-                    .into_any_element(),
-                ]));
-            }
-            if let Some(pasted) = &editor.pasted {
-                fields.push(saved_pasted_preview(pasted.preview(), pal));
-                fields.push(saved_actions(vec![saved_button_kind(
-                    "clear-pasted-saved",
-                    "Use a file instead",
-                    ButtonKind::Quiet,
-                    pal,
-                    cx.listener(|this, _, _, cx| {
-                        if let Some(editor) = &mut this.saved.editor {
-                            editor.pasted = None;
-                            cx.notify();
-                        }
-                    }),
-                )]));
-            } else if editor.original.is_none() || editor.kind == SavedKind::Website {
-                fields.push(saved_input(
-                    if editor.kind == SavedKind::Website {
-                        "Website address"
-                    } else {
-                        "Picture file path"
-                    },
-                    &editor.address,
-                    pal,
-                ));
-                if editor.kind == SavedKind::Picture && self.file_picker_allowed {
-                    fields.push(saved_actions(vec![saved_button_kind(
-                        "browse-saved-picture",
-                        "Choose file\u{2026}",
-                        ButtonKind::Quiet,
-                        pal,
-                        cx.listener(|this, _, window, cx| {
-                            this.browse_saved_image(false, window, cx)
-                        }),
-                    )]));
-                }
-            }
-            if editor.kind == SavedKind::Website
-                && editor.original.is_none()
-                && editor.pasted.is_none()
-            {
-                fields.push(saved_input(
-                    "Screenshot file path (optional)",
-                    &editor.screenshot_path,
-                    pal,
-                ));
-                if self.file_picker_allowed {
-                    fields.push(saved_actions(vec![saved_button_kind(
-                        "browse-saved-screenshot",
-                        "Choose screenshot\u{2026}",
-                        ButtonKind::Quiet,
-                        pal,
-                        cx.listener(|this, _, window, cx| {
-                            this.browse_saved_image(true, window, cx)
-                        }),
-                    )]));
-                }
-            }
-            fields.push(saved_input("Title", &editor.title, pal));
-            fields.push(saved_multiline("Personal note", &editor.body, pal));
-            fields.push(saved_input(
-                "About (optional: profile:name or project:name)",
-                &editor.about,
-                pal,
-            ));
-            let mut about_pills: Vec<AnyElement> = self
-                .page
-                .switcher
-                .iter()
-                .map(|p| {
-                    let target = format!("profile:{}", p.name);
-                    Button::new(
-                        SharedString::from(format!("saved-about-profile-{}", p.name)),
-                        SharedString::from(p.title.clone()),
-                        pal,
-                    )
-                    .kind(ButtonKind::Quiet)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.set_saved_draft_about(Some(target.clone()), window, cx);
-                    }))
-                    .into_any_element()
-                })
-                .collect();
-            for project in &self.projects_cache {
-                let target = format!("project:{}", project.name);
-                about_pills.push(
-                    Button::new(
-                        SharedString::from(format!("saved-about-project-{}", project.name)),
-                        SharedString::from(project.title()),
-                        pal,
-                    )
-                    .kind(ButtonKind::Quiet)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.set_saved_draft_about(Some(target.clone()), window, cx);
-                    }))
-                    .into_any_element(),
-                );
-            }
-            if !about_pills.is_empty() {
-                fields.push(saved_actions(about_pills));
-            }
-            if let Some(error) = &editor.error {
-                fields.push(saved_error(error.clone(), pal));
-            }
-            let mut actions = vec![
-                saved_button_kind(
-                    "commit-saved",
-                    "Save",
-                    ButtonKind::Main,
-                    pal,
-                    cx.listener(|this, _, _, cx| this.save_from_editor(cx)),
-                ),
-                saved_button_kind(
-                    "cancel-saved",
-                    "Cancel",
-                    ButtonKind::Quiet,
-                    pal,
-                    cx.listener(|this, _, _, cx| {
-                        this.saved.editor = None;
-                        cx.notify();
-                    }),
-                ),
-            ];
-            if editor.conflict {
-                actions.insert(
-                    1,
-                    saved_button(
-                        "reload-saved-latest",
-                        "Reload latest",
-                        pal,
-                        cx.listener(|this, _, _, cx| this.reload_saved_edit_latest(cx)),
-                    ),
-                );
-            }
-            fields.push(saved_actions(actions));
-            out.push(at_the_edges(saved_surface(pal, fields)).into_any_element());
+            out.push(at_the_edges(self.render_saved_form(editor, cx)).into_any_element());
         }
         if !wide
             && self.saved.editor.is_none()
@@ -979,6 +971,205 @@ impl MainWindow {
                 .into_any_element(),
         );
         page_stack(out)
+    }
+
+    /// Drafts put away with edits in them: go back to one, or let it go.
+    fn render_saved_drafts(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.saved.drafts.is_empty() {
+            return None;
+        }
+        let pal = self.theme_mode.palette();
+        let rows: Vec<AnyElement> = self
+            .saved
+            .drafts
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                saved_row(
+                    vec![saved_muted(d.label(cx), pal)],
+                    vec![
+                        Button::new(
+                            gpui::ElementId::NamedInteger("saved-draft-back".into(), i as u64),
+                            "Back to it",
+                            pal,
+                        )
+                        .kind(ButtonKind::Quiet)
+                        .keyboard()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.resume_saved_draft(i, window, cx)
+                        }))
+                        .into_any_element(),
+                        Button::new(
+                            gpui::ElementId::NamedInteger("saved-draft-discard".into(), i as u64),
+                            "Discard",
+                            pal,
+                        )
+                        .kind(ButtonKind::Quiet)
+                        .keyboard()
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.discard_saved_draft(i, cx)),
+                        )
+                        .into_any_element(),
+                    ],
+                )
+            })
+            .collect();
+        Some(crate::components::saved::saved_column(rows))
+    }
+
+    /// The Add or Edit form: the website or picture first, then what's optional, kept small.
+    fn render_saved_form(&self, editor: &SavedEditor, cx: &mut Context<Self>) -> AnyElement {
+        let pal = self.theme_mode.palette();
+        let mut fields = Vec::new();
+        // Everything adds either kind, so the form says which; Pictures and Websites decide.
+        if editor.original.is_none() && kind_for_mode(self.saved.index).is_none() {
+            fields.push(saved_actions(vec![
+                Segmented::new(
+                    "saved-editor-kind",
+                    vec!["Website".into(), "Picture".into()],
+                    usize::from(editor.kind == SavedKind::Picture),
+                    pal,
+                )
+                .keyboard()
+                .on_select(cx.listener(|this, idx: &usize, window, cx| {
+                    if let Some(editor) = &mut this.saved.editor {
+                        editor.kind = if *idx == 0 {
+                            SavedKind::Website
+                        } else {
+                            SavedKind::Picture
+                        };
+                        let hint = address_placeholder(editor.kind);
+                        editor
+                            .address
+                            .update(cx, |s, cx| s.set_placeholder(hint, window, cx));
+                        editor.error = None;
+                        cx.notify();
+                    }
+                }))
+                .into_any_element(),
+            ]));
+        }
+        // First: the website or the picture.
+        if let Some(pasted) = &editor.pasted {
+            fields.push(saved_pasted_preview(pasted.preview(), pal));
+            fields.push(saved_actions(vec![saved_button_kind(
+                "clear-pasted-saved",
+                "Use a file instead",
+                ButtonKind::Quiet,
+                pal,
+                cx.listener(|this, _, _, cx| {
+                    if let Some(editor) = &mut this.saved.editor {
+                        editor.pasted = None;
+                        cx.notify();
+                    }
+                }),
+            )]));
+        } else if editor.original.is_none() || editor.kind == SavedKind::Website {
+            let mut beside = Vec::new();
+            if editor.kind == SavedKind::Picture && self.file_picker_allowed {
+                beside.push(saved_button_kind(
+                    "browse-saved-picture",
+                    "Choose\u{2026}",
+                    ButtonKind::Quiet,
+                    pal,
+                    cx.listener(|this, _, window, cx| this.browse_saved_image(false, window, cx)),
+                ));
+            }
+            fields.push(saved_row(
+                vec![saved_compact(&editor.address, false, pal)],
+                beside,
+            ));
+        }
+        // Then what's optional, two to a row.
+        let mut details = vec![saved_compact(&editor.title, false, pal)];
+        if editor.kind == SavedKind::Website && editor.original.is_none() && editor.pasted.is_none()
+        {
+            details.push(saved_compact(&editor.screenshot_path, false, pal));
+        }
+        fields.push(saved_row(details, Vec::new()));
+        fields.push(saved_compact(&editor.body, true, pal));
+        // About: one pick of a profile or project; the picked one again takes it off.
+        let mut places: Vec<(String, String)> = self
+            .page
+            .switcher
+            .iter()
+            .map(|p| (format!("profile:{}", p.name), p.title.clone()))
+            .collect();
+        places.extend(
+            self.projects_cache
+                .iter()
+                .map(|p| (format!("project:{}", p.name), p.title())),
+        );
+        if let Some(a) = &editor.about
+            && !places.iter().any(|(t, _)| t == a)
+        {
+            places.push((a.clone(), a.clone()));
+        }
+        if !places.is_empty() {
+            let mut pills = vec![div_label("About", pal)];
+            for (i, (target, title)) in places.into_iter().enumerate() {
+                let on = editor.about.as_deref() == Some(target.as_str());
+                pills.push(
+                    Button::new(
+                        gpui::ElementId::NamedInteger("saved-about-pick".into(), i as u64),
+                        SharedString::from(title),
+                        pal,
+                    )
+                    .kind(ButtonKind::Quiet)
+                    .selected(on)
+                    .keyboard()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(editor) = &mut this.saved.editor {
+                            editor.about = (!on).then(|| target.clone());
+                            cx.notify();
+                        }
+                    }))
+                    .into_any_element(),
+                );
+            }
+            fields.push(saved_actions(pills));
+        }
+        if let Some(error) = &editor.error {
+            fields.push(saved_error(error.clone(), pal));
+        }
+        let edited = editor.edited(cx);
+        let mut actions = vec![
+            saved_button_kind(
+                "commit-saved",
+                "Save",
+                ButtonKind::Main,
+                pal,
+                cx.listener(|this, _, _, cx| this.save_from_editor(cx)),
+            ),
+            // With edits in it, letting the form go is said plainly.
+            saved_button_kind(
+                if edited {
+                    "discard-saved"
+                } else {
+                    "cancel-saved"
+                },
+                if edited { "Discard" } else { "Cancel" },
+                ButtonKind::Quiet,
+                pal,
+                cx.listener(|this, _, _, cx| {
+                    this.saved.editor = None;
+                    cx.notify();
+                }),
+            ),
+        ];
+        if editor.conflict {
+            actions.insert(
+                1,
+                saved_button(
+                    "reload-saved-latest",
+                    "Reload latest",
+                    pal,
+                    cx.listener(|this, _, _, cx| this.reload_saved_edit_latest(cx)),
+                ),
+            );
+        }
+        fields.push(saved_actions(actions));
+        saved_surface(pal, fields)
     }
 
     pub(super) fn render_saved_detail(
@@ -1191,6 +1382,18 @@ impl MainWindow {
 }
 
 /// A saved thing on a wall: its picture, or a website's name.
+/// A small muted word leading a row of choices.
+fn div_label(text: &'static str, pal: theme::Palette) -> AnyElement {
+    use gpui::{ParentElement, Styled};
+    use theme::TextStyled;
+    gpui::div()
+        .pr(theme::s4())
+        .text_token(theme::SMALL)
+        .text_color(pal.muted)
+        .child(text)
+        .into_any_element()
+}
+
 fn saved_tile(e: &SavedEntryView) -> WallTile {
     let title = e.note.title();
     let text = e.note.saved_note();
