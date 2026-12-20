@@ -211,6 +211,8 @@ impl MainWindow {
         let vault = self.vault.clone();
         let slug_owned = slug.to_string();
         let e = cx.new(|cx| BoardView::new(vault, slug_owned, pal, cx));
+        let words = self.messages.words.clone();
+        e.update(cx, |b, cx| b.set_previews(words, cx));
         let sub = cx.subscribe_in(&e, window, |this, _, ev: &BoardEvent, window, cx| {
             this.board_event(ev.clone(), window, cx);
         });
@@ -390,6 +392,7 @@ impl MainWindow {
                 cx.notify();
             }
             BoardEvent::Note(id) => self.go_to(&Address::Note(id), How::Here, window, cx),
+            BoardEvent::Preview(id) => self.open_preview(&id, window, cx),
             BoardEvent::Website(url) => {
                 if let Err(e) = platform::open_url(&url) {
                     self.push_toast(e, None, None, cx);
@@ -672,6 +675,28 @@ impl MainWindow {
             }
             Err(e) => self.push_toast(e.to_string(), None, None, cx),
         }
+    }
+
+    /// What each preview says under it, to every open board.
+    pub(super) fn boards_preview_words(
+        &mut self,
+        words: HashMap<String, (String, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        for (e, _) in self.boards.open.values() {
+            let words = words.clone();
+            e.update(cx, |b, cx| b.set_previews(words, cx));
+        }
+    }
+
+    /// The board of a project, if it has one: the tab of a project shows its board's dot.
+    pub(super) fn project_news(&self, name: &str) -> bool {
+        let about = format!("project:{name}");
+        self.boards
+            .list
+            .iter()
+            .filter(|b| b.about.as_deref() == Some(about.as_str()))
+            .any(|b| self.board_news(&b.slug))
     }
 
     /// The board in front, if a board is in front.

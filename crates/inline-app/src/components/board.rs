@@ -199,6 +199,8 @@ pub enum BoardEvent {
         thing: Option<Thing>,
     },
     Note(String),
+    /// Open an agent's preview, by its id.
+    Preview(String),
     Website(String),
     /// Go to the place the board belongs to (`profile:<name>` or `project:<name>`).
     Place(String),
@@ -397,6 +399,9 @@ pub struct BoardView {
     copies: HashMap<PathBuf, Copies>,
     copies_asked: HashSet<PathBuf>,
     hover: Option<String>,
+    /// Each preview on the board, by id: its name and the sentence under it, shown while
+    /// the pointer is on it.
+    previews: HashMap<String, (String, String)>,
     /// Where the pointer was last, in window px.
     pointer: Cell<Option<Point<Pixels>>>,
     pal: Palette,
@@ -467,6 +472,7 @@ impl BoardView {
             copies: HashMap::new(),
             copies_asked: HashSet::new(),
             hover: None,
+            previews: HashMap::new(),
             pointer: Cell::new(None),
             pal,
             hidden: false,
@@ -482,6 +488,18 @@ impl BoardView {
         };
         b.reload(cx);
         b
+    }
+
+    /// What the previews on the board are called and where they stand.
+    pub fn set_previews(
+        &mut self,
+        previews: HashMap<String, (String, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.previews != previews {
+            self.previews = previews;
+            cx.notify();
+        }
     }
 
     pub fn set_palette(&mut self, pal: Palette, cx: &mut Context<Self>) {
@@ -1799,6 +1817,10 @@ impl BoardView {
         let Some(n) = self.board.as_ref().and_then(|b| b.node(id)).cloned() else {
             return;
         };
+        if let Some(p) = &n.preview {
+            cx.emit(BoardEvent::Preview(p.clone()));
+            return;
+        }
         let thing = n
             .item
             .as_ref()
@@ -2537,6 +2559,32 @@ impl BoardView {
         pal.shell
     }
 
+    /// A preview's name and sentence, under it.
+    fn preview_words(&self, title: &str, sentence: &str, r: Rect) -> AnyElement {
+        let pal = self.pal;
+        div()
+            .absolute()
+            .left(px(r.x))
+            .top(px(r.y + r.h + 8.0))
+            .w(px(r.w.max(200.0)))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .text_token(theme::BODY_STRONG)
+                    .text_color(pal.text)
+                    .truncate()
+                    .child(SharedString::from(title.to_string())),
+            )
+            .child(
+                div()
+                    .text_token(theme::SMALL)
+                    .text_color(pal.muted)
+                    .child(SharedString::from(sentence.to_string())),
+            )
+            .into_any_element()
+    }
+
     fn node_element(
         &self,
         n: &BoardNode,
@@ -2898,7 +2946,18 @@ impl Render for BoardView {
             if !r.meets(&area) {
                 continue;
             }
-            let sr = self.screen(r, window);
+            let mut sr = self.screen(r, window);
+            // A preview with the pointer on it lifts, and its words come underneath, as
+            // Saved does.
+            let lifted = n.preview.is_some() && self.hover.as_deref() == Some(n.id.as_str());
+            if lifted {
+                sr.y -= 6.0;
+                if let Some((title, sentence)) =
+                    n.preview.as_ref().and_then(|p| self.previews.get(p))
+                {
+                    labels.push(self.preview_words(title, sentence, sr));
+                }
+            }
             let quiet;
             let n = if self.writing_on(&n.id) {
                 let mut q = n.clone();

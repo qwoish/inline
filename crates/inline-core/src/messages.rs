@@ -518,6 +518,8 @@ impl Vault {
             project: parent.project.as_deref(),
             text,
             preview: parent.preview.as_deref(),
+            // An answer to a version is about that version.
+            version: parent.version,
             ..Outgoing::default()
         })
     }

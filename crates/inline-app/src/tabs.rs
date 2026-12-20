@@ -27,6 +27,9 @@ pub enum Address {
     /// Every note and letter.
     Notes,
     Note(String),
+    /// Every conversation, and one by its id.
+    Messages,
+    Conversation(String),
     Saved,
     /// Every board, and one board by its file name.
     Boards,
@@ -49,6 +52,7 @@ pub enum Address {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     Home,
+    Messages,
     Notes,
     Saved,
     Boards,
@@ -62,6 +66,7 @@ impl Kind {
     pub fn label(self) -> &'static str {
         match self {
             Kind::Home => "Home",
+            Kind::Messages => "Messages",
             Kind::Notes => "Notes",
             Kind::Saved => "Saved",
             Kind::Boards => "Boards",
@@ -78,6 +83,7 @@ impl Address {
         match self {
             Address::Home | Address::Request(_) => Kind::Home,
             Address::Notes | Address::Note(_) => Kind::Notes,
+            Address::Messages | Address::Conversation(_) => Kind::Messages,
             Address::Saved => Kind::Saved,
             Address::Boards | Address::Board(_) => Kind::Boards,
             Address::Profiles | Address::Profile(..) => Kind::Profiles,
@@ -116,6 +122,8 @@ impl Address {
             "home" => Address::Home,
             "notes" => Address::Notes,
             "note" => Address::Note(named()?),
+            "messages" => Address::Messages,
+            "conversation" => Address::Conversation(named()?),
             "saved" => Address::Saved,
             "boards" => Address::Boards,
             "board" => Address::Board(named()?),
@@ -147,6 +155,8 @@ impl fmt::Display for Address {
             Address::Home => write!(f, "home"),
             Address::Notes => write!(f, "notes"),
             Address::Note(id) => write!(f, "note:{id}"),
+            Address::Messages => write!(f, "messages"),
+            Address::Conversation(id) => write!(f, "conversation:{id}"),
             Address::Saved => write!(f, "saved"),
             Address::Boards => write!(f, "boards"),
             Address::Board(slug) => write!(f, "board:{slug}"),

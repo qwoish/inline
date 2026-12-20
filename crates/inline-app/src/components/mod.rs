@@ -20,6 +20,7 @@ pub mod notes;
 pub mod opened_rule;
 pub mod page_list;
 pub mod plugin_page;
+pub mod preview_view;
 pub mod profile_menu;
 pub mod project_page;
 pub mod request_page;

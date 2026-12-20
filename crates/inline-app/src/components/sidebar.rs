@@ -73,7 +73,13 @@ where
 }
 
 /// The library: what belongs to no one place.
-const LIBRARY: [Kind; 4] = [Kind::Notes, Kind::Saved, Kind::Boards, Kind::Tools];
+const LIBRARY: [Kind; 5] = [
+    Kind::Messages,
+    Kind::Notes,
+    Kind::Saved,
+    Kind::Boards,
+    Kind::Tools,
+];
 
 /// Design px. The sidebar with its names hidden.
 const BARE_PX: f32 = 60.0;
@@ -131,6 +137,8 @@ pub struct Sidebar {
     /// Design px with its names showing.
     width: f32,
     settings_open: bool,
+    /// Conversations waiting for you, shown beside Messages.
+    messages_waiting: usize,
     projects: Vec<PlaceRow>,
     profiles: Vec<PlaceRow>,
     /// The groups folded away, by key.
@@ -146,6 +154,11 @@ pub struct Sidebar {
 }
 
 impl Sidebar {
+    pub fn messages_waiting(mut self, n: usize) -> Self {
+        self.messages_waiting = n;
+        self
+    }
+
     pub fn new(palette: Palette, here: Address) -> Self {
         Self {
             palette,
@@ -153,6 +166,7 @@ impl Sidebar {
             names: true,
             width: theme::LIST_PX,
             settings_open: false,
+            messages_waiting: 0,
             projects: Vec::new(),
             profiles: Vec::new(),
             folded: Vec::new(),
@@ -656,7 +670,20 @@ impl RenderOnce for Sidebar {
             let lead = self.icon(kind_icon(kind), on);
             let id = format!("side-{}", kind.label());
             let el = self.entry(Entry::kind(id, lead, kind.label(), on), window, cx);
+            // How many conversations wait for you, beside Messages.
+            let el = if kind == Kind::Messages && self.messages_waiting > 0 && names {
+                el.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_token(theme::SMALL)
+                        .text_color(pal.muted)
+                        .child(self.messages_waiting.to_string()),
+                )
+            } else {
+                el
+            };
             let to = match kind {
+                Kind::Messages => Address::Messages,
                 Kind::Notes => Address::Notes,
                 Kind::Saved => Address::Saved,
                 Kind::Boards => Address::Boards,

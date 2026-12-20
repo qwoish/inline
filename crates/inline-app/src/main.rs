@@ -736,6 +736,15 @@ fn main() {
                             });
                         });
                     }
+                    AppEvent::ActivityChanged => {
+                        let _ = cx.update(|cx| {
+                            let _ = main_window.update(cx, |root, _window, cx| {
+                                if let Ok(main_ent) = root.view().clone().downcast::<MainWindow>() {
+                                    main_ent.update(cx, |m, cx| m.activity_changed(cx));
+                                }
+                            });
+                        });
+                    }
                     AppEvent::TrayQuit => {
                         clipboard_for_shutdown.shutdown();
                         if !cli.offscreen {

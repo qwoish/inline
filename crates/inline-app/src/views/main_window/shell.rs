@@ -174,6 +174,8 @@ impl MainWindow {
             ActivePage::ProjectAgent(n) => Address::Project(n.clone(), true),
             ActivePage::Request(id) => Address::Request(id.clone()),
             ActivePage::Notes => Address::Notes,
+            ActivePage::Messages(Some(t)) => Address::Conversation(t.clone()),
+            ActivePage::Messages(None) => Address::Messages,
             ActivePage::Note(id) => Address::Note(id.clone()),
             ActivePage::Saved => Address::Saved,
             ActivePage::Boards => Address::Boards,
@@ -236,6 +238,7 @@ impl MainWindow {
                 .iter()
                 .find(|b| b.slug == *slug)
                 .map(|b| b.title.clone()),
+            Address::Conversation(t) => Some(self.conversation_title(t)),
             _ => None,
         };
         found
@@ -392,6 +395,8 @@ impl MainWindow {
         match address {
             Address::Home => self.go_home(cx),
             Address::Notes => self.open_notes_tab(None, cx),
+            Address::Messages => self.open_messages(None, window, cx),
+            Address::Conversation(t) => self.open_messages(Some(t.clone()), window, cx),
             Address::Note(id) => {
                 self.open_note(id, window, cx);
                 return self.active_page == ActivePage::Note(id.clone());
@@ -633,7 +638,11 @@ impl MainWindow {
     pub(super) fn page_list_shown(&self, window: &Window) -> bool {
         matches!(
             self.active_page,
-            ActivePage::Notes | ActivePage::Note(_) | ActivePage::Boards | ActivePage::Board(_)
+            ActivePage::Notes
+                | ActivePage::Note(_)
+                | ActivePage::Boards
+                | ActivePage::Board(_)
+                | ActivePage::Messages(_)
         ) && Self::page_list_fits(window)
     }
 
@@ -726,7 +735,15 @@ impl MainWindow {
         }
         let pal = self.theme_mode.palette();
         let here = self.shell.tabs.here().clone();
-        let list = if matches!(self.active_page, ActivePage::Boards | ActivePage::Board(_)) {
+        let list = if matches!(self.active_page, ActivePage::Messages(_)) {
+            PageList::new(
+                pal,
+                "Messages",
+                "What agents write to you lands here.",
+                self.message_groups(),
+                here,
+            )
+        } else if matches!(self.active_page, ActivePage::Boards | ActivePage::Board(_)) {
             PageList::new(
                 pal,
                 "Boards",
@@ -1219,6 +1236,7 @@ impl MainWindow {
                 kind: t.here().kind(),
                 news: match t.here() {
                     Address::Board(slug) => self.board_news(slug),
+                    Address::Project(name, _) => self.project_news(name),
                     _ => false,
                 },
             })
@@ -1275,6 +1293,7 @@ impl MainWindow {
     pub(super) fn render_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> Sidebar {
         let (projects, profiles) = self.place_rows();
         Sidebar::new(self.theme_mode.palette(), self.shell.tabs.here().clone())
+            .messages_waiting(self.messages_waiting())
             .names(self.sidebar_names(window), self.settings.list_px)
             .settings_open(self.settings_open)
             .places(projects, profiles)

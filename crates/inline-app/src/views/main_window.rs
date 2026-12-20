@@ -42,6 +42,7 @@ mod drive;
 mod gallery;
 mod home;
 mod make;
+mod messages;
 mod notes;
 mod projects;
 mod saved;
@@ -222,6 +223,8 @@ enum ActivePage {
     Request(String),
     /// The Notes tab.
     Notes,
+    /// Messages, with a conversation open by its id.
+    Messages(Option<String>),
     Saved,
     /// A note or letter, by id.
     Note(String),
@@ -383,6 +386,7 @@ pub struct MainWindow {
     gallery: gallery::GalleryUi,
     notes: notes::NotesUi,
     boards: boards::BoardsUi,
+    messages: messages::MessagesUi,
 }
 
 pub struct MainWindowInit {
@@ -654,6 +658,7 @@ impl MainWindow {
             gallery,
             notes,
             boards: boards::BoardsUi::default(),
+            messages: messages::MessagesUi::default(),
         };
         this.refresh_board_list();
 
@@ -794,6 +799,14 @@ impl MainWindow {
                 })
                 .detach();
         }
+        // Messages and previews are read once the window is up, and again when they change.
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(400))
+                .await;
+            let _ = this.update(cx, |view, cx| view.refresh_activity(cx));
+        })
+        .detach();
 
         if let Some(ms) = opts.undo_after_ms {
             cx.spawn(async move |this, cx| {
@@ -1445,7 +1458,8 @@ impl MainWindow {
     }
 
     fn inbox_count(&self) -> usize {
-        inbox_row_count(&self.home.needs, &self.inbox_rules)
+        self.messages_waiting()
+            + inbox_row_count(&self.home.needs, &self.inbox_rules)
             + self.tools.waiting().len()
             + usize::from(self.tools.knock_waiting.is_some())
     }
@@ -1453,7 +1467,15 @@ impl MainWindow {
     fn render_inbox(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         use crate::components::inbox::{InboxRow, inbox_panel};
         let pal = self.theme_mode.palette();
-        let mut rows = Vec::new();
+        // What agents wrote to you comes first, newest first; Messages is at the foot.
+        let mut said = self.message_inbox_rows(window, cx);
+        let foot = said
+            .last()
+            .filter(|r| r.label == "Messages")
+            .is_some()
+            .then(|| said.pop())
+            .flatten();
+        let mut rows = said;
         for item in &self.home.needs {
             if let NeedTarget::Rules(profile) = &item.target
                 && let Some(group) = self.inbox_rules.get(profile)
@@ -1583,6 +1605,7 @@ impl MainWindow {
         }
         rows.extend(self.knock_inbox_row(cx));
         rows.extend(self.plugin_inbox_rows(cx));
+        rows.extend(foot);
         let pane = inbox_panel(pal, rows, window, cx);
         let placed = float_at(
             "inbox-float",
@@ -2950,6 +2973,13 @@ impl MainWindow {
     fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.as_str();
         let mods = ev.keystroke.modifiers;
+        // An open preview has the keys: Esc closes it, and nothing else reaches the page.
+        if self.messages.preview.is_some() {
+            if key == "escape" {
+                self.close_preview(window, cx);
+            }
+            return;
+        }
         if self.profile_add_open && key == "escape" {
             self.profile_add_open = false;
             cx.notify();
@@ -4277,6 +4307,12 @@ impl Render for MainWindow {
                 self.render_saved(theme::layout_width(window) >= theme::PANEL_BREAKPOINT, cx),
             ),
             ActivePage::Note(_) => frame.wide().child(self.render_note_page(cx)),
+            ActivePage::Messages(thread) => {
+                let thread = thread.clone();
+                frame.wide().child(guide_column(vec![
+                    self.render_messages_page(thread, window, cx),
+                ]))
+            }
         };
         // It stays in reach while the note scrolls under it.
         let page_bar = match &self.active_page {
@@ -4296,7 +4332,8 @@ impl Render for MainWindow {
             && !self.saved.has_draft())
         .then(|| self.render_viewer(cx))
         .flatten()
-        .or_else(|| self.render_board_viewer(window, cx));
+        .or_else(|| self.render_board_viewer(window, cx))
+        .or_else(|| self.render_preview_view(cx));
         // A board fills the page itself: it has no column and doesn't scroll.
         let content = if matches!(self.active_page, ActivePage::Board(_)) {
             div()

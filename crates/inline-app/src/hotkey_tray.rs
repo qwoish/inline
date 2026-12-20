@@ -65,6 +65,8 @@ pub enum AppEvent {
     TraySettings,
     TrayQuit,
     VaultChanged,
+    /// Messages or previews under `activity/` changed: only they are read again.
+    ActivityChanged,
 }
 
 enum Cmd {

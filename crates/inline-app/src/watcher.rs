@@ -1,7 +1,8 @@
 //! Live vault folder watcher: watches the vault with a short debounce so rules,
 //! projects and requests for review added by agents or `inl` appear in the open window.
-//! Inline's own bookkeeping under `.inline/` is ignored, and so is `activity/` (messages and
-//! previews): what agents say to each other never reloads the vault.
+//! Inline's own bookkeeping under `.inline/` is ignored. `activity/` (messages and previews)
+//! never reloads the vault: it sends its own, lighter event, so
+//! only messages and previews are read again.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -15,6 +16,8 @@ use crate::hotkey_tray::AppEvent;
 
 /// Errors closer together than this count as one burst.
 const ERROR_QUIET: Duration = Duration::from_secs(5);
+/// Listening files beat every 30 seconds each; the app hears of them at most this often.
+const LISTEN_QUIET: Duration = Duration::from_secs(5);
 
 pub struct VaultWatcher {
     _stop_tx: mpsc::Sender<()>,
@@ -45,6 +48,9 @@ impl VaultWatcher {
             }
 
             let mut pending: Option<Instant> = None;
+            let mut activity_pending: Option<Instant> = None;
+            let mut said_listening: Option<Instant> = None;
+            let listening = activity.join("listening");
             let mut last_error: Option<Instant> = None;
             let debounce = Duration::from_millis(120);
 
@@ -53,15 +59,24 @@ impl VaultWatcher {
                     break;
                 }
                 // Wake often only while a change waits for its debounce.
-                let wait = if pending.is_some() {
+                if said_listening.is_some_and(|at| at.elapsed() >= LISTEN_QUIET) {
+                    said_listening = None;
+                }
+                let wait = if pending.is_some() || activity_pending.is_some() {
                     Duration::from_millis(50)
                 } else {
                     Duration::from_secs(1)
                 };
                 match raw_rx.recv_timeout(wait) {
                     Ok(Ok(ev)) => {
-                        if is_relevant(&ev, &own) && !only_under(&ev, &activity) {
-                            pending = Some(Instant::now());
+                        if is_relevant(&ev, &own) {
+                            if !only_under(&ev, &activity) {
+                                pending = Some(Instant::now());
+                            } else if !only_under(&ev, &listening) || said_listening.is_none() {
+                                // Messages and previews: only they are read again. A
+                                // listening file's beat says so at most every few seconds.
+                                activity_pending = Some(Instant::now());
+                            }
                         }
                     }
                     // A watcher error may mean lost events: reload to be sure, once per
@@ -81,6 +96,13 @@ impl VaultWatcher {
                 {
                     pending = None;
                     let _ = event_tx.send_blocking(AppEvent::VaultChanged);
+                }
+                if let Some(since) = activity_pending
+                    && since.elapsed() >= debounce
+                {
+                    activity_pending = None;
+                    said_listening = Some(Instant::now());
+                    let _ = event_tx.send_blocking(AppEvent::ActivityChanged);
                 }
             }
         });
