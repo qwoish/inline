@@ -265,6 +265,11 @@ impl Tabs {
         self.tabs[self.current].at > 0
     }
 
+    pub fn can_go_forward(&self) -> bool {
+        let tab = &self.tabs[self.current];
+        tab.at + 1 < tab.history.len()
+    }
+
     /// The window is at `address` now. A place already open in another tab brings that tab
     /// forward; another part of the same place changes the tab; anywhere else goes on from
     /// here. Says whether anything changed.
@@ -351,6 +356,16 @@ impl Tabs {
         Some(tab.here().clone())
     }
 
+    /// Goes forward again, after going back, and says where to.
+    pub fn forward(&mut self) -> Option<Address> {
+        let tab = &mut self.tabs[self.current];
+        if tab.at + 1 >= tab.history.len() {
+            return None;
+        }
+        tab.at += 1;
+        Some(tab.here().clone())
+    }
+
     pub fn set_title(&mut self, title: String) -> bool {
         let tab = &mut self.tabs[self.current];
         let changed = tab.title != title;
@@ -401,6 +416,24 @@ mod tests {
 
     fn places(t: &Tabs) -> Vec<String> {
         t.all().iter().map(|t| t.here().to_string()).collect()
+    }
+
+    #[test]
+    fn back_then_forward_returns_and_a_new_place_drops_what_was_ahead() {
+        let mut t = Tabs::default();
+        t.visit(Address::Tools);
+        t.visit(Address::Tool("image-size".into()));
+        assert_eq!(t.back(), Some(Address::Tools));
+        assert!(t.can_go_forward());
+        assert_eq!(t.forward(), Some(Address::Tool("image-size".into())));
+        assert!(!t.can_go_forward());
+        assert_eq!(t.forward(), None);
+        t.back();
+        t.visit(Address::Notes);
+        assert!(
+            !t.can_go_forward(),
+            "going somewhere new drops the way forward"
+        );
     }
 
     #[test]

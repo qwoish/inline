@@ -13,7 +13,9 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
-use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_BORDER_COLOR, DWMWA_CLOAK, DWMWA_COLOR_NONE, DwmSetWindowAttribute,
+};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, RDW_INTERNALPAINT,
     RedrawWindow,
@@ -136,16 +138,22 @@ pub fn post_mouse_to_own(
     button: Option<gpui::MouseButton>,
     at: (i32, i32),
 ) {
-    use gpui::MouseButton::{Middle, Right};
+    use gpui::MouseButton::{Middle, Navigate, Right};
+    use gpui::NavigationDirection::{Back, Forward};
     use windows::Win32::UI::WindowsAndMessaging as msg;
-    let what = match (part, button) {
-        (Mouse::Move | Mouse::Drag, _) => msg::WM_MOUSEMOVE,
-        (Mouse::Down, Some(Right)) => msg::WM_RBUTTONDOWN,
-        (Mouse::Up, Some(Right)) => msg::WM_RBUTTONUP,
-        (Mouse::Down, Some(Middle)) => msg::WM_MBUTTONDOWN,
-        (Mouse::Up, Some(Middle)) => msg::WM_MBUTTONUP,
-        (Mouse::Down, _) => msg::WM_LBUTTONDOWN,
-        (Mouse::Up, _) => msg::WM_LBUTTONUP,
+    // The side buttons say which one in the high word: XBUTTON1 back, XBUTTON2 forward.
+    let (what, side) = match (part, button) {
+        (Mouse::Move | Mouse::Drag, _) => (msg::WM_MOUSEMOVE, 0),
+        (Mouse::Down, Some(Right)) => (msg::WM_RBUTTONDOWN, 0),
+        (Mouse::Up, Some(Right)) => (msg::WM_RBUTTONUP, 0),
+        (Mouse::Down, Some(Middle)) => (msg::WM_MBUTTONDOWN, 0),
+        (Mouse::Up, Some(Middle)) => (msg::WM_MBUTTONUP, 0),
+        (Mouse::Down, Some(Navigate(Back))) => (msg::WM_XBUTTONDOWN, 1),
+        (Mouse::Up, Some(Navigate(Back))) => (msg::WM_XBUTTONUP, 1),
+        (Mouse::Down, Some(Navigate(Forward))) => (msg::WM_XBUTTONDOWN, 2),
+        (Mouse::Up, Some(Navigate(Forward))) => (msg::WM_XBUTTONUP, 2),
+        (Mouse::Down, _) => (msg::WM_LBUTTONDOWN, 0),
+        (Mouse::Up, _) => (msg::WM_LBUTTONUP, 0),
     };
     let place = LPARAM(((at.1 as isize & 0xffff) << 16) | (at.0 as isize & 0xffff));
     let hwnd = HWND(raw_hwnd as *mut _);
@@ -154,7 +162,7 @@ pub fn post_mouse_to_own(
         if owned_by_us(hwnd) {
             // MK_LBUTTON, so GPUI sees the button held while it moves.
             let held = if part == Mouse::Drag { 0x0001 } else { 0 };
-            let _ = msg::PostMessageW(Some(hwnd), what, WPARAM(held), place);
+            let _ = msg::PostMessageW(Some(hwnd), what, WPARAM(held | (side << 16)), place);
         }
     }
 }
@@ -315,6 +323,22 @@ pub fn show_capture_on_cursor_monitor(raw_hwnd: isize, width_px: i32, height_px:
         let _ = ShowWindow(hwnd, SW_SHOW);
     }
     bring_to_front(hwnd);
+}
+
+/// Asks Windows not to draw its light frame round the window, so the edge is the app's own
+/// colour. Windows before 11 have no such frame and ignore it.
+pub fn hide_frame_border(raw_hwnd: isize) {
+    let hwnd = HWND(raw_hwnd as *mut _);
+    let none = DWMWA_COLOR_NONE;
+    // SAFETY: Setting an attribute of our own window; the pointer and size describe `none`.
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &none as *const u32 as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
 }
 
 /// Shows a hidden window for an `--offscreen` screenshot run without it ever appearing on

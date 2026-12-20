@@ -61,6 +61,21 @@ fn parse(word: &str) -> Option<Step> {
         "click" => at().map(|(x, y)| Step::Press(Some(MouseButton::Left), x, y)),
         "right" => at().map(|(x, y)| Step::Press(Some(MouseButton::Right), x, y)),
         "middle" => at().map(|(x, y)| Step::Press(Some(MouseButton::Middle), x, y)),
+        // The mouse's side buttons, back and forward.
+        "xback" => at().map(|(x, y)| {
+            Step::Press(
+                Some(MouseButton::Navigate(gpui::NavigationDirection::Back)),
+                x,
+                y,
+            )
+        }),
+        "xforward" => at().map(|(x, y)| {
+            Step::Press(
+                Some(MouseButton::Navigate(gpui::NavigationDirection::Forward)),
+                x,
+                y,
+            )
+        }),
         "move" => at().map(|(x, y)| Step::Press(None, x, y)),
         "down" => at().map(|(x, y)| Step::Down(x, y)),
         "drag" => {

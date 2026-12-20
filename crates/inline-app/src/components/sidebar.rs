@@ -324,7 +324,7 @@ impl Sidebar {
         let mark = bookmarked.then(|| {
             svg()
                 .flex_shrink_0()
-                .path(assets::BOOKMARK)
+                .path(assets::BOOKMARK_FULL)
                 .size(theme::r(MARK_PX))
                 .text_color(theme::mix(pal.muted, pal.text, if on { 1.0 } else { h }))
         });

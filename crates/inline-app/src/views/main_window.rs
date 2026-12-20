@@ -440,6 +440,10 @@ impl MainWindow {
         let weak = cx.weak_entity();
         // Tab is handled as an action before any key listener sees it, so it's watched
         // here: from then on focus rings show, until the mouse is pressed.
+        // No light frame from Windows round the window: its edge is the app's own colour.
+        if let Some(hwnd) = crate::platform::hwnd_of(window) {
+            crate::platform::hide_frame_border(hwnd);
+        }
         let tabs_watched = cx.observe_keystrokes(|this: &mut Self, ev, _, cx| {
             if ev.keystroke.key == "tab" && !this.keyboard_focus {
                 this.keyboard_focus = true;
@@ -3165,6 +3169,11 @@ impl MainWindow {
             self.go_back(window, cx);
             return;
         }
+        if mods.alt && !mods.control && key == "right" {
+            self.keyboard_focus = true;
+            self.go_forward(window, cx);
+            return;
+        }
 
         // Single-key shortcuts on the profile page.
         if !mods.control && !mods.alt && self.active_page == ActivePage::Profile {
@@ -4445,6 +4454,21 @@ impl Render for MainWindow {
                 if this.keyboard_focus {
                     this.keyboard_focus = false;
                     cx.notify();
+                }
+            }))
+            // The mouse's side buttons go back and forward, as in a browser.
+            .capture_any_mouse_down(cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
+                use gpui::{MouseButton, NavigationDirection};
+                match ev.button {
+                    MouseButton::Navigate(NavigationDirection::Back) => {
+                        cx.stop_propagation();
+                        this.go_back(window, cx);
+                    }
+                    MouseButton::Navigate(NavigationDirection::Forward) => {
+                        cx.stop_propagation();
+                        this.go_forward(window, cx);
+                    }
+                    _ => {}
                 }
             }))
             .child(title_bar)

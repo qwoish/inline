@@ -498,6 +498,20 @@ impl MainWindow {
         self.show_tab(window, cx);
     }
 
+    /// Forward again in this tab, after going back.
+    pub(super) fn go_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project_editor.is_some() {
+            return;
+        }
+        self.close_floats();
+        self.sync_tabs();
+        if !self.shell.tabs.can_go_forward() || !self.ready_to_leave(window, cx) {
+            return;
+        }
+        self.shell.tabs.forward();
+        self.show_tab(window, cx);
+    }
+
     fn select_tab(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.keyboard_focus = false;
         self.close_floats();

@@ -40,6 +40,7 @@ const ICON_NUMBERS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox
 const ICON_PLAY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l10 6-10 6z"/></svg>"##;
 // A bookmark: an outline tab with a notch, in the family's line.
 const ICON_BOOKMARK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.25 3.5h7.5a1 1 0 0 1 1 1v12l-4.75-3.25-4.75 3.25v-12a1 1 0 0 1 1-1z"/></svg>"##;
+const ICON_BOOKMARK_FULL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="black" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.25 3.5h7.5a1 1 0 0 1 1 1v12l-4.75-3.25-4.75 3.25v-12a1 1 0 0 1 1-1z"/></svg>"##;
 // A board's own, from the agreed mock.
 const ICON_BOARDS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3.5" width="14" height="13" rx="2.75"/><rect x="5.75" y="6.25" width="4.25" height="3.25" rx=".75"/><path d="M7.875 9.5v3.25h3.375"/><circle fill="black" cx="13.25" cy="12.75" r="1.6"/></svg>"##;
 const ICON_TOOL_SELECT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path fill="black" d="M5.25 3.75 15 9l-4.5 1.5L8.5 15z"/></svg>"##;
@@ -65,6 +66,7 @@ pub const HOME: &str = "icons/home.svg";
 pub const NOTES: &str = "icons/notes.svg";
 pub const SAVED: &str = "icons/saved.svg";
 pub const BOOKMARK: &str = "icons/bookmark.svg";
+pub const BOOKMARK_FULL: &str = "icons/bookmark-full.svg";
 pub const PROFILES: &str = "icons/profiles.svg";
 pub const PROJECTS: &str = "icons/projects.svg";
 pub const TOOLS: &str = "icons/tools.svg";
@@ -108,6 +110,7 @@ impl AssetSource for InlineAssets {
             NOTES => Some(ICON_NOTES),
             SAVED => Some(ICON_SAVED),
             BOOKMARK => Some(ICON_BOOKMARK),
+            BOOKMARK_FULL => Some(ICON_BOOKMARK_FULL),
             PROFILES => Some(ICON_PROFILES),
             PROJECTS => Some(ICON_PROJECTS),
             TOOLS => Some(ICON_TOOLS),
@@ -151,6 +154,7 @@ impl AssetSource for InlineAssets {
             NOTES.into(),
             SAVED.into(),
             BOOKMARK.into(),
+            BOOKMARK_FULL.into(),
             PROFILES.into(),
             PROJECTS.into(),
             TOOLS.into(),
