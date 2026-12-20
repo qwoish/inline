@@ -55,8 +55,11 @@ pub enum NodeKind {
     Box,
     Circle,
     /// An arrow with at least one loose end, kept as a node because a JSON Canvas edge
-    /// must name a node at both ends.
+    /// must name a node at both ends. Without a head it's a line.
     Arrow,
+    Diamond,
+    /// A pen stroke.
+    Drawing,
 }
 
 impl NodeKind {
@@ -73,6 +76,8 @@ impl NodeKind {
             NodeKind::Box => "Box",
             NodeKind::Circle => "Circle",
             NodeKind::Arrow => "Arrow",
+            NodeKind::Diamond => "Diamond",
+            NodeKind::Drawing => "Drawing",
         }
     }
     /// Shown as a picture: pictures, GIFs and videos.
@@ -83,9 +88,311 @@ impl NodeKind {
     pub fn takes_words(self) -> bool {
         matches!(
             self,
-            NodeKind::Text | NodeKind::Box | NodeKind::Circle | NodeKind::Frame | NodeKind::Arrow
+            NodeKind::Text
+                | NodeKind::Box
+                | NodeKind::Circle
+                | NodeKind::Diamond
+                | NodeKind::Frame
+                | NodeKind::Arrow
         )
     }
+    /// Drawn by hand, with ink: shapes, arrows and pen strokes.
+    pub fn is_drawn(self) -> bool {
+        matches!(
+            self,
+            NodeKind::Box
+                | NodeKind::Circle
+                | NodeKind::Diamond
+                | NodeKind::Arrow
+                | NodeKind::Drawing
+        )
+    }
+}
+
+/// A shape's fill, as in Excalidraw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Fill {
+    #[default]
+    None,
+    /// Pencil lines at a slant.
+    Hachure,
+    /// Pencil lines both ways.
+    Cross,
+    Solid,
+}
+
+/// How thick a stroke is: thin, bold or extra bold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Width {
+    #[default]
+    Thin,
+    Bold,
+    Extra,
+}
+
+impl Width {
+    /// The stroke's width in board units.
+    pub fn units(self) -> f32 {
+        match self {
+            Width::Thin => 1.0,
+            Width::Bold => 2.0,
+            Width::Extra => 4.0,
+        }
+    }
+}
+
+/// A stroke's style.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Dash {
+    #[default]
+    Solid,
+    Dashed,
+    Dotted,
+}
+
+/// The board's fonts: Excalifont (hand-drawn), Nunito, Comic Shanns for code, and Geist,
+/// the app's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Font {
+    #[default]
+    Hand,
+    Normal,
+    Code,
+    Sans,
+}
+
+/// How large words are: S, M, L or XL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TextSize {
+    S,
+    #[default]
+    M,
+    L,
+    Xl,
+}
+
+impl TextSize {
+    /// The words' size in board units, Excalidraw's 16, 20, 28 and 36.
+    pub fn units(self) -> f32 {
+        match self {
+            TextSize::S => 16.0,
+            TextSize::M => 20.0,
+            TextSize::L => 28.0,
+            TextSize::Xl => 36.0,
+        }
+    }
+}
+
+/// Which side words keep to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Align {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+/// How a shape, a line or words are drawn, as in Excalidraw. In the file the stroke colour
+/// is the node's own JSON Canvas `color`, the size is `inline.size`, an edge without a head
+/// is JSON Canvas's `toEnd: "none"`, and the rest sits under `inline.ink`, each only when
+/// it isn't the default.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Ink {
+    /// The stroke's and the words' colour: "1" to "6" or `#rrggbb`. None is the board's ink.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// The fill's colour, the same way. None is no fill.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bg: Option<String>,
+    pub fill: Fill,
+    pub width: Width,
+    pub dash: Dash,
+    /// Sloppiness: 0 architect, 1 artist, 2 cartoonist.
+    pub rough: u8,
+    /// Round corners on boxes and diamonds.
+    pub round: bool,
+    pub font: Font,
+    pub size: TextSize,
+    pub align: Align,
+    /// A line or arrow ends in a head.
+    pub head: bool,
+}
+
+impl Default for Ink {
+    fn default() -> Self {
+        Ink {
+            color: None,
+            bg: None,
+            fill: Fill::Hachure,
+            width: Width::Thin,
+            dash: Dash::Solid,
+            rough: 1,
+            round: true,
+            font: Font::Hand,
+            size: TextSize::M,
+            align: Align::Left,
+            head: true,
+        }
+    }
+}
+
+impl Ink {
+    /// Excalidraw's start for a new board: artist sloppiness, a thin stroke, no fill colour.
+    pub fn is_default(&self) -> bool {
+        *self == Ink::default()
+    }
+
+    fn read(o: &Map<String, Value>, edge: bool) -> Ink {
+        let mut ink = Ink {
+            color: str_of(o, "color"),
+            ..Ink::default()
+        };
+        if edge {
+            ink.head = str_of(o, "toEnd").as_deref() != Some("none");
+        } else {
+            ink.size = match inline_str(o, "size").as_deref() {
+                Some("s") => TextSize::S,
+                Some("l") => TextSize::L,
+                Some("xl") => TextSize::Xl,
+                _ => TextSize::M,
+            };
+        }
+        let Some(i) = inline_of(o)
+            .and_then(|i| i.get("ink"))
+            .and_then(Value::as_object)
+        else {
+            return ink;
+        };
+        let word = |k: &str| i.get(k).and_then(Value::as_str);
+        ink.bg = word("bg").map(str::to_owned);
+        ink.fill = match word("fill") {
+            Some("none") => Fill::None,
+            Some("cross") => Fill::Cross,
+            Some("solid") => Fill::Solid,
+            _ => Fill::Hachure,
+        };
+        ink.width = match word("width") {
+            Some("bold") => Width::Bold,
+            Some("extra") => Width::Extra,
+            _ => Width::Thin,
+        };
+        ink.dash = match word("dash") {
+            Some("dashed") => Dash::Dashed,
+            Some("dotted") => Dash::Dotted,
+            _ => Dash::Solid,
+        };
+        ink.rough = i
+            .get("rough")
+            .and_then(Value::as_u64)
+            .map_or(1, |r| r.min(2) as u8);
+        ink.round = i.get("round").and_then(Value::as_bool).unwrap_or(true);
+        ink.font = match word("font") {
+            Some("normal") => Font::Normal,
+            Some("code") => Font::Code,
+            Some("sans") => Font::Sans,
+            _ => Font::Hand,
+        };
+        ink.align = match word("align") {
+            Some("center") => Align::Center,
+            Some("right") => Align::Right,
+            _ => Align::Left,
+        };
+        if !edge {
+            ink.head = i.get("head").and_then(Value::as_bool).unwrap_or(true);
+        }
+        ink
+    }
+
+    fn write(&self, o: &mut Map<String, Value>, edge: bool) {
+        match &self.color {
+            Some(c) => {
+                o.insert("color".into(), json!(c));
+            }
+            None => {
+                o.remove("color");
+            }
+        }
+        let d = Ink::default();
+        let mut i = Map::new();
+        fn word<T: Serialize>(v: &T) -> Value {
+            serde_json::to_value(v).unwrap_or(Value::Null)
+        }
+        if let Some(bg) = &self.bg {
+            i.insert("bg".into(), json!(bg));
+        }
+        if self.fill != d.fill {
+            i.insert("fill".into(), word(&self.fill));
+        }
+        if self.width != d.width {
+            i.insert("width".into(), word(&self.width));
+        }
+        if self.dash != d.dash {
+            i.insert("dash".into(), word(&self.dash));
+        }
+        if self.rough != d.rough {
+            i.insert("rough".into(), json!(self.rough.min(2)));
+        }
+        if self.round != d.round {
+            i.insert("round".into(), json!(self.round));
+        }
+        if self.font != d.font {
+            i.insert("font".into(), word(&self.font));
+        }
+        if self.align != d.align {
+            i.insert("align".into(), word(&self.align));
+        }
+        if edge {
+            if self.head {
+                o.remove("toEnd");
+            } else {
+                o.insert("toEnd".into(), json!("none"));
+            }
+        } else {
+            if !self.head {
+                i.insert("head".into(), json!(false));
+            }
+            let size = match self.size {
+                TextSize::S => Some("s"),
+                TextSize::M => None,
+                TextSize::L => Some("l"),
+                TextSize::Xl => Some("xl"),
+            };
+            set_inline(o, "size", size.map(|s| json!(s)));
+        }
+        set_inline(o, "ink", (!i.is_empty()).then_some(Value::Object(i)));
+    }
+}
+
+/// A pen stroke's points, relative to its node's corner, in board units: kept as a flat
+/// list `[x0, y0, x1, y1, …]` with one decimal.
+fn points_json(points: &[(f32, f32)]) -> Value {
+    let r = |v: f32| ((v * 10.0).round() / 10.0) as f64;
+    Value::Array(
+        points
+            .iter()
+            .flat_map(|&(x, y)| [json!(r(x)), json!(r(y))])
+            .collect(),
+    )
+}
+
+fn read_points(o: &Map<String, Value>) -> Vec<(f32, f32)> {
+    let Some(list) = inline_of(o)
+        .and_then(|i| i.get("points"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    list.as_chunks::<2>()
+        .0
+        .iter()
+        .filter_map(|[x, y]| Some((x.as_f64()? as f32, y.as_f64()? as f32)))
+        .collect()
 }
 
 /// Where an arrow ends: on a node, or at a point on the board.
@@ -150,6 +457,12 @@ pub struct BoardNode {
     /// A loose arrow's two ends.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ends: Option<(End, End)>,
+    /// How it's drawn.
+    #[serde(skip_serializing_if = "Ink::is_default")]
+    pub ink: Ink,
+    /// A pen stroke's points, relative to the node's corner. Agents don't get them.
+    #[serde(skip)]
+    pub points: Vec<(f32, f32)>,
 }
 
 impl BoardNode {
@@ -182,6 +495,9 @@ pub struct BoardEdge {
     pub label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
+    /// How it's drawn.
+    #[serde(skip_serializing_if = "Ink::is_default")]
+    pub ink: Ink,
 }
 
 /// Something an agent added that waits in To place until the user puts it on the board.
@@ -214,6 +530,9 @@ pub struct Board {
     /// To place, so one the user takes off doesn't come back. The app's, not agents'.
     #[serde(skip)]
     pub seen: Vec<String>,
+    /// How the next shape, line or words start: what the user picked last. The app's.
+    #[serde(skip)]
+    pub next: Ink,
     #[serde(skip)]
     pub modified: Option<SystemTime>,
 }
@@ -281,6 +600,10 @@ pub enum What {
     Frame(String),
     Box(String),
     Circle(String),
+    Diamond(String),
+    /// A pen stroke: its points in board units, anywhere; the node is fitted round them.
+    /// For the user.
+    Drawing(Vec<(f32, f32)>),
 }
 
 /// A node to add. Positions are in board units; missing ones are chosen for you.
@@ -295,6 +618,8 @@ pub struct NewNode {
     pub frame: Option<String>,
     /// For a picture or website saved on the way: its title.
     pub title: Option<String>,
+    /// How a shape, text or stroke is drawn. None is the default.
+    pub ink: Option<Ink>,
 }
 
 impl NewNode {
@@ -307,7 +632,12 @@ impl NewNode {
             h: None,
             frame: None,
             title: None,
+            ink: None,
         }
+    }
+    pub fn ink(mut self, ink: Ink) -> Self {
+        self.ink = Some(ink);
+        self
     }
     pub fn at(mut self, x: f64, y: f64) -> Self {
         self.x = Some(x);
@@ -344,6 +674,11 @@ pub enum BoardEdit {
         big: Option<bool>,
         color: Option<Option<String>>,
     },
+    /// How a node or an arrow is drawn, all of it at once.
+    Ink {
+        id: String,
+        ink: Ink,
+    },
     /// Turn an arrow around.
     Flip {
         id: String,
@@ -357,6 +692,8 @@ pub enum BoardEdit {
         from: End,
         to: End,
         label: Option<String>,
+        /// How it's drawn; None is the default, with a head.
+        ink: Option<Ink>,
     },
     /// Puts back what a removal took, for undo: nodes at their old places in the stacking
     /// order (or over the node with the same id), and edges.
@@ -384,6 +721,10 @@ pub enum BoardEdit {
     /// The pictures a place's board has been given so far (`Board::seen`). For the user.
     Seen {
         items: Vec<String>,
+    },
+    /// How the next shape starts (`Board::next`). For the user.
+    Next {
+        ink: Ink,
     },
 }
 
@@ -467,6 +808,8 @@ fn read_node(v: &Value) -> Option<BoardNode> {
         ("text", Some("box")) => NodeKind::Box,
         ("text", Some("circle")) => NodeKind::Circle,
         ("text", Some("arrow")) => NodeKind::Arrow,
+        ("text", Some("diamond")) => NodeKind::Diamond,
+        ("text", Some("draw")) => NodeKind::Drawing,
         ("text", _) => NodeKind::Text,
         ("file", _) => ext_kind(file.as_deref().unwrap_or_default()),
         ("link", _) => NodeKind::Website,
@@ -475,7 +818,9 @@ fn read_node(v: &Value) -> Option<BoardNode> {
     };
     let text = match kind {
         NodeKind::Frame => str_of(o, "label"),
-        NodeKind::Text | NodeKind::Box | NodeKind::Circle | NodeKind::Arrow => str_of(o, "text"),
+        NodeKind::Text | NodeKind::Box | NodeKind::Circle | NodeKind::Diamond | NodeKind::Arrow => {
+            str_of(o, "text")
+        }
         _ => None,
     }
     .unwrap_or_default();
@@ -501,8 +846,14 @@ fn read_node(v: &Value) -> Option<BoardNode> {
         url: str_of(o, "url"),
         by: inline_str(o, "by"),
         color: str_of(o, "color"),
-        big: inline_str(o, "size").as_deref() == Some("l"),
+        big: matches!(inline_str(o, "size").as_deref(), Some("l" | "xl")),
         ends,
+        ink: Ink::read(o, false),
+        points: if kind == NodeKind::Drawing {
+            read_points(o)
+        } else {
+            Vec::new()
+        },
     })
 }
 
@@ -514,6 +865,7 @@ fn read_edge(v: &Value) -> Option<BoardEdge> {
         to: str_of(o, "toNode")?,
         label: str_of(o, "label").unwrap_or_default(),
         by: inline_str(o, "by"),
+        ink: Ink::read(o, true),
     })
 }
 
@@ -561,6 +913,11 @@ fn read_board(slug: &str, root: &Value, modified: Option<SystemTime>) -> Board {
                     .filter_map(|v| v.as_str().map(str::to_owned))
                     .collect()
             })
+            .unwrap_or_default(),
+        next: meta
+            .get("next")
+            .and_then(Value::as_object)
+            .map(|n| Ink::read(n, false))
             .unwrap_or_default(),
         modified,
     }
@@ -896,6 +1253,7 @@ impl Vault {
                 })
                 .collect(),
             seen: Vec::new(),
+            next: Ink::default(),
             modified: None,
         };
         Some(self.board_things(&probe))
@@ -1202,6 +1560,14 @@ fn tray_json(tray: &[TrayEntry]) -> Value {
     )
 }
 
+fn id_of_map(o: &Map<String, Value>) -> String {
+    str_of(o, "id").unwrap_or_default()
+}
+
+fn node_is_drawing(o: &Map<String, Value>) -> bool {
+    inline_str(o, "shape").as_deref() == Some("draw")
+}
+
 fn set_inline(o: &mut Map<String, Value>, k: &str, v: Option<Value>) {
     if !o.get("inline").is_some_and(Value::is_object) {
         o.insert("inline".into(), json!({}));
@@ -1282,6 +1648,7 @@ impl Editor<'_> {
             edges: Vec::new(),
             tray: Vec::new(),
             seen: Vec::new(),
+            next: Ink::default(),
             modified: None,
         };
         b.bounds()
@@ -1366,13 +1733,20 @@ impl Editor<'_> {
             BoardEdit::Place { id, x, y, w, h } => self.place(&id, [x, y, w, h]),
             BoardEdit::Words { id, text } => self.words(&id, text),
             BoardEdit::Style { id, big, color } => self.style(&id, big, color),
+            BoardEdit::Ink { id, ink } => self.set_ink(&id, ink),
             BoardEdit::Flip { id } => self.flip(&id),
             BoardEdit::Remove { id } => self.remove(&id),
-            BoardEdit::Connect { from, to, label } => self.connect(from, to, label),
+            BoardEdit::Connect {
+                from,
+                to,
+                label,
+                ink,
+            } => self.connect(from, to, label, ink),
             BoardEdit::Restore { nodes, edges } => self.restore(nodes, edges),
             BoardEdit::FromTray { item, x, y, w, h } => self.take_from_tray(&item, x, y, w, h),
             BoardEdit::BackToTray { entry } => self.back_to_tray(entry),
             BoardEdit::Seen { items } => self.set_seen(items),
+            BoardEdit::Next { ink } => self.set_next(ink),
             BoardEdit::Wait { item } => match self.thing(&item).map(|t| t.id.clone()) {
                 Some(id) => self.wait_in_tray(&id),
                 None => Err(Error::NotFound(format!(
@@ -1401,7 +1775,7 @@ impl Editor<'_> {
         let id = short_id(&self.taken());
         let mut node = Map::new();
         node.insert("id".into(), json!(id));
-        let (mut w, mut h): (i64, i64);
+        let (w, h): (i64, i64);
         match &n.what {
             What::Item(item) => {
                 let Some(t) = self.thing(item).cloned() else {
@@ -1444,7 +1818,38 @@ impl Editor<'_> {
                 node.insert("file".into(), json!(rel));
                 (w, h) = media_size(&self.vault.path(&rel), 340);
             }
-            What::Text(s) | What::Box(s) | What::Circle(s) => {
+            What::Drawing(points) => {
+                if !self.user {
+                    return Err(Error::Invalid(
+                        "Agents don't draw with the pen; add a shape or words instead.".into(),
+                    ));
+                }
+                if points.is_empty() {
+                    return Err(Error::Invalid("A drawing needs at least one point.".into()));
+                }
+                let (mut x0, mut y0) = (f32::MAX, f32::MAX);
+                let (mut x1, mut y1) = (f32::MIN, f32::MIN);
+                for &(x, y) in points {
+                    (x0, y0) = (x0.min(x), y0.min(y));
+                    (x1, y1) = (x1.max(x), y1.max(y));
+                }
+                let rel: Vec<(f32, f32)> = points.iter().map(|&(x, y)| (x - x0, y - y0)).collect();
+                node.insert("type".into(), json!("text"));
+                node.insert("text".into(), json!(""));
+                set_inline(&mut node, "shape", Some(json!("draw")));
+                set_inline(&mut node, "points", Some(points_json(&rel)));
+                // Kept where it was drawn; the box round it is at least one unit.
+                let n = NewNode {
+                    x: Some(x0 as f64),
+                    y: Some(y0 as f64),
+                    w: Some(((x1 - x0) as f64).max(1.0)),
+                    h: Some(((y1 - y0) as f64).max(1.0)),
+                    what: What::Text(String::new()),
+                    ..n.clone()
+                };
+                return self.place_new(node, &n, frame, 1, 1, false);
+            }
+            What::Text(s) | What::Box(s) | What::Circle(s) | What::Diamond(s) => {
                 if !self.user && frame.is_none() {
                     return Err(Error::Invalid(
                         "Agents add words and shapes only inside a frame they made. Add a frame first.".into(),
@@ -1460,6 +1865,7 @@ impl Editor<'_> {
                 match &n.what {
                     What::Box(_) => set_inline(&mut node, "shape", Some(json!("box"))),
                     What::Circle(_) => set_inline(&mut node, "shape", Some(json!("circle"))),
+                    What::Diamond(_) => set_inline(&mut node, "shape", Some(json!("diamond"))),
                     _ => {}
                 }
             }
@@ -1472,14 +1878,36 @@ impl Editor<'_> {
                 return Err(Error::Invalid("Save the picture or website first.".into()));
             }
         }
+        let is_frame = matches!(n.what, What::Frame(_));
+        self.place_new(node, &n, frame, w, h, is_frame)
+    }
+
+    /// Sizes, places and stacks a new node, then keeps its undo.
+    fn place_new(
+        &mut self,
+        mut node: Map<String, Value>,
+        n: &NewNode,
+        frame: Option<BoardNode>,
+        mut w: i64,
+        mut h: i64,
+        is_frame: bool,
+    ) -> Result<Option<String>> {
+        let id = id_of_map(&node);
+        let least = if matches!(n.what, What::Drawing(_)) || node_is_drawing(&node) {
+            1
+        } else {
+            8
+        };
         if let Some(v) = n.w {
-            w = round(v).max(8);
+            w = round(v).max(least);
         }
         if let Some(v) = n.h {
-            h = round(v).max(8);
+            h = round(v).max(least);
         }
-        let is_frame = matches!(n.what, What::Frame(_));
-        let (x, y) = self.choose_spot(&n, frame.as_ref(), w, h);
+        if let Some(ink) = &n.ink {
+            ink.write(&mut node, false);
+        }
+        let (x, y) = self.choose_spot(n, frame.as_ref(), w, h);
         node.insert("x".into(), json!(x));
         node.insert("y".into(), json!(y));
         node.insert("width".into(), json!(w));
@@ -1656,7 +2084,11 @@ impl Editor<'_> {
         self.refuse_unless_mine(&n.by, &format!("{} {id}", n.kind.word()))?;
         let key = match n.kind {
             NodeKind::Frame => "label",
-            NodeKind::Text | NodeKind::Box | NodeKind::Circle | NodeKind::Arrow => "text",
+            NodeKind::Text
+            | NodeKind::Box
+            | NodeKind::Circle
+            | NodeKind::Diamond
+            | NodeKind::Arrow => "text",
             other => {
                 return Err(Error::Invalid(format!(
                     "A {} has no words of its own on a board.",
@@ -1714,6 +2146,40 @@ impl Editor<'_> {
             id: id.into(),
             big: big.map(|_| n.big),
             color: color.map(|_| n.color.clone()),
+        });
+        self.changed = true;
+        Ok(None)
+    }
+
+    fn set_ink(&mut self, id: &str, ink: Ink) -> Result<Option<String>> {
+        if let Some((i, e)) = self.find_edge(id) {
+            self.refuse_unless_mine(&e.by, &format!("The arrow {id}"))?;
+            if e.ink == ink {
+                return Ok(None);
+            }
+            if let Some(o) = self.edge_mut(i) {
+                ink.write(o, true);
+            }
+            self.undo.push(BoardEdit::Ink {
+                id: id.into(),
+                ink: e.ink,
+            });
+            self.changed = true;
+            return Ok(None);
+        }
+        let Some((i, n)) = self.find_node(id) else {
+            return self.gone(id);
+        };
+        self.refuse_unless_mine(&n.by, &format!("{} {id}", n.kind.word()))?;
+        if n.ink == ink {
+            return Ok(None);
+        }
+        if let Some(o) = self.node_mut(i) {
+            ink.write(o, false);
+        }
+        self.undo.push(BoardEdit::Ink {
+            id: id.into(),
+            ink: n.ink,
         });
         self.changed = true;
         Ok(None)
@@ -1808,7 +2274,13 @@ impl Editor<'_> {
         Ok(None)
     }
 
-    fn connect(&mut self, from: End, to: End, label: Option<String>) -> Result<Option<String>> {
+    fn connect(
+        &mut self,
+        from: End,
+        to: End,
+        label: Option<String>,
+        ink: Option<Ink>,
+    ) -> Result<Option<String>> {
         let mut points = Vec::new();
         for end in [&from, &to] {
             match end {
@@ -1837,6 +2309,9 @@ impl Editor<'_> {
             if !self.user {
                 set_inline(&mut e, "by", Some(json!(self.agent)));
             }
+            if let Some(ink) = &ink {
+                ink.write(&mut e, true);
+            }
             self.parts.edges.push(Value::Object(e));
         } else {
             if !self.user {
@@ -1856,6 +2331,9 @@ impl Editor<'_> {
             set_inline(&mut o, "shape", Some(json!("arrow")));
             set_inline(&mut o, "from", Some(from.to_json()));
             set_inline(&mut o, "to", Some(to.to_json()));
+            if let Some(ink) = &ink {
+                ink.write(&mut o, false);
+            }
             self.parts.nodes.push(Value::Object(o));
         }
         self.undo.push(BoardEdit::Remove { id: id.clone() });
@@ -1954,6 +2432,27 @@ impl Editor<'_> {
         let now = json!(items);
         if self.parts.meta.get("seen") != Some(&now) {
             self.parts.meta.insert("seen".into(), now);
+            self.changed = true;
+        }
+        Ok(None)
+    }
+
+    fn set_next(&mut self, ink: Ink) -> Result<Option<String>> {
+        if !self.user {
+            return Err(Error::Invalid("Only the user's app keeps this.".into()));
+        }
+        let mut o = Map::new();
+        ink.write(&mut o, false);
+        let now = (!o.is_empty()).then_some(Value::Object(o));
+        if self.parts.meta.get("next") != now.as_ref() {
+            match now {
+                Some(v) => {
+                    self.parts.meta.insert("next".into(), v);
+                }
+                None => {
+                    self.parts.meta.remove("next");
+                }
+            }
             self.changed = true;
         }
         Ok(None)

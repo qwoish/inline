@@ -199,7 +199,7 @@ fn tools() -> Vec<Tool> {
                     "url": {"type": "string", "description": "add: a website."},
                     "text": {"type": "string", "description": "add: words, or a shape's words."},
                     "frame": {"type": "string", "description": "add: a frame with this name."},
-                    "shape": {"type": "string", "enum": ["box", "circle"]},
+                    "shape": {"type": "string", "enum": ["box", "circle", "diamond"]},
                     "in": {"type": "string", "description": "add: put it in this frame you made (its id)."},
                     "at": {"type": "string", "description": "add: x,y on the board."},
                     "size": {"type": "string", "description": "add: width,height."},
@@ -622,6 +622,9 @@ impl Server {
                             (None, None, None, None, Some(s)) if s == "box" => {
                                 What::Box(words.unwrap_or_default())
                             }
+                            (None, None, None, None, Some(s)) if s == "diamond" => {
+                                What::Diamond(words.unwrap_or_default())
+                            }
                             (None, None, None, None, None) if words.is_some() => {
                                 What::Text(words.unwrap_or_default())
                             }
@@ -651,6 +654,7 @@ impl Server {
                                 from: End::Node(need(args, "from")?),
                                 to: End::Node(need(args, "to")?),
                                 label: arg(args, "label"),
+                                ink: None,
                             }],
                         )?;
                         let id = r.ids.first().cloned().flatten().unwrap_or_default();

@@ -34,6 +34,145 @@ pub mod board {
     /// How dark the shadow under a picture is, and the round mark on a video.
     pub const PICTURE_SHADOW: f32 = 0.2;
     pub const PLAY_BADGE: f32 = 0.6;
+    /// The board's own fonts, as Excalidraw's: hand-drawn, plain and code.
+    pub const HAND: &str = "Excalifont";
+    pub const NORMAL: &str = "Nunito";
+    pub const CODE: &str = "Comic Shanns";
+    /// Words on a board sit at this line height, as in Excalidraw.
+    pub const LINE_HEIGHT: f32 = 1.25;
+    /// The colours offered for strokes and fills, as JSON Canvas colours: none is the
+    /// board's ink, then red, green, blue, orange and purple; fills offer yellow for purple.
+    pub const STROKES: [Option<&str>; 6] =
+        [None, Some("1"), Some("4"), Some("5"), Some("2"), Some("6")];
+    pub const FILLS: [Option<&str>; 5] = [None, Some("1"), Some("4"), Some("5"), Some("3")];
+}
+
+/// A board stroke's or words' colour, from a JSON Canvas colour ("1" to "6" or `#rrggbb`):
+/// Excalidraw's open colours, lighter at night so they read on the dark ground. None is the
+/// board's ink.
+pub fn board_ink(pal: &Palette, token: Option<&str>) -> Hsla {
+    let day = pal.mode == ThemeMode::Day;
+    let hex = match token {
+        None => return pal.text,
+        Some("1") => {
+            if day {
+                0xE03131
+            } else {
+                0xFF6B6B
+            }
+        }
+        Some("2") => {
+            if day {
+                0xF08C00
+            } else {
+                0xFFA94D
+            }
+        }
+        Some("3") => {
+            if day {
+                0xE8A800
+            } else {
+                0xFCC419
+            }
+        }
+        Some("4") => {
+            if day {
+                0x2F9E44
+            } else {
+                0x51CF66
+            }
+        }
+        Some("5") => {
+            if day {
+                0x1971C2
+            } else {
+                0x4DABF7
+            }
+        }
+        Some("6") => {
+            if day {
+                0x9C36B5
+            } else {
+                0xCC5DE8
+            }
+        }
+        Some(other) => match parse_hex(other) {
+            Some(h) => h,
+            None => return pal.text,
+        },
+    };
+    rgb(hex).into()
+}
+
+/// A board fill's colour, the same way: Excalidraw's light washes by day, deep ones at night.
+pub fn board_wash(pal: &Palette, token: &str) -> Hsla {
+    let day = pal.mode == ThemeMode::Day;
+    let hex = match token {
+        "1" => {
+            if day {
+                0xFFC9C9
+            } else {
+                0x4D2426
+            }
+        }
+        "2" => {
+            if day {
+                0xFFD8A8
+            } else {
+                0x4A3218
+            }
+        }
+        "3" => {
+            if day {
+                0xFFEC99
+            } else {
+                0x45401A
+            }
+        }
+        "4" => {
+            if day {
+                0xB2F2BB
+            } else {
+                0x1F3D25
+            }
+        }
+        "5" => {
+            if day {
+                0xA5D8FF
+            } else {
+                0x1B3550
+            }
+        }
+        "6" => {
+            if day {
+                0xEEBEFA
+            } else {
+                0x3E2547
+            }
+        }
+        other => match parse_hex(other) {
+            Some(h) => h,
+            None => return pal.surface_hi,
+        },
+    };
+    rgb(hex).into()
+}
+
+/// A fill's pencil lines: the wash by day, as Excalidraw draws them; at night the deep washes
+/// would vanish into the ground, so they're the stroke's colour, dimmed.
+pub fn board_hatch(pal: &Palette, token: &str) -> Hsla {
+    if pal.mode == ThemeMode::Day || parse_hex(token).is_some() {
+        board_wash(pal, token)
+    } else {
+        mix(board_ink(pal, Some(token)), pal.shell, 0.45)
+    }
+}
+
+fn parse_hex(s: &str) -> Option<u32> {
+    let h = s.strip_prefix('#')?;
+    (h.len() == 6)
+        .then(|| u32::from_str_radix(h, 16).ok())
+        .flatten()
 }
 
 /// Converts logical px at 100% UI scale into `Rems`.

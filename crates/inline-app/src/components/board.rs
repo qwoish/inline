@@ -7,7 +7,10 @@
 //! saved in order in the background so the window never waits for the disk. A drag saves once,
 //! when it ends.
 
-use std::cell::Cell;
+mod ink;
+mod rough;
+
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -17,15 +20,15 @@ use std::time::Instant;
 use gpui::{
     AnyElement, AppContext, Bounds, Context, CursorStyle, DispatchPhase, Entity, EventEmitter,
     ExternalPaths, FontWeight, Hsla, InteractiveElement, IntoElement, Keystroke, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, PathBuilder, Pixels,
-    Point, Render, RenderImage, Resource, RetainAllImageCache, ScrollDelta, ScrollWheelEvent,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, canvas,
-    div, img, point, prelude::FluentBuilder, px, svg,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, Point, Render,
+    RenderImage, Resource, RetainAllImageCache, ScrollDelta, ScrollWheelEvent, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, canvas, div, img, point,
+    prelude::FluentBuilder, px, svg,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use inline_core::{
-    Board, BoardEdit, BoardNode, End, ImageInput, MARK_RED, Mark, MarkKind, NewNode, NodeKind,
-    Thing, Vault, What,
+    Align, Board, BoardEdit, BoardNode, End, ImageInput, Ink, MARK_RED, Mark, MarkKind, NewNode,
+    NodeKind, Thing, Vault, What,
 };
 
 use crate::assets;
@@ -37,8 +40,6 @@ use crate::thumbs::{SMALL_MAX_W, THUMB_MAX_W, ThumbCache};
 const LOADING_AT_ONCE: usize = 4;
 /// Things by id, with where they are on the board.
 type Spots = Vec<(String, i64, i64)>;
-/// A point on screen.
-type Pt = (f32, f32);
 /// The most decoded pictures one board holds at once. The ones
 /// nearest the middle of the view come first; the rest wait as plain tiles.
 const PICTURE_BUDGET: usize = 96 << 20;
@@ -217,15 +218,24 @@ pub enum Tool {
     Arrow,
     Box,
     Circle,
+    Diamond,
+    /// An arrow without a head.
+    Line,
+    /// Freehand. It stays picked after a stroke, as in Excalidraw.
+    Pen,
 }
 
 impl Tool {
-    const ALL: [(Tool, &'static str, &'static str, &'static str); 5] = [
+    /// In Excalidraw's order, with its keys; B and C still pick Box and Circle.
+    const ALL: [(Tool, &'static str, &'static str, &'static str); 8] = [
         (Tool::Select, "Select", "V", assets::TOOL_SELECT),
-        (Tool::Text, "Text", "T", assets::TOOL_TEXT),
+        (Tool::Box, "Box", "R", assets::TOOL_BOX),
+        (Tool::Diamond, "Diamond", "D", assets::TOOL_DIAMOND),
+        (Tool::Circle, "Circle", "O", assets::TOOL_CIRCLE),
         (Tool::Arrow, "Arrow", "A", assets::TOOL_ARROW),
-        (Tool::Box, "Box", "B", assets::TOOL_BOX),
-        (Tool::Circle, "Circle", "C", assets::TOOL_CIRCLE),
+        (Tool::Line, "Line", "L", assets::TOOL_LINE),
+        (Tool::Pen, "Pen", "P", assets::TOOL_PEN),
+        (Tool::Text, "Text", "T", assets::TOOL_TEXT),
     ];
 
     fn for_key(key: &str) -> Option<Tool> {
@@ -233,8 +243,11 @@ impl Tool {
             "v" => Tool::Select,
             "t" => Tool::Text,
             "a" => Tool::Arrow,
-            "b" => Tool::Box,
-            "c" => Tool::Circle,
+            "r" | "b" => Tool::Box,
+            "o" | "c" => Tool::Circle,
+            "d" => Tool::Diamond,
+            "l" => Tool::Line,
+            "p" => Tool::Pen,
             _ => return None,
         })
     }
@@ -245,10 +258,12 @@ impl Tool {
 enum Writing {
     Node(String),
     Edge(String),
-    /// New words at this board point, made when there's something written.
+    /// New words at this board point, made when there's something written; in a box this
+    /// wide when one was drawn.
     New {
         x: f32,
         y: f32,
+        w: Option<f32>,
     },
 }
 
@@ -266,8 +281,6 @@ enum Act {
     Connect,
     Open,
     Browser,
-    Bigger,
-    Red,
     Frame,
     Words,
     Flip,
@@ -318,7 +331,12 @@ enum Drag {
         from: Point<Pixels>,
         far: bool,
     },
-    /// A box, circle or arrow being drawn, in board units, from the node it starts on.
+    /// A pen stroke being drawn, in board units.
+    Pen {
+        points: Vec<(f32, f32)>,
+    },
+    /// A shape, line, arrow or text box being drawn, in board units, from the node it
+    /// starts on.
     Draw {
         tool: Tool,
         from: (f32, f32),
@@ -394,6 +412,10 @@ pub struct BoardView {
     reveal: Option<Reveal>,
     /// The things on the board have been read since it was last loaded.
     things_found: bool,
+    /// How the next shape, line or words start: what was picked last (`Board::next`).
+    next: Ink,
+    /// Hand-drawn shapes worked out already, by node.
+    sketches: RefCell<HashMap<String, ink::Kept>>,
 }
 
 /// When a board came into view, whether a frame was drawn before its pictures were ready,
@@ -455,6 +477,8 @@ impl BoardView {
             tray_open: false,
             reveal: Some(Reveal::now()),
             things_found: false,
+            next: Ink::default(),
+            sketches: RefCell::default(),
         };
         b.reload(cx);
         b
@@ -589,6 +613,10 @@ impl BoardView {
         {
             self.edge = None;
         }
+        self.next = b.next.clone();
+        self.sketches
+            .borrow_mut()
+            .retain(|id, _| ids.contains(id.as_str()));
         self.board = Some(b);
         self.error = None;
         if ids_changed {
@@ -845,7 +873,7 @@ impl BoardView {
             _ => {}
         }
         if n.kind == NodeKind::Text {
-            r.h = r.h.max(text_height(&n.text, r.w, n.big));
+            r.h = r.h.max(ink::text_height(&n.text, r.w, &n.ink));
         }
         r
     }
@@ -935,7 +963,26 @@ impl BoardView {
             let r = self.rect(n, window);
             let hit = match n.kind {
                 NodeKind::Frame => r.contains(p) && p.1 <= r.y + (unit::FRAME_GRIP).min(r.h),
-                NodeKind::Box | NodeKind::Circle => {
+                NodeKind::Drawing => {
+                    let (bw, bh) = n
+                        .points
+                        .iter()
+                        .fold((0f32, 0f32), |(a, b), p| (a.max(p.0), b.max(p.1)));
+                    let sx = if bw > 0.5 { r.w / bw } else { 1.0 };
+                    let sy = if bh > 0.5 { r.h / bh } else { 1.0 };
+                    let near = band.max(ink::pen_size(n.ink.width));
+                    let at = |q: &(f32, f32)| (r.x + q.0 * sx, r.y + q.1 * sy);
+                    match n.points.as_slice() {
+                        [one] => {
+                            let q = at(one);
+                            (p.0 - q.0).hypot(p.1 - q.1) < near
+                        }
+                        pts => pts
+                            .windows(2)
+                            .any(|w| segment_distance(p, at(&w[0]), at(&w[1])) < near),
+                    }
+                }
+                NodeKind::Box | NodeKind::Circle | NodeKind::Diamond => {
                     let outer = Rect {
                         x: r.x - band,
                         y: r.y - band,
@@ -1152,34 +1199,29 @@ impl BoardView {
         &mut self,
         p: (f32, f32),
         hit: Option<String>,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match self.tool {
-            Tool::Text => {
-                self.tool = Tool::Select;
-                self.start_writing(
-                    Writing::New {
-                        x: p.0,
-                        y: p.1 - 12.0,
-                    },
-                    String::new(),
-                    window,
-                    cx,
-                );
+            Tool::Pen => {
+                self.drag = Some(Drag::Pen { points: vec![p] });
             }
             Tool::Arrow if self.connect_from.is_some() => {
                 let from = self.connect_from.take().unwrap_or_default();
                 self.tool = Tool::Select;
                 match hit.filter(|h| *h != from) {
-                    Some(to) => self.save_and_select(
-                        vec![BoardEdit::Connect {
-                            from: End::Node(from),
-                            to: End::Node(to),
-                            label: None,
-                        }],
-                        cx,
-                    ),
+                    Some(to) => {
+                        let ink = self.next_for(Tool::Arrow);
+                        self.save_and_select(
+                            vec![BoardEdit::Connect {
+                                from: End::Node(from),
+                                to: End::Node(to),
+                                label: None,
+                                ink: Some(ink),
+                            }],
+                            cx,
+                        )
+                    }
                     None => {
                         self.sel = vec![from];
                         cx.emit(BoardEvent::Say("Nothing there to connect to.".into()));
@@ -1232,7 +1274,8 @@ impl BoardView {
                 None => self.start_writing(
                     Writing::New {
                         x: p.0,
-                        y: p.1 - 12.0,
+                        y: p.1 - self.next.size.units() * 0.6,
+                        w: None,
                     },
                     String::new(),
                     window,
@@ -1298,10 +1341,18 @@ impl BoardView {
         };
         let text = pen.input.read(cx).value().trim_end().to_string();
         match pen.what {
-            Writing::New { x, y } => {
+            Writing::New { x, y, w } => {
                 if !text.trim().is_empty() {
+                    let ink = self.next_for(Tool::Text);
+                    // A box drawn keeps its width; else the words set it, up to a limit.
+                    let w =
+                        w.unwrap_or_else(|| ink::text_width(&text, &ink).clamp(40.0, 420.0) + 8.0);
+                    let h = ink::text_height(&text, w, &ink);
                     let edit = BoardEdit::Add(
-                        NewNode::new(What::Text(text)).at(x.round() as f64, y.round() as f64),
+                        NewNode::new(What::Text(text))
+                            .at(x.round() as f64, y.round() as f64)
+                            .size(w.round() as f64, h.round().max(8.0) as f64)
+                            .ink(ink),
                     );
                     self.save_and_select(vec![edit], cx);
                 }
@@ -1399,6 +1450,13 @@ impl BoardView {
             Some(Drag::Draw { from, to, far, .. }) => {
                 *to = p;
                 *far = *far || (p.0 - from.0).hypot(p.1 - from.1) * k > 6.0;
+            }
+            Some(Drag::Pen { points }) => {
+                let last = points.last().copied().unwrap_or(p);
+                if (p.0 - last.0).hypot(p.1 - last.1) * k < 1.5 {
+                    return;
+                }
+                points.push(p);
             }
             None => {
                 let over = self.hit(p, window);
@@ -1502,6 +1560,15 @@ impl BoardView {
                 self.tool = Tool::Select;
                 self.drawn(tool, from, to, start, far, window, cx);
             }
+            Drag::Pen { points } => {
+                // The pen stays picked, for the next stroke.
+                let ink = self.next_for(Tool::Pen);
+                self.save(
+                    vec![BoardEdit::Add(NewNode::new(What::Drawing(points)).ink(ink))],
+                    true,
+                    cx,
+                );
+            }
         }
         if self.stale && !self.writing && self.queue.is_empty() {
             self.reload(cx);
@@ -1518,7 +1585,7 @@ impl BoardView {
         to: (f32, f32),
         start: Option<String>,
         far: bool,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let round = |v: f32| v.round() as f64;
@@ -1531,18 +1598,43 @@ impl BoardView {
             self.mark_picture(&id, path, tool, from, to, cx);
             return;
         }
+        let ink = self.next_for(tool);
         match tool {
-            Tool::Box | Tool::Circle if far => {
+            Tool::Box | Tool::Circle | Tool::Diamond if far => {
                 let (w, h) = ((to.0 - from.0).abs(), (to.1 - from.1).abs());
-                let what = if tool == Tool::Box {
-                    What::Box(String::new())
-                } else {
-                    What::Circle(String::new())
+                let what = match tool {
+                    Tool::Box => What::Box(String::new()),
+                    Tool::Circle => What::Circle(String::new()),
+                    _ => What::Diamond(String::new()),
                 };
                 let n = NewNode::new(what)
                     .at(round(from.0.min(to.0)), round(from.1.min(to.1)))
-                    .size(round(w.max(24.0)), round(h.max(24.0)));
+                    .size(round(w.max(24.0)), round(h.max(24.0)))
+                    .ink(ink);
                 self.save_and_select(vec![BoardEdit::Add(n)], cx);
+            }
+            Tool::Text => {
+                // A click writes where it is; a drag writes in a box that wide.
+                let w = far.then(|| (to.0 - from.0).abs().max(40.0));
+                let x = if far { from.0.min(to.0) } else { from.0 };
+                let y = if far {
+                    from.1.min(to.1)
+                } else {
+                    from.1 - ink.size.units() * 0.6
+                };
+                self.start_writing(Writing::New { x, y, w }, String::new(), window, cx);
+            }
+            Tool::Line if far => {
+                let point = |p: (f32, f32)| End::Point(p.0.round() as i64, p.1.round() as i64);
+                self.save_and_select(
+                    vec![BoardEdit::Connect {
+                        from: point(from),
+                        to: point(to),
+                        label: None,
+                        ink: Some(ink),
+                    }],
+                    cx,
+                );
             }
             Tool::Arrow => {
                 let end = self
@@ -1559,6 +1651,7 @@ impl BoardView {
                         from,
                         to,
                         label: None,
+                        ink: Some(ink),
                     }],
                     cx,
                 );
@@ -1801,6 +1894,14 @@ impl BoardView {
         cx.notify();
     }
 
+    /// How a thing made with this tool starts: the last pick, with a head for an arrow and
+    /// none for a line.
+    fn next_for(&self, tool: Tool) -> Ink {
+        let mut ink = self.next.clone();
+        ink.head = tool != Tool::Line;
+        ink
+    }
+
     /// What the bar under a selection offers, in order.
     fn acts(&self) -> Vec<(Act, String)> {
         let Some(b) = &self.board else {
@@ -1841,16 +1942,6 @@ impl BoardView {
                     }
                     NodeKind::Video => out.push((Act::Open, "Play".into())),
                     NodeKind::Website => out.push((Act::Browser, "Open in browser".into())),
-                    NodeKind::Text => {
-                        let big = if n.big { "Smaller" } else { "Bigger" };
-                        out.push((Act::Bigger, big.into()));
-                        let red = if n.color.as_deref() == Some("1") {
-                            "Plain"
-                        } else {
-                            "Red"
-                        };
-                        out.push((Act::Red, red.into()));
-                    }
                     NodeKind::Arrow => {
                         let words = if n.text.is_empty() {
                             "Add words"
@@ -1888,33 +1979,6 @@ impl BoardView {
             Act::Open | Act::Browser => {
                 if let Some(id) = one {
                     self.open(&id, cx);
-                }
-            }
-            Act::Bigger => {
-                if let Some(n) = node {
-                    self.save(
-                        vec![BoardEdit::Style {
-                            id: n.id,
-                            big: Some(!n.big),
-                            color: None,
-                        }],
-                        true,
-                        cx,
-                    );
-                }
-            }
-            Act::Red => {
-                if let Some(n) = node {
-                    let red = n.color.as_deref() == Some("1");
-                    self.save(
-                        vec![BoardEdit::Style {
-                            id: n.id,
-                            big: None,
-                            color: Some((!red).then(|| "1".to_string())),
-                        }],
-                        true,
-                        cx,
-                    );
                 }
             }
             Act::Frame => self.put_in_frame(window, cx),
@@ -2456,21 +2520,6 @@ fn unit_px(window: &Window) -> f32 {
     f32::from(window.rem_size()) / theme::BASE_REM_PX
 }
 
-/// How tall text is at width `w`, estimated, in board units.
-fn text_height(text: &str, w: f32, big: bool) -> f32 {
-    let (size, line) = if big {
-        (unit::TEXT_BIG, unit::TEXT_BIG * 1.15)
-    } else {
-        (unit::TEXT, unit::TEXT * 1.4)
-    };
-    let per_line = (w / (size * 0.52)).max(1.0);
-    let lines: f32 = text
-        .split('\n')
-        .map(|l| (l.chars().count() as f32 / per_line).ceil().max(1.0))
-        .sum();
-    lines * line
-}
-
 fn place_title(vault: &Vault, about: &str) -> String {
     match inline_core::Target::parse(about) {
         Ok(inline_core::Target::Profile(p)) => vault.profile_title(&p),
@@ -2639,40 +2688,67 @@ impl BoardView {
                     .into_any_element()
             }
             NodeKind::Text => {
-                let (size, line) = if n.big {
-                    (unit::TEXT_BIG, unit::TEXT_BIG * 1.15)
-                } else {
-                    (unit::TEXT, unit::TEXT * 1.4)
-                };
+                let size = n.ink.size.units();
                 place
-                    .font_family(theme::SANS)
+                    .font_family(ink::family(n.ink.font))
                     .text_size(s(size))
-                    .line_height(s(line))
-                    .when(n.big, |el| el.font_weight(FontWeight::SEMIBOLD))
-                    .text_color(text_colour(n, pal))
+                    .line_height(s(size * unit::LINE_HEIGHT))
+                    .text_color(ink::ink_colour(&n.ink, &pal))
                     .whitespace_normal()
+                    .map(|el| match n.ink.align {
+                        Align::Left => el,
+                        Align::Center => el.text_center(),
+                        Align::Right => el.text_right(),
+                    })
                     .child(n.text.clone())
                     .into_any_element()
             }
-            NodeKind::Box | NodeKind::Circle => place
-                .h(px(r.h))
-                .border(s(unit::LINE).max(px(1.0)))
-                .border_color(pal.muted)
-                .when(n.kind == NodeKind::Box, |el| {
-                    el.rounded(s(unit::SHAPE_CORNER))
-                })
-                .when(n.kind == NodeKind::Circle, |el| el.rounded_full())
-                .flex()
-                .items_center()
-                .justify_center()
-                .p(s(10.0))
-                .font_family(theme::SANS)
-                .text_size(s(unit::TEXT))
-                .line_height(s(unit::TEXT * 1.4))
-                .text_color(text_colour(n, pal))
-                .text_center()
-                .child(n.text.clone())
-                .into_any_element(),
+            NodeKind::Box | NodeKind::Circle | NodeKind::Diamond | NodeKind::Drawing => {
+                let sketch = self.sketch_of(n, (r.w / k).round(), (r.h / k).round());
+                let ink = n.ink.clone();
+                let stroke = ink::ink_colour(&ink, &pal);
+                let fill = ink::fill_colours(&ink, &pal);
+                let size = ink.size.units();
+                // Words in a diamond keep to its middle half.
+                let pad = if n.kind == NodeKind::Diamond {
+                    r.w / 4.0
+                } else {
+                    10.0 * k
+                };
+                place
+                    .h(px(r.h))
+                    .child(
+                        canvas(
+                            |_, _, _| {},
+                            move |bounds, _, window, _| {
+                                let o = bounds.origin;
+                                let at = |p: (f32, f32)| o + point(px(p.0 * k), px(p.1 * k));
+                                ink::paint(&sketch, &at, k, &ink, stroke, fill, window);
+                            },
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    .when(!n.text.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .px(px(pad))
+                                .py(s(6.0))
+                                .font_family(ink::family(n.ink.font))
+                                .text_size(s(size))
+                                .line_height(s(size * unit::LINE_HEIGHT))
+                                .text_color(stroke)
+                                .text_center()
+                                .child(n.text.clone()),
+                        )
+                    })
+                    .into_any_element()
+            }
             NodeKind::Frame => place
                 .h(px(r.h))
                 .rounded(s(unit::FRAME_CORNER))
@@ -2734,14 +2810,6 @@ fn formatted(text: &str, pal: Palette) -> gpui::StyledText {
         }
     }
     gpui::StyledText::new(out).with_highlights(looks)
-}
-
-fn text_colour(n: &BoardNode, pal: Palette) -> Hsla {
-    if n.color.as_deref() == Some("1") {
-        pal.danger
-    } else {
-        pal.text
-    }
 }
 
 impl Render for BoardView {
@@ -2807,15 +2875,19 @@ impl Render for BoardView {
         let mut things = Vec::new();
         let mut rings = Vec::new();
         let mut labels = Vec::new();
-        let mut wires: Vec<([(f32, f32); 4], bool)> = Vec::new();
-        let mut arrows: Vec<(Pt, Pt, bool)> = Vec::new();
+        // Lines and arrows, hand-drawn, in screen px: each sketch with its ink and whether
+        // it's selected.
+        let mut lines: Vec<(Rc<rough::Sketch>, Ink, bool)> = Vec::new();
+        let line_of = |pts: &[(f32, f32)], ink: &Ink, id: &str| {
+            Rc::new(ink::line_sketch(pts, ink, rough::seed_of(id)))
+        };
         let to_screen = |p: (f32, f32)| (p.0 * k + self.view.x, p.1 * k + self.view.y);
         for n in &nodes {
             let r = self.rect(n, window);
             let picked = self.sel.contains(&n.id);
             if n.kind == NodeKind::Arrow {
                 if let Some((a, z)) = self.arrow_ends(n, window) {
-                    arrows.push((to_screen(a), to_screen(z), picked));
+                    lines.push((line_of(&[a, z], &n.ink, &n.id), n.ink.clone(), picked));
                     if !n.text.is_empty() && !self.writing_on(&n.id) {
                         let m = to_screen(((a.0 + z.0) / 2.0, (a.1 + z.1) / 2.0));
                         labels.push(self.label(&n.text, m, k));
@@ -2852,13 +2924,13 @@ impl Render for BoardView {
                 let Some(c) = self.curve(&e.from, &e.to, window) else {
                     continue;
                 };
-                let c = c.map(to_screen);
+                let pts: Vec<(f32, f32)> = (0..=10).map(|i| bezier(&c, i as f32 / 10.0)).collect();
                 let picked = self.edge.as_deref() == Some(e.id.as_str());
                 if !e.label.is_empty() && !self.writing_on(&e.id) {
-                    let m = bezier(&c, 0.5);
+                    let m = to_screen(bezier(&c, 0.5));
                     labels.push(self.label(&e.label, m, k));
                 }
-                wires.push((c, picked));
+                lines.push((line_of(&pts, &e.ink, &e.id), e.ink.clone(), picked));
             }
         }
         let mut draft = None;
@@ -2870,7 +2942,7 @@ impl Render for BoardView {
             ..
         }) = &self.drag
         {
-            if *tool == Tool::Arrow {
+            if matches!(tool, Tool::Arrow | Tool::Line) {
                 let a = start
                     .as_ref()
                     .and_then(|id| self.board.as_ref()?.node(id))
@@ -2887,8 +2959,9 @@ impl Render for BoardView {
                         )
                     })
                     .unwrap_or(*from);
-                arrows.push((to_screen(a), to_screen(*to), true));
-            } else {
+                let ink = self.next_for(*tool);
+                lines.push((line_of(&[a, *to], &ink, "draft"), ink, true));
+            } else if *tool == Tool::Text {
                 let (a, b) = (to_screen(*from), to_screen(*to));
                 draft = Some(
                     div()
@@ -2897,16 +2970,69 @@ impl Render for BoardView {
                         .top(px(a.1.min(b.1)))
                         .w(px((a.0 - b.0).abs()))
                         .h(px((a.1 - b.1).abs()))
-                        .border(px((unit::LINE * k).max(1.0)))
+                        .border(px(1.0))
                         .border_color(pal.accent)
-                        .when(*tool == Tool::Circle, |el| el.rounded_full())
-                        .when(*tool == Tool::Box, |el| {
-                            el.rounded(px(unit::SHAPE_CORNER * k))
-                        }),
+                        .rounded(px(4.0))
+                        .into_any_element(),
+                );
+            } else {
+                let kind = match tool {
+                    Tool::Circle => NodeKind::Circle,
+                    Tool::Diamond => NodeKind::Diamond,
+                    _ => NodeKind::Box,
+                };
+                let (w, h) = ((to.0 - from.0).abs(), (to.1 - from.1).abs());
+                let ink = self.next_for(*tool);
+                let sketch = ink::node_sketch(kind, &ink, w, h, &[], rough::seed_of("draft"));
+                let corner = (from.0.min(to.0), from.1.min(to.1));
+                let view = self.view;
+                let stroke = ink::ink_colour(&ink, &pal);
+                let fill = ink::fill_colours(&ink, &pal);
+                draft = Some(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, _| {
+                            let o = bounds.origin;
+                            let at = |p: (f32, f32)| {
+                                o + point(
+                                    px((corner.0 + p.0) * k + view.x),
+                                    px((corner.1 + p.1) * k + view.y),
+                                )
+                            };
+                            ink::paint(&sketch, &at, k, &ink, stroke, fill, window);
+                        },
+                    )
+                    .absolute()
+                    .size_full()
+                    .into_any_element(),
                 );
             }
         }
+        if let Some(Drag::Pen { points }) = &self.drag {
+            let ink = self.next_for(Tool::Pen);
+            let sketch = rough::Sketch {
+                ink_fill: vec![rough::pen_outline(points, ink::pen_size(ink.width))],
+                ..Default::default()
+            };
+            let view = self.view;
+            let stroke = ink::ink_colour(&ink, &pal);
+            draft = Some(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        let o = bounds.origin;
+                        let at =
+                            |p: (f32, f32)| o + point(px(p.0 * k + view.x), px(p.1 * k + view.y));
+                        ink::paint(&sketch, &at, k, &ink, stroke, None, window);
+                    },
+                )
+                .absolute()
+                .size_full()
+                .into_any_element(),
+            );
+        }
         let pen = self.pen_element(k, window);
+        let ink_panel = self.ink_panel(window, cx);
         let ctx_bar = self.ctx_bar(window, cx);
         let tray = self.tray_panel(window, cx);
         let ghost = self.tray_ghost();
@@ -2929,48 +3055,24 @@ impl Render for BoardView {
         };
 
         let accent = pal.accent;
-        let soft = pal.muted;
-        let stroke = (unit::LINE * k).max(1.0);
+        let colours: Vec<Hsla> = lines
+            .iter()
+            .map(|(_, ink, picked)| {
+                if *picked {
+                    accent
+                } else {
+                    ink::ink_colour(ink, &pal)
+                }
+            })
+            .collect();
+        let view = self.view;
         let wires_layer = canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
                 let o = bounds.origin;
-                let at = |p: (f32, f32)| o + point(px(p.0), px(p.1));
-                for (c, picked) in &wires {
-                    let mut path =
-                        PathBuilder::stroke(px(if *picked { stroke * 1.5 } else { stroke }));
-                    path.move_to(at(c[0]));
-                    path.cubic_bezier_to(at(c[3]), at(c[1]), at(c[2]));
-                    let ang = (c[3].1 - c[2].1).atan2(c[3].0 - c[2].0);
-                    let head = 13.0 * k;
-                    for t in [0.5f32, -0.5] {
-                        path.move_to(at((
-                            c[3].0 - head * (ang + t).cos(),
-                            c[3].1 - head * (ang + t).sin(),
-                        )));
-                        path.line_to(at(c[3]));
-                    }
-                    if let Ok(p) = path.build() {
-                        window.paint_path(p, if *picked { accent } else { soft });
-                    }
-                }
-                for (a, z, picked) in &arrows {
-                    let mut path =
-                        PathBuilder::stroke(px(if *picked { stroke * 1.5 } else { stroke }));
-                    path.move_to(at(*a));
-                    path.line_to(at(*z));
-                    let ang = (z.1 - a.1).atan2(z.0 - a.0);
-                    let head = 15.0 * k;
-                    for t in [0.45f32, -0.45] {
-                        path.move_to(at((
-                            z.0 - head * (ang + t).cos(),
-                            z.1 - head * (ang + t).sin(),
-                        )));
-                        path.line_to(at(*z));
-                    }
-                    if let Ok(p) = path.build() {
-                        window.paint_path(p, if *picked { accent } else { soft });
-                    }
+                let at = |p: (f32, f32)| o + point(px(p.0 * k + view.x), px(p.1 * k + view.y));
+                for ((sketch, ink, _), colour) in lines.iter().zip(&colours) {
+                    ink::paint(sketch, &at, k, ink, *colour, None, window);
                 }
             },
         )
@@ -3098,6 +3200,7 @@ impl Render for BoardView {
                 )
             })
             .children(self.owner_tag(cx))
+            .children(ink_panel)
             .children(tray)
             .children(ghost)
             .children(ctx_bar)
@@ -3280,11 +3383,31 @@ impl BoardView {
                     .gap(theme::r(3.0))
                     .children(Tool::ALL.iter().map(|(tool, name, key, icon)| {
                         let tool = *tool;
-                        Button::new(SharedString::from(format!("board-tool-{name}")), *name, pal)
-                            .kind(ButtonKind::Quiet)
-                            .icon(icon)
-                            .selected(self.tool == tool)
-                            .tooltip(*name, Some(key))
+                        let on = self.tool == tool;
+                        let (name, key) = (*name, *key);
+                        div()
+                            .id(SharedString::from(format!("board-tool-{name}")))
+                            .size(theme::ctl_height())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(theme::r_ctl())
+                            .cursor_pointer()
+                            .bg(if on {
+                                pal.accent.opacity(0.18)
+                            } else {
+                                pal.surface_hi.opacity(0.0)
+                            })
+                            .hover(|s| s.bg(pal.surface_hi))
+                            .child(
+                                svg()
+                                    .path(*icon)
+                                    .size(theme::icon_small())
+                                    .text_color(if on { pal.text } else { pal.muted }),
+                            )
+                            .tooltip(move |_, cx| {
+                                crate::components::tooltip_view(name, Some(key), pal, cx)
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| this.pick_tool(tool, cx)))
                     }))
                     .child(
@@ -3328,10 +3451,17 @@ impl BoardView {
         let mut size = unit::TEXT;
         let mut bold = false;
         let mut boxed = false;
+        let mut font = theme::SANS;
+        let mut centred = false;
+        let mut colour = pal.text;
         let (x, y, w) = match &pen.what {
-            Writing::New { x, y } => {
+            Writing::New { x, y, w } => {
+                let ink = self.next_for(Tool::Text);
+                size = ink.size.units();
+                font = ink::family(ink.font);
+                colour = ink::ink_colour(&ink, &pal);
                 let (sx, sy) = to_screen((*x, *y));
-                (sx, sy, 240.0 * k)
+                (sx, sy, w.unwrap_or(240.0) * k)
             }
             Writing::Node(id) => {
                 let n = b?.node(id)?;
@@ -3347,16 +3477,21 @@ impl BoardView {
                             bold = true;
                             (r.x + 18.0 * k, r.y + 12.0 * k, (r.w - 36.0 * k).max(80.0))
                         }
-                        NodeKind::Box | NodeKind::Circle => (
-                            r.x + 12.0 * k,
-                            r.y + r.h / 2.0 - 12.0 * k,
-                            (r.w - 24.0 * k).max(60.0),
-                        ),
+                        NodeKind::Box | NodeKind::Circle | NodeKind::Diamond => {
+                            size = n.ink.size.units();
+                            font = ink::family(n.ink.font);
+                            colour = ink::ink_colour(&n.ink, &pal);
+                            centred = true;
+                            (
+                                r.x + 12.0 * k,
+                                r.y + r.h / 2.0 - size * 0.7 * k,
+                                (r.w - 24.0 * k).max(60.0),
+                            )
+                        }
                         _ => {
-                            if n.big {
-                                size = unit::TEXT_BIG;
-                                bold = true;
-                            }
+                            size = n.ink.size.units();
+                            font = ink::family(n.ink.font);
+                            colour = ink::ink_colour(&n.ink, &pal);
                             (r.x, r.y, r.w)
                         }
                     }
@@ -3370,7 +3505,11 @@ impl BoardView {
                 (mx - 120.0 * k, my - 12.0 * k, 240.0 * k)
             }
         };
-        let line = if size == unit::TEXT_BIG { 1.15 } else { 1.4 };
+        let line = if font == theme::SANS && size == unit::TEXT {
+            1.4
+        } else {
+            unit::LINE_HEIGHT
+        };
         Some(
             div()
                 .absolute()
@@ -3389,11 +3528,12 @@ impl BoardView {
                         .bordered(false)
                         .focus_bordered(false)
                         .p_0()
-                        .font_family(theme::SANS)
+                        .font_family(font)
                         .text_size(px((size * k).max(9.0)))
                         .line_height(px((size * line * k).max(12.0)))
                         .when(bold, |el| el.font_weight(FontWeight::SEMIBOLD))
-                        .text_color(pal.text),
+                        .when(centred, |el| el.text_center())
+                        .text_color(colour),
                 )
                 .into_any_element(),
         )
@@ -3726,6 +3866,60 @@ mod tests {
             assert_eq!(board.tray.len(), 1, "the agent's edit shows, in To place");
             assert!(!b.stale, "nothing is left waiting to be read");
         });
+    }
+
+    /// A pick in the panel restyles what's selected, with its own undo, and becomes how the
+    /// next shape starts, kept with the board.
+    #[gpui::test]
+    fn a_pick_styles_the_selection_and_the_next_shape(cx: &mut gpui::TestAppContext) {
+        let tmp = tempfile::tempdir().unwrap();
+        let user = Vault::open(tmp.path()).unwrap().with_agent("app");
+        user.new_board("Sketch", None, None).unwrap();
+        let id = user
+            .edit_board(
+                "sketch",
+                vec![BoardEdit::Add(
+                    NewNode::new(What::Box("A".into())).at(0.0, 0.0),
+                )],
+            )
+            .unwrap()
+            .ids[0]
+            .clone()
+            .unwrap();
+        let view = cx.update(|cx| {
+            cx.new(|cx| BoardView::new(user.clone(), "sketch".into(), Palette::night(), cx))
+        });
+        cx.run_until_parked();
+        view.update(cx, |b, cx| {
+            b.sel = vec![id.clone()];
+            b.pick(ink::Pick::Color(Some("1".into())), cx);
+            b.pick(ink::Pick::Bg(Some("5".into())), cx);
+        });
+        cx.run_until_parked();
+        let board = user.find_board("sketch").unwrap();
+        let n = board.node(&id).unwrap();
+        assert_eq!(n.ink.color.as_deref(), Some("1"));
+        assert_eq!(n.ink.bg.as_deref(), Some("5"));
+        assert_eq!(
+            board.next.bg.as_deref(),
+            Some("5"),
+            "the next shape starts the same"
+        );
+        view.read_with(cx, |b, _| {
+            assert_eq!(b.next_for(Tool::Diamond).color.as_deref(), Some("1"));
+            assert!(!b.next_for(Tool::Line).head, "a line has no head");
+        });
+        // Ctrl+Z takes the fill back off, then the colour.
+        view.update(cx, |b, cx| b.undo(cx));
+        cx.run_until_parked();
+        let n = user
+            .find_board("sketch")
+            .unwrap()
+            .node(&id)
+            .cloned()
+            .unwrap();
+        assert_eq!(n.ink.bg, None);
+        assert_eq!(n.ink.color.as_deref(), Some("1"));
     }
 
     #[test]

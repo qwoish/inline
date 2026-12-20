@@ -54,6 +54,28 @@ const ICON_TOOL_TEXT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewB
 const ICON_TOOL_ARROW: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.75 15.25 15 5M9 5h6v6"/></svg>"##;
 const ICON_TOOL_BOX: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="12" height="10" rx="2.25"/></svg>"##;
 const ICON_TOOL_CIRCLE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="6"/></svg>"##;
+const ICON_TOOL_DIAMOND: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5 16.5 10 10 16.5 3.5 10z"/></svg>"##;
+const ICON_TOOL_LINE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 15.5 15.5 4.5"/></svg>"##;
+const ICON_TOOL_PEN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.25 15.75 5 12.5l8.25-8.25a1.77 1.77 0 0 1 2.5 2.5L7.5 15z"/><path d="m11.75 5.75 2.5 2.5"/></svg>"##;
+const ICON_FILL_HACHURE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="12" height="12" rx="2.25"/><path d="M4.5 10 10 4.5M4.75 14.25l9.5-9.5M8 15.5l7.5-7.5" stroke-width="1"/></svg>"##;
+const ICON_FILL_CROSS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="12" height="12" rx="2.25"/><path d="M4.5 10 10 4.5M4.75 14.25l9.5-9.5M8 15.5l7.5-7.5M10 15.5 4.5 10M5.75 5.25l9 9M10 4.5l5.5 5.5" stroke-width="1"/></svg>"##;
+const ICON_FILL_SOLID: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="12" height="12" rx="2.25" fill="black"/></svg>"##;
+const ICON_WIDTH_THIN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10h12" stroke-width="1.25"/></svg>"##;
+const ICON_WIDTH_BOLD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10h12" stroke-width="2.5"/></svg>"##;
+const ICON_WIDTH_EXTRA: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10h12" stroke-width="4"/></svg>"##;
+const ICON_DASH_SOLID: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10h12" stroke-width="2"/></svg>"##;
+const ICON_DASH_DASHED: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10h2.5M8.75 10h2.5M13.5 10H16" stroke-width="2"/></svg>"##;
+const ICON_DASH_DOTTED: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10h.01M7 10h.01M10 10h.01M13 10h.01M16 10h.01" stroke-width="2.25"/></svg>"##;
+const ICON_SLOPPY_0: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 14.5C7 13.5 12 8 16.5 5.5"/></svg>"##;
+const ICON_SLOPPY_1: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 14.5C7 13.5 12 8 16.5 5.5M3.75 13.5c4-.5 8.25-6.25 12.5-8.75"/></svg>"##;
+const ICON_SLOPPY_2: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 14.5c2-2.5 3 .5 5-2.5s2.5-.5 4-3 2.5-1 4-3.5M3.75 13c1.75-1 3.25-.25 4.75-2.5s3-1.5 4.25-3.5 2.75-1.5 3.75-2.5"/></svg>"##;
+const ICON_EDGE_SHARP: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 15.5V5h10.5"/></svg>"##;
+const ICON_EDGE_ROUND: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 15.5V10a5 5 0 0 1 5-5h5.5"/></svg>"##;
+const ICON_ALIGN_LEFT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5h12M4 10h8M4 14.5h10"/></svg>"##;
+const ICON_ALIGN_CENTER: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5h12M6 10h8M5 14.5h10"/></svg>"##;
+const ICON_ALIGN_RIGHT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5h12M8 10h8M6 14.5h10"/></svg>"##;
+const ICON_HEAD_NONE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10h12"/></svg>"##;
+const ICON_HEAD_ARROW: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10h12M12 6l4 4-4 4"/></svg>"##;
 const ICON_TRAY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11.5h3.75l1.25 2h4l1.25-2H17v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M10 3.5v6M7.5 7.25 10 9.75l2.5-2.5"/></svg>"##;
 const ICON_CAPTION_MIN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" fill="none" stroke="black" stroke-width="1"><path d="M0 5.5h10"/></svg>"##;
 const ICON_CAPTION_MAX: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" fill="none" stroke="black" stroke-width="1"><rect x="0.5" y="0.5" width="9" height="9"/></svg>"##;
@@ -97,6 +119,28 @@ pub const TOOL_TEXT: &str = "icons/tool-text.svg";
 pub const TOOL_ARROW: &str = "icons/tool-arrow.svg";
 pub const TOOL_BOX: &str = "icons/tool-box.svg";
 pub const TOOL_CIRCLE: &str = "icons/tool-circle.svg";
+pub const TOOL_DIAMOND: &str = "icons/tool-diamond.svg";
+pub const TOOL_LINE: &str = "icons/tool-line.svg";
+pub const TOOL_PEN: &str = "icons/tool-pen.svg";
+pub const FILL_HACHURE: &str = "icons/fill-hachure.svg";
+pub const FILL_CROSS: &str = "icons/fill-cross.svg";
+pub const FILL_SOLID: &str = "icons/fill-solid.svg";
+pub const WIDTH_THIN: &str = "icons/width-thin.svg";
+pub const WIDTH_BOLD: &str = "icons/width-bold.svg";
+pub const WIDTH_EXTRA: &str = "icons/width-extra.svg";
+pub const DASH_SOLID: &str = "icons/dash-solid.svg";
+pub const DASH_DASHED: &str = "icons/dash-dashed.svg";
+pub const DASH_DOTTED: &str = "icons/dash-dotted.svg";
+pub const SLOPPY_0: &str = "icons/sloppy-0.svg";
+pub const SLOPPY_1: &str = "icons/sloppy-1.svg";
+pub const SLOPPY_2: &str = "icons/sloppy-2.svg";
+pub const EDGE_SHARP: &str = "icons/edge-sharp.svg";
+pub const EDGE_ROUND: &str = "icons/edge-round.svg";
+pub const ALIGN_LEFT: &str = "icons/align-left.svg";
+pub const ALIGN_CENTER: &str = "icons/align-center.svg";
+pub const ALIGN_RIGHT: &str = "icons/align-right.svg";
+pub const HEAD_NONE: &str = "icons/head-none.svg";
+pub const HEAD_ARROW: &str = "icons/head-arrow.svg";
 pub const TRAY: &str = "icons/tray.svg";
 
 pub struct InlineAssets;
@@ -136,6 +180,28 @@ impl AssetSource for InlineAssets {
             TOOL_ARROW => Some(ICON_TOOL_ARROW),
             TOOL_BOX => Some(ICON_TOOL_BOX),
             TOOL_CIRCLE => Some(ICON_TOOL_CIRCLE),
+            TOOL_DIAMOND => Some(ICON_TOOL_DIAMOND),
+            TOOL_LINE => Some(ICON_TOOL_LINE),
+            TOOL_PEN => Some(ICON_TOOL_PEN),
+            FILL_HACHURE => Some(ICON_FILL_HACHURE),
+            FILL_CROSS => Some(ICON_FILL_CROSS),
+            FILL_SOLID => Some(ICON_FILL_SOLID),
+            WIDTH_THIN => Some(ICON_WIDTH_THIN),
+            WIDTH_BOLD => Some(ICON_WIDTH_BOLD),
+            WIDTH_EXTRA => Some(ICON_WIDTH_EXTRA),
+            DASH_SOLID => Some(ICON_DASH_SOLID),
+            DASH_DASHED => Some(ICON_DASH_DASHED),
+            DASH_DOTTED => Some(ICON_DASH_DOTTED),
+            SLOPPY_0 => Some(ICON_SLOPPY_0),
+            SLOPPY_1 => Some(ICON_SLOPPY_1),
+            SLOPPY_2 => Some(ICON_SLOPPY_2),
+            EDGE_SHARP => Some(ICON_EDGE_SHARP),
+            EDGE_ROUND => Some(ICON_EDGE_ROUND),
+            ALIGN_LEFT => Some(ICON_ALIGN_LEFT),
+            ALIGN_CENTER => Some(ICON_ALIGN_CENTER),
+            ALIGN_RIGHT => Some(ICON_ALIGN_RIGHT),
+            HEAD_NONE => Some(ICON_HEAD_NONE),
+            HEAD_ARROW => Some(ICON_HEAD_ARROW),
             TRAY => Some(ICON_TRAY),
             CAPTION_MIN => Some(ICON_CAPTION_MIN),
             CAPTION_MAX => Some(ICON_CAPTION_MAX),
@@ -180,6 +246,28 @@ impl AssetSource for InlineAssets {
             TOOL_ARROW.into(),
             TOOL_BOX.into(),
             TOOL_CIRCLE.into(),
+            TOOL_DIAMOND.into(),
+            TOOL_LINE.into(),
+            TOOL_PEN.into(),
+            FILL_HACHURE.into(),
+            FILL_CROSS.into(),
+            FILL_SOLID.into(),
+            WIDTH_THIN.into(),
+            WIDTH_BOLD.into(),
+            WIDTH_EXTRA.into(),
+            DASH_SOLID.into(),
+            DASH_DASHED.into(),
+            DASH_DOTTED.into(),
+            SLOPPY_0.into(),
+            SLOPPY_1.into(),
+            SLOPPY_2.into(),
+            EDGE_SHARP.into(),
+            EDGE_ROUND.into(),
+            ALIGN_LEFT.into(),
+            ALIGN_CENTER.into(),
+            ALIGN_RIGHT.into(),
+            HEAD_NONE.into(),
+            HEAD_ARROW.into(),
             TRAY.into(),
             CAPTION_MIN.into(),
             CAPTION_MAX.into(),

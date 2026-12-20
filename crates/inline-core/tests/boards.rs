@@ -5,7 +5,10 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::Instant;
 
-use inline_core::{BoardEdit, End, ImageInput, NewNode, NewSaved, NodeKind, Vault, What};
+use inline_core::{
+    Align, BoardEdit, Dash, End, Fill, Font, ImageInput, Ink, NewNode, NewSaved, NodeKind,
+    TextSize, Vault, What, Width,
+};
 
 /// A 1x1 PNG.
 const PNG: &[u8] = &[
@@ -69,6 +72,7 @@ fn a_board_is_a_json_canvas_file_with_whole_numbers() {
                 from: End::Node(t.clone()),
                 to: End::Node(p.clone()),
                 label: Some("this one".into()),
+                ink: None,
             }],
         )
         .unwrap();
@@ -210,6 +214,7 @@ fn an_agent_never_touches_the_users_things() {
             from: End::Node(mine.clone()),
             to: End::Point(900, 900),
             label: None,
+            ink: None,
         },
     ];
     for e in refused {
@@ -281,6 +286,7 @@ fn an_agent_never_touches_the_users_things() {
             from: End::Node(words.clone()),
             to: End::Node(mine.clone()),
             label: Some("see".into()),
+            ink: None,
         }],
     )
     .unwrap();
@@ -369,11 +375,13 @@ fn private_items_never_show_in_what_agents_read() {
                 from: End::Node(o.clone()),
                 to: End::Node(s.clone()),
                 label: Some("like the holiday".into()),
+                ink: None,
             },
             BoardEdit::Connect {
                 from: End::Node(s.clone()),
                 to: End::Point(900, 900),
                 label: Some("loose".into()),
+                ink: None,
             },
         ],
     )
@@ -430,6 +438,7 @@ fn undo_reverses_only_your_own_edits() {
             from: End::Node(a.clone()),
             to: End::Node(b.clone()),
             label: None,
+            ink: None,
         }],
     )
     .unwrap();
@@ -440,6 +449,7 @@ fn undo_reverses_only_your_own_edits() {
                 from: End::Node(b.clone()),
                 to: End::Point(700, 300),
                 label: Some("out".into()),
+                ink: None,
             }],
         )
         .unwrap()
@@ -674,11 +684,13 @@ fn a_hidden_arrow_answers_like_a_removed_one() {
                     from: End::Node(o.clone()),
                     to: End::Node(s.clone()),
                     label: None,
+                    ink: None,
                 },
                 BoardEdit::Connect {
                     from: End::Node(s.clone()),
                     to: End::Point(900, 900),
                     label: None,
+                    ink: None,
                 },
             ],
         )
@@ -877,5 +889,235 @@ fn what_history_adds_over_a_long_session() {
         n1 - n0,
         log1 - log0,
         all1 - all0
+    );
+}
+
+#[test]
+fn how_a_shape_is_drawn_is_kept_in_the_file_only_where_it_differs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = user(tmp.path());
+    let b = v.new_board("Sketch", None, None).unwrap();
+    // A plain shape writes nothing new: existing boards stay as they were.
+    let plain = add(&v, "sketch", What::Box("plain".into()), 0.0, 0.0);
+    let ink = Ink {
+        color: Some("4".into()),
+        bg: Some("#ffd8a8".into()),
+        fill: Fill::Cross,
+        width: Width::Extra,
+        dash: Dash::Dotted,
+        rough: 2,
+        round: false,
+        font: Font::Code,
+        size: TextSize::Xl,
+        align: Align::Right,
+        head: true,
+    };
+    let r = v
+        .edit_board(
+            "sketch",
+            vec![BoardEdit::Add(
+                NewNode::new(What::Diamond("styled".into()))
+                    .at(300.0, 0.0)
+                    .ink(ink.clone()),
+            )],
+        )
+        .unwrap();
+    let styled = r.ids[0].clone().unwrap();
+    let raw: serde_json::Value =
+        serde_json::from_slice(&fs::read(tmp.path().join(&b.rel)).unwrap()).unwrap();
+    let plain_raw = &raw["nodes"][0];
+    assert!(plain_raw["inline"].get("ink").is_none(), "{plain_raw}");
+    assert!(plain_raw.get("color").is_none());
+    let node = &raw["nodes"][1];
+    assert_eq!(node["inline"]["shape"], "diamond");
+    assert_eq!(node["color"], "4", "the stroke is JSON Canvas's own colour");
+    assert_eq!(node["inline"]["size"], "xl");
+    let i = &node["inline"]["ink"];
+    assert_eq!(i["bg"], "#ffd8a8");
+    assert_eq!(i["fill"], "cross");
+    assert_eq!(i["width"], "extra");
+    assert_eq!(i["dash"], "dotted");
+    assert_eq!(i["rough"], 2);
+    assert_eq!(i["round"], false);
+    assert_eq!(i["font"], "code");
+    assert_eq!(i["align"], "right");
+    assert!(i.get("head").is_none());
+
+    let board = v.find_board("sketch").unwrap();
+    let n = board.nodes.iter().find(|n| n.id == styled).unwrap();
+    assert_eq!(n.kind, NodeKind::Diamond);
+    assert_eq!(n.ink, ink);
+    assert!(n.big, "XL counts as large for older readers");
+    let p = board.nodes.iter().find(|n| n.id == plain).unwrap();
+    assert!(p.ink.is_default());
+    assert_eq!(
+        p.ink.font,
+        Font::Hand,
+        "words are hand-drawn unless picked otherwise"
+    );
+
+    // Changing the ink is one edit with its own undo, and it can go back to plain.
+    let r = v
+        .edit_board(
+            "sketch",
+            vec![BoardEdit::Ink {
+                id: styled.clone(),
+                ink: Ink::default(),
+            }],
+        )
+        .unwrap();
+    let n = r.board.nodes.iter().find(|n| n.id == styled).unwrap();
+    assert!(n.ink.is_default());
+    let raw: serde_json::Value =
+        serde_json::from_slice(&fs::read(tmp.path().join(&b.rel)).unwrap()).unwrap();
+    assert!(raw["nodes"][1].get("color").is_none());
+    assert!(raw["nodes"][1]["inline"].get("ink").is_none());
+    assert!(raw["nodes"][1]["inline"].get("size").is_none());
+    let back = v.edit_board("sketch", r.undo).unwrap();
+    let n = back.board.nodes.iter().find(|n| n.id == styled).unwrap();
+    assert_eq!(n.ink, ink);
+}
+
+#[test]
+fn a_line_is_an_arrow_without_a_head_and_an_edge_says_so_in_json_canvas() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = user(tmp.path());
+    let b = v.new_board("Lines", None, None).unwrap();
+    let a = add(&v, "lines", What::Box("A".into()), 0.0, 0.0);
+    let z = add(&v, "lines", What::Circle("Z".into()), 400.0, 0.0);
+    let line = Ink {
+        head: false,
+        dash: Dash::Dashed,
+        ..Ink::default()
+    };
+    let r = v
+        .edit_board(
+            "lines",
+            vec![
+                BoardEdit::Connect {
+                    from: End::Node(a.clone()),
+                    to: End::Node(z.clone()),
+                    label: None,
+                    ink: Some(line.clone()),
+                },
+                BoardEdit::Connect {
+                    from: End::Point(0, 300),
+                    to: End::Point(200, 400),
+                    label: None,
+                    ink: Some(line.clone()),
+                },
+            ],
+        )
+        .unwrap();
+    let raw: serde_json::Value =
+        serde_json::from_slice(&fs::read(tmp.path().join(&b.rel)).unwrap()).unwrap();
+    assert_eq!(raw["edges"][0]["toEnd"], "none");
+    assert_eq!(raw["edges"][0]["inline"]["ink"]["dash"], "dashed");
+    let loose = raw["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["inline"]["shape"] == "arrow")
+        .unwrap();
+    assert_eq!(loose["inline"]["ink"]["head"], false);
+    assert_eq!(r.board.edges[0].ink, line);
+    let loose = r
+        .board
+        .nodes
+        .iter()
+        .find(|n| n.kind == NodeKind::Arrow)
+        .unwrap();
+    assert!(!loose.ink.head);
+    // An edge's ink changes like a node's.
+    let id = r.board.edges[0].id.clone();
+    let r = v
+        .edit_board(
+            "lines",
+            vec![BoardEdit::Ink {
+                id,
+                ink: Ink::default(),
+            }],
+        )
+        .unwrap();
+    assert!(r.board.edges[0].ink.head);
+    let raw: serde_json::Value =
+        serde_json::from_slice(&fs::read(tmp.path().join(&b.rel)).unwrap()).unwrap();
+    assert!(raw["edges"][0].get("toEnd").is_none());
+}
+
+#[test]
+fn a_pen_stroke_keeps_its_points_round_its_own_corner_and_agents_cant_draw() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = user(tmp.path());
+    let b = v.new_board("Pen", None, Some(true)).unwrap();
+    let points = vec![(100.0, 50.0), (130.25, 80.0), (160.0, 55.5), (190.0, 90.0)];
+    let r = v
+        .edit_board(
+            "pen",
+            vec![BoardEdit::Add(NewNode::new(What::Drawing(points)))],
+        )
+        .unwrap();
+    let id = r.ids[0].clone().unwrap();
+    let n = r.board.nodes.iter().find(|n| n.id == id).unwrap();
+    assert_eq!(n.kind, NodeKind::Drawing);
+    assert_eq!((n.x, n.y, n.w, n.h), (100, 50, 90, 40));
+    assert_eq!(n.points[0], (0.0, 0.0));
+    assert_eq!(n.points[1], (30.3, 30.0), "one decimal is kept");
+    let raw: serde_json::Value =
+        serde_json::from_slice(&fs::read(tmp.path().join(&b.rel)).unwrap()).unwrap();
+    assert_eq!(
+        raw["nodes"][0]["type"], "text",
+        "other JSON Canvas apps see a node"
+    );
+    assert_eq!(raw["nodes"][0]["inline"]["shape"], "draw");
+    assert_eq!(
+        raw["nodes"][0]["inline"]["points"]
+            .as_array()
+            .unwrap()
+            .len(),
+        8
+    );
+    // Agents see the stroke, without its points, and can't add one.
+    let a = agent(tmp.path());
+    let seen = serde_json::to_value(a.find_board("pen").unwrap()).unwrap();
+    assert!(seen["nodes"][0].get("points").is_none());
+    assert!(
+        a.edit_board(
+            "pen",
+            vec![BoardEdit::Add(NewNode::new(What::Drawing(vec![(
+                0.0, 0.0
+            )])))],
+        )
+        .is_err()
+    );
+    // Undo takes it off.
+    let back = v.edit_board("pen", r.undo).unwrap();
+    assert!(back.board.nodes.is_empty());
+}
+
+#[test]
+fn the_next_shapes_start_is_kept_with_the_board_and_only_the_app_sets_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = user(tmp.path());
+    v.new_board("Next", None, Some(true)).unwrap();
+    assert!(v.find_board("next").unwrap().next.is_default());
+    let pick = Ink {
+        color: Some("5".into()),
+        width: Width::Bold,
+        font: Font::Normal,
+        ..Ink::default()
+    };
+    v.edit_board("next", vec![BoardEdit::Next { ink: pick.clone() }])
+        .unwrap();
+    assert_eq!(v.find_board("next").unwrap().next, pick);
+    assert!(
+        agent(tmp.path())
+            .edit_board(
+                "next",
+                vec![BoardEdit::Next {
+                    ink: Ink::default()
+                }]
+            )
+            .is_err()
     );
 }

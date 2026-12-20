@@ -202,7 +202,7 @@ enum BoardCmd {
         #[arg(long)]
         frame: Option<String>,
         /// A box or a circle, with --text for its words.
-        #[arg(long, value_parser = ["box", "circle"])]
+        #[arg(long, value_parser = ["box", "circle", "diamond"])]
         shape: Option<String>,
         /// Put it in this frame (its id).
         #[arg(long = "in")]
@@ -1277,10 +1277,10 @@ fn board(v: Vault, cmd: BoardCmd, json: bool) -> Result<i32, Error> {
                 (None, None, None, Some(f), None) => What::Frame(f),
                 (None, None, None, None, Some(s)) => {
                     let words = text.clone().unwrap_or_default();
-                    if s == "circle" {
-                        What::Circle(words)
-                    } else {
-                        What::Box(words)
+                    match s.as_str() {
+                        "circle" => What::Circle(words),
+                        "diamond" => What::Diamond(words),
+                        _ => What::Box(words),
                     }
                 }
                 (None, None, None, None, None) if text.is_some() => {
@@ -1317,6 +1317,7 @@ fn board(v: Vault, cmd: BoardCmd, json: bool) -> Result<i32, Error> {
                     from: End::Node(from),
                     to: End::Node(to),
                     label,
+                    ink: None,
                 }],
             )?;
             let id = r.ids.first().cloned().flatten().unwrap_or_default();

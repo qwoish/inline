@@ -39,8 +39,9 @@ mod vault;
 
 pub use account::{AccountCheck, AccountFacts, CheckState, Expected, PushSignIn};
 pub use boards::{
-    BOARDS_DIR, Board, BoardEdge, BoardEdit, BoardEdited, BoardNode, BoardSummary, End, NewNode,
-    NodeKind, PlacePicture, Thing, TrayEntry, What, free_spot, thing_size,
+    Align, BOARDS_DIR, Board, BoardEdge, BoardEdit, BoardEdited, BoardNode, BoardSummary, Dash,
+    End, Fill, Font, Ink, NewNode, NodeKind, PlacePicture, TextSize, Thing, TrayEntry, What, Width,
+    free_spot, thing_size,
 };
 pub use clips::Clip;
 pub use content_mark::{ContentChange, ContentMark};
