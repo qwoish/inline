@@ -1,6 +1,6 @@
 //! `inl mcp`: the MCP server AI clients launch over stdio. Six tools for guidance
 //! (save also takes notes and letters), ack for letters, two for requests for review,
-//! two for plugins and one for boards (new tools go last, so the order stays).
+//! two for plugins, one for boards and one for messages (new tools go last, so the order stays).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -206,6 +206,23 @@ fn tools() -> Vec<Tool> {
                     "from": {"type": "string", "description": "connect: the id of one thing."},
                     "to": {"type": "string", "description": "connect: the id of the other."},
                     "label": {"type": "string", "description": "connect: words on the arrow."}
+                },
+                "required": ["action"]
+            })),
+        ),
+        Tool::new(
+            "message",
+            "Messages between you, the user and other agents, kept in Inline. send (to an agent's name, anyone or you), list (your conversations), show (a whole conversation), reply, ack (answered without words) or wait (seconds, at most 40: returns as soon as something for you arrives; with no wait it returns what's waiting now). A message stops showing for you once you reply or ack it.",
+            schema(json!({
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["send", "list", "show", "reply", "ack", "wait"]},
+                    "to": {"type": "string", "description": "send: an agent's name, anyone, or you for the user."},
+                    "project": {"type": "string", "description": "send: the project it's about. Default: this folder's project."},
+                    "text": {"type": "string", "description": "send, reply: the words."},
+                    "id": {"type": "string", "description": "show, reply, ack: a message's id."},
+                    "wait": {"type": "integer", "minimum": 0, "maximum": MAX_WAIT_SECS},
+                    "after": {"type": "string", "description": "wait: skip messages up to and including this id."}
                 },
                 "required": ["action"]
             })),
@@ -561,6 +578,87 @@ impl Server {
                     out.push_str(&format!("\nThe user's notes: {n}"));
                 }
                 text(out)
+            }
+            "message" => {
+                let v = vault()?;
+                let line = |m: &inline_core::Message| {
+                    format!(
+                        "{} {} → {}: {}",
+                        m.id,
+                        m.from,
+                        m.to,
+                        inline_core::one_line(&m.text)
+                    )
+                };
+                match need(args, "action")?.as_str() {
+                    "send" => {
+                        let s = v.send_message(
+                            &need(args, "to")?,
+                            arg(args, "project").as_deref(),
+                            &need(args, "text")?,
+                        )?;
+                        text(
+                            s.message
+                                .replace("`inl msg wait`", "the message tool's wait"),
+                        )
+                    }
+                    "reply" => {
+                        let s = v.reply_message(&need(args, "id")?, &need(args, "text")?)?;
+                        text(
+                            s.message
+                                .replace("`inl msg wait`", "the message tool's wait"),
+                        )
+                    }
+                    "ack" => text(v.ack_message(&need(args, "id")?)?),
+                    "list" => {
+                        let all = v.conversations();
+                        if all.is_empty() {
+                            return text("No conversations.".into());
+                        }
+                        let lines: Vec<String> = all
+                            .iter()
+                            .map(|c| {
+                                let open = if c.waiting { "  (waiting)" } else { "" };
+                                format!(
+                                    "{}  {} · {} messages{open}\n    {}",
+                                    c.thread,
+                                    c.people().join(", "),
+                                    c.messages.len(),
+                                    line(c.last())
+                                )
+                            })
+                            .collect();
+                        text(lines.join("\n"))
+                    }
+                    "show" => {
+                        let c = v.conversation(&need(args, "id")?)?;
+                        let lines: Vec<String> = c
+                            .messages
+                            .iter()
+                            .map(|m| format!("{}\n{}", line(m), m.text))
+                            .collect();
+                        text(lines.join("\n\n"))
+                    }
+                    "wait" => {
+                        let wait = args
+                            .get("wait")
+                            .and_then(|w| w.as_u64().or_else(|| w.as_str()?.trim().parse().ok()))
+                            .unwrap_or(0)
+                            .min(MAX_WAIT_SECS);
+                        let found = v.wait_messages(
+                            Some(Duration::from_secs(wait)),
+                            arg(args, "after").as_deref(),
+                        )?;
+                        if found.is_empty() {
+                            text("Nothing yet. Call wait again to keep listening.".into())
+                        } else {
+                            text(inline_core::messages_text(&found, v.agent(), true))
+                        }
+                    }
+                    other => Err(inline_core::Error::Invalid(format!(
+                        "Unknown action \"{other}\": use send, list, show, reply, ack or wait."
+                    ))),
+                }
             }
             "board" => {
                 use inline_core::{BoardEdit, End, NewNode, What};

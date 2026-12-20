@@ -962,3 +962,90 @@ const PNG_BYTES: &[u8] = &[
     0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99, 0x3D, 0x1D, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
     0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
 ];
+
+/// `inl msg` as agents run it, in separate processes: a wait that's stopped and started again
+/// loses nothing, and one that's running returns as soon as the answer lands.
+#[test]
+fn messages_survive_a_stopped_wait_and_a_running_one_hears_at_once() {
+    use std::time::{Duration, Instant};
+    let tmp = tempfile::tempdir().unwrap();
+    let vault = tmp.path();
+    let run = |args: &[&str]| inl(vault, args);
+    let text = |o: &Output| String::from_utf8_lossy(&o.stdout).into_owned();
+
+    // Without a terminal and without --agent, a caller is an agent called "agent".
+    let sent = run(&["msg", "send", "--to", "you", "Version 1 is up."]);
+    assert!(
+        sent.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sent.stderr)
+    );
+    let first = text(&sent).lines().next().unwrap().to_string();
+    let list = text(&run(&["--agent", "you", "msg", "list"]));
+    assert!(list.contains("agent → you: Version 1 is up."), "{list}");
+
+    // A wait that runs out exits 7 and says so.
+    let out = run(&["--agent", "claude", "msg", "wait", "--timeout", "0"]);
+    assert_eq!(out.status.code(), Some(7));
+
+    // The agent starts waiting, and is stopped before anything arrives.
+    let mut gone = Command::new(env!("CARGO_BIN_EXE_inl"))
+        .args(["--vault"])
+        .arg(vault)
+        .args(["--agent", "agent", "msg", "wait"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    gone.kill().unwrap();
+    gone.wait().unwrap();
+    // The user answers while nobody listens.
+    let reply = run(&[
+        "--agent",
+        "you",
+        "msg",
+        "reply",
+        &first,
+        "Make the fog thicker.",
+    ]);
+    assert!(reply.status.success());
+    assert!(text(&reply).contains("It shows at their next session start."));
+    // Started again, the wait gets the answer at once, with how to answer it.
+    let out = run(&["--agent", "agent", "msg", "wait", "--timeout", "5"]);
+    assert_eq!(out.status.code(), Some(0));
+    let said = text(&out);
+    assert!(said.contains("## From the user"), "{said}");
+    assert!(said.contains("Make the fog thicker."));
+    assert!(said.contains("inl msg reply --agent agent "));
+
+    // A running wait returns as soon as a message lands, from another process.
+    let reply_id = text(&reply).lines().next().unwrap().to_string();
+    run(&["--agent", "agent", "msg", "ack", &reply_id]);
+    let waiting = Command::new(env!("CARGO_BIN_EXE_inl"))
+        .arg("--vault")
+        .arg(vault)
+        .args(["--agent", "agent", "msg", "wait", "--timeout", "30"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    let t = Instant::now();
+    let sent = run(&[
+        "--agent",
+        "you",
+        "msg",
+        "send",
+        "--to",
+        "agent",
+        "Now version 2.",
+    ]);
+    assert!(
+        text(&sent).contains("It's listening now."),
+        "{}",
+        text(&sent)
+    );
+    let out = waiting.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(text(&out).contains("Now version 2."));
+    assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+}

@@ -1,0 +1,874 @@
+//! Messages between agents and the user: kept in the vault under `activity/`,
+//! apart from lasting knowledge, so ordinary loading never reads them.
+//!
+//! Every file here is written once and never rewritten, so two sessions, a crash or a
+//! reconnect can't lose or double anything:
+//! - `activity/messages/<id>.md`: one message, its words in the body.
+//! - `activity/answered/<id>.<who>.md`: `who` acknowledged message `id` without words. A
+//!   reply answers its message for the one who replied, with no file of its own.
+//! - `activity/listening/<who>-<pid>.json`: an `inl msg wait` running now, touched every
+//!   [`BEAT_SECS`]. Not knowledge, so it skips the write path and its history.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime};
+
+use serde::{Deserialize, Serialize};
+
+use crate::frontmatter::Doc;
+use crate::notes::START_CHARS;
+use crate::store::Change;
+use crate::util::{atomic_write, count_word, new_id, now_rfc3339, one_line, slug, truncate};
+use crate::{Error, Result, Vault};
+
+pub const ACTIVITY_DIR: &str = "activity";
+pub const MESSAGES_DIR: &str = "activity/messages";
+pub const ANSWERED_DIR: &str = "activity/answered";
+pub const LISTENING_DIR: &str = "activity/listening";
+/// The longest message Inline takes.
+pub const MESSAGE_CHARS: usize = 8_000;
+/// About how long one message may be in `start` text.
+const START_MESSAGE_CHARS: usize = 1_500;
+/// A conversation everyone has answered is cleared this long after its last message.
+pub const KEEP_DAYS: u64 = 30;
+/// How often a waiting command says it's still there.
+pub const BEAT_SECS: u64 = 30;
+/// A listening file older than this belongs to a command that was stopped.
+pub const GONE_SECS: u64 = 90;
+/// How often a waiting command looks at the messages folder's time.
+const LOOK_MS: u64 = 200;
+/// How often it reads every message anyway, in case a folder's time didn't move.
+const READ_ALL_MS: u64 = 5_000;
+
+/// The user, as messages name them.
+pub const YOU: &str = "you";
+/// A message any agent may take: the first to answer does.
+pub const ANYONE: &str = "anyone";
+
+/// The user, the app, `inl` at a terminal and SEED.md are the user; everyone else is an agent.
+fn is_user(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "" | "cli" | "you" | "user" | "app" | "seed"
+    )
+}
+
+/// How a name is written in a message: `you` for the user, else the agent's own name.
+pub fn who(name: &str) -> String {
+    if is_user(name) {
+        YOU.to_string()
+    } else {
+        one_line(name.trim())
+    }
+}
+
+fn same(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Answer {
+    pub by: String,
+    pub at: String,
+    /// True for a reply, false for an acknowledgement without words.
+    pub replied: bool,
+    /// `activity/answered/<id>.<who>.md`.
+    #[serde(skip)]
+    pub rel: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Message {
+    pub id: String,
+    /// The first message's id: every message of a conversation shares it.
+    pub thread: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
+    pub from: String,
+    /// An agent's name, `anyone` or `you`.
+    pub to: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    pub created: String,
+    pub text: String,
+    /// Who answered it, by a reply or an acknowledgement, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub answered: Vec<Answer>,
+    /// `activity/messages/<id>.<for>.md`.
+    #[serde(skip)]
+    pub rel: String,
+}
+
+impl Message {
+    pub fn answered_by(&self, name: &str) -> bool {
+        self.answered.iter().any(|a| same(&a.by, name))
+    }
+
+    /// Someone other than its sender answered it.
+    pub fn is_taken(&self) -> bool {
+        self.answered.iter().any(|a| !same(&a.by, &self.from))
+    }
+
+    /// Still waiting for whoever it's for.
+    pub fn is_open(&self) -> bool {
+        if same(&self.to, ANYONE) {
+            !self.is_taken()
+        } else {
+            !self.answered_by(&self.to)
+        }
+    }
+
+    /// When it was written, from its id, in milliseconds since 1970.
+    pub fn millis(&self) -> u64 {
+        ulid::Ulid::from_string(&self.id)
+            .map(|u| u.timestamp_ms())
+            .unwrap_or(0)
+    }
+}
+
+/// A conversation: the first message and every reply, oldest first.
+#[derive(Debug, Clone, Serialize)]
+pub struct Conversation {
+    pub thread: String,
+    pub messages: Vec<Message>,
+    /// Some of it waits for whoever asked.
+    pub waiting: bool,
+}
+
+impl Conversation {
+    pub fn first(&self) -> &Message {
+        &self.messages[0]
+    }
+    pub fn last(&self) -> &Message {
+        &self.messages[self.messages.len() - 1]
+    }
+    /// Everyone who wrote in it or was written to, the user included, in order of first showing.
+    pub fn people(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for m in &self.messages {
+            for n in [&m.from, &m.to] {
+                if !out.iter().any(|o| same(o, n)) {
+                    out.push(n.clone());
+                }
+            }
+        }
+        out
+    }
+}
+
+/// What `send_message` and `reply_message` return.
+#[derive(Debug, Clone, Serialize)]
+pub struct Sent {
+    pub id: String,
+    pub thread: String,
+    pub to: String,
+    pub op: String,
+    /// Someone is running `inl msg wait` for it now.
+    pub heard_now: bool,
+    pub message: String,
+}
+
+/// An `inl msg wait` running now.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Listener {
+    pub agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    pub since: String,
+    pub pid: u32,
+}
+
+/// Removes a listening file when the wait ends, however it ends short of the process dying.
+struct Listening(PathBuf);
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn opt(doc: &Doc, key: &str) -> Option<String> {
+    doc.get_str(key).filter(|s| !s.trim().is_empty())
+}
+
+/// Whether a process with this id is running on this machine.
+#[cfg(windows)]
+fn running(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    /// What GetExitCodeProcess says of a process that hasn't ended.
+    const STILL_ACTIVE: u32 = 259;
+    if pid == std::process::id() {
+        return true;
+    }
+    // SAFETY: a handle opened for querying only, read once and closed once; a null handle
+    // (no such process, or no right to ask) is never used.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return false;
+        }
+        let mut code = 0u32;
+        let ok = GetExitCodeProcess(h, &mut code) != 0;
+        CloseHandle(h);
+        ok && code == STILL_ACTIVE
+    }
+}
+
+#[cfg(not(windows))]
+fn running(_pid: u32) -> bool {
+    true
+}
+
+fn modified(path: &std::path::Path) -> Option<SystemTime> {
+    fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+impl Vault {
+    /// The caller as messages name it.
+    pub fn me(&self) -> String {
+        who(self.agent())
+    }
+
+    /// Every message, oldest first, each with who answered it.
+    pub fn all_messages(&self) -> Vec<Message> {
+        self.read_messages(|_| true)
+    }
+
+    /// Messages whose file name says they're for `keep`, oldest first, with their answers.
+    /// A file is `<id>.<for>.md`, so this opens only the files it keeps, however many
+    /// conversations other agents have.
+    fn read_messages(&self, keep: impl Fn(&str) -> bool) -> Vec<Message> {
+        let mut out = Vec::new();
+        let Ok(entries) = fs::read_dir(self.path(MESSAGES_DIR)) else {
+            return out;
+        };
+        for entry in entries.flatten() {
+            let fname = entry.file_name().to_string_lossy().into_owned();
+            let Some(stem) = fname.strip_suffix(".md") else {
+                continue;
+            };
+            let (id, to) = stem.split_once('.').unwrap_or((stem, ""));
+            // A name without whom it's for is read whatever `keep` says.
+            if !to.is_empty() && !keep(to) {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(entry.path()) else {
+                continue;
+            };
+            let Ok(doc) = Doc::parse(&text) else { continue };
+            let id = opt(&doc, "id").unwrap_or_else(|| id.to_string());
+            out.push(Message {
+                thread: opt(&doc, "thread").unwrap_or_else(|| id.clone()),
+                reply_to: opt(&doc, "reply_to"),
+                from: opt(&doc, "from").unwrap_or_else(|| "an agent".into()),
+                to: opt(&doc, "to").unwrap_or_else(|| YOU.into()),
+                project: opt(&doc, "project"),
+                created: opt(&doc, "created").unwrap_or_default(),
+                text: doc.body.trim_end().to_string(),
+                answered: Vec::new(),
+                rel: format!("{MESSAGES_DIR}/{fname}"),
+                id,
+            });
+        }
+        out.sort_by(|a, b| a.id.cmp(&b.id));
+        let mut answers: HashMap<String, Vec<Answer>> = HashMap::new();
+        if let Ok(entries) = fs::read_dir(self.path(ANSWERED_DIR)) {
+            let wanted: std::collections::HashSet<&str> =
+                out.iter().map(|m| m.id.as_str()).collect();
+            for entry in entries.flatten() {
+                let fname = entry.file_name().to_string_lossy().into_owned();
+                let id = fname.split('.').next().unwrap_or_default();
+                if !wanted.contains(id) {
+                    continue;
+                }
+                let Ok(text) = fs::read_to_string(entry.path()) else {
+                    continue;
+                };
+                let Ok(doc) = Doc::parse(&text) else { continue };
+                let (Some(id), Some(by)) = (opt(&doc, "id"), opt(&doc, "by")) else {
+                    continue;
+                };
+                answers.entry(id).or_default().push(Answer {
+                    by,
+                    at: opt(&doc, "at").unwrap_or_default(),
+                    replied: opt(&doc, "reply").is_some(),
+                    rel: format!("{ANSWERED_DIR}/{fname}"),
+                });
+            }
+        }
+        for m in &mut out {
+            if let Some(mut a) = answers.remove(&m.id) {
+                a.sort_by(|x, y| x.at.cmp(&y.at));
+                m.answered = a;
+            }
+        }
+        out
+    }
+
+    /// Messages that may be for `me`: to it, or to anyone.
+    fn read_mine(&self, me: &str) -> Vec<Message> {
+        let mine = slug(me);
+        self.read_messages(|to| to == mine || to == ANYONE)
+    }
+
+    /// The project an agent here works in, for messages to `anyone` in a project.
+    fn my_project(&self) -> Option<String> {
+        self.match_project(self.cwd()).map(|m| m.project.name)
+    }
+
+    /// For `me` and not answered by `me` yet. `anyone` in a project is for agents working there.
+    fn is_for(m: &Message, me: &str, project: Option<&str>) -> bool {
+        if same(&m.from, me) || m.answered_by(me) {
+            return false;
+        }
+        if same(&m.to, me) {
+            return true;
+        }
+        !m.is_taken() && Self::is_for_anyone_here(m, me, project)
+    }
+
+    /// To `anyone`, and `me` is an agent working where it's meant: in its project, or anywhere
+    /// for a message about no project.
+    fn is_for_anyone_here(m: &Message, me: &str, project: Option<&str>) -> bool {
+        same(&m.to, ANYONE)
+            && me != YOU
+            && match (&m.project, project) {
+                (None, _) => true,
+                (Some(p), Some(mine)) => same(p, mine),
+                (Some(_), None) => false,
+            }
+    }
+
+    /// What waits for the caller: messages to it, or to `anyone` where it works, not answered
+    /// by it yet. Oldest first.
+    pub fn messages_for_me(&self) -> Vec<Message> {
+        let me = self.me();
+        let project = if me == YOU { None } else { self.my_project() };
+        self.read_mine(&me)
+            .into_iter()
+            .filter(|m| Self::is_for(m, &me, project.as_deref()))
+            .collect()
+    }
+
+    /// Conversations the caller can see, newest first: the user sees all of them, an agent
+    /// those it wrote in, was written to, or could take.
+    pub fn conversations(&self) -> Vec<Conversation> {
+        let me = self.me();
+        let project = if me == YOU { None } else { self.my_project() };
+        let mut threads: Vec<Conversation> = Vec::new();
+        let mut at: HashMap<String, usize> = HashMap::new();
+        for m in self.all_messages() {
+            match at.get(&m.thread) {
+                Some(&i) => threads[i].messages.push(m),
+                None => {
+                    at.insert(m.thread.clone(), threads.len());
+                    threads.push(Conversation {
+                        thread: m.thread.clone(),
+                        messages: vec![m],
+                        waiting: false,
+                    });
+                }
+            }
+        }
+        threads.retain(|c| {
+            me == YOU
+                || c.messages.iter().any(|m| {
+                    same(&m.from, &me)
+                        || same(&m.to, &me)
+                        || Self::is_for_anyone_here(m, &me, project.as_deref())
+                })
+        });
+        for c in &mut threads {
+            c.waiting = c.messages.iter().any(Message::is_open);
+        }
+        threads.sort_by(|a, b| b.last().id.cmp(&a.last().id));
+        threads
+    }
+
+    /// The conversation holding a message, by the message's id or a 6+ character start of it.
+    pub fn conversation(&self, id: &str) -> Result<Conversation> {
+        let m = self.message(id)?;
+        self.conversations()
+            .into_iter()
+            .find(|c| c.thread == m.thread)
+            .ok_or_else(|| Error::NotFound(format!("No message has the id {}.", id.trim())))
+    }
+
+    /// One message the caller can see.
+    pub fn message(&self, id: &str) -> Result<Message> {
+        let want = id.trim().to_ascii_uppercase();
+        if want.len() < 6 {
+            return Err(Error::Invalid(
+                "Give at least 6 characters of the id.".into(),
+            ));
+        }
+        let visible: Vec<Message> = self
+            .conversations()
+            .into_iter()
+            .flat_map(|c| c.messages)
+            .filter(|m| m.id.starts_with(&want))
+            .collect();
+        if let Some(m) = visible.iter().find(|m| m.id == want) {
+            return Ok(m.clone());
+        }
+        match visible.len() {
+            0 => Err(Error::NotFound(format!(
+                "No message has the id {}.",
+                id.trim()
+            ))),
+            1 => Ok(visible.into_iter().next().expect("one message")),
+            n => Err(Error::Invalid(format!(
+                "{n} messages start with {}. Give more of the id.",
+                id.trim()
+            ))),
+        }
+    }
+
+    /// Sends a new message. `project` defaults to the project of the caller's folder.
+    pub fn send_message(&self, to: &str, project: Option<&str>, text: &str) -> Result<Sent> {
+        let to = who(to);
+        if to.is_empty() {
+            return Err(Error::Invalid(
+                "Say who it's for: an agent's name, anyone or you.".into(),
+            ));
+        }
+        let me = self.me();
+        if same(&to, &me) {
+            return Err(Error::Invalid("A message can't be for its sender.".into()));
+        }
+        let project = match project.map(str::trim).filter(|p| !p.is_empty()) {
+            Some(p) => Some(self.project(p)?.name),
+            None if me == YOU => None,
+            None => self.my_project(),
+        };
+        let id = new_id();
+        self.write_message(&id, &id, None, &me, &to, project.as_deref(), text)
+    }
+
+    /// Answers a message in words. The answer goes to whoever wrote it, or, when the caller
+    /// wrote it, to whoever it was for. It answers the message for the caller.
+    pub fn reply_message(&self, id: &str, text: &str) -> Result<Sent> {
+        let parent = self.message(id)?;
+        let me = self.me();
+        let to = if same(&parent.from, &me) {
+            parent.to.clone()
+        } else {
+            parent.from.clone()
+        };
+        if same(&parent.to, ANYONE) && parent.is_taken() && !parent.answered_by(&me) {
+            let by = parent
+                .answered
+                .iter()
+                .find(|a| !same(&a.by, &parent.from))
+                .map(|a| a.by.clone())
+                .unwrap_or_default();
+            return Err(Error::Invalid(format!(
+                "{by} already took {}. Read the conversation with `inl msg show {}`.",
+                parent.id, parent.id
+            )));
+        }
+        self.write_message(
+            &new_id(),
+            &parent.thread,
+            Some(&parent.id),
+            &me,
+            &to,
+            parent.project.as_deref(),
+            text,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write_message(
+        &self,
+        id: &str,
+        thread: &str,
+        reply_to: Option<&str>,
+        from: &str,
+        to: &str,
+        project: Option<&str>,
+        text: &str,
+    ) -> Result<Sent> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(Error::Invalid("A message needs words.".into()));
+        }
+        if text.chars().count() > MESSAGE_CHARS {
+            return Err(Error::Invalid(format!(
+                "A message holds at most {MESSAGE_CHARS} characters. Put more in a note or a file and send its id or path."
+            )));
+        }
+        let mut doc = Doc::default();
+        doc.set("id", id.to_string());
+        if thread != id {
+            doc.set("thread", thread.to_string());
+        }
+        doc.set_opt("reply_to", reply_to);
+        doc.set("from", from.to_string());
+        doc.set("to", to.to_string());
+        doc.set_opt("project", project);
+        doc.set("created", now_rfc3339());
+        doc.body = format!("{text}\n");
+        // Whom it's for is in the name, so a reader opens only what's for it.
+        let rel = format!("{MESSAGES_DIR}/{id}.{}.md", slug(to));
+        let lock = self.write_lock()?;
+        let mut changes = vec![Change::write(rel, doc.to_text()?).if_unchanged(None)];
+        // A reply answers its message for the one who replies, in the same operation.
+        if let Some(parent) = reply_to {
+            let answered = format!("{ANSWERED_DIR}/{parent}.{}.md", slug(from));
+            if !self.path(&answered).exists() {
+                let mut a = Doc::default();
+                a.set("id", parent.to_string());
+                a.set("by", from.to_string());
+                a.set("at", now_rfc3339());
+                a.set("reply", id.to_string());
+                changes.push(Change::write(answered, a.to_text()?).if_unchanged(None));
+            }
+        }
+        let op = self.commit_locked(
+            &lock,
+            if reply_to.is_some() {
+                "reply_message"
+            } else {
+                "send_message"
+            },
+            Vec::new(),
+            vec![id.to_string()],
+            changes,
+            None,
+        )?;
+        drop(lock);
+        let heard_now = to == YOU
+            || self
+                .listening()
+                .iter()
+                .any(|l| same(to, ANYONE) || same(&l.agent, to));
+        let whom = match to {
+            YOU => "the user".to_string(),
+            ANYONE => "any agent".to_string(),
+            a => a.to_string(),
+        };
+        let message = if to == YOU {
+            format!("Sent to the user as {id}. Their answer comes back to `inl msg wait`.")
+        } else if heard_now {
+            format!("Sent to {whom} as {id}. It's listening now.")
+        } else {
+            format!("Sent to {whom} as {id}. It shows at their next session start.")
+        };
+        Ok(Sent {
+            id: id.to_string(),
+            thread: thread.to_string(),
+            to: to.to_string(),
+            op,
+            heard_now,
+            message,
+        })
+    }
+
+    /// Answers a message without words: it stops showing for the caller.
+    pub fn ack_message(&self, id: &str) -> Result<String> {
+        let m = self.message(id)?;
+        let me = self.me();
+        if m.answered_by(&me) {
+            return Ok(format!("{} was already answered.", m.id));
+        }
+        if same(&m.from, &me) {
+            return Err(Error::Invalid(format!(
+                "{} is your own message, so there's nothing to answer.",
+                m.id
+            )));
+        }
+        let mut doc = Doc::default();
+        doc.set("id", m.id.clone());
+        doc.set("by", me.clone());
+        doc.set("at", now_rfc3339());
+        let rel = format!("{ANSWERED_DIR}/{}.{}.md", m.id, slug(&me));
+        let lock = self.write_lock()?;
+        match self.commit_locked(
+            &lock,
+            "ack_message",
+            Vec::new(),
+            vec![m.id.clone()],
+            vec![Change::write(rel, doc.to_text()?).if_unchanged(None)],
+            None,
+        ) {
+            Ok(_) => Ok(format!("{} is answered. It won't show again.", m.id)),
+            // Another session of the same agent answered it first.
+            Err(Error::Conflict(_)) => Ok(format!("{} was already answered.", m.id)),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Every `inl msg wait` running now, oldest first. Files of stopped ones are removed.
+    pub fn listening(&self) -> Vec<Listener> {
+        let mut out = Vec::new();
+        let Ok(entries) = fs::read_dir(self.path(LISTENING_DIR)) else {
+            return out;
+        };
+        let now = SystemTime::now();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            // Only a file known to be old is a stopped wait's. A time a little ahead of the
+            // clock (it happens on NTFS) is fresh, and a file another program holds for a
+            // moment is read again rather than taken for gone.
+            let stale = modified(&path)
+                .and_then(|t| now.duration_since(t).ok())
+                .is_some_and(|age| age.as_secs() >= GONE_SECS);
+            if stale {
+                let _ = fs::remove_file(&path);
+                continue;
+            }
+            let read = (0..3).find_map(|i| {
+                if i > 0 {
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+                fs::read(&path)
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<Listener>(&b).ok())
+            });
+            match read {
+                // A wait that was stopped (closed, killed) left its file behind.
+                Some(l) if !running(l.pid) => {
+                    let _ = fs::remove_file(&path);
+                }
+                Some(l) => out.push(l),
+                None => {}
+            }
+        }
+        out.sort_by(|a, b| a.since.cmp(&b.since));
+        out
+    }
+
+    /// Waits for what's for the caller and returns it, oldest first: at once when something
+    /// unanswered is already there, else as soon as it arrives. `after` skips messages up to
+    /// and including that id. An empty list means the wait ran out; `None` waits for good.
+    pub fn wait_messages(
+        &self,
+        timeout: Option<Duration>,
+        after: Option<&str>,
+    ) -> Result<Vec<Message>> {
+        let me = self.me();
+        let project = if me == YOU { None } else { self.my_project() };
+        let after = after
+            .map(|a| a.trim().to_ascii_uppercase())
+            .filter(|a| !a.is_empty());
+        let pick = |v: &Vault| -> Vec<Message> {
+            v.read_mine(&me)
+                .into_iter()
+                .filter(|m| Self::is_for(m, &me, project.as_deref()))
+                .filter(|m| after.as_ref().is_none_or(|a| m.id.as_str() > a.as_str()))
+                .collect()
+        };
+        let found = pick(self);
+        let deadline = timeout.map(|t| Instant::now() + t);
+        if !found.is_empty() || timeout.is_some_and(|t| t.is_zero()) {
+            self.log_read("wait_message", Vec::new(), ids(&found), None);
+            return Ok(found);
+        }
+        let listener = Listener {
+            agent: me.clone(),
+            project: project.clone(),
+            since: now_rfc3339(),
+            pid: std::process::id(),
+        };
+        let beat = serde_json::to_vec(&listener)
+            .map_err(|e| Error::Invalid(format!("can't write the listening file: {e}")))?;
+        let file = self.path(&format!(
+            "{LISTENING_DIR}/{}-{}.json",
+            slug(&me),
+            listener.pid
+        ));
+        atomic_write(&file, &beat)?;
+        let _listening = Listening(file.clone());
+        let folder = self.path(MESSAGES_DIR);
+        let mut seen = modified(&folder);
+        let mut read_all = Instant::now();
+        let mut beat_at = Instant::now();
+        loop {
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                self.log_read("wait_message", Vec::new(), Vec::new(), None);
+                return Ok(Vec::new());
+            }
+            std::thread::sleep(Duration::from_millis(LOOK_MS));
+            let now = modified(&folder);
+            if now != seen || read_all.elapsed() >= Duration::from_millis(READ_ALL_MS) {
+                seen = now;
+                read_all = Instant::now();
+                let found = pick(self);
+                if !found.is_empty() {
+                    self.log_read("wait_message", Vec::new(), ids(&found), None);
+                    return Ok(found);
+                }
+            }
+            if beat_at.elapsed() >= Duration::from_secs(BEAT_SECS) {
+                beat_at = Instant::now();
+                // A file removed by a reader that thought it stale comes back.
+                let _ = atomic_write(&file, &beat);
+            }
+        }
+    }
+
+    /// Messages for this agent at session start, after letters, within what start may hold.
+    pub(crate) fn start_messages_text(&self, messages: &[Message], used: usize) -> String {
+        let agent = self.agent();
+        let flag = match agent {
+            "" | "cli" | "mcp" => String::new(),
+            a => format!(" --agent {a}"),
+        };
+        let room = START_CHARS.saturating_sub(used + 1);
+        let mut out = String::from(
+            "# Messages for you\nAnswer each one as it says, or with the MCP tool message (action reply or ack, and its id).\n",
+        );
+        for (i, m) in messages.iter().enumerate() {
+            let block = format!("{}\n", message_block(m, agent, false));
+            let left = messages.len() - i;
+            let tail = format!(
+                "And {} more: `inl msg wait{flag} --timeout 0` lists them.\n",
+                count_word(left)
+            );
+            if out.chars().count() + block.chars().count() > room.saturating_sub(tail.len()) {
+                if i == 0 {
+                    return format!(
+                        "# Messages for you\n{} {} for you: `inl msg wait{flag} --timeout 0` lists them.\n",
+                        count_word(left),
+                        if left == 1 {
+                            "message waits"
+                        } else {
+                            "messages wait"
+                        }
+                    );
+                }
+                out.push_str(&tail);
+                return out;
+            }
+            out.push_str(&block);
+        }
+        out
+    }
+
+    /// Clears conversations nobody waits on any more whose last message is older than
+    /// [`KEEP_DAYS`], with their acknowledgements. Returns how many messages went.
+    pub fn clear_old_messages(&self, now_ms: u64) -> Result<usize> {
+        let keep_ms = KEEP_DAYS * 24 * 60 * 60 * 1000;
+        let mut threads: HashMap<String, Vec<Message>> = HashMap::new();
+        for m in self.all_messages() {
+            threads.entry(m.thread.clone()).or_default().push(m);
+        }
+        let mut changes = Vec::new();
+        let mut gone = Vec::new();
+        for msgs in threads.values() {
+            let last = msgs.iter().map(Message::millis).max().unwrap_or(0);
+            if msgs.iter().any(Message::is_open) || now_ms.saturating_sub(last) < keep_ms {
+                continue;
+            }
+            for m in msgs {
+                changes.push(Change::delete(m.rel.clone()));
+                for a in &m.answered {
+                    changes.push(Change::delete(a.rel.clone()));
+                }
+                gone.push(m.id.clone());
+            }
+        }
+        if gone.is_empty() {
+            return Ok(0);
+        }
+        let lock = self.write_lock()?;
+        self.commit_locked(
+            &lock,
+            "clear_messages",
+            Vec::new(),
+            gone.clone(),
+            changes,
+            None,
+        )?;
+        Ok(gone.len())
+    }
+}
+
+fn ids(messages: &[Message]) -> Vec<String> {
+    messages.iter().map(|m| m.id.clone()).collect()
+}
+
+/// Who a message is from, for an agent: "the user" or the agent's name.
+fn from_words(m: &Message) -> String {
+    if m.from == YOU {
+        "the user".into()
+    } else {
+        m.from.clone()
+    }
+}
+
+/// How an agent answers: by `inl` with its name, or by the MCP tool.
+fn how(agent: &str, mcp: bool) -> (String, String, String) {
+    if mcp {
+        return (
+            "the message tool with action reply, id {id} and your text".into(),
+            "action ack, id {id}".into(),
+            "the message tool with action wait, after {id}".into(),
+        );
+    }
+    let flag = match agent {
+        "" | "cli" | "mcp" => String::new(),
+        a => format!(" --agent {a}"),
+    };
+    (
+        format!("`inl msg reply{flag} {{id}} \"…\"`"),
+        format!("`inl msg ack{flag} {{id}}`"),
+        format!("`inl msg wait{flag} --after {{id}}`"),
+    )
+}
+
+/// One message as an agent reads it, ending in how to answer it.
+fn message_block(m: &Message, agent: &str, mcp: bool) -> String {
+    let place = m
+        .project
+        .as_deref()
+        .map(|p| format!(" in {p}"))
+        .unwrap_or_default();
+    let to = match m.to.as_str() {
+        ANYONE => ", to any agent",
+        _ => "",
+    };
+    let text = if m.text.chars().count() > START_MESSAGE_CHARS {
+        format!(
+            "{}\n(Cut: show {} has all of it.)",
+            truncate(&m.text, START_MESSAGE_CHARS),
+            m.id
+        )
+    } else {
+        m.text.clone()
+    };
+    let about = match &m.reply_to {
+        Some(r) => format!(", answering {r}"),
+        None => String::new(),
+    };
+    let (reply, ack, _) = how(agent, mcp);
+    format!(
+        "## From {}{place}{to} ({}{about})\n{text}\nAnswer with {}, or {} if it needs no words.\n",
+        from_words(m),
+        m.id,
+        reply.replace("{id}", &m.id),
+        ack.replace("{id}", &m.id),
+    )
+}
+
+/// Messages as `inl msg wait` (or, with `mcp`, the MCP tool) gives them to an agent.
+pub fn messages_text(messages: &[Message], agent: &str, mcp: bool) -> String {
+    let mut out = String::new();
+    for m in messages {
+        out.push_str(&message_block(m, agent, mcp));
+        out.push('\n');
+    }
+    if let Some(last) = messages.last() {
+        let (_, _, again) = how(agent, mcp);
+        out.push_str(&format!(
+            "Then wait again with {}.\n",
+            again.replace("{id}", &last.id)
+        ));
+    }
+    out
+}

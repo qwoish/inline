@@ -1,6 +1,7 @@
 //! Live vault folder watcher: watches the vault with a short debounce so rules,
 //! projects and requests for review added by agents or `inl` appear in the open window.
-//! Inline's own bookkeeping under `.inline/` is ignored.
+//! Inline's own bookkeeping under `.inline/` is ignored, and so is `activity/` (messages and
+//! previews): what agents say to each other never reloads the vault.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -35,6 +36,7 @@ impl VaultWatcher {
             };
 
             let own = vault_root.join(".inline");
+            let activity = vault_root.join(inline_core::ACTIVITY_DIR);
             if watcher
                 .watch(&vault_root, RecursiveMode::Recursive)
                 .is_err()
@@ -58,7 +60,7 @@ impl VaultWatcher {
                 };
                 match raw_rx.recv_timeout(wait) {
                     Ok(Ok(ev)) => {
-                        if is_relevant(&ev, &own) {
+                        if is_relevant(&ev, &own) && !only_under(&ev, &activity) {
                             pending = Some(Instant::now());
                         }
                     }
@@ -104,6 +106,11 @@ fn is_relevant(ev: &Event, own: &Path) -> bool {
         _ => false,
     };
     content && ev.paths.iter().any(|p| !p.starts_with(own))
+}
+
+/// Every path of the event is inside `dir`, and no events were lost.
+fn only_under(ev: &Event, dir: &Path) -> bool {
+    !ev.need_rescan() && !ev.paths.is_empty() && ev.paths.iter().all(|p| p.starts_with(dir))
 }
 
 #[cfg(test)]
@@ -158,6 +165,23 @@ mod tests {
         assert!(is_relevant(
             &Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan),
             &own
+        ));
+    }
+
+    #[test]
+    fn messages_and_previews_never_reload_the_vault() {
+        let root = Path::new("C:/vault");
+        let activity = root.join("activity");
+        let msg = Event::new(EventKind::Create(CreateKind::File))
+            .add_path(activity.join("messages/01ABC.md"));
+        assert!(only_under(&msg, &activity));
+        let note = Event::new(EventKind::Create(CreateKind::File))
+            .add_path(activity.join("messages/01ABC.md"))
+            .add_path(root.join("notes/a.md"));
+        assert!(!only_under(&note, &activity));
+        assert!(!only_under(
+            &Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan),
+            &activity
         ));
     }
 }

@@ -368,6 +368,14 @@ impl Vault {
                 b.title, b.slug
             ));
         }
+        // How to hear from the user while working: one line, the same in every project.
+        let flag = match self.agent() {
+            "" | "cli" | "mcp" => String::new(),
+            a => format!(" --agent {a}"),
+        };
+        out.push_str(&format!(
+            "Messages: if you can run a command in the background, keep `inl msg wait{flag}` running; it returns when the user or another agent writes to you. Answer, then run it again.\n"
+        ));
         let notes = project.notes();
         if !notes.is_empty() {
             out.push_str(&notes);

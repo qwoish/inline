@@ -1,0 +1,436 @@
+//! Messages between agents and the user: kept under `activity/`, written once,
+//! answered by a reply or an acknowledgement, waited for without losing anything.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use inline_core::{Error, GitEnv, Vault};
+
+struct World {
+    _tmp: tempfile::TempDir,
+    vault: PathBuf,
+    /// The folder of project "market".
+    market: PathBuf,
+    /// A folder in no project.
+    loose: PathBuf,
+    home: PathBuf,
+}
+
+fn write(p: &Path, text: &str) {
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, text).unwrap();
+}
+
+impl World {
+    fn new() -> World {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        let w = World {
+            vault: root.join("vault"),
+            market: root.join("work").join("market"),
+            loose: root.join("work").join("loose"),
+            home: root.join("home"),
+            _tmp: tmp,
+        };
+        fs::create_dir_all(&w.market).unwrap();
+        fs::create_dir_all(&w.loose).unwrap();
+        fs::create_dir_all(&w.home).unwrap();
+        for (name, folder) in [("market", &w.market), ("other", &root.join("work/other"))] {
+            fs::create_dir_all(folder).unwrap();
+            write(
+                &w.vault.join("projects").join(format!("{name}.md")),
+                &format!(
+                    "---\ntitle: {name}\nfolders:\n  - {}\ntests: cargo test\ndata: none\n---\n",
+                    folder.display()
+                ),
+            );
+        }
+        w
+    }
+
+    /// `who` working in `folder`.
+    fn as_in(&self, who: &str, folder: &Path) -> Vault {
+        Vault::open(&self.vault)
+            .unwrap()
+            .with_git_env(GitEnv {
+                home: Some(self.home.clone()),
+                git_config_nosystem: true,
+                ..GitEnv::default()
+            })
+            .with_agent(who)
+            .with_cwd(folder)
+    }
+
+    fn user(&self) -> Vault {
+        self.as_in("app", &self.loose)
+    }
+    fn agent(&self, who: &str) -> Vault {
+        self.as_in(who, &self.market)
+    }
+}
+
+fn ids(v: &[inline_core::Message]) -> Vec<String> {
+    v.iter().map(|m| m.id.clone()).collect()
+}
+
+#[test]
+fn a_message_waits_until_it_is_answered_and_a_reply_comes_back() {
+    let w = World::new();
+    let ask = w
+        .user()
+        .send_message("claude-code", None, "Is the arch done?")
+        .unwrap();
+    assert_eq!(ask.to, "claude-code");
+    assert!(
+        w.vault
+            .join(format!("activity/messages/{}.claude-code.md", ask.id))
+            .is_file(),
+        "whom it's for is in its name"
+    );
+
+    // It's for claude-code, wherever it works, and for nobody else.
+    let claude = w.agent("claude-code");
+    assert_eq!(
+        ids(&claude.messages_for_me()),
+        std::slice::from_ref(&ask.id)
+    );
+    assert!(w.agent("codex").messages_for_me().is_empty());
+    assert!(w.user().messages_for_me().is_empty(), "not for its sender");
+
+    // Read but not answered: still there, after a reconnect too.
+    let got = claude.wait_messages(Some(Duration::ZERO), None).unwrap();
+    assert_eq!(ids(&got), std::slice::from_ref(&ask.id));
+    assert_eq!(
+        ids(&w.agent("claude-code").messages_for_me()),
+        std::slice::from_ref(&ask.id)
+    );
+    // --after skips what the agent already has.
+    assert!(
+        claude
+            .wait_messages(Some(Duration::ZERO), Some(&ask.id))
+            .unwrap()
+            .is_empty()
+    );
+
+    // A reply answers it for the one who replied, and goes back to the user.
+    let back = claude
+        .reply_message(&ask.id[..8], "Yes, version 3 is up.")
+        .unwrap();
+    assert_eq!(back.to, "you");
+    assert_eq!(back.thread, ask.id);
+    assert!(claude.messages_for_me().is_empty());
+    assert_eq!(
+        ids(&w.user().messages_for_me()),
+        std::slice::from_ref(&back.id)
+    );
+
+    // One conversation, both messages, the first one answered.
+    let c = w.user().conversation(&back.id).unwrap();
+    assert_eq!(ids(&c.messages), [ask.id.clone(), back.id.clone()]);
+    assert!(c.messages[0].answered_by("claude-code"));
+    assert!(c.messages[0].answered[0].replied);
+    assert!(c.waiting, "the reply waits for the user");
+
+    // The user acknowledges the reply without words: nothing waits any more.
+    w.user().ack_message(&back.id).unwrap();
+    assert!(w.user().messages_for_me().is_empty());
+    assert!(!w.user().conversation(&ask.id).unwrap().waiting);
+    // Twice is fine.
+    assert!(
+        w.user()
+            .ack_message(&back.id)
+            .unwrap()
+            .contains("already answered")
+    );
+}
+
+#[test]
+fn anyone_is_taken_by_the_first_agent_that_answers_in_its_project() {
+    let w = World::new();
+    let ask = w
+        .user()
+        .send_message("anyone", Some("market"), "Who can render the arch?")
+        .unwrap();
+    let elsewhere = w.as_in("codex", &w.loose);
+    assert!(
+        elsewhere.messages_for_me().is_empty(),
+        "anyone in market is for agents working there"
+    );
+    assert_eq!(
+        ids(&w.agent("claude-code").messages_for_me()),
+        std::slice::from_ref(&ask.id)
+    );
+    assert_eq!(
+        ids(&w.agent("codex").messages_for_me()),
+        std::slice::from_ref(&ask.id)
+    );
+
+    w.agent("codex").reply_message(&ask.id, "I will.").unwrap();
+    assert!(
+        w.agent("claude-code").messages_for_me().is_empty(),
+        "taken by codex"
+    );
+    let late = w.agent("claude-code").reply_message(&ask.id, "Me too.");
+    assert!(
+        matches!(&late, Err(Error::Invalid(m)) if m.contains("codex already took")),
+        "{late:?}"
+    );
+    // A message with no project is for any agent anywhere.
+    let all = w.user().send_message("anyone", None, "Anybody?").unwrap();
+    assert_eq!(ids(&elsewhere.messages_for_me()), [all.id]);
+}
+
+#[test]
+fn agents_see_only_their_own_conversations_and_the_user_sees_all() {
+    let w = World::new();
+    let a = w
+        .agent("claude-code")
+        .send_message("codex", None, "Your tests broke main.")
+        .unwrap();
+    let b = w
+        .agent("claude-code")
+        .send_message("you", None, "Done for today.")
+        .unwrap();
+    let theirs: Vec<String> = w
+        .agent("codex")
+        .conversations()
+        .into_iter()
+        .map(|c| c.thread)
+        .collect();
+    assert_eq!(theirs, std::slice::from_ref(&a.id));
+    assert!(w.agent("gemini").conversations().is_empty());
+    assert!(matches!(
+        w.agent("gemini").message(&a.id),
+        Err(Error::NotFound(_))
+    ));
+    let all: Vec<String> = w
+        .user()
+        .conversations()
+        .into_iter()
+        .map(|c| c.thread)
+        .collect();
+    assert_eq!(all, [b.id.clone(), a.id.clone()], "newest first");
+    // Agents can't write to themselves, and a message needs words.
+    assert!(w.agent("codex").send_message("codex", None, "hi").is_err());
+    assert!(w.agent("codex").send_message("you", None, "  ").is_err());
+}
+
+#[test]
+fn a_secret_never_goes_into_a_message() {
+    let w = World::new();
+    let r = w.agent("claude-code").send_message(
+        "you",
+        None,
+        "The key is ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    );
+    assert!(matches!(r, Err(Error::Secret(_))), "{r:?}");
+    assert!(w.user().conversations().is_empty());
+}
+
+#[test]
+fn a_wait_returns_when_a_message_arrives_and_says_it_is_listening_meanwhile() {
+    let w = World::new();
+    let claude = w.agent("claude-code");
+    let started = Instant::now();
+    // Nothing yet: the wait runs out with nothing, and its listening file is gone after.
+    assert!(
+        claude
+            .wait_messages(Some(Duration::from_millis(300)), None)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(started.elapsed() >= Duration::from_millis(300));
+    assert!(w.user().listening().is_empty());
+
+    let waiter = std::thread::spawn({
+        let v = w.agent("claude-code");
+        move || {
+            let t = Instant::now();
+            let got = v
+                .wait_messages(Some(Duration::from_secs(20)), None)
+                .unwrap();
+            (got, t.elapsed())
+        }
+    });
+    // While it waits, the app can see it listening, and a sender is told so.
+    let until = Instant::now() + Duration::from_secs(5);
+    while w.user().listening().is_empty() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let l = w.user().listening();
+    assert_eq!(l.len(), 1);
+    assert_eq!(l[0].agent, "claude-code");
+    assert_eq!(l[0].project.as_deref(), Some("market"));
+    std::thread::sleep(Duration::from_millis(300));
+    let sent = w
+        .user()
+        .send_message("claude-code", None, "Look at version 2.")
+        .unwrap();
+    assert!(sent.heard_now, "{}", sent.message);
+    let (got, took) = waiter.join().unwrap();
+    assert_eq!(ids(&got), [sent.id]);
+    assert!(took < Duration::from_secs(5), "took {took:?}");
+    assert!(
+        w.user().listening().is_empty(),
+        "its file goes when it returns"
+    );
+}
+
+#[test]
+fn a_listening_file_left_by_a_stopped_wait_counts_as_gone() {
+    let w = World::new();
+    let dir = w.vault.join("activity/listening");
+    let me = std::process::id();
+    // A live process's file counts, until it's older than 90 seconds.
+    let live = dir.join(format!("claude-code-{me}.json"));
+    write(
+        &live,
+        &format!(r#"{{"agent":"claude-code","since":"2026-12-20T10:00:00Z","pid":{me}}}"#),
+    );
+    // A process that has ended doesn't count at all.
+    let ended = dir.join("codex-4000000000.json");
+    write(
+        &ended,
+        r#"{"agent":"codex","since":"2026-12-20T10:00:00Z","pid":4000000000}"#,
+    );
+    let l = w.user().listening();
+    assert_eq!(l.len(), 1);
+    assert_eq!(l[0].agent, "claude-code");
+    assert!(!ended.exists());
+    let old = fs::File::options().write(true).open(&live).unwrap();
+    old.set_modified(std::time::SystemTime::now() - Duration::from_secs(120))
+        .unwrap();
+    drop(old);
+    assert!(w.user().listening().is_empty());
+    assert!(!live.exists());
+}
+
+#[test]
+fn messages_show_at_session_start_after_letters_until_answered() {
+    let w = World::new();
+    let ask = w
+        .user()
+        .send_message("claude-code", Some("market"), "Render a still first.")
+        .unwrap();
+    let s = w.agent("claude-code").start().unwrap();
+    assert_eq!(s.messages, std::slice::from_ref(&ask.id));
+    let at = s.text.find("# Messages for you").expect("a messages part");
+    assert!(s.text[at..].contains("## From the user in market"));
+    assert!(s.text[at..].contains("Render a still first."));
+    assert!(s.text[at..].contains(&format!("inl msg reply --agent claude-code {}", ask.id)));
+    assert!(
+        s.text
+            .starts_with(&w.agent("codex").start().unwrap().text[..200])
+    );
+    // The project says how to keep listening, in one line.
+    assert!(
+        s.text
+            .contains("keep `inl msg wait --agent claude-code` running")
+    );
+
+    w.agent("claude-code").ack_message(&ask.id).unwrap();
+    let s = w.agent("claude-code").start().unwrap();
+    assert!(s.messages.is_empty());
+    assert!(!s.text.contains("# Messages for you"));
+}
+
+#[test]
+fn many_messages_never_push_start_past_what_a_hook_takes() {
+    let w = World::new();
+    let long = "A long message about the arch. ".repeat(60);
+    for _ in 0..12 {
+        w.user().send_message("claude-code", None, &long).unwrap();
+    }
+    let s = w.agent("claude-code").start().unwrap();
+    assert!(
+        s.text.chars().count() <= inline_core::START_CHARS,
+        "{} characters",
+        s.text.chars().count()
+    );
+    assert!(
+        s.text
+            .contains("more: `inl msg wait --agent claude-code --timeout 0` lists them")
+    );
+}
+
+#[test]
+fn two_senders_at_once_both_land() {
+    let w = World::new();
+    let threads: Vec<_> = (0..4)
+        .map(|i| {
+            let v = w.agent(&format!("agent-{i}"));
+            std::thread::spawn(move || {
+                for n in 0..5 {
+                    v.send_message("you", None, &format!("{i}.{n}")).unwrap();
+                }
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap();
+    }
+    assert_eq!(w.user().messages_for_me().len(), 20);
+}
+
+/// A message file as Inline writes it, dated `days` ago.
+fn old_message(w: &World, days: u64, thread: Option<&str>, from: &str, to: &str) -> String {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        - days * 24 * 60 * 60 * 1000;
+    let id = ulid::Ulid::from_parts(ms, rand_part()).to_string();
+    if let Some(t) = thread {
+        // A reply answers its message for the one who replied.
+        write(
+            &w.vault.join(format!("activity/answered/{t}.{from}.md")),
+            &format!("---\nid: {t}\nby: {from}\nat: x\nreply: {id}\n---\n"),
+        );
+    }
+    let thread = thread
+        .map(|t| format!("thread: {t}\nreply_to: {t}\n"))
+        .unwrap_or_default();
+    write(
+        &w.vault.join(format!("activity/messages/{id}.{to}.md")),
+        &format!("---\nid: {id}\n{thread}from: {from}\nto: {to}\ncreated: x\n---\nold\n"),
+    );
+    id
+}
+
+fn rand_part() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .subsec_nanos() as u128
+}
+
+#[test]
+fn answered_conversations_are_cleared_after_thirty_days_and_open_ones_stay() {
+    let w = World::new();
+    // Answered and old: cleared, its reply too.
+    let done = old_message(&w, 40, None, "you", "codex");
+    let done_reply = old_message(&w, 39, Some(&done), "codex", "you");
+    w.user().ack_message(&done_reply).unwrap();
+    // Old but still waiting for codex: kept.
+    let open = old_message(&w, 40, None, "you", "codex");
+    // Answered but recent: kept.
+    let recent = w.user().send_message("codex", None, "Thanks").unwrap();
+    w.agent("codex").ack_message(&recent.id).unwrap();
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    assert_eq!(w.user().clear_old_messages(now).unwrap(), 2);
+    let left: Vec<String> = w.user().all_messages().into_iter().map(|m| m.id).collect();
+    assert_eq!(left, [open, recent.id]);
+    assert!(
+        fs::read_dir(w.vault.join("activity/answered"))
+            .unwrap()
+            .flatten()
+            .all(|e| !e.file_name().to_string_lossy().starts_with(&done_reply)),
+        "its acknowledgement went too"
+    );
+    assert_eq!(w.user().clear_old_messages(now).unwrap(), 0);
+}

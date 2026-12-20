@@ -140,6 +140,11 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         rest: Vec<String>,
     },
+    /// Messages between you and agents, kept in the vault: send, list, show, reply, ack, wait.
+    Msg {
+        #[command(subcommand)]
+        cmd: MsgCmd,
+    },
     /// Boards: pictures, notes, websites, words and arrows laid out on open ground.
     Board {
         #[command(subcommand)]
@@ -163,6 +168,42 @@ enum Cmd {
     Setup {
         #[command(subcommand)]
         cmd: SetupCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum MsgCmd {
+    /// Send a message to an agent by name, to anyone (the first agent to answer takes it) or to you.
+    Send {
+        #[arg(long)]
+        to: String,
+        /// The project it's about. Default: the project of this folder.
+        #[arg(long)]
+        project: Option<String>,
+        /// The words, or - to read them from stdin.
+        text: String,
+    },
+    /// Conversations you're in, newest first.
+    List,
+    /// A whole conversation, by the id of any message in it.
+    Show { id: String },
+    /// Answer a message in words. It stops showing for you.
+    Reply {
+        id: String,
+        /// The words, or - to read them from stdin.
+        text: String,
+    },
+    /// Answer a message without words. It stops showing for you.
+    Ack { id: String },
+    /// Wait until a message for you arrives, then print it. Run it in the background and run it
+    /// again after answering. Exit codes: 0 something arrived, 7 the wait ran out.
+    Wait {
+        /// Give up after this many seconds. Default: wait until something arrives.
+        #[arg(long)]
+        timeout: Option<u64>,
+        /// Skip messages up to and including this id: the ones you already have.
+        #[arg(long)]
+        after: Option<String>,
     },
 }
 
@@ -1063,6 +1104,7 @@ fn run(cli: Cli) -> Result<i32, Error> {
         },
         Cmd::Note { cmd } => return note(open()?, cmd, json),
         Cmd::Board { cmd } => return board(open()?, cmd, json),
+        Cmd::Msg { cmd } => return msg(open()?, cmd, json),
         Cmd::Ack { id } => {
             let r = open()?.ack(&id)?;
             if json {
@@ -1191,6 +1233,116 @@ fn board_edited(r: &inline_core::BoardEdited, json: bool, done: &str) -> Result<
             );
         } else if r.op.is_some() {
             println!("{done}");
+        }
+    }
+    Ok(0)
+}
+
+/// The words of a message: as given, or stdin for `-`.
+fn words(text: String) -> Result<String, Error> {
+    if text == "-" {
+        read_stdin_or_file(Path::new("-"))
+    } else {
+        Ok(text)
+    }
+}
+
+fn msg(v: Vault, cmd: MsgCmd, json: bool) -> Result<i32, Error> {
+    // As for boards: without `--agent` and without a terminal, it's an agent called `agent`.
+    let v = if v.agent() == "cli" && !std::io::stdin().is_terminal() {
+        v.with_agent("agent".to_string())
+    } else {
+        v
+    };
+    let line = |m: &inline_core::Message| {
+        let to = if m.to == inline_core::ANYONE {
+            "anyone".to_string()
+        } else {
+            m.to.clone()
+        };
+        format!(
+            "{} {} → {to}: {}",
+            m.id,
+            m.from,
+            inline_core::one_line(&m.text)
+        )
+    };
+    match cmd {
+        MsgCmd::Send { to, project, text } => {
+            let s = v.send_message(&to, project.as_deref(), &words(text)?)?;
+            if json {
+                print_json(&s)?;
+            } else {
+                println!("{}", s.id);
+                println!("{}", s.message);
+            }
+        }
+        MsgCmd::Reply { id, text } => {
+            let s = v.reply_message(&id, &words(text)?)?;
+            if json {
+                print_json(&s)?;
+            } else {
+                println!("{}", s.id);
+                println!("{}", s.message);
+            }
+        }
+        MsgCmd::Ack { id } => {
+            let m = v.ack_message(&id)?;
+            if json {
+                print_json(&serde_json::json!({"id": id, "message": m}))?;
+            } else {
+                println!("{m}");
+            }
+        }
+        MsgCmd::List => {
+            let all = v.conversations();
+            if json {
+                print_json(&all)?;
+            } else if all.is_empty() {
+                println!("No conversations.");
+            } else {
+                for c in &all {
+                    let open = if c.waiting { "  (waiting)" } else { "" };
+                    println!(
+                        "{}  {} · {} message{}{open}",
+                        c.thread,
+                        c.people().join(", "),
+                        c.messages.len(),
+                        if c.messages.len() == 1 { "" } else { "s" }
+                    );
+                    println!("    {}", line(c.last()));
+                }
+            }
+        }
+        MsgCmd::Show { id } => {
+            let c = v.conversation(&id)?;
+            if json {
+                print_json(&c)?;
+            } else {
+                for m in &c.messages {
+                    let answered = if m.answered.is_empty() {
+                        String::new()
+                    } else {
+                        let by: Vec<&str> = m.answered.iter().map(|a| a.by.as_str()).collect();
+                        format!("  (answered by {})", by.join(", "))
+                    };
+                    println!("{} {} → {}{answered}", m.id, m.from, m.to);
+                    for l in m.text.lines() {
+                        println!("    {l}");
+                    }
+                }
+            }
+        }
+        MsgCmd::Wait { timeout, after } => {
+            let found = v.wait_messages(timeout.map(Duration::from_secs), after.as_deref())?;
+            if json {
+                print_json(&found)?;
+            } else if found.is_empty() {
+                println!("Nothing yet. Run it again to keep listening.");
+            } else {
+                print!("{}", inline_core::messages_text(&found, v.agent(), false));
+            }
+            return Ok(if found.is_empty() { 7 } else { 0 });
         }
     }
     Ok(0)

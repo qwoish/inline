@@ -18,6 +18,7 @@ mod knock;
 mod links;
 mod markup;
 mod media;
+mod messages;
 mod notes;
 mod notes_index;
 mod ops;
@@ -59,6 +60,10 @@ pub use markup::{
     arrow_shaft_end, image_size,
 };
 pub use media::{VideoPreview, video_preview};
+pub use messages::{
+    ACTIVITY_DIR, ANYONE, Answer, Conversation, KEEP_DAYS, Listener, MESSAGE_CHARS, Message, Sent,
+    YOU, messages_text, who,
+};
 pub use notes::{
     HomeNotes, LETTER_CHARS, NewNote, NewSaved, Note, NoteFilter, NotePart, NotePartEdit,
     NotePartKey, NoteSound, NoteSummary, NoteView, ReadBatchGuard, START_CHARS, SavedKind,
@@ -87,7 +92,7 @@ pub use review::{Review, ReviewAnswer, ReviewKind, ReviewStatus, SubmitReview, S
 pub use search::{Hit, SearchSnapshot};
 pub use seed::SeedAddition;
 pub use store::{BOARD_HISTORY_KEEP, FileChange, LogEntry, RecoveryReport};
-pub use util::{count_word, folder_contains};
+pub use util::{count_word, folder_contains, one_line};
 pub use vault::{Item, Kind, Level, Profile, Vault};
 
 /// Sent to every MCP client as `instructions`, and printed by `inl setup`.

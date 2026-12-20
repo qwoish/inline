@@ -261,7 +261,8 @@ fn start_load_profile_add_rule_over_stdio() {
             "remind",
             "load_plugin",
             "run_plugin",
-            "board"
+            "board",
+            "message"
         ]
     );
 
@@ -833,4 +834,62 @@ fn an_agent_adds_a_picture_during_a_drag_and_nothing_of_the_users_moves() {
     assert_eq!(after.tray[0].by, "claude-code");
     let shown = text(&c.call("board", json!({"action": "show", "board": board.slug})));
     assert!(shown.contains("Fog"), "{shown}");
+}
+
+#[test]
+fn messages_over_stdio_go_by_the_clients_name_and_a_wait_hears_the_answer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let vault = tmp.path().join("vault");
+    let user = inline_core::Vault::open(&vault).unwrap().with_agent("app");
+    let mut c = Client::start(&vault);
+    c.request(
+        "initialize",
+        json!({
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "e2e-client", "version": "1.0"}
+        }),
+    );
+    c.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+
+    let sent = text(&c.call(
+        "message",
+        json!({"action": "send", "to": "you", "text": "Version 1 is on the board."}),
+    ));
+    assert!(sent.contains("Sent to the user"), "{sent}");
+    assert!(sent.contains("the message tool's wait"), "{sent}");
+    let mine = user.messages_for_me();
+    assert_eq!(mine.len(), 1);
+    assert_eq!(mine[0].from, "e2e-client", "named by its client");
+
+    // Nothing for the agent yet: a wait of 0 says so at once.
+    let none = text(&c.call("message", json!({"action": "wait"})));
+    assert!(none.starts_with("Nothing yet."), "{none}");
+
+    // The user answers one second into a 20-second wait, which returns with it.
+    let answer = std::thread::spawn({
+        let user = user.clone();
+        let id = mine[0].id.clone();
+        move || {
+            std::thread::sleep(Duration::from_secs(1));
+            user.reply_message(&id, "Thicker fog, please.").unwrap()
+        }
+    });
+    let heard = text(&c.call("message", json!({"action": "wait", "wait": 20})));
+    let reply = answer.join().unwrap();
+    assert!(heard.contains("Thicker fog, please."), "{heard}");
+    assert!(
+        heard.contains("the message tool with action reply"),
+        "{heard}"
+    );
+    assert!(
+        heard.contains(&format!("action ack, id {}", reply.id)),
+        "{heard}"
+    );
+
+    let acked = text(&c.call("message", json!({"action": "ack", "id": reply.id})));
+    assert!(acked.contains("is answered"), "{acked}");
+    let list = text(&c.call("message", json!({"action": "list"})));
+    assert!(list.contains("e2e-client, you · 2 messages"), "{list}");
+    assert!(!list.contains("(waiting)"), "{list}");
 }

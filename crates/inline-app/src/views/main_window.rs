@@ -780,6 +780,21 @@ impl MainWindow {
         })
         .detach();
 
+        // Conversations everyone answered more than 30 days ago are cleared, once a start,
+        // off the window's thread.
+        {
+            let vault = this.vault.clone();
+            cx.background_executor()
+                .spawn(async move {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0);
+                    let _ = vault.clear_old_messages(now);
+                })
+                .detach();
+        }
+
         if let Some(ms) = opts.undo_after_ms {
             cx.spawn(async move |this, cx| {
                 cx.background_executor()

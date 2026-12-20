@@ -29,6 +29,9 @@ pub struct StartResult {
     /// Letters shown at the end, waiting for an agent to acknowledge them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub letters: Vec<String>,
+    /// Messages shown after the letters, waiting for this agent to answer them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<String>,
     /// Files that couldn't be read. Shown on stderr, never sent as guidance.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<String>,
@@ -249,8 +252,19 @@ impl Vault {
             let used = texts.join("\n").chars().count();
             texts.push(self.start_letters_text(&letters, used));
         }
+        // Then messages for this agent, within what start may still hold.
+        let messages = if self.me() == crate::YOU {
+            Vec::new()
+        } else {
+            self.messages_for_me()
+        };
+        if !messages.is_empty() {
+            let used = texts.join("\n").chars().count();
+            texts.push(self.start_messages_text(&messages, used));
+        }
         let mut items: Vec<String> = project.iter().cloned().collect();
         items.extend(letters.iter().map(|n| n.id.clone()));
+        items.extend(messages.iter().map(|m| m.id.clone()));
         self.log_read("start", names.clone(), items, None);
         Ok(StartResult {
             text: texts.join("\n"),
@@ -258,6 +272,7 @@ impl Vault {
             project,
             account,
             letters: letters.into_iter().map(|n| n.id).collect(),
+            messages: messages.into_iter().map(|m| m.id).collect(),
             problems,
         })
     }
