@@ -76,8 +76,12 @@ fn a_real_knock_is_read() {
         return;
     };
     let exe = std::path::PathBuf::from(exe);
-    let s = inline_core::knock_status(&exe).unwrap().expect("tray running");
-    let done = inline_core::knock_finished(&exe).unwrap().expect("tray running");
+    let s = inline_core::knock_status(&exe)
+        .unwrap()
+        .expect("tray running");
+    let done = inline_core::knock_finished(&exe)
+        .unwrap()
+        .expect("tray running");
     println!("status: {s:?}\nfinished: {done:?}");
     assert!(s.requests_pending as usize >= s.input_queue.len());
 }
