@@ -1,3 +1,5 @@
+// A window app: no console opens with it. Output still reaches a pipe (the test kit).
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 //! Inline's desktop app (editing, Review, Remove, Search, Capture, Tray, Settings,
 //! live vault watching, single instance, start at login).
 
@@ -425,7 +427,10 @@ fn main() {
     let vault = match Vault::open(&root) {
         Ok(v) => v.with_agent("app"),
         Err(e) => {
-            eprintln!("Inline couldn't open the vault: {e}");
+            platform::say_problem(
+                &format!("Inline couldn't open the vault: {e}"),
+                cli.offscreen,
+            );
             std::process::exit(1);
         }
     };
@@ -673,7 +678,7 @@ fn main() {
         }) {
             Ok(h) => h,
             Err(e) => {
-                eprintln!("Inline couldn't open the window: {e}");
+                platform::say_problem(&format!("Inline couldn't open the window: {e}"), offscreen);
                 cx.quit();
                 return;
             }

@@ -130,7 +130,7 @@ impl Plan {
                         None => None,
                     };
                     let exe = find_program(program).unwrap_or_else(|| PathBuf::from(program));
-                    let out = Command::new(&exe)
+                    let out = crate::util::no_window(&mut Command::new(&exe))
                         .args(args)
                         .output()
                         .map_err(|e| Error::io(program, e))?;

@@ -328,7 +328,7 @@ impl Vault {
 }
 
 fn run_cargo(source: &Path, args: &[&str]) -> Result<()> {
-    let out = std::process::Command::new("cargo")
+    let out = crate::util::no_window(&mut std::process::Command::new("cargo"))
         .args(args)
         .current_dir(source)
         .stdin(std::process::Stdio::null())

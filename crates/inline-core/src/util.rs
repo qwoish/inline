@@ -57,6 +57,17 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 }
 
 /// A short file-name slug: lowercase words joined by `-`, at most 48 characters.
+/// Runs a console program without a window of its own. The desktop app has no console, so
+/// without this every program it starts (ffmpeg, cargo, claude) would flash one.
+pub fn no_window(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd
+}
+
 pub fn slug(text: &str) -> String {
     let mut out = String::new();
     for word in text

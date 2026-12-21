@@ -67,6 +67,7 @@ pub fn video_preview(video: &Path) -> Result<VideoPreview> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    crate::util::no_window(&mut probe);
     let out = run(probe)?;
     let seconds = String::from_utf8_lossy(&out)
         .trim()
@@ -91,6 +92,7 @@ pub fn video_preview(video: &Path) -> Result<VideoPreview> {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        crate::util::no_window(&mut cmd);
         run(cmd)?;
         if !frame(i).is_file() {
             return Err(Error::Invalid(

@@ -990,3 +990,25 @@ pub mod sound {
         saved
     }
 }
+
+/// Says a problem that stops Inline before it has a window. The app has no console, so
+/// it's written to stderr (a test or a pipe reads it) and, unless off-screen, shown in a box.
+pub fn say_problem(text: &str, offscreen: bool) {
+    eprintln!("{text}");
+    if offscreen {
+        return;
+    }
+    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_OK, MessageBoxW};
+    use windows::core::PCWSTR;
+    let wide = |s: &str| -> Vec<u16> { OsStr::new(s).encode_wide().chain(Some(0)).collect() };
+    let (text, title) = (wide(text), wide("Inline"));
+    // SAFETY: both strings are NUL-terminated and live across the call.
+    unsafe {
+        MessageBoxW(
+            None,
+            PCWSTR(text.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_OK | MB_ICONWARNING,
+        );
+    }
+}
