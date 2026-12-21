@@ -13,9 +13,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
-use windows::Win32::Graphics::Dwm::{
-    DWMWA_BORDER_COLOR, DWMWA_CLOAK, DWMWA_COLOR_NONE, DwmSetWindowAttribute,
-};
+use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_CLOAK, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, RDW_INTERNALPAINT,
     RedrawWindow,
@@ -36,7 +34,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SNAPSHOT,
 };
 use windows::Win32::UI::Shell::{
-    DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass, ShellExecuteW,
+    DefSubclassProc, RemoveWindowSubclass, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC,
+    SHELLEXECUTEINFOW, SetWindowSubclass, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, FindWindowW, GWL_EXSTYLE, GetCursorPos, GetForegroundWindow,
@@ -325,17 +324,20 @@ pub fn show_capture_on_cursor_monitor(raw_hwnd: isize, width_px: i32, height_px:
     bring_to_front(hwnd);
 }
 
-/// Asks Windows not to draw its light frame round the window, so the edge is the app's own
-/// colour. Windows before 11 have no such frame and ignore it.
-pub fn hide_frame_border(raw_hwnd: isize) {
+/// Has Windows draw the thin frame round the window in `rgb` (0xRRGGBB), the app's own edge
+/// colour, instead of its light grey. "No colour" doesn't work: Windows keeps the frame's 1 or
+/// 2 pixels outside the drawn area either way and leaves them black. Windows before 11 have
+/// no such frame and ignore it.
+pub fn set_frame_colour(raw_hwnd: isize, rgb: u32) {
     let hwnd = HWND(raw_hwnd as *mut _);
-    let none = DWMWA_COLOR_NONE;
-    // SAFETY: Setting an attribute of our own window; the pointer and size describe `none`.
+    // COLORREF is 0x00BBGGRR.
+    let colour = ((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF);
+    // SAFETY: Setting an attribute of our own window; the pointer and size describe `colour`.
     unsafe {
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_BORDER_COLOR,
-            &none as *const u32 as *const _,
+            &colour as *const u32 as *const _,
             std::mem::size_of::<u32>() as u32,
         );
     }
@@ -541,22 +543,55 @@ pub fn set_start_at_login(enabled: bool) -> Result<(), String> {
     }
 }
 
+/// Runs Windows' "open" on a file, web address or `ms-` link, on a short thread of its own.
+/// ShellExecute handles window messages while it works. On GPUI's thread that re-enters the
+/// app in the middle of an update and Inline stops ("RefCell already borrowed"), so it never
+/// runs there. Waits up to two seconds for the answer; a slower start counts as under way.
+fn shell_open(target: &str) -> bool {
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    use windows::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+    };
+    let target = wide(target);
+    let (tx, rx) = channel();
+    let spawned = std::thread::Builder::new()
+        .name("shell-open".into())
+        .spawn(move || {
+            let op = wide("open");
+            let mut info = SHELLEXECUTEINFOW {
+                cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+                // As ShellExecuteW itself: no Windows error box, the caller says what went wrong.
+                fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+                lpVerb: PCWSTR(op.as_ptr()),
+                lpFile: PCWSTR(target.as_ptr()),
+                nShow: SW_SHOWNORMAL.0,
+                ..Default::default()
+            };
+            // SAFETY: COM is set up for this thread only, as ShellExecute asks, and undone
+            // after. `info` and the strings it points to live until the call returns.
+            let opened = unsafe {
+                let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+                let opened = ShellExecuteExW(&mut info).is_ok();
+                if com.is_ok() {
+                    CoUninitialize();
+                }
+                opened
+            };
+            let _ = tx.send(opened);
+        });
+    if spawned.is_err() {
+        return false;
+    }
+    match rx.recv_timeout(std::time::Duration::from_secs(2)) {
+        Ok(opened) => opened,
+        Err(RecvTimeoutError::Timeout) => true,
+        Err(RecvTimeoutError::Disconnected) => false,
+    }
+}
+
 /// Opens a file with the user's default external editor.
 pub fn open_in_external_editor(path: &Path) -> Result<(), String> {
-    let op = wide("open");
-    let file = wide(&path.to_string_lossy());
-    // SAFETY: Standard ShellExecuteW "open" on a local vault file path.
-    let res = unsafe {
-        ShellExecuteW(
-            None,
-            PCWSTR(op.as_ptr()),
-            PCWSTR(file.as_ptr()),
-            None,
-            None,
-            SW_SHOWNORMAL,
-        )
-    };
-    if (res.0 as isize) <= 32 {
+    if !shell_open(&path.to_string_lossy()) {
         Err(format!(
             "Could not open {} in external editor.",
             path.display()
@@ -572,20 +607,7 @@ pub fn open_url(url: &str) -> Result<(), String> {
     if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
         return Err("Only http:// and https:// addresses can be opened in a browser.".into());
     }
-    let op = wide("open");
-    let target = wide(trimmed);
-    // SAFETY: Standard ShellExecuteW "open" on a validated http(s) URL.
-    let res = unsafe {
-        ShellExecuteW(
-            None,
-            PCWSTR(op.as_ptr()),
-            PCWSTR(target.as_ptr()),
-            None,
-            None,
-            SW_SHOWNORMAL,
-        )
-    };
-    if (res.0 as isize) <= 32 {
+    if !shell_open(trimmed) {
         Err(format!("Could not open {trimmed} in your browser."))
     } else {
         Ok(())
@@ -597,20 +619,7 @@ pub fn open_file(path: &Path) -> Result<(), String> {
     if !path.is_file() {
         return Err("That file isn't there any more.".into());
     }
-    let op = wide("open");
-    let target = wide(&path.to_string_lossy());
-    // SAFETY: Standard ShellExecuteW "open" on an existing file.
-    let res = unsafe {
-        ShellExecuteW(
-            None,
-            PCWSTR(op.as_ptr()),
-            PCWSTR(target.as_ptr()),
-            None,
-            None,
-            SW_SHOWNORMAL,
-        )
-    };
-    if (res.0 as isize) <= 32 {
+    if !shell_open(&path.to_string_lossy()) {
         Err("Windows has no program to open that file.".into())
     } else {
         Ok(())
@@ -855,20 +864,7 @@ pub fn clipboard_has_image() -> bool {
 
 /// Opens Windows' own snip overlay (`ms-screenclip:`), which copies the snip to the clipboard.
 pub fn launch_screenclip() -> Result<(), String> {
-    let op = wide("open");
-    let uri = wide("ms-screenclip:");
-    // SAFETY: Standard ShellExecuteW "open" on Windows' screen-clip URI.
-    let res = unsafe {
-        ShellExecuteW(
-            None,
-            PCWSTR(op.as_ptr()),
-            PCWSTR(uri.as_ptr()),
-            None,
-            None,
-            SW_SHOWNORMAL,
-        )
-    };
-    if (res.0 as isize) <= 32 {
+    if !shell_open("ms-screenclip:") {
         Err("Windows couldn't open the snip tool.".into())
     } else {
         Ok(())
@@ -1010,5 +1006,14 @@ pub fn say_problem(text: &str, offscreen: bool) {
             PCWSTR(title.as_ptr()),
             MB_OK | MB_ICONWARNING,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn opening_a_missing_file_says_no_without_a_windows_box() {
+        let missing = std::env::temp_dir().join("inline-shell-open-test-missing.xyz");
+        assert!(!super::shell_open(&missing.to_string_lossy()));
     }
 }

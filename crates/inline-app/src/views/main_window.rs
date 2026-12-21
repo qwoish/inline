@@ -474,9 +474,7 @@ impl MainWindow {
         // Tab is handled as an action before any key listener sees it, so it's watched
         // here: from then on focus rings show, until the mouse is pressed.
         // No light frame from Windows round the window: its edge is the app's own colour.
-        if let Some(hwnd) = crate::platform::hwnd_of(window) {
-            crate::platform::hide_frame_border(hwnd);
-        }
+        colour_window_frame(crate::platform::hwnd_of(window), theme_mode);
         let tabs_watched = cx.observe_keystrokes(|this: &mut Self, ev, _, cx| {
             if ev.keystroke.key == "tab" && !this.keyboard_focus {
                 this.keyboard_focus = true;
@@ -1015,6 +1013,7 @@ impl MainWindow {
 
     /// Everything that keeps its own copy of the colours takes them again.
     fn redraw_in_theme(&mut self, cx: &mut Context<Self>) {
+        colour_window_frame(self.hwnd, self.theme_mode);
         sync_component_theme(self.theme_mode.palette(), self.settings.ui_scale, cx);
         crate::note_editor::apply(self.theme_mode.palette(), cx);
         if let Some(ref cb) = self.on_appearance_changed {
@@ -2562,6 +2561,7 @@ impl MainWindow {
     }
 
     fn apply_theme_everywhere(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        colour_window_frame(self.hwnd, self.theme_mode);
         theme::apply_ui_scale(window, self.settings.ui_scale);
         sync_component_theme(self.theme_mode.palette(), self.settings.ui_scale, cx);
         crate::note_editor::apply(self.theme_mode.palette(), cx);
@@ -5215,6 +5215,17 @@ fn capture_settings(
         theme_night: settings.theme_night.clone(),
         theme_day: settings.theme_day.clone(),
     }
+}
+
+/// Windows' thin frame round the window takes the title bar's colour, so the edge reads as the
+/// app's own: no light grey line, and no black one where the frame would be left uncoloured.
+fn colour_window_frame(hwnd: Option<isize>, mode: ThemeMode) {
+    let Some(hwnd) = hwnd else {
+        return;
+    };
+    let c = mode.palette().bar.to_rgb();
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    platform::set_frame_colour(hwnd, (byte(c.r) << 16) | (byte(c.g) << 8) | byte(c.b));
 }
 
 #[cfg(test)]
