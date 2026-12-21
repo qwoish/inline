@@ -14,6 +14,7 @@ mod folder_links;
 mod frontmatter;
 mod gallery;
 pub mod gitconfig;
+pub mod install;
 mod item_cache;
 mod knock;
 mod links;
