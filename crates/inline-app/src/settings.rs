@@ -461,13 +461,11 @@ pub const SETTINGS: &[SettingInfo] = &[
 /// The settings whose words hold every word of the search, in page order. An empty search
 /// is all of them.
 pub fn find_settings(query: &str) -> Vec<&'static SettingInfo> {
-    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     SETTINGS
         .iter()
         .filter(|s| {
-            let hay = format!("{} {} {} {}", s.label, s.sentence, s.words, s.group.label())
-                .to_lowercase();
-            words.iter().all(|w| hay.contains(w.as_str()))
+            let text = format!("{} {} {} {}", s.label, s.sentence, s.words, s.group.label());
+            inline_core::has_every_word(&text, query)
         })
         .collect()
 }

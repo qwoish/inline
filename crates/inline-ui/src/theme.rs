@@ -978,6 +978,34 @@ pub const SETTINGS_NAV_PX: f32 = 176.0;
 /// Theme pictures in one row of Settings.
 pub const THEME_TILES_A_ROW: usize = 4;
 
+/// The parts of a theme's small picture in Settings, in design px: a title bar, a sidebar
+/// with a picked place and two names, and a page with a title, a card and a main button
+/// beside a field.
+pub mod tile {
+    pub const BAR: f32 = 9.0;
+    pub const SIDE: f32 = 24.0;
+    pub const PAD: f32 = 8.0;
+    pub const INSET: f32 = 6.0;
+    pub const GAP: f32 = 4.0;
+    pub const ROUND: f32 = 4.0;
+    pub const ROUND_CONTROL: f32 = 3.0;
+    pub const ROUND_LINE: f32 = 2.0;
+    pub const PLACE_W: f32 = 18.0;
+    pub const PLACE_H: f32 = 5.0;
+    pub const NAME_W: f32 = 12.0;
+    pub const TITLE_W: f32 = 44.0;
+    pub const TITLE_H: f32 = 4.0;
+    pub const TEXT_W: f32 = 64.0;
+    pub const QUIET_W: f32 = 40.0;
+    pub const LINE_H: f32 = 3.0;
+    pub const BUTTON_W: f32 = 28.0;
+    pub const CONTROL_H: f32 = 9.0;
+    pub const LABEL_W: f32 = 14.0;
+    pub const LABEL_H: f32 = 2.0;
+    /// The check before the name of the theme in use.
+    pub const CHECK: f32 = 14.0;
+}
+
 /// A theme's small picture in Settings, wide and high.
 pub fn theme_tile() -> (Rems, Rems) {
     (r(148.0), r(92.0))

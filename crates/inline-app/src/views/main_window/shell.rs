@@ -615,7 +615,7 @@ impl MainWindow {
         }
         if key == "escape" && self.settings_open && self.recording.is_none() {
             // A search is cleared first, then Settings goes.
-            if self.settings_search.read(cx).value().is_empty() {
+            if self.settings_search.read(cx).value().trim().is_empty() {
                 self.close_settings(cx);
             } else {
                 self.settings_search

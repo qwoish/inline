@@ -13,7 +13,7 @@ use gpui::{
 use crate::components::{Button, ButtonKind, ClickHandler, Segmented, motion, tooltip_view};
 use crate::hotkey_tray::HotkeySlot;
 use crate::settings::{Appearance, Group, Motion, SettingInfo};
-use crate::theme::{self, Palette, TextStyled};
+use crate::theme::{self, Palette, TextStyled, tile};
 
 /// A sentence under a hotkey recorder: a warning in `text`, or an error in `danger`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,6 +125,7 @@ type BoolHandler = Rc<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
 type PluginHandler = Rc<dyn Fn(&(String, bool), &mut Window, &mut App) + 'static>;
 type PluginActionHandler = Rc<dyn Fn(&str, &mut Window, &mut App) + 'static>;
 pub type ChangeHandler = Rc<dyn Fn(&Change, &mut Window, &mut App) + 'static>;
+pub type PressHandler = Box<dyn Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static>;
 
 const APPEARANCES: [Appearance; 3] = [
     Appearance::FollowWindows,
@@ -156,6 +157,45 @@ const MOTIONS: [(&str, Motion); 3] = [
     ("Less", Motion::Less),
     ("Full", Motion::Full),
 ];
+
+/// Settings' search field: a well with the search icon. `on_press` runs when it's pressed.
+pub fn search_field(
+    pal: Palette,
+    input: &gpui::Entity<gpui_component::input::InputState>,
+    searching: bool,
+    on_press: PressHandler,
+    window: &mut Window,
+) -> AnyElement {
+    div()
+        .flex_shrink_0()
+        .mx(theme::s24())
+        .mt(theme::s12())
+        .h(theme::ctl_height())
+        .pl(theme::ctl_pad_x())
+        .pr(theme::ctl_pad_x())
+        .flex()
+        .items_center()
+        .gap(theme::s8())
+        .rounded(theme::r_ctl())
+        .bg(pal.well)
+        .border(theme::hairline(window))
+        .border_color(if searching { pal.line_strong } else { pal.line })
+        .on_mouse_down(gpui::MouseButton::Left, on_press)
+        .child(
+            gpui::svg()
+                .path(crate::assets::SEARCH)
+                .size(theme::icon_size())
+                .flex_none()
+                .text_color(pal.muted),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(crate::components::plain_input(input, theme::SMALL)),
+        )
+        .into_any_element()
+}
 
 /// The groups down the left of Settings. None is picked while searching.
 pub fn settings_nav(
@@ -404,13 +444,13 @@ fn theme_tile(
     let (h, on_hover) = motion::hover(id.clone(), window, cx);
     let (w, ht) = theme::theme_tile();
     let line = theme::hairline(window);
-    let bar_h = theme::r(9.0);
-    let side_w = theme::r(24.0);
+    let bar_h = theme::r(tile::BAR);
+    let side_w = theme::r(tile::SIDE);
     let stroke = |colour: gpui::Hsla, width: f32, high: f32| {
         div()
             .h(theme::r(high))
             .w(theme::r(width))
-            .rounded(theme::r(2.0))
+            .rounded(theme::r(tile::ROUND_LINE))
             .bg(colour)
     };
     let picture = div()
@@ -446,11 +486,11 @@ fn theme_tile(
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(theme::r(4.0))
-                .pt(theme::r(6.0))
-                .child(stroke(t.control, 18.0, 5.0))
-                .child(stroke(t.muted, 12.0, 3.0))
-                .child(stroke(t.muted, 12.0, 3.0)),
+                .gap(theme::r(tile::GAP))
+                .pt(theme::r(tile::INSET))
+                .child(stroke(t.control, tile::PLACE_W, tile::PLACE_H))
+                .child(stroke(t.muted, tile::NAME_W, tile::LINE_H))
+                .child(stroke(t.muted, tile::NAME_W, tile::LINE_H)),
         )
         .child(
             div()
@@ -459,46 +499,46 @@ fn theme_tile(
                 .top(bar_h)
                 .right_0()
                 .bottom_0()
-                .p(theme::r(8.0))
+                .p(theme::r(tile::PAD))
                 .flex()
                 .flex_col()
-                .gap(theme::r(6.0))
-                .child(stroke(t.text, 44.0, 4.0))
+                .gap(theme::r(tile::INSET))
+                .child(stroke(t.text, tile::TITLE_W, tile::TITLE_H))
                 .child(
                     div()
                         .w_full()
-                        .p(theme::r(6.0))
-                        .rounded(theme::r(4.0))
+                        .p(theme::r(tile::INSET))
+                        .rounded(theme::r(tile::ROUND))
                         .bg(t.surface)
                         .border(line)
                         .border_color(t.line)
                         .flex()
                         .flex_col()
-                        .gap(theme::r(4.0))
-                        .child(stroke(t.ink, 64.0, 3.0))
-                        .child(stroke(t.muted, 40.0, 3.0)),
+                        .gap(theme::r(tile::GAP))
+                        .child(stroke(t.ink, tile::TEXT_W, tile::LINE_H))
+                        .child(stroke(t.muted, tile::QUIET_W, tile::LINE_H)),
                 )
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(theme::r(4.0))
+                        .gap(theme::r(tile::GAP))
                         .child(
                             div()
-                                .w(theme::r(28.0))
-                                .h(theme::r(9.0))
-                                .rounded(theme::r(3.0))
+                                .w(theme::r(tile::BUTTON_W))
+                                .h(theme::r(tile::CONTROL_H))
+                                .rounded(theme::r(tile::ROUND_CONTROL))
                                 .bg(t.accent)
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(stroke(t.on_accent, 14.0, 2.0)),
+                                .child(stroke(t.on_accent, tile::LABEL_W, tile::LABEL_H)),
                         )
                         .child(
                             div()
                                 .flex_1()
-                                .h(theme::r(9.0))
-                                .rounded(theme::r(3.0))
+                                .h(theme::r(tile::CONTROL_H))
+                                .rounded(theme::r(tile::ROUND_CONTROL))
                                 .bg(t.well)
                                 .border(line)
                                 .border_color(t.line),
@@ -543,7 +583,7 @@ fn theme_tile(
                     el.child(
                         gpui::svg()
                             .path(crate::assets::CHECK)
-                            .size(theme::r(14.0))
+                            .size(theme::r(tile::CHECK))
                             .flex_none()
                             .text_color(pal.text),
                     )
@@ -577,6 +617,8 @@ impl RenderOnce for SettingsPage {
 
         let mut col = div().w_full().flex().flex_col();
         let mut last_group: Option<Group> = None;
+        // Theme files that can't be used are said once, under the first theme setting shown.
+        let mut broken_said = false;
         if self.shown.is_empty() {
             col = col.child(
                 div()
@@ -822,8 +864,12 @@ impl RenderOnce for SettingsPage {
                         .iter()
                         .find(|c| c.chosen)
                         .and_then(|c| c.warning.clone());
-                    // Files that can't be used are said once, under Night theme.
-                    let broken: &[BrokenTheme] = if night { &d.broken_themes } else { &[] };
+                    let broken: &[BrokenTheme] = if broken_said {
+                        &[]
+                    } else {
+                        broken_said = true;
+                        &d.broken_themes
+                    };
                     if warning.is_some() || !broken.is_empty() {
                         let mut notes = div()
                             .w_full()

@@ -73,9 +73,10 @@ pub fn theme_text(name: &str, night: bool, colours: &[(&str, u32)]) -> String {
 }
 
 /// The themes that come with Inline, then the ones in `dir`. One in `dir` with the same name
-/// as an example takes its place, so a copy you changed is the one used.
+/// and mode as an example takes its place, so a copy you changed is the one used.
 pub fn all_themes(dir: &Path) -> Vec<ThemeEntry> {
     let mine = read_themes(dir);
+    let same = |a: &Theme, b: &Theme| a.night == b.night && a.name.eq_ignore_ascii_case(&b.name);
     let mut out: Vec<ThemeEntry> = EXAMPLE_THEMES
         .iter()
         .map(|(file, text)| ThemeEntry {
@@ -83,13 +84,41 @@ pub fn all_themes(dir: &Path) -> Vec<ThemeEntry> {
             theme: parse_theme(text).map_err(|e| e.to_string()),
         })
         .filter(|e| {
+            let Ok(ex) = &e.theme else { return true };
             !mine
                 .iter()
-                .any(|m| m.theme.is_ok() && m.name().eq_ignore_ascii_case(&e.name()))
+                .any(|m| m.theme.as_ref().is_ok_and(|t| same(t, ex)))
         })
         .collect();
     out.extend(mine);
     out
+}
+
+/// Makes a new theme file in `dir` from `colours`, named "My Night" (or "My Night 2" …) so
+/// it's clear of every name in `taken` and every file there. Returns its name and path.
+pub fn make_theme_file(
+    dir: &Path,
+    night: bool,
+    colours: &[(&str, u32)],
+    taken: &[String],
+) -> Result<(String, PathBuf)> {
+    fs::create_dir_all(dir).map_err(|e| Error::io(dir.display(), e))?;
+    let word = if night { "Night" } else { "Day" };
+    let (name, path) = (1..1000)
+        .map(|n| {
+            let name = if n == 1 {
+                format!("My {word}")
+            } else {
+                format!("My {word} {n}")
+            };
+            let file = dir.join(format!("{}.toml", name.to_lowercase().replace(' ', "-")));
+            (name, file)
+        })
+        .find(|(name, file)| !taken.iter().any(|t| t.eq_ignore_ascii_case(name)) && !file.exists())
+        .ok_or_else(|| Error::Invalid(format!("There are too many themes called My {word}.")))?;
+    fs::write(&path, theme_text(&name, night, colours))
+        .map_err(|e| Error::io(path.display(), e))?;
+    Ok((name, path))
 }
 
 /// A theme as its file says it.
@@ -219,7 +248,24 @@ pub fn read_themes(dir: &Path) -> Vec<ThemeEntry> {
             ThemeEntry { path, theme }
         })
         .collect();
-    out.sort_by_key(|e| e.name().to_lowercase());
+    out.sort_by_key(|e| (e.name().to_lowercase(), e.path.clone()));
+    // Two files with one name for one mode can't both be picked by name: the later one says so.
+    for i in 1..out.len() {
+        let clash = match &out[i].theme {
+            Ok(t) => out[..i].iter().any(|e| {
+                e.theme
+                    .as_ref()
+                    .is_ok_and(|u| u.night == t.night && u.name.eq_ignore_ascii_case(&t.name))
+            }),
+            Err(_) => false,
+        };
+        if clash {
+            let name = out[i].name();
+            out[i].theme = Err(format!(
+                "Another theme file is already called \"{name}\". Give this one another name."
+            ));
+        }
+    }
     out
 }
 
@@ -354,6 +400,31 @@ mod tests {
         let names: Vec<String> = all.iter().map(ThemeEntry::name).collect();
         assert_eq!(names, ["Graphite", "Black", "Mist", "Sky"]);
         assert!(all[3].path.starts_with(tmp.path()));
+        // A Night theme called Mist leaves the Day Mist alone.
+        fs::write(
+            tmp.path().join("mist.toml"),
+            "name = \"Mist\"\nmode = \"night\"\n",
+        )
+        .unwrap();
+        let all = all_themes(tmp.path());
+        let mists: Vec<bool> = all
+            .iter()
+            .filter_map(|e| e.theme.as_ref().ok())
+            .filter(|t| t.name == "Mist")
+            .map(|t| t.night)
+            .collect();
+        assert_eq!(mists.len(), 2);
+        assert!(mists.contains(&true) && mists.contains(&false));
+
+        // Making a theme picks a free name and writes a file that reads back.
+        let taken = vec!["My Night".to_string()];
+        let (name, path) =
+            make_theme_file(tmp.path(), true, &[("accent", 0x1F63D8FF)], &taken).unwrap();
+        assert_eq!(name, "My Night 2");
+        let t = parse_theme(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!((t.name.as_str(), t.night), ("My Night 2", true));
+        let (again, _) = make_theme_file(tmp.path(), true, &[], &taken).unwrap();
+        assert_eq!(again, "My Night 3");
     }
 
     #[test]
@@ -370,11 +441,23 @@ mod tests {
         )
         .unwrap();
         fs::write(tmp.path().join("broken.toml"), "name = \"Q\"\n").unwrap();
+        fs::write(
+            tmp.path().join("zz-ash.toml"),
+            "name = \"ash\"\nmode = \"night\"\n",
+        )
+        .unwrap();
         fs::write(tmp.path().join("notes.txt"), "not a theme").unwrap();
         let all = read_themes(tmp.path());
         let names: Vec<String> = all.iter().map(ThemeEntry::name).collect();
-        assert_eq!(names, ["Ash", "broken", "Zinc"]);
-        assert!(all[1].theme.as_ref().unwrap_err().contains("mode"));
+        assert_eq!(names, ["Ash", "zz-ash", "broken", "Zinc"]);
+        assert!(
+            all[1]
+                .theme
+                .as_ref()
+                .unwrap_err()
+                .contains("already called \"ash\"")
+        );
+        assert!(all[2].theme.as_ref().unwrap_err().contains("mode"));
         assert!(read_themes(&tmp.path().join("none")).is_empty());
     }
 }

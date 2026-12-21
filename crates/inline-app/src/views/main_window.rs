@@ -1899,11 +1899,9 @@ impl MainWindow {
             .filter_map(|e| e.theme.as_ref().ok())
             .filter(|t| t.night == night)
         {
-            let Some(palette) =
-                crate::settings::theme_palette(&self.settings_themes, Some(&t.name), mode)
-            else {
-                continue;
-            };
+            let palette = mode
+                .built_in()
+                .with_colours(t.colours.iter().map(|(k, v)| (k.as_str(), *v)));
             let chosen = picked.is_some_and(|n| n.eq_ignore_ascii_case(&t.name)) && !any;
             any |= chosen;
             out.push(ThemeChoice {
@@ -2094,10 +2092,15 @@ impl MainWindow {
         use settings_page::Change;
         match change {
             Change::Group(g) => {
+                // A recorder that's listening goes out of sight, so it stops listening.
+                self.cancel_recording(cx);
                 self.settings_group = g;
                 self.settings_search
                     .update(cx, |s, cx| s.set_value("", window, cx));
                 self.settings_scroll.set_offset(gpui::Point::default());
+                cx.notify();
+                // Only where you are in Settings: nothing to save.
+                return;
             }
             Change::ReopenTabs(on) => self.settings.reopen_tabs = on,
             Change::AttachCopied(on) => {
@@ -2168,30 +2171,14 @@ impl MainWindow {
     /// Copies the theme in use now into a new file in the themes folder and picks it.
     fn make_theme(&mut self) -> Result<std::path::PathBuf, String> {
         let night = self.theme_mode == ThemeMode::Night;
-        let dir = crate::settings::themes_dir(&self.settings_path);
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| format!("Couldn't make {}: {e}", dir.display()))?;
-        let word = if night { "Night" } else { "Day" };
-        let taken = |name: &str| {
-            self.settings_themes
-                .iter()
-                .any(|e| e.name().eq_ignore_ascii_case(name))
-        };
-        let (name, path) = (1..1000)
-            .map(|n| {
-                let name = if n == 1 {
-                    format!("My {word}")
-                } else {
-                    format!("My {word} {n}")
-                };
-                let file = dir.join(format!("{}.toml", name.to_lowercase().replace(' ', "-")));
-                (name, file)
-            })
-            .find(|(name, file)| !taken(name) && !file.exists())
-            .ok_or_else(|| "There are too many themes called My Night already.".to_string())?;
-        let text = inline_core::theme_text(&name, night, &self.theme_mode.palette().colours());
-        std::fs::write(&path, text)
-            .map_err(|e| format!("Couldn't write {}: {e}", path.display()))?;
+        let taken: Vec<String> = self.settings_themes.iter().map(|e| e.name()).collect();
+        let (name, path) = inline_core::make_theme_file(
+            &crate::settings::themes_dir(&self.settings_path),
+            night,
+            &self.theme_mode.palette().colours(),
+            &taken,
+        )
+        .map_err(|e| e.to_string())?;
         if night {
             self.settings.theme_night = Some(name);
         } else {
@@ -2254,36 +2241,15 @@ impl MainWindow {
                     crate::components::tooltip_view("Close", Some("Esc"), pal, cx)
                 })
                 .on_click(cx.listener(|this, _, _, cx| this.close_settings(cx)));
-        let search = div()
-            .flex_shrink_0()
-            .mx(theme::s24())
-            .mt(theme::s12())
-            .h(theme::ctl_height())
-            .pl(theme::ctl_pad_x())
-            .pr(theme::ctl_pad_x())
-            .flex()
-            .items_center()
-            .gap(theme::s8())
-            .rounded(theme::r_ctl())
-            .bg(pal.well)
-            .border(theme::hairline(window))
-            .border_color(if searching { pal.line_strong } else { pal.line })
-            .child(
-                gpui::svg()
-                    .path(assets::SEARCH)
-                    .size(theme::r(16.0))
-                    .flex_none()
-                    .text_color(pal.muted),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(crate::components::plain_input(
-                        &self.settings_search,
-                        theme::SMALL,
-                    )),
-            );
+        let search = settings_page::search_field(
+            pal,
+            &self.settings_search,
+            searching,
+            Box::new(
+                cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| this.cancel_recording(cx)),
+            ),
+            window,
+        );
         let right = div()
             .flex_1()
             .min_w_0()

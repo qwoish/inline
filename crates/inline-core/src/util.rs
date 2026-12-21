@@ -303,6 +303,14 @@ where
     })
 }
 
+/// Whether `text` holds every word of `query`, in any case and any order. No words: yes.
+pub fn has_every_word(text: &str, query: &str) -> bool {
+    let text = text.to_lowercase();
+    query
+        .split_whitespace()
+        .all(|w| text.contains(w.to_lowercase().as_str()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
