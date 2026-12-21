@@ -18,8 +18,8 @@ use windows::Win32::System::Registry::{
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows::Win32::UI::WindowsAndMessaging::{
-    HWND_BROADCAST, IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO,
-    MessageBoxW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
+    HWND_BROADCAST, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MessageBoxW, SMTO_ABORTIFHUNG,
+    SendMessageTimeoutW, WM_SETTINGCHANGE,
 };
 use windows::core::{HSTRING, Interface, PCWSTR};
 
@@ -250,20 +250,7 @@ impl System for WinSystem {
     }
 }
 
-/// A yes or no question in Windows' own box.
-pub fn ask(question: &str) -> bool {
-    // SAFETY: a modal box with owned strings that outlive it.
-    unsafe {
-        MessageBoxW(
-            None,
-            &HSTRING::from(question),
-            &HSTRING::from("Inline Setup"),
-            MB_YESNO | MB_ICONQUESTION,
-        ) == IDYES
-    }
-}
-
-/// Tells the person something, as news or as a problem.
+/// Tells the person something before Setup's window can (a wrong argument).
 pub fn tell(text: &str, problem: bool) {
     let icon = if problem {
         MB_ICONERROR
@@ -279,6 +266,67 @@ pub fn tell(text: &str, problem: bool) {
             MB_OK | icon,
         );
     }
+}
+
+/// Shows Setup's window cloaked, far off-screen and behind everything, for the test kit's
+/// pictures, and keeps it painting. Nothing appears on the desktop. It's placed once the
+/// window is made: GPUI misses a resize that comes while it's still making it.
+pub fn show_offscreen(window: &gpui::Window, size: gpui::Size<gpui::Pixels>, cx: &mut gpui::App) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
+    use windows::Win32::Graphics::Gdi::{RDW_INTERNALPAINT, RedrawWindow};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowLongPtrW, HWND_BOTTOM, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+        SetWindowLongPtrW, SetWindowPos, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    };
+    use windows::core::BOOL;
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::Win32(h) = handle.as_raw() else {
+        return;
+    };
+    let raw = h.hwnd.get();
+    let scale = window.scale_factor();
+    let (w, ht) = (
+        (f32::from(size.width) * scale).round() as i32,
+        (f32::from(size.height) * scale).round() as i32,
+    );
+    cx.spawn(async move |cx| {
+        let cloak = BOOL(1);
+        // SAFETY: styles, cloak and place of our own window; the attribute points at `cloak`.
+        unsafe {
+            let hwnd = HWND(raw as *mut _);
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let ex = (ex | WS_EX_TOOLWINDOW.0 as isize) & !(WS_EX_APPWINDOW.0 as isize);
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAK,
+                &cloak as *const BOOL as *const _,
+                std::mem::size_of::<BOOL>() as u32,
+            );
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_BOTTOM),
+                -20000,
+                -20000,
+                w,
+                ht,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(16))
+                .await;
+            // SAFETY: asks our own window to paint again; nothing is passed.
+            unsafe {
+                let _ = RedrawWindow(Some(HWND(raw as *mut _)), None, None, RDW_INTERNALPAINT);
+            }
+        }
+    })
+    .detach();
 }
 
 /// Waits up to `limit` for the program with id `pid` to quit.

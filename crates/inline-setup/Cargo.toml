@@ -12,4 +12,9 @@ path = "src/main.rs"
 
 [dependencies]
 inline-core.workspace = true
-windows = { workspace = true, features = ["Win32_Security"] }
+# Setup is drawn with Inline's own parts, so it looks like the app it installs.
+inline-ui.workspace = true
+gpui.workspace = true
+gpui-component.workspace = true
+raw-window-handle.workspace = true
+windows = { workspace = true, features = ["Win32_Security", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi"] }

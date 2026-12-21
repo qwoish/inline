@@ -1,10 +1,11 @@
 //! Inline-Setup.exe. Run, it installs Inline for this user, or
 //! updates an older one, then opens it. Copied into the install folder without its payload,
-//! it's the uninstaller Windows' Installed apps runs.
+//! it's the uninstaller Windows' Installed apps runs. Its window is drawn with Inline's own
+//! parts (`ui.rs`).
 //!
 //! - `--uninstall`: takes Inline away again (never the vault or settings).
-//! - `--update --wait <pid>`: waits for that Inline to quit, updates without asking, and
-//!   opens Inline again. Inline runs this when you pick Update.
+//! - `--update --wait <pid>`: waits for that Inline to quit, updates without asking in a
+//!   small window, and opens Inline again. Inline runs this when you pick Update.
 //! - `--quiet`: asks nothing and shows nothing; the exit code says how it went.
 //! - `--no-launch`: doesn't open Inline afterwards.
 //! - `--allow-older`: lets an older version go over a newer one.
@@ -14,19 +15,25 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod system;
+mod ui;
 
 use std::time::Duration;
 
-use inline_core::install::{self, Target};
+use inline_core::install::{self, Installed, Payload, Target};
 
-#[derive(Debug, Default)]
-struct Args {
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Args {
     uninstall: bool,
     update: bool,
     quiet: bool,
     no_launch: bool,
     allow_older: bool,
     wait: Option<u32>,
+    /// Pictures of the window for the test kit: drawn off-screen, never shown.
+    offscreen: bool,
+    /// With `offscreen`: the screen to draw (`working`, `failed` or `gone`), and the look.
+    screen: Option<String>,
+    night: Option<bool>,
 }
 
 fn args() -> Result<Args, String> {
@@ -39,6 +46,10 @@ fn args() -> Result<Args, String> {
             "--quiet" => a.quiet = true,
             "--no-launch" => a.no_launch = true,
             "--allow-older" => a.allow_older = true,
+            "--offscreen" => a.offscreen = true,
+            "--screen" => a.screen = it.next(),
+            "--night" => a.night = Some(true),
+            "--day" => a.night = Some(false),
             "--wait" => {
                 a.wait = Some(
                     it.next()
@@ -60,51 +71,36 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let quiet = a.quiet || a.update;
-    match run(&a) {
-        Ok(Some(done)) => {
-            if !quiet {
-                system::tell(&done, false);
-            }
-        }
-        Ok(None) => {}
-        Err(e) => {
-            if quiet {
-                eprintln!("{e}");
-            } else {
-                system::tell(&e, true);
-            }
-            std::process::exit(1);
-        }
+    if !a.quiet {
+        ui::run(a);
+        return;
+    }
+    if let Err(e) = run_quiet(&a) {
+        eprintln!("{e}");
+        std::process::exit(1);
     }
 }
 
-/// Does what was asked. Returns what to tell the person, if anything.
-fn run(a: &Args) -> Result<Option<String>, String> {
+/// `--quiet`: does what was asked without a window; the exit code says how it went.
+fn run_quiet(a: &Args) -> Result<(), String> {
     let target = Target::for_this_user().map_err(|e| e.to_string())?;
-    let mut sys = system::WinSystem::new();
     if a.uninstall {
-        if !a.quiet
-            && !system::ask(&format!(
-                "Take Inline away from this PC?\n\nQuit Inline from the tray first. Your vault, settings and themes stay where they are. Inline is in {}.",
-                target.dir.display()
-            ))
-        {
-            return Ok(None);
-        }
-        let left = install::uninstall(&target, &mut sys).map_err(|e| e.to_string())?;
-        system::delete_after_exit(&left);
-        let running = if install::still_running(&left) {
-            " Inline or an AI tool is still using it: its last files go once that closes."
-        } else {
-            ""
-        };
-        return Ok(Some(format!(
-            "Inline is gone from this PC.{running} Your vault is still in {}.",
-            inline_core::default_vault().display()
-        )));
+        uninstall_now(&target)?;
+        return Ok(());
     }
+    let (stub, payload) = read_payload()?;
+    if let Some(pid) = a.wait {
+        system::wait_for(pid, Duration::from_secs(60));
+    }
+    install_now(&target, &stub, &payload, a.allow_older, true)?;
+    if !a.no_launch {
+        launch(&target);
+    }
+    Ok(())
+}
 
+/// Setup's own program and the Inline it carries.
+pub(crate) fn read_payload() -> Result<(Vec<u8>, Payload), String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     let bytes = std::fs::read(&me).map_err(|e| format!("Setup can't read itself: {e}"))?;
     let (stub, payload) = install::split_setup(&bytes).map_err(|e| e.to_string())?;
@@ -113,65 +109,42 @@ fn run(a: &Args) -> Result<Option<String>, String> {
             "This copy of Setup has nothing to install. Run Inline-Setup.exe instead.".into(),
         );
     };
-    if let Some(pid) = a.wait {
-        system::wait_for(pid, Duration::from_secs(60));
-    }
-    let before = target.installed_version();
-    if !a.quiet && !a.update {
-        let q = match &before {
-            Some(v) if v == &payload.version => format!(
-                "Inline {} is installed already. Install it again?",
-                payload.version
-            ),
-            Some(v) => format!("Update Inline from {v} to {}?", payload.version),
-            None => format!(
-                "Install Inline {} for {}?\n\nIt goes in {}. No admin rights are needed.",
-                payload.version,
-                whoami(),
-                target.dir.display()
-            ),
-        };
-        if !system::ask(&q) {
-            return Ok(None);
-        }
-    }
-    // An Inline that's still open holds its program: try for a while, then say so.
+    Ok((stub.to_vec(), payload))
+}
+
+/// Installs, or updates. An Inline that's still open holds its program: with `keep_trying`
+/// (an update Inline started, which quits first) it tries for half a minute, else once.
+pub(crate) fn install_now(
+    target: &Target,
+    stub: &[u8],
+    payload: &Payload,
+    allow_older: bool,
+    keep_trying: bool,
+) -> Result<Installed, String> {
+    let mut sys = system::WinSystem::new();
     let mut tries = 0;
-    let done = loop {
-        match install::install(&target, &payload, stub, a.allow_older, &mut sys) {
-            Err(inline_core::Error::Busy(msg)) if tries < 30 => {
-                if !a.quiet
-                    && !a.update
-                    && tries == 0
-                    && !system::ask(&format!("{msg}\n\nTry again?"))
-                {
-                    return Ok(None);
-                }
+    loop {
+        match install::install(target, payload, stub, allow_older, &mut sys) {
+            Err(inline_core::Error::Busy(_)) if keep_trying && tries < 30 => {
                 tries += 1;
                 std::thread::sleep(Duration::from_secs(1));
             }
-            other => break other.map_err(|e| e.to_string())?,
+            other => return other.map_err(|e| e.to_string()),
         }
-    };
-    if !a.no_launch && !a.quiet {
-        let _ = std::process::Command::new(target.app())
-            .current_dir(&target.dir)
-            .spawn();
     }
-    if a.update {
-        return Ok(None);
-    }
-    Ok(Some(match done.previous {
-        Some(prev) if prev != done.version => {
-            format!("Inline is updated from {prev} to {}.", done.version)
-        }
-        _ => format!(
-            "Inline {} is installed. Find it in the Start menu, and use inl in any terminal.",
-            done.version
-        ),
-    }))
 }
 
-fn whoami() -> String {
-    std::env::var("USERNAME").unwrap_or_else(|_| "you".into())
+/// Takes Inline away. Says whether something still running keeps its last files until it
+/// closes; they go then.
+pub(crate) fn uninstall_now(target: &Target) -> Result<bool, String> {
+    let mut sys = system::WinSystem::new();
+    let left = install::uninstall(target, &mut sys).map_err(|e| e.to_string())?;
+    system::delete_after_exit(&left);
+    Ok(install::still_running(&left))
+}
+
+pub(crate) fn launch(target: &Target) {
+    let _ = std::process::Command::new(target.app())
+        .current_dir(&target.dir)
+        .spawn();
 }

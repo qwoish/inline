@@ -80,6 +80,8 @@ pub enum ButtonKind {
     Quiet,
     /// Quiet, in `danger`: only for "Click again to remove".
     Danger,
+    /// Filled `danger`: the one button that takes something away for good (Uninstall).
+    Destructive,
 }
 
 /// A 32 px button with an animated hover.
@@ -179,6 +181,10 @@ impl RenderOnce for Button {
             ButtonKind::Danger => (
                 theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, h),
                 pal.danger,
+            ),
+            ButtonKind::Destructive => (
+                theme::mix(pal.danger, pal.danger.opacity(0.88), h),
+                gpui::white(),
             ),
             ButtonKind::Quiet => {
                 let t = if self.selected { 1.0 } else { h };

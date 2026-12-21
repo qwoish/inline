@@ -3257,7 +3257,11 @@ dependencies = [
 name = "inline-setup"
 version = "0.11.0"
 dependencies = [
+ "gpui",
+ "gpui-component",
  "inline-core",
+ "inline-ui",
+ "raw-window-handle",
  "windows 0.61.3",
 ]
 

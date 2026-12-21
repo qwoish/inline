@@ -268,6 +268,13 @@ pub fn min_window_size() -> Size<Pixels> {
     size(px(600.0), px(480.0))
 }
 
+/// Setup's window, drawn at 100% like the app: the small one is an update
+/// Inline started.
+pub fn setup_window_size(small: bool) -> Size<Pixels> {
+    let s = drawn_scale(1.0);
+    size(px(560.0 * s), px(if small { 204.0 } else { 360.0 } * s))
+}
+
 // ---------------------------------------------------------------------------
 // Type: one typeface
 // ---------------------------------------------------------------------------
