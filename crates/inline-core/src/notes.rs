@@ -57,8 +57,9 @@ fn cut_text(text: &str, max: usize) -> String {
     format!("{}…", kept.trim_end())
 }
 
-/// Letters that didn't fit in `start`, one line each, within `room` characters.
-fn more_letters_text(rest: &[Note], room: usize) -> String {
+/// Letters that didn't fit in `start`, one line each, within `room` characters, and
+/// whether every one of them is listed.
+fn more_letters_text(rest: &[Note], room: usize) -> (String, bool) {
     let n = rest.len();
     let word = crate::count_word(n);
     let mut first = word.chars();
@@ -83,11 +84,11 @@ fn more_letters_text(rest: &[Note], room: usize) -> String {
                 "- and {} more: `inl note list --letters` lists them.\n",
                 n - i
             ));
-            return out;
+            return (out, false);
         }
         out.push_str(&line);
     }
-    out
+    (out, true)
 }
 
 /// The text as a note's file keeps it: no trailing blank lines, one newline at the end, and
@@ -2044,7 +2045,8 @@ impl Vault {
 
     /// The letters for `start`, kept so the whole start text stays under [`START_CHARS`]:
     /// `used` is what comes before them. Letters that don't fit are listed by title and
-    /// id, so an agent can still read and acknowledge each one.
+    /// id, so an agent can still read and acknowledge each one; fewer letters are shown
+    /// whole when that's what it takes to list every other one.
     pub(crate) fn start_letters_text(&self, letters: &[Note], used: usize) -> String {
         let mut labels = Labels::default();
         let blocks: Vec<String> = letters
@@ -2057,13 +2059,18 @@ impl Vault {
         loop {
             let mut text = blocks[..shown].join("\n");
             let rest = &letters[shown..];
+            let mut all_listed = true;
             if !rest.is_empty() {
                 if !text.is_empty() {
                     text.push('\n');
                 }
-                text.push_str(&more_letters_text(rest, room.saturating_sub(chars(&text))));
+                let (more, all) = more_letters_text(rest, room.saturating_sub(chars(&text)));
+                text.push_str(&more);
+                all_listed = all;
             }
-            if chars(&text) <= room || shown == 0 {
+            // One whole letter fewer is better than a letter left off the list: each
+            // one's id is how an agent reads and acknowledges it.
+            if (chars(&text) <= room && all_listed) || shown == 0 {
                 return text;
             }
             shown -= 1;
