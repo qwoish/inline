@@ -11,12 +11,13 @@ use std::process::Command;
 use gpui::Window;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM,
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT,
+    WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_CLOAK, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, RDW_INTERNALPAINT,
-    RedrawWindow,
+    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
+    MonitorFromPoint, MonitorFromWindow, RDW_INTERNALPAINT, RedrawWindow,
 };
 use windows::Win32::System::DataExchange::{
     GetClipboardSequenceNumber, IsClipboardFormatAvailable, RegisterClipboardFormatW,
@@ -29,6 +30,7 @@ use windows::Win32::System::Threading::{
     AttachThreadInput, CreateMutexW, GetCurrentThreadId, OpenProcess,
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU,
     VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SNAPSHOT,
@@ -38,18 +40,21 @@ use windows::Win32::UI::Shell::{
     SHELLEXECUTEINFOW, SetWindowSubclass, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, FindWindowW, GWL_EXSTYLE, GetCursorPos, GetForegroundWindow,
-    GetWindowLongPtrW, GetWindowThreadProcessId, HWND_BOTTOM, HWND_TOPMOST, IsIconic,
-    IsWindowVisible, SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, WM_CHAR, WM_DEADCHAR,
-    WM_KEYDOWN, WM_KEYUP, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WS_EX_APPWINDOW,
-    WS_EX_TOOLWINDOW,
+    AllowSetForegroundWindow, BringWindowToTop, EnumWindows, GWL_EXSTYLE, GetClientRect,
+    GetCursorPos, GetForegroundWindow, GetPropW, GetWindowLongPtrW, GetWindowPlacement,
+    GetWindowRect, GetWindowThreadProcessId, HWND_BOTTOM, HWND_TOPMOST, IsIconic, IsWindowVisible,
+    IsZoomed, PostMessageW, RegisterWindowMessageW, RemovePropW, SPI_GETCLIENTAREAANIMATION,
+    SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetPropW, SetWindowLongPtrW,
+    SetWindowPlacement, SetWindowPos, ShowWindow, SystemParametersInfoW, WINDOWPLACEMENT, WM_CHAR,
+    WM_DEADCHAR, WM_DISPLAYCHANGE, WM_KEYDOWN, WM_KEYUP, WM_NCDESTROY, WM_SYSCHAR, WM_SYSDEADCHAR,
+    WM_SYSKEYDOWN, WM_SYSKEYUP, WPF_RESTORETOMAXIMIZED, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR, w};
 
 use crate::hotkey_tray::AppEvent;
 use crate::keys::Mods;
+use crate::settings::KeptPlace;
 
 fn wide(s: &str) -> Vec<u16> {
     OsStr::new(s)
@@ -215,6 +220,7 @@ unsafe fn owned_by_us(hwnd: HWND) -> bool {
 }
 
 /// Shows and focuses a window, restoring it if minimized or hidden without un-maximizing it.
+/// If its monitor is gone, it moves to one that's there. Call it outside a GPUI update.
 pub fn show_and_focus_window(raw_hwnd: isize) {
     let hwnd = HWND(raw_hwnd as *mut _);
     // SAFETY: Showing and focusing our own GPUI window HWND, attaching thread input briefly
@@ -226,6 +232,7 @@ pub fn show_and_focus_window(raw_hwnd: isize) {
             let _ = ShowWindow(hwnd, SW_SHOW);
         }
     }
+    keep_on_screen(raw_hwnd);
     bring_to_front(hwnd);
 }
 
@@ -255,25 +262,15 @@ fn bring_to_front(hwnd: HWND) {
     }
 }
 
-/// Toggles the main Inline window for the global hotkey:
-/// - If visible, not minimized, and currently the foreground window: hides it to the tray.
-/// - Otherwise (hidden, minimized, or behind other windows): shows and focuses it.
-///
-/// Returns `true` when shown, `false` when hidden.
-pub fn toggle_main_window(raw_hwnd: isize) -> bool {
+/// Whether our window is the one you're working in: the Show hotkey hides it then, and
+/// brings it up when it's hidden, minimized or behind another window.
+pub fn in_front(raw_hwnd: isize) -> bool {
     let hwnd = HWND(raw_hwnd as *mut _);
     // SAFETY: Read-only Win32 visibility/focus queries on our own window HWND.
-    let in_front = unsafe {
+    unsafe {
         IsWindowVisible(hwnd).as_bool()
             && !IsIconic(hwnd).as_bool()
             && GetForegroundWindow() == hwnd
-    };
-    if in_front {
-        hide_window(raw_hwnd);
-        false
-    } else {
-        show_and_focus_window(raw_hwnd);
-        true
     }
 }
 
@@ -286,42 +283,337 @@ pub fn hide_window(raw_hwnd: isize) {
     }
 }
 
-/// Positions a topmost Capture window centred horizontally at 28% from the top of the monitor
-/// currently under the mouse cursor, clamping inside the monitor work area.
-pub fn show_capture_on_cursor_monitor(raw_hwnd: isize, width_px: i32, height_px: i32) {
+/// Shows the Quick capture window over everything, centred 28% from the top of the monitor the
+/// mouse is on and inside its work area. `width` and `height` are what it
+/// draws, in px at 100%: the monitor's scale and the window's frame are added here.
+///
+/// Call it outside a GPUI update: GPUI drops the size and place messages this sends if it's
+/// busy, and then draws at the old size.
+pub fn show_capture_on_cursor_monitor(raw_hwnd: isize, width: f32, height: f32) {
     let hwnd = HWND(raw_hwnd as *mut _);
-    // SAFETY: Querying cursor position and monitor work area to position our own topmost popup.
+    // SAFETY: Reading the cursor and a monitor, then placing and showing our own window.
     unsafe {
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         let monitor = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
-        let mut info = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
+        let Some(work) = work_area(monitor) else {
+            show_and_focus_window(raw_hwnd);
+            return;
         };
-        let (x, y) = if GetMonitorInfoW(monitor, &mut info).as_bool() {
-            let work = info.rcWork;
-            let mw = (work.right - work.left).max(width_px);
-            let mh = (work.bottom - work.top).max(height_px);
-            let cx = work.left + (mw - width_px) / 2;
-            let cy = work.top + ((mh as f32) * 0.28) as i32;
-            let max_y = (work.bottom - height_px).max(work.top);
-            (cx.max(work.left), cy.clamp(work.top, max_y))
-        } else {
-            (200, 140)
-        };
+        if MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) != monitor {
+            // There first, so the window has that monitor's scale when it's measured.
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                work.left,
+                work.top,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+        let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+        let (mut outer, mut inner) = (RECT::default(), RECT::default());
+        let _ = GetWindowRect(hwnd, &mut outer);
+        let _ = GetClientRect(hwnd, &mut inner);
+        let frame_w = (outer.right - outer.left) - inner.right;
+        let frame_h = (outer.bottom - outer.top) - inner.bottom;
+        let w = (width * scale).round() as i32 + frame_w.max(0);
+        let h = (height * scale).round() as i32 + frame_h.max(0);
+        let x = work.left + (work.right - work.left - w) / 2;
+        let y = work.top + ((work.bottom - work.top) as f32 * 0.28) as i32;
         let _ = SetWindowPos(
             hwnd,
             Some(HWND_TOPMOST),
-            x,
-            y,
-            width_px,
-            height_px,
+            x.max(work.left),
+            y.min(work.bottom - h).max(work.top),
+            w,
+            h,
             SWP_SHOWWINDOW,
         );
-        let _ = ShowWindow(hwnd, SW_SHOW);
     }
     bring_to_front(hwnd);
+}
+
+/// A monitor's area without the taskbar.
+fn work_area(monitor: HMONITOR) -> Option<RECT> {
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `info` has its size set and outlives the call.
+    unsafe { GetMonitorInfoW(monitor, &mut info).as_bool() }.then_some(info.rcWork)
+}
+
+/// Where a window of this size and place fits in a work area. `whole`: all of it, made
+/// smaller if it must be. Otherwise only so much that its title bar can be reached. `frame`
+/// is the invisible edge Windows keeps round a window, which may hang over.
+fn fit_rect(r: RECT, work: RECT, frame: i32, whole: bool) -> RECT {
+    let (mut w, mut h) = (r.right - r.left, r.bottom - r.top);
+    let (mut x, mut y) = (r.left, r.top);
+    if whole {
+        w = w.min(work.right - work.left + 2 * frame);
+        h = h.min(work.bottom - work.top + frame);
+        x = x.min(work.right + frame - w).max(work.left - frame);
+        y = y.min(work.bottom + frame - h).max(work.top);
+    } else {
+        // A hand's width of the title bar.
+        let grip = 12 * frame.max(8);
+        x = x.min(work.right - grip).max(work.left + grip - w);
+        y = y.min(work.bottom - 6 * frame.max(8)).max(work.top);
+    }
+    RECT {
+        left: x,
+        top: y,
+        right: x + w,
+        bottom: y + h,
+    }
+}
+
+/// Moves our window so its title bar can be reached, and makes one that's bigger than its
+/// screen fit. Does nothing for a maximized or minimized one. Call it outside a GPUI update.
+fn keep_on_screen(raw_hwnd: isize) {
+    let hwnd = HWND(raw_hwnd as *mut _);
+    // SAFETY: Reading and setting our own window's place.
+    unsafe {
+        if IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return;
+        }
+        let mut r = RECT::default();
+        if GetWindowRect(hwnd, &mut r).is_err() {
+            return;
+        }
+        let Some(work) = work_area(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)) else {
+            return;
+        };
+        let frame = (8 * GetDpiForWindow(hwnd).max(96) / 96) as i32;
+        let bigger = r.right - r.left > work.right - work.left + 2 * frame
+            || r.bottom - r.top > work.bottom - work.top + 2 * frame;
+        let to = fit_rect(r, work, frame, bigger);
+        if to != r {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                to.left,
+                to.top,
+                to.right - to.left,
+                to.bottom - to.top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+/// Where our window is and how big, to open there next time. None while it isn't showing.
+pub fn place_of(raw_hwnd: isize) -> Option<KeptPlace> {
+    let hwnd = HWND(raw_hwnd as *mut _);
+    let mut p = WINDOWPLACEMENT {
+        length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: Reading our own window; `p` has its size set and outlives the call.
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool() || GetWindowPlacement(hwnd, &mut p).is_err() {
+            return None;
+        }
+    }
+    let r = p.rcNormalPosition;
+    Some(KeptPlace {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+        maximized: p.showCmd == SW_SHOWMAXIMIZED.0 as u32
+            || p.flags.contains(WPF_RESTORETOMAXIMIZED),
+    })
+}
+
+/// Shows our window for the first time: where it was last time, or `size` (px at 100%) in
+/// the middle of the main screen, made smaller if that screen is. Call it
+/// outside a GPUI update.
+pub fn open_window_at(raw_hwnd: isize, kept: Option<KeptPlace>, size: (f32, f32)) {
+    let hwnd = HWND(raw_hwnd as *mut _);
+    let sane = kept.filter(|k| {
+        k.right.saturating_sub(k.left) >= 200
+            && k.bottom.saturating_sub(k.top) >= 200
+            && [k.left, k.top, k.right, k.bottom]
+                .iter()
+                .all(|v| v.abs() < 100_000)
+    });
+    // SAFETY: Reading the main monitor and placing our own window.
+    unsafe {
+        if let Some(k) = sane {
+            let p = WINDOWPLACEMENT {
+                length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+                showCmd: if k.maximized {
+                    SW_SHOWMAXIMIZED.0 as u32
+                } else {
+                    SW_SHOWNORMAL.0 as u32
+                },
+                rcNormalPosition: RECT {
+                    left: k.left,
+                    top: k.top,
+                    right: k.right,
+                    bottom: k.bottom,
+                },
+                ..Default::default()
+            };
+            // Twice: arriving on a monitor with another scale, the window is resized for
+            // it, and the size kept is already that monitor's.
+            let _ = SetWindowPlacement(hwnd, &p);
+            let _ = SetWindowPlacement(hwnd, &p);
+        } else {
+            let main = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+            if let Some(work) = work_area(main) {
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    work.left,
+                    work.top,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+                let frame = (8.0 * scale).round() as i32;
+                let w = (size.0 * scale).round() as i32 + 2 * frame;
+                let h = (size.1 * scale).round() as i32 + frame;
+                let x = work.left + (work.right - work.left - w) / 2;
+                let y = work.top + (work.bottom - work.top - h) / 2;
+                let to = fit_rect(
+                    RECT {
+                        left: x,
+                        top: y,
+                        right: x + w,
+                        bottom: y + h,
+                    },
+                    work,
+                    frame,
+                    true,
+                );
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    to.left,
+                    to.top,
+                    to.right - to.left,
+                    to.bottom - to.top,
+                    SWP_NOZORDER | SWP_SHOWWINDOW,
+                );
+            }
+        }
+    }
+    show_and_focus_window(raw_hwnd);
+}
+
+// ---- What other programs and Windows say to our windows ------------------------------------
+
+const WINDOW_HOOK_ID: usize = 0x1E_31;
+/// Marks Inline's own main window, so a second start never mistakes another window called
+/// "Inline" for it.
+const MAIN_MARK: PCWSTR = w!("InlineMainWindow");
+
+/// "Show yourself", from a second start. Setup asks "quit" with [`inline_core::install::ASK_QUIT`].
+fn ask_show() -> u32 {
+    static MSG: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    // SAFETY: Registers a constant, NUL-terminated name.
+    *MSG.get_or_init(|| unsafe { RegisterWindowMessageW(w!("InlineShow")) })
+}
+
+fn ask_quit() -> u32 {
+    static MSG: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    let name = wide(inline_core::install::ASK_QUIT);
+    // SAFETY: The name is NUL-terminated and outlives the call.
+    *MSG.get_or_init(|| unsafe { RegisterWindowMessageW(PCWSTR(name.as_ptr())) })
+}
+
+/// Listens on one of our windows before GPUI does. A hidden window stays hidden when a
+/// monitor goes: GPUI shows any window whose monitor went, hidden or not.
+/// With `main`, the window is marked as Inline's main one, and a second start or Setup can
+/// ask it to show or quit. The window lasts as long as Inline, and so does what's kept here.
+pub fn watch_window(raw_hwnd: isize, main: Option<async_channel::Sender<AppEvent>>) {
+    let hwnd = HWND(raw_hwnd as *mut _);
+    let is_main = main.is_some();
+    let kept = Box::into_raw(Box::new(main)) as usize;
+    // SAFETY: Subclassing our own window on its own thread. `kept` is never freed, so the
+    // procedure can read it whenever a message comes.
+    unsafe {
+        if is_main {
+            let _ = SetPropW(hwnd, MAIN_MARK, Some(HANDLE(hwnd.0)));
+        }
+        let _ = SetWindowSubclass(hwnd, Some(window_hook_proc), WINDOW_HOOK_ID, kept);
+    }
+}
+
+/// # Safety
+/// Called by Windows with the pointer [`watch_window`] left, which is never freed.
+unsafe extern "system" fn window_hook_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    kept: usize,
+) -> LRESULT {
+    // SAFETY: See above; the rest reads our own window or passes the message on.
+    unsafe {
+        if msg == WM_DISPLAYCHANGE && !IsWindowVisible(hwnd).as_bool() {
+            return LRESULT(0);
+        }
+        if msg == WM_NCDESTROY {
+            let _ = RemovePropW(hwnd, MAIN_MARK);
+        }
+        if let Some(tx) = &*(kept as *const Option<async_channel::Sender<AppEvent>>) {
+            if msg == ask_show() {
+                let _ = tx.try_send(AppEvent::TrayOpen);
+                return LRESULT(1);
+            }
+            if msg == ask_quit() {
+                let _ = tx.try_send(AppEvent::TrayQuit);
+                return LRESULT(1);
+            }
+        }
+        DefSubclassProc(hwnd, msg, wparam, lparam)
+    }
+}
+
+/// The main window of the Inline that's running, in whichever process it is.
+fn running_main_window() -> Option<HWND> {
+    unsafe extern "system" fn each(hwnd: HWND, found: LPARAM) -> BOOL {
+        // SAFETY: `found` points to the local below, which outlives the enumeration.
+        unsafe {
+            if GetPropW(hwnd, MAIN_MARK).is_invalid() {
+                return BOOL(1);
+            }
+            *(found.0 as *mut HWND) = hwnd;
+        }
+        BOOL(0)
+    }
+    let mut found = HWND::default();
+    // SAFETY: The callback only writes `found`, which outlives the call.
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut found as *mut HWND as isize));
+    }
+    (!found.0.is_null()).then_some(found)
+}
+
+/// Asks the Inline that's running to show itself. One that's still starting gets some
+/// seconds. False if none answers.
+fn show_running_inline() -> bool {
+    for _ in 0..80 {
+        if let Some(hwnd) = running_main_window() {
+            // SAFETY: A plain message to another window of Inline's, and letting that
+            // process, which the user just asked for, come to the front.
+            return unsafe {
+                let mut pid = 0;
+                GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                let _ = AllowSetForegroundWindow(pid);
+                PostMessageW(Some(hwnd), ask_show(), WPARAM(0), LPARAM(0)).is_ok()
+            };
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    false
 }
 
 /// Has Windows draw the thin frame round the window in `rgb` (0xRRGGBB), the app's own edge
@@ -440,7 +732,7 @@ pub struct SingleInstanceGuard {
 
 impl SingleInstanceGuard {
     /// Acquires the named mutex. Returns `None` if another instance is already running
-    /// (and brings the existing Inline window to the foreground).
+    /// (and asks that one to show its window).
     pub fn acquire() -> Option<Self> {
         let name = wide("Local\\InlineDesktopAppSingleInstance");
         // SAFETY: Standard Win32 named mutex for single-instance enforcement.
@@ -452,11 +744,11 @@ impl SingleInstanceGuard {
             };
             if GetLastError() == ERROR_ALREADY_EXISTS {
                 let _ = CloseHandle(handle);
-                let title = wide("Inline");
-                if let Ok(existing) = FindWindowW(None, PCWSTR(title.as_ptr()))
-                    && !existing.0.is_null()
-                {
-                    show_and_focus_window(existing.0 as isize);
+                if !show_running_inline() {
+                    say_problem(
+                        "Inline is already running, but its window doesn't answer. Quit it from the tray (or end Inline in Task Manager), then start it again.",
+                        false,
+                    );
                 }
                 return None;
             }
@@ -706,10 +998,14 @@ pub fn video_still(path: &Path, size: u32) -> Option<image::DynamicImage> {
 
 /// Shows a file in Windows Explorer, selected, without opening it.
 pub fn select_in_explorer(file: &Path) -> Result<(), String> {
-    let mut arg = std::ffi::OsString::from("/select,");
+    use std::os::windows::process::CommandExt;
+    // Explorer reads its own command line: only the path may be quoted. Quoted as one piece
+    // with `/select,`, a path with a space opens Documents instead.
+    let mut arg = std::ffi::OsString::from("/select,\"");
     arg.push(file.as_os_str());
+    arg.push("\"");
     Command::new("explorer.exe")
-        .arg(arg)
+        .raw_arg(arg)
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("Could not open Explorer: {e}"))
@@ -987,6 +1283,29 @@ pub mod sound {
     }
 }
 
+/// Where in Inline's own program this is called from, nearest first, as places in the file.
+/// They mean the same on every PC, so `python the test kit crash` can name the
+/// functions, which the program itself doesn't carry.
+pub fn places_in_code() -> String {
+    use windows::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    let mut frames = [std::ptr::null_mut(); 62];
+    // SAFETY: a buffer of the size given, and this program's own handle.
+    let (n, base) = unsafe {
+        (
+            RtlCaptureStackBackTrace(0, &mut frames, None),
+            GetModuleHandleW(None).map_or(0, |m| m.0 as usize),
+        )
+    };
+    // Other modules (Windows' own) are far away. Inline's program is well under 1 GB.
+    frames[..usize::from(n)]
+        .iter()
+        .filter_map(|f| (*f as usize).checked_sub(base).filter(|o| *o < 1 << 30))
+        .map(|o| format!("{o:x}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Says a problem that stops Inline before it has a window. The app has no console, so
 /// it's written to stderr (a test or a pipe reads it) and, unless off-screen, shown in a box.
 pub fn say_problem(text: &str, offscreen: bool) {
@@ -1011,6 +1330,46 @@ pub fn say_problem(text: &str, offscreen: bool) {
 
 #[cfg(test)]
 mod tests {
+    use super::{RECT, fit_rect};
+
+    fn rect(x: i32, y: i32, w: i32, h: i32) -> RECT {
+        RECT {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        }
+    }
+
+    #[test]
+    fn setup_looks_for_the_same_mark() {
+        // SAFETY: A constant, NUL-terminated string.
+        let mark = unsafe { super::MAIN_MARK.to_string() }.unwrap();
+        assert_eq!(mark, inline_core::install::MAIN_MARK);
+    }
+
+    #[test]
+    fn a_window_bigger_than_the_screen_is_made_to_fit() {
+        // 1280x800 at 150% on a 1920x1080 laptop with a taskbar: its top was at -64.
+        let work = rect(0, 0, 1920, 1032);
+        let got = fit_rect(rect(-12, -64, 1944, 1213), work, 12, true);
+        assert_eq!(got, rect(-12, 0, 1944, 1044));
+        // One that fits stays as it is.
+        let fine = rect(300, 100, 1296, 809);
+        assert_eq!(fit_rect(fine, work, 8, true), fine);
+    }
+
+    #[test]
+    fn a_window_left_where_a_monitor_was_comes_back() {
+        let work = rect(0, 0, 1920, 1032);
+        let got = fit_rect(rect(2500, 200, 1296, 809), work, 8, false);
+        assert!(got.left < 1920 && got.top == 200, "{got:?}");
+        assert!(fit_rect(rect(100, -500, 800, 600), work, 8, false).top == 0);
+        // Half over the edge, as somebody may leave it, is fine.
+        let half = rect(1400, 300, 1296, 809);
+        assert_eq!(fit_rect(half, work, 8, false), half);
+    }
+
     #[test]
     fn opening_a_missing_file_says_no_without_a_windows_box() {
         let missing = std::env::temp_dir().join("inline-shell-open-test-missing.xyz");

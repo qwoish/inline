@@ -66,6 +66,17 @@ impl Motion {
 /// The sizing `ui_scale` is measured against: 2 is the smaller look.
 pub const LOOK_VERSION: u32 = 2;
 
+/// A window's place and size when it isn't maximized, in screen pixels as Windows counts them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptPlace {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+    #[serde(default)]
+    pub maximized: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -105,6 +116,10 @@ pub struct AppSettings {
     /// The tab in front, and every open tab, so they come back when Inline opens again.
     pub tab: usize,
     pub tabs: Vec<crate::tabs::KeptTab>,
+    /// Where the window was and how big, so it opens there again.
+    pub place: Option<KeptPlace>,
+    /// What was typed on Home and not kept yet when Inline closed.
+    pub home_draft: String,
     /// The theme for Night and the theme for Day, by name (themes folder). Unset: the built-in.
     pub theme_night: Option<String>,
     pub theme_day: Option<String>,
@@ -148,6 +163,8 @@ impl Default for AppSettings {
             boards_seen: Default::default(),
             tab: 0,
             tabs: Vec::new(),
+            place: None,
+            home_draft: String::new(),
             theme_night: None,
             theme_day: None,
             reopen_tabs: true,
@@ -298,6 +315,8 @@ impl AppSettings {
         kept.note_size = self.note_size;
         kept.boards_for = self.boards_for.clone();
         kept.boards_seen = self.boards_seen.clone();
+        kept.place = self.place;
+        kept.home_draft = self.home_draft.clone();
         kept.save(path)
     }
 
@@ -634,6 +653,8 @@ mod tests {
             boards_seen: [("ideas".to_string(), "2026-12-19T10:00:00Z".to_string())].into(),
             tab: 1,
             tabs: crate::tabs::Tabs::default().keep(),
+            place: None,
+            home_draft: String::new(),
             theme_night: Some("Slate".into()),
             theme_day: None,
             reopen_tabs: true,
@@ -684,6 +705,14 @@ mod old_files {
             sidebar_names: false,
             list_px: 9999.0,
             tabs: crate::tabs::Tabs::default().keep(),
+            place: Some(KeptPlace {
+                left: -1920,
+                top: 40,
+                right: -600,
+                bottom: 900,
+                maximized: true,
+            }),
+            home_draft: "Ask Sam about \"the\" lamp".into(),
             ..AppSettings::load(&path)
         };
         flagged.save_shell(&path).unwrap();
@@ -694,6 +723,8 @@ mod old_files {
         // The list's width is kept, within its limits.
         assert!((kept.list_px - crate::theme::LIST_MAX_PX).abs() < 0.001);
         assert_eq!(kept.tabs.len(), 1);
+        assert_eq!(kept.place, flagged.place);
+        assert_eq!(kept.home_draft, flagged.home_draft);
 
         // One you're halfway through editing by hand is never written over.
         fs::write(&path, "hotkey = ").unwrap();

@@ -131,6 +131,11 @@ impl SavedUi {
         self.editor.is_some()
     }
 
+    /// A form with something typed in it, open or put away.
+    pub(super) fn has_unsaved_form(&self, cx: &App) -> bool {
+        !self.drafts.is_empty() || self.editor.as_ref().is_some_and(|e| e.edited(cx))
+    }
+
     pub(super) fn selected_id(&self) -> Option<&str> {
         self.selected.as_deref()
     }

@@ -13,7 +13,7 @@ use gpui::{
     StyledImage, Subscription, Window, div, img, prelude::FluentBuilder,
 };
 use gpui_component::input::{Input, InputEvent, InputState, Paste};
-use inline_core::{BodyHow, Error, ImageInput, note_text_as_saved};
+use inline_core::{BodyHow, Error, ImageInput, NewNote, note_text_as_saved};
 
 use super::MainWindow;
 use crate::clipboard;
@@ -100,10 +100,11 @@ impl MainWindow {
         };
         if self.notes.body.as_ref().is_none_or(|b| b.id != id) {
             // The last note's writing is saved first. The save works out anything written
-            // there meanwhile, so it only fails if the disk does.
+            // there meanwhile, so it only fails for something you have to put right, and
+            // `open_note` keeps you on that note until then.
             self.save_note_body(cx);
             if self.note_body_waiting() {
-                self.save_note_body(cx);
+                return;
             }
             self.notes.body = Some(self.new_body_editor(id, disk, window, cx));
             return;
@@ -212,10 +213,54 @@ impl MainWindow {
                     );
                 }
             }
-            // The note is gone (deleted, or moved away): its editor goes with it.
-            Err(Error::NotFound(_)) => self.notes.body = None,
+            // The note was deleted somewhere else. The writing isn't lost with it.
+            Err(Error::NotFound(_)) => {
+                let title = self.notes.page.as_ref().map(|p| p.title.clone());
+                self.keep_as_new_note(title, cx);
+            }
             Err(e) => self.push_toast(e.to_string(), None, None, cx),
         }
+        cx.notify();
+    }
+
+    /// The note you're writing in is gone from the disk. Its writing goes on in a new note of
+    /// the same name, in the same place on screen.
+    pub(super) fn keep_as_new_note(&mut self, title: Option<String>, cx: &mut Context<Self>) {
+        let Some(mut b) = self.notes.body.take() else {
+            return;
+        };
+        let mine = b.input.read(cx).value().to_string();
+        if mine.trim().is_empty() {
+            return;
+        }
+        let made = self.vault.add_note(NewNote {
+            title,
+            body: mine.clone(),
+            ..Default::default()
+        });
+        let page =
+            made.and_then(|saved| NotePage::load(&self.vault, &saved.id).map_err(Error::NotFound));
+        let said = match page {
+            Ok(page) => {
+                let old = std::mem::replace(&mut b.id, page.id.clone());
+                b.base.clone_from(&page.body);
+                b.dirty = false;
+                self.notes.body = Some(b);
+                if self.active_page == super::ActivePage::Note(old.clone()) {
+                    self.active_page = super::ActivePage::Note(page.id.clone());
+                    self.notes.page = Some(page);
+                    self.sync_tabs();
+                }
+                self.shell.tabs.forget(&crate::tabs::Address::Note(old));
+                self.shell.notes_changed();
+                "This note was deleted somewhere else. What you wrote is kept as a new one.".into()
+            }
+            Err(e) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(mine));
+                format!("This note was deleted somewhere else. What you wrote is copied. {e}")
+            }
+        };
+        self.push_toast(said, None, None, cx);
         cx.notify();
     }
 

@@ -4,7 +4,7 @@
 //! Communicates with the GPUI main thread over an `async_channel` for instant wakeup (< 5 ms).
 
 use std::cell::RefCell;
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
 use global_hotkey::hotkey::HotKey;
@@ -19,8 +19,8 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, HWND_MESSAGE,
-    MSG, PostThreadMessageW, RegisterClassW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_APP, WM_CLIPBOARDUPDATE, WM_HOTKEY, WM_QUIT, WNDCLASSW,
+    MSG, PostMessageW, PostThreadMessageW, RegisterClassW, TranslateMessage, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_APP, WM_CLIPBOARDUPDATE, WM_QUIT, WNDCLASSW,
 };
 use windows::core::{PCWSTR, w};
 
@@ -64,6 +64,8 @@ pub enum AppEvent {
     TrayCapture,
     TraySettings,
     TrayQuit,
+    /// Quit although some writing couldn't be saved: you picked that.
+    QuitAnyway,
     VaultChanged,
     /// Messages or previews under `activity/` changed: only they are read again.
     ActivityChanged,
@@ -86,6 +88,10 @@ pub struct ThreadOptions {
 
 pub struct HotkeyTrayHandle {
     thread_id: u32,
+    /// The thread's own window, where commands go (0 if it couldn't be made).
+    listener: isize,
+    /// Whether the tray icon is there, so a closed window can wait behind it.
+    pub in_tray: bool,
     cmd_tx: mpsc::Sender<Cmd>,
     /// Why a hotkey didn't register at startup, one per slot (Show, then Snip).
     pub initial_errors: [Option<String>; 2],
@@ -93,7 +99,15 @@ pub struct HotkeyTrayHandle {
 
 const WM_INLINE_CMD: u32 = WM_APP + 2;
 
+/// What the thread's window works through when a command arrives.
+struct Commands {
+    rx: mpsc::Receiver<Cmd>,
+    hotkeys: Hotkeys,
+    listener: Option<HWND>,
+}
+
 thread_local! {
+    static COMMANDS: RefCell<Option<Commands>> = const { RefCell::new(None) };
     /// The snip listener's state on the hotkey thread: where to send `SnipReady`, and the
     /// clipboard sequence number when the snip started (None when no snip is running).
     static SNIP: RefCell<Option<(async_channel::Sender<AppEvent>, Option<u32>)>> =
@@ -127,7 +141,7 @@ impl HotkeyTrayHandle {
         F: FnOnce() -> Result<Box<dyn HotkeyBackend>, String> + Send + 'static,
     {
         let (tid_tx, tid_rx) = mpsc::channel();
-        let (status_tx, status_rx) = mpsc::channel::<[Option<String>; 2]>();
+        let (status_tx, status_rx) = mpsc::channel::<([Option<String>; 2], isize, bool)>();
         let (cmd_tx, cmd_rx) = mpsc::channel::<Cmd>();
 
         thread::spawn(move || {
@@ -135,7 +149,20 @@ impl HotkeyTrayHandle {
             let tid = unsafe { GetCurrentThreadId() };
             let _ = tid_tx.send(tid);
 
+            // Windows hands hotkeys, menu picks and tray clicks to these as they happen, also
+            // while the tray menu is open: the menu runs a message loop of its own, so nothing
+            // may wait for ours.
             let mut hotkeys = Hotkeys::new(opts.hotkeys, make_backend);
+            if opts.hotkeys {
+                let (ids, tx) = (hotkeys.ids.clone(), event_tx.clone());
+                GlobalHotKeyEvent::set_event_handler(Some(move |ev: GlobalHotKeyEvent| {
+                    if ev.state == HotKeyState::Pressed
+                        && let Some(slot) = slot_of(&ids, ev.id)
+                    {
+                        let _ = tx.try_send(AppEvent::HotkeyPressed(slot));
+                    }
+                }));
+            }
             let mut init_errs: [Option<String>; 2] = [hotkeys.error.clone(), None];
             if init_errs[0].is_none() {
                 for (slot, spec) in [
@@ -148,14 +175,23 @@ impl HotkeyTrayHandle {
                 }
             }
 
-            let tray = opts.tray.then(TrayMenu::new).flatten();
+            let tray = opts.tray.then(|| TrayMenu::new(&event_tx)).flatten();
             SNIP.with(|s| *s.borrow_mut() = Some((event_tx.clone(), None)));
             let listener = create_listener_window();
 
-            let _ = status_tx.send(init_errs);
+            COMMANDS.with(|s| {
+                *s.borrow_mut() = Some(Commands {
+                    rx: cmd_rx,
+                    hotkeys,
+                    listener,
+                });
+            });
 
-            let hk_rx = GlobalHotKeyEvent::receiver();
-            let tray_rx = TrayIconEvent::receiver();
+            let _ = status_tx.send((
+                init_errs,
+                listener.map_or(0, |h| h.0 as isize),
+                tray.is_some(),
+            ));
 
             let mut msg = MSG::default();
             // SAFETY: Dedicated Win32 message loop for the thread that created global-hotkey,
@@ -163,56 +199,28 @@ impl HotkeyTrayHandle {
             unsafe {
                 while GetMessageW(&mut msg, None, 0, 0).as_bool() {
                     if msg.message == WM_INLINE_CMD {
-                        while let Ok(cmd) = cmd_rx.try_recv() {
-                            match cmd {
-                                Cmd::Set(slot, spec, reply) => {
-                                    let _ = reply.send(hotkeys.set(slot, spec.as_deref()));
-                                }
-                                Cmd::SnipStart(seq) => snip_listen(listener, Some(seq)),
-                                Cmd::SnipStop => snip_listen(listener, None),
-                            }
-                        }
-                        continue;
+                        run_commands();
                     }
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
-
-                    if msg.message == WM_HOTKEY {
-                        while let Ok(ev) = hk_rx.try_recv() {
-                            if ev.state != HotKeyState::Pressed {
-                                continue;
-                            }
-                            if let Some(slot) = hotkeys.slot_of(ev.id) {
-                                let _ = event_tx.send_blocking(AppEvent::HotkeyPressed(slot));
-                            }
-                        }
-                    }
-                    if let Some(ref t) = tray {
-                        t.forward(&event_tx);
-                    }
-                    while let Ok(ev) = tray_rx.try_recv() {
-                        if let TrayIconEvent::Click {
-                            button: MouseButton::Left,
-                            button_state: MouseButtonState::Up,
-                            ..
-                        } = ev
-                        {
-                            let _ = event_tx.send_blocking(AppEvent::TrayOpen);
-                        }
-                    }
                 }
                 if let Some(hwnd) = listener {
                     let _ = RemoveClipboardFormatListener(hwnd);
                     let _ = DestroyWindow(hwnd);
                 }
             }
-            hotkeys.clear();
+            drop(tray);
+            if let Some(mut c) = COMMANDS.with(|s| s.borrow_mut().take()) {
+                c.hotkeys.clear();
+            }
         });
 
         let thread_id = tid_rx.recv().unwrap_or(0);
-        let initial_errors = status_rx.recv().unwrap_or_default();
+        let (initial_errors, listener, in_tray) = status_rx.recv().unwrap_or_default();
         Self {
             thread_id,
+            listener,
+            in_tray,
             cmd_tx,
             initial_errors,
         }
@@ -222,9 +230,13 @@ impl HotkeyTrayHandle {
         self.cmd_tx
             .send(cmd)
             .map_err(|_| "The hotkey thread isn't running.".to_string())?;
-        if self.thread_id != 0 {
-            // SAFETY: Waking our own background Win32 thread with a custom WM_APP message.
-            unsafe {
+        // SAFETY: Waking our own background thread with a custom WM_APP message, through its
+        // window: an open tray menu passes window messages on but drops a thread's own.
+        unsafe {
+            if self.listener != 0 {
+                let hwnd = HWND(self.listener as *mut _);
+                let _ = PostMessageW(Some(hwnd), WM_INLINE_CMD, WPARAM(0), LPARAM(0));
+            } else if self.thread_id != 0 {
                 let _ = PostThreadMessageW(self.thread_id, WM_INLINE_CMD, WPARAM(0), LPARAM(0));
             }
         }
@@ -236,7 +248,7 @@ impl HotkeyTrayHandle {
     pub fn set(&self, slot: HotkeySlot, spec: Option<String>) -> Result<(), String> {
         let (tx, rx) = mpsc::channel();
         self.post(Cmd::Set(slot, spec, tx))?;
-        rx.recv()
+        rx.recv_timeout(std::time::Duration::from_secs(3))
             .map_err(|_| "The hotkey thread didn't answer.".to_string())?
     }
 
@@ -292,6 +304,19 @@ struct Hotkeys {
     enabled: bool,
     error: Option<String>,
     active: [Option<HotKey>; 2],
+    /// The ids of `active`, for the handler Windows calls.
+    ids: HotkeyIds,
+}
+
+type HotkeyIds = Arc<Mutex<[Option<u32>; 2]>>;
+
+fn slot_of(ids: &HotkeyIds, id: u32) -> Option<HotkeySlot> {
+    let ids = ids
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    [HotkeySlot::Show, HotkeySlot::Snip]
+        .into_iter()
+        .find(|s| ids[s.index()] == Some(id))
 }
 
 impl Hotkeys {
@@ -312,10 +337,21 @@ impl Hotkeys {
             enabled,
             error,
             active: [None, None],
+            ids: HotkeyIds::default(),
         }
     }
 
     fn set(&mut self, slot: HotkeySlot, spec: Option<&str>) -> Result<(), String> {
+        let done = self.register(slot, spec);
+        *self
+            .ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            self.active.map(|hk| hk.map(|h| h.id()));
+        done
+    }
+
+    fn register(&mut self, slot: HotkeySlot, spec: Option<&str>) -> Result<(), String> {
         if !self.enabled {
             return Ok(());
         }
@@ -346,12 +382,6 @@ impl Hotkeys {
         }
     }
 
-    fn slot_of(&self, id: u32) -> Option<HotkeySlot> {
-        [HotkeySlot::Show, HotkeySlot::Snip]
-            .into_iter()
-            .find(|s| self.active[s.index()].is_some_and(|hk| hk.id() == id))
-    }
-
     fn clear(&mut self) {
         if let Some(ref mut mgr) = self.manager {
             for hk in self.active.iter_mut().filter_map(Option::take) {
@@ -363,11 +393,10 @@ impl Hotkeys {
 
 struct TrayMenu {
     _icon: tray_icon::TrayIcon,
-    ids: [(tray_icon::menu::MenuId, fn() -> AppEvent); 4],
 }
 
 impl TrayMenu {
-    fn new() -> Option<Self> {
+    fn new(event_tx: &async_channel::Sender<AppEvent>) -> Option<Self> {
         let menu = Menu::new();
         let open = MenuItem::new("Open Inline", true, None);
         let capture = MenuItem::new("Quick capture", true, None);
@@ -380,26 +409,55 @@ impl TrayMenu {
             .with_tooltip("Inline")
             .with_icon(make_tray_icon()?)
             .with_menu(Box::new(menu))
+            // A left click opens Inline; the menu is on the right button.
+            .with_menu_on_left_click(false)
             .build()
             .ok()?;
-        Some(Self {
-            _icon: icon,
-            ids: [
-                (open.id().clone(), || AppEvent::TrayOpen),
-                (capture.id().clone(), || AppEvent::TrayCapture),
-                (settings.id().clone(), || AppEvent::TraySettings),
-                (quit.id().clone(), || AppEvent::TrayQuit),
-            ],
-        })
+        let picks = [
+            (open.id().clone(), AppEvent::TrayOpen),
+            (capture.id().clone(), AppEvent::TrayCapture),
+            (settings.id().clone(), AppEvent::TraySettings),
+            (quit.id().clone(), AppEvent::TrayQuit),
+        ];
+        let tx = event_tx.clone();
+        MenuEvent::set_event_handler(Some(Arc::new(move |ev: MenuEvent| {
+            if let Some((_, pick)) = picks.iter().find(|(id, _)| *id == ev.id) {
+                let _ = tx.try_send(pick.clone());
+            }
+        })));
+        let tx = event_tx.clone();
+        TrayIconEvent::set_event_handler(Some(move |ev| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = ev
+            {
+                let _ = tx.try_send(AppEvent::TrayOpen);
+            }
+        }));
+        Some(Self { _icon: icon })
     }
+}
 
-    fn forward(&self, event_tx: &async_channel::Sender<AppEvent>) {
-        while let Ok(ev) = MenuEvent::receiver().try_recv() {
-            if let Some((_, make)) = self.ids.iter().find(|(id, _)| *id == ev.id) {
-                let _ = event_tx.send_blocking(make());
+/// Works through the commands waiting for this thread.
+fn run_commands() {
+    COMMANDS.with(|s| {
+        // Busy: registering a hotkey let the next command in. The loop below takes it too.
+        let Ok(mut s) = s.try_borrow_mut() else {
+            return;
+        };
+        let Some(c) = s.as_mut() else { return };
+        while let Ok(cmd) = c.rx.try_recv() {
+            match cmd {
+                Cmd::Set(slot, spec, reply) => {
+                    let _ = reply.send(c.hotkeys.set(slot, spec.as_deref()));
+                }
+                Cmd::SnipStart(seq) => snip_listen(c.listener, Some(seq)),
+                Cmd::SnipStop => snip_listen(c.listener, None),
             }
         }
-    }
+    });
 }
 
 /// A message-only window on this thread, so `AddClipboardFormatListener` has somewhere to send
@@ -469,6 +527,10 @@ unsafe extern "system" fn listener_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if msg == WM_INLINE_CMD {
+        run_commands();
+        return LRESULT(0);
+    }
     if msg == WM_CLIPBOARDUPDATE {
         let (seq, image) = (
             platform::clipboard_sequence(),

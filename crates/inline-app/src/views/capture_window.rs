@@ -265,6 +265,21 @@ impl CaptureWindow {
         }
 
         let hwnd = platform::hwnd_of(window);
+        if let Some(hwnd) = hwnd.filter(|_| !init.offscreen) {
+            platform::watch_window(hwnd, None);
+        }
+        // Alt+F4 puts it away as Escape does. Closed for good, Quick capture and Snip would
+        // do nothing until Inline starts again.
+        let me = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            me.update(cx, |this, cx| {
+                if !this.standalone {
+                    this.hide(window, cx);
+                }
+                this.standalone
+            })
+            .unwrap_or(true)
+        });
         let focus_handle = cx.focus_handle();
         if init.start_snip {
             cx.defer_in(window, |this: &mut Self, window, cx| {
@@ -744,18 +759,15 @@ impl CaptureWindow {
     /// keeps it cloaked off-screen and only resizes it.
     fn reveal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let win_sz = theme::capture_window_size(self.ui_scale, self.screenshot.is_some());
-        let scale = window.scale_factor();
-        let pw = (f32::from(win_sz.width) * scale).round() as i32;
-        let ph = (f32::from(win_sz.height) * scale).round() as i32;
-
         if self.offscreen {
             // The layout follows the new size while the window stays cloaked and inactive.
             self.set_size(win_sz, window, cx);
         } else if let Some(hwnd) = self.hwnd {
-            platform::show_capture_on_cursor_monitor(hwnd, pw, ph);
-        }
-        if !self.offscreen {
-            window.activate_window();
+            // After this update, so GPUI sees the new place and size. Its own way to bring a
+            // window up would first put it where it was made.
+            let (w, h) = (f32::from(win_sz.width), f32::from(win_sz.height));
+            cx.spawn(async move |_, _| platform::show_capture_on_cursor_monitor(hwnd, w, h))
+                .detach();
         }
         self.title_input.update(cx, |s, cx| s.focus(window, cx));
         cx.notify();

@@ -115,41 +115,62 @@ impl VoicePlugin {
 
 /// Stops the recording and saves it into its note, off the UI thread.
 pub fn stop(vault: Vault, cache: PathBuf, cx: &mut App) {
-    {
-        let mut st = state(cx);
-        let Some(r) = st.recording.take() else {
-            return;
-        };
-        let seconds = u32::try_from(r.started.elapsed().as_secs().max(1)).unwrap_or(u32::MAX);
-        let _ = std::fs::create_dir_all(&cache);
-        let at = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis());
-        let wav = cache.join(format!("memo-{at}.wav"));
-        let saved = sound::record_stop(&wav);
-        cx.set_global(st);
-        cx.refresh_windows();
-        let task = cx.background_spawn(async move {
-            saved?;
-            let bytes = std::fs::read(&wav).map_err(|e| format!("Couldn't read the memo: {e}"))?;
-            vault
-                .add_voice_memo(&format!("id:{}", r.note), bytes, seconds)
-                .map_err(|e| format!("{e} The recording is kept at {}.", wav.display()))?;
-            let _ = std::fs::remove_file(&wav);
-            Ok::<_, String>(())
-        });
-        cx.spawn(async move |cx| {
-            if let Err(e) = task.await {
-                let _ = cx.update(|cx| {
-                    let mut st = state(cx);
-                    st.said = Some(e);
-                    cx.set_global(st);
-                    cx.refresh_windows();
-                });
-            }
-        })
-        .detach();
-    }
+    let mut st = state(cx);
+    let Some(r) = st.recording.take() else {
+        return;
+    };
+    let stopped = stop_into(&cache, &r);
+    cx.set_global(st);
+    cx.refresh_windows();
+    let task = cx.background_spawn(async move {
+        let (wav, seconds) = stopped?;
+        keep(&vault, &r, &wav, seconds)
+    });
+    cx.spawn(async move |cx| {
+        if let Err(e) = task.await {
+            let _ = cx.update(|cx| {
+                let mut st = state(cx);
+                st.said = Some(e);
+                cx.set_global(st);
+                cx.refresh_windows();
+            });
+        }
+    })
+    .detach();
+}
+
+/// Stops the recording and saves it into its note before returning, for when Inline is about
+/// to quit. Nothing happens if none is running.
+pub fn stop_now(vault: &Vault, cache: &std::path::Path, cx: &mut App) -> Result<(), String> {
+    let mut st = state(cx);
+    let Some(r) = st.recording.take() else {
+        return Ok(());
+    };
+    cx.set_global(st);
+    let (wav, seconds) = stop_into(cache, &r)?;
+    keep(vault, &r, &wav, seconds)
+}
+
+/// Stops the recorder with the memo in a file of its own: the file, and how long it is.
+fn stop_into(cache: &std::path::Path, r: &Recording) -> Result<(PathBuf, u32), String> {
+    let seconds = u32::try_from(r.started.elapsed().as_secs().max(1)).unwrap_or(u32::MAX);
+    let _ = std::fs::create_dir_all(cache);
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let wav = cache.join(format!("memo-{at}.wav"));
+    sound::record_stop(&wav)?;
+    Ok((wav, seconds))
+}
+
+/// Puts a memo's file next to its note.
+fn keep(vault: &Vault, r: &Recording, wav: &std::path::Path, seconds: u32) -> Result<(), String> {
+    let bytes = std::fs::read(wav).map_err(|e| format!("Couldn't read the memo: {e}"))?;
+    vault
+        .add_voice_memo(&format!("id:{}", r.note), bytes, seconds)
+        .map_err(|e| format!("{e} The recording is kept at {}.", wav.display()))?;
+    let _ = std::fs::remove_file(wav);
+    Ok(())
 }
 
 /// Starts recording for a note. Called from the note's add box.

@@ -95,6 +95,13 @@ pub(super) struct NotesUi {
 }
 
 impl NotesUi {
+    /// Something typed or pasted to add to a letter or a note, and not added.
+    pub(super) fn has_unadded(&self, cx: &gpui::App) -> bool {
+        self.add_image.is_some()
+            || !self.drafts.is_empty()
+            || !self.add_input.read(cx).value().trim().is_empty()
+    }
+
     pub(super) fn new(window: &mut Window, cx: &mut Context<MainWindow>) -> Self {
         let add_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -157,6 +164,14 @@ impl MainWindow {
 
     /// Opens a note or letter, remembering the page it was opened from.
     pub(super) fn open_note(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // The last note's writing is saved before its editor goes. If it can't be, that note
+        // opens instead, with the reason.
+        let writing = self.notes.body.as_ref().map(|b| b.id.clone());
+        let kept_here = writing.filter(|b| b != id).filter(|_| {
+            self.save_note_body(cx);
+            self.note_body_waiting()
+        });
+        let id = kept_here.as_deref().unwrap_or(id);
         let loaded = {
             let _batch = self.vault.read_batch_with_profiles(&self.profiles_cache);
             NotePage::load(&self.vault, id)
@@ -240,7 +255,14 @@ impl MainWindow {
             ActivePage::Notes => self.notes.model = NotesModel::load(&self.vault),
             ActivePage::Note(id) => {
                 let _batch = self.vault.read_batch_with_profiles(&self.profiles_cache);
+                let was = self.notes.page.take().map(|p| p.title);
                 self.notes.page = NotePage::load(&self.vault, &id).ok();
+                // Deleted somewhere else while you write in it: you write on.
+                let writing = self.note_body_waiting()
+                    && self.notes.body.as_ref().is_some_and(|b| b.id == id);
+                if self.notes.page.is_none() && writing {
+                    self.keep_as_new_note(was, cx);
+                }
             }
             ActivePage::Project(_) | ActivePage::Profile | ActivePage::Gallery => {
                 self.load_about(cx)
@@ -472,8 +494,16 @@ impl MainWindow {
 
     /// Deletes a note, with Undo on the toast, and leaves it if it's open.
     pub(super) fn delete_note(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // What's waiting is saved first, so putting the note back brings it back too.
+        let writing = self.notes.body.as_ref().is_some_and(|b| b.id == id);
+        if writing {
+            self.save_note_body(cx);
+        }
         match self.vault.delete_note(&format!("id:{id}")) {
             Ok(saved) => {
+                if writing {
+                    self.notes.body = None;
+                }
                 if self.active_page == ActivePage::Note(id.to_string()) {
                     self.leave_note(id, window, cx);
                 } else {

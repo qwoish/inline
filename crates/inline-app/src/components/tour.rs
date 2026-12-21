@@ -161,6 +161,11 @@ impl TourCard {
         self
     }
 
+    pub fn body_opt(mut self, el: Option<AnyElement>) -> Self {
+        self.body.extend(el);
+        self
+    }
+
     /// A small grey line under the rest.
     pub fn note(mut self, text: impl Into<SharedString>) -> Self {
         self.note = Some(text.into());

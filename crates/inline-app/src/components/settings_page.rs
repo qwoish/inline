@@ -124,6 +124,7 @@ pub struct SettingsViewData {
     pub settings_path: PathBuf,
     pub themes_dir: PathBuf,
     pub claude_connected: bool,
+    pub claude_connecting: bool,
     pub claude_preview: Option<String>,
     pub claude_error: Option<String>,
     /// Settings › Plugins, in the order shown.
@@ -795,9 +796,17 @@ impl RenderOnce for SettingsPage {
                                     .items_center()
                                     .gap(theme::s8())
                                     .child(
-                                        Button::new("set-claude-apply", "Apply with backups", pal)
-                                            .kind(ButtonKind::Main)
-                                            .on_click_opt(apply_h.take()),
+                                        Button::new(
+                                            "set-claude-apply",
+                                            if d.claude_connecting {
+                                                "Connecting…"
+                                            } else {
+                                                "Apply with backups"
+                                            },
+                                            pal,
+                                        )
+                                        .kind(ButtonKind::Main)
+                                        .on_click_opt(apply_h.take()),
                                     )
                                     .child(
                                         Button::new("set-claude-cancel", "Cancel", pal)

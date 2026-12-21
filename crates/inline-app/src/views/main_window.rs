@@ -43,6 +43,7 @@ mod drive;
 mod gallery;
 mod home;
 mod knock;
+mod leaving;
 mod make;
 mod messages;
 mod note_body;
@@ -342,6 +343,7 @@ pub struct MainWindow {
     profile_add_open: bool,
     recent: Vec<inline_core::Note>,
     shell: shell::ShellUi,
+    closing: Closing,
     /// Home's box that keeps whatever you put in it.
     catch_input: Entity<InputState>,
     _catch_sub: Subscription,
@@ -394,6 +396,7 @@ pub struct MainWindow {
     toasts: Vec<ToastItem>,
     next_toast_id: u64,
     claude_connected: bool,
+    claude_connecting: bool,
     claude_preview: Option<String>,
     claude_error: Option<String>,
     scroll_handle: ScrollHandle,
@@ -416,7 +419,10 @@ pub struct MainWindow {
     messages: messages::MessagesUi,
 }
 
+pub use leaving::Closing;
+
 pub struct MainWindowInit {
+    pub closing: Closing,
     pub settings: AppSettings,
     pub clipboard_allowed: bool,
     pub file_picker_allowed: bool,
@@ -506,12 +512,13 @@ impl MainWindow {
         );
         tier2_subscriptions.push(cx.on_app_quit(|this: &mut Self, cx| {
             this.save_note_body(cx);
+            this.keep_for_next_time(cx);
             async {}
         }));
         let me = cx.weak_entity();
-        window.on_window_should_close(cx, move |_, cx| {
-            let _ = me.update(cx, |this, cx| this.save_note_body(cx));
-            true
+        window.on_window_should_close(cx, move |window, cx| {
+            me.update(cx, |this, cx| this.close_asked(window, cx))
+                .unwrap_or(true)
         });
 
         let thumbs = ThumbCache::default();
@@ -556,8 +563,12 @@ impl MainWindow {
         });
         let settings_themes = inline_core::all_themes(&crate::settings::themes_dir(&settings_path));
 
-        let catch_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Write a note, or paste a link"));
+        let draft = std::mem::take(&mut settings.home_draft);
+        let catch_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Write a note, or paste a link")
+                .default_value(draft)
+        });
         let catch_sub = cx.subscribe_in(&catch_input, window, |this, _, ev, window, cx| {
             if let InputEvent::PressEnter { .. } = ev {
                 this.catch(window, cx);
@@ -609,6 +620,18 @@ impl MainWindow {
             .as_ref()
             .map(|h| h.initial_errors.clone().map(|e| e.map(HotkeyNote::error)))
             .unwrap_or_default();
+        // A key another app has already does nothing here, so it's said at the start and not
+        // only in Settings.
+        let hotkey_troubles: Vec<String> = hotkey_handle
+            .as_ref()
+            .map(|h| {
+                h.initial_errors
+                    .iter()
+                    .flatten()
+                    .map(|e| format!("{e} Pick another in Settings."))
+                    .collect()
+            })
+            .unwrap_or_default();
         let claude_connected = check_claude_connected();
 
         let focus_handle = cx.focus_handle();
@@ -651,6 +674,7 @@ impl MainWindow {
                 })
                 .chain(opts.settings_problem.clone())
                 .chain(tier2.notes)
+                .chain(hotkey_troubles)
                 .collect(),
             told_unreadable: Vec::new(),
             tour: tour::TourUi::default(),
@@ -670,6 +694,7 @@ impl MainWindow {
             profile_add_open: false,
             recent,
             shell,
+            closing: init.closing,
             catch_input,
             _catch_sub: catch_sub,
             _focus_sub: focus_sub,
@@ -716,6 +741,7 @@ impl MainWindow {
             toasts: Vec::new(),
             next_toast_id: 1,
             claude_connected,
+            claude_connecting: false,
             claude_preview: None,
             claude_error: None,
             scroll_handle: ScrollHandle::new(),
@@ -2063,6 +2089,7 @@ impl MainWindow {
             settings_path: self.settings_path.clone(),
             themes_dir: crate::settings::themes_dir(&self.settings_path),
             claude_connected: self.claude_connected,
+            claude_connecting: self.claude_connecting,
             claude_preview: self.claude_preview.clone(),
             claude_error: self.claude_error.clone(),
             plugins: self.plugin_settings(),
@@ -2137,23 +2164,39 @@ impl MainWindow {
                     cx.notify();
                     return;
                 };
-                match setup::claude_code(&paths, &exe, true).and_then(|p| p.apply()) {
-                    Ok(_) => {
-                        this.claude_connected = true;
-                        this.claude_preview = None;
-                        this.claude_error = None;
-                        this.push_toast(
-                            "Claude Code is connected. The old files are in backups.".into(),
-                            None,
-                            None,
-                            cx,
-                        );
-                    }
-                    Err(e) => {
-                        this.claude_error = Some(e.to_string());
-                        cx.notify();
-                    }
+                if std::mem::replace(&mut this.claude_connecting, true) {
+                    return;
                 }
+                this.claude_error = None;
+                cx.notify();
+                // `claude mcp add` can take a while, so the window doesn't wait for it.
+                cx.spawn(async move |this, cx| {
+                    let done = cx
+                        .background_executor()
+                        .spawn(async move {
+                            setup::claude_code(&paths, &exe, true).and_then(|p| p.apply())
+                        })
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.claude_connecting = false;
+                        match done {
+                            Ok(_) => {
+                                this.claude_connected = true;
+                                this.claude_preview = None;
+                                this.push_toast(
+                                    "Claude Code is connected. The old files are in backups."
+                                        .into(),
+                                    None,
+                                    None,
+                                    cx,
+                                );
+                            }
+                            Err(e) => this.claude_error = Some(e.to_string()),
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
             }))
             .on_claude_cancel(cx.listener(|this, _, _, cx| {
                 this.claude_preview = None;
@@ -2586,6 +2629,9 @@ impl MainWindow {
     ) {
         let id = self.next_toast_id;
         self.next_toast_id += 1;
+        // Said again, it's said once, at the bottom.
+        self.toasts
+            .retain(|t| t.message != message || t.undo_op != undo_op);
         self.toasts.push(ToastItem {
             id,
             message,
@@ -3031,6 +3077,9 @@ impl MainWindow {
 
     fn handle_toast_undo(&mut self, toast_id: u64, op: &str, cx: &mut Context<Self>) {
         self.toasts.retain(|t| t.id != toast_id);
+        if self.quit_anyway_picked(op) {
+            return;
+        }
         match self.vault.undo(Some(op)) {
             Ok(_) => {
                 self.reload_from_vault(cx);

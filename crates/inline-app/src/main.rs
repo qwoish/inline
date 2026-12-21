@@ -18,6 +18,7 @@ mod notes_model;
 mod platform;
 mod plugin_ui;
 mod settings;
+mod start;
 mod tabs;
 mod thumbs;
 mod tier2;
@@ -40,7 +41,7 @@ use crate::hotkey_tray::{AppEvent, HotkeySlot, HotkeyTrayHandle, ThreadOptions};
 use crate::platform::SingleInstanceGuard;
 use crate::settings::{AppSettings, Appearance};
 use crate::views::capture_window::{CaptureInit, CaptureStart, CaptureWindow};
-use crate::views::main_window::{LaunchOptions, MainWindow, MainWindowInit};
+use crate::views::main_window::{Closing, LaunchOptions, MainWindow, MainWindowInit};
 use crate::watcher::VaultWatcher;
 
 struct CliArgs {
@@ -51,6 +52,7 @@ struct CliArgs {
     window_size: Option<(f32, f32)>,
     allow_multiple: bool,
     no_tray: bool,
+    test_events: Option<PathBuf>,
     no_clipboard: bool,
     /// Opens windows outside every monitor without focus (for screenshots while you work).
     offscreen: bool,
@@ -68,6 +70,7 @@ fn parse_args() -> CliArgs {
     let mut window_size = None;
     let mut allow_multiple = false;
     let mut no_tray = false;
+    let mut test_events = None;
     let mut no_clipboard = false;
     let mut offscreen = false;
     let mut minimized = false;
@@ -297,6 +300,7 @@ fn parse_args() -> CliArgs {
             "--no-screenclip" => capture_init.launch_screenclip = false,
             "--allow-multiple" => allow_multiple = true,
             "--no-tray" => no_tray = true,
+            "--test-events" => test_events = args.next().map(PathBuf::from),
             "--no-clipboard" => no_clipboard = true,
             "--offscreen" => {
                 offscreen = true;
@@ -359,6 +363,7 @@ fn parse_args() -> CliArgs {
         window_size,
         allow_multiple,
         no_tray,
+        test_events,
         no_clipboard,
         offscreen,
         minimized,
@@ -378,8 +383,9 @@ fn record_crashes() {
             .unwrap_or(0);
         let thread = std::thread::current();
         let what = format!(
-            "{info}\nThread: {}\n\n{}",
+            "{info}\nThread: {}\nPlaces: {}\n\n{}",
             thread.name().unwrap_or("unnamed"),
+            platform::places_in_code(),
             std::backtrace::Backtrace::force_capture()
         );
         inline_core::crash::record(
@@ -396,7 +402,15 @@ fn record_crashes() {
 fn main() {
     record_crashes();
     let mut cli = parse_args();
+    if start::in_a_zip() {
+        platform::say_problem(
+            "Inline is still inside its zip. Unpack the zip first (right-click it, then Extract All), then start Inline from the folder that makes.",
+            cli.offscreen,
+        );
+        return;
+    }
 
+    // Held until Inline ends: a second start that finds it hands over to this one.
     // Single-instance check. Bypassable with `--allow-multiple` for isolated tests.
     let _instance_guard = if cli.allow_multiple {
         None
@@ -406,6 +420,10 @@ fn main() {
             None => return,
         }
     };
+
+    inline_core::set_share_patience(std::time::Duration::from_millis(400));
+    // Test runs (`--allow-multiple`) aren't marked: a second start must not find them.
+    let marked = _instance_guard.is_some();
 
     if !cli.offscreen {
         let _ = clipboard::cleanup_legacy_temp_previews(&std::env::temp_dir());
@@ -419,21 +437,17 @@ fn main() {
     if let Some(hk) = cli.hotkey_override {
         settings.hotkey = hk;
     }
+    let named = cli.vault.is_some();
     let root = cli
         .vault
         .or_else(|| settings.vault.as_ref().map(PathBuf::from))
         .unwrap_or_else(Vault::default_root);
 
-    let vault = match Vault::open(&root) {
-        Ok(v) => v.with_agent("app"),
-        Err(e) => {
-            platform::say_problem(
-                &format!("Inline couldn't open the vault: {e}"),
-                cli.offscreen,
-            );
-            std::process::exit(1);
-        }
+    let Some(vault) = start::open_vault(&root, &settings_path, named, cli.offscreen) else {
+        std::process::exit(1);
     };
+    let root = vault.root().to_path_buf();
+    let vault = vault.with_agent("app");
 
     let (event_tx, event_rx) = async_channel::unbounded::<AppEvent>();
     // The thread always runs, because the snip listens on it. Test runs (`--no-tray`) get no
@@ -447,6 +461,9 @@ fn main() {
         },
         event_tx.clone(),
     )));
+    if let Some(ref path) = cli.test_events {
+        follow_test_events(path.clone(), event_tx.clone());
+    }
     let _watcher = if cli.standalone_capture {
         None
     } else {
@@ -537,9 +554,10 @@ fn main() {
         let main_bounds = Bounds::centered(None, initial_size, cx);
         let main_opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(main_bounds)),
-            focus: !cli.offscreen,
+            focus: false,
             window_min_size: Some(theme::min_window_size()),
-            show: !cli.minimized && !cli.offscreen,
+            // Shown further down, once its place is known.
+            show: false,
             titlebar: Some(TitlebarOptions {
                 title: Some("Inline".into()),
                 appears_transparent: true,
@@ -572,7 +590,6 @@ fn main() {
         let main_entity_slot: Rc<std::cell::RefCell<MainSlot>> =
             Rc::new(std::cell::RefCell::new(None));
         let main_for_cap = Rc::clone(&main_entity_slot);
-        let main_for_markup = Rc::clone(&main_entity_slot);
         let open_tx = event_tx.clone();
 
         let hk_for_capture = hotkey_handle.clone();
@@ -593,9 +610,6 @@ fn main() {
                     let on_mark_up: views::capture_window::MarkUpCallback =
                         Rc::new(move |rel: String, cx: &mut App| {
                             first_party::open_in_markup(&rel, cx);
-                            if let Some((_, handle)) = main_for_markup.borrow().clone() {
-                                let _ = handle.update(cx, |_, window, _| window.activate_window());
-                            }
                             let _ = open_tx.try_send(AppEvent::TrayOpen);
                         });
                     let cap_view = cx.new(|cx| {
@@ -650,8 +664,17 @@ fn main() {
         let hk_for_main = hotkey_handle.clone();
 
         let offscreen = cli.offscreen;
+        let closing = Closing {
+            to_tray: hotkey_handle.as_ref().is_some_and(|h| h.in_tray) || cli.test_events.is_some(),
+            keep_place: !offscreen,
+        };
+        let kept_place = settings.place;
         let main_window = match cx.open_window(main_opts, move |window, cx| {
-            main_hwnd_writer.set(platform::hwnd_of(window));
+            let hwnd = platform::hwnd_of(window);
+            main_hwnd_writer.set(hwnd);
+            if let Some(hwnd) = hwnd {
+                platform::watch_window(hwnd, marked.then(|| event_tx.clone()));
+            }
             if offscreen {
                 show_window_offscreen(window, initial_size, cx);
             }
@@ -659,6 +682,7 @@ fn main() {
                 MainWindow::new(
                     vault,
                     MainWindowInit {
+                        closing,
                         settings,
                         settings_path,
                         hotkey_handle: hk_for_main,
@@ -686,20 +710,31 @@ fn main() {
 
         // Background event dispatcher: hotkey, tray menu, and live vault watcher.
         let hk_for_shutdown = hotkey_handle.clone();
+        let place = MainPlace {
+            hwnd: main_hwnd_slot.get(),
+            kept: kept_place.filter(|_| cli.window_size.is_none()),
+            size: (
+                f32::from(initial_size.width),
+                f32::from(initial_size.height),
+            ),
+            shown: std::cell::Cell::new(offscreen),
+        };
+        let show_now = !cli.minimized && !cli.offscreen;
         cx.spawn(async move |cx| {
+            if show_now {
+                place.show();
+            }
             while let Ok(ev) = event_rx.recv().await {
                 match ev {
+                    // The window is shown, hidden and moved outside GPUI's updates, so GPUI
+                    // hears what Windows says about it.
                     AppEvent::HotkeyPressed(HotkeySlot::Show) => {
-                        let _ = cx.update(|cx| {
-                            if let Some(hwnd) = main_hwnd_slot.get() {
-                                let shown = platform::toggle_main_window(hwnd);
-                                if shown {
-                                    let _ = main_window.update(cx, |_, window, _| {
-                                        window.activate_window();
-                                    });
-                                }
-                            }
-                        });
+                        if place.in_front() {
+                            on_main(main_window, cx, |m, _, cx| m.keep_for_next_time(cx));
+                            place.hide();
+                        } else {
+                            place.show();
+                        }
                     }
                     AppEvent::HotkeyPressed(HotkeySlot::Snip) => {
                         if let Some(cap_h) = capture_window {
@@ -720,71 +755,37 @@ fn main() {
                         }
                     }
                     AppEvent::KeyRecorded { vk, mods } => {
-                        let _ = cx.update(|cx| {
-                            let _ = main_window.update(cx, |root, _window, cx| {
-                                if let Ok(main_ent) = root.view().clone().downcast::<MainWindow>() {
-                                    main_ent.update(cx, |m, cx| m.on_key_recorded(vk, mods, cx));
-                                }
-                            });
-                        });
+                        on_main(main_window, cx, |m, _, cx| m.on_key_recorded(vk, mods, cx));
                     }
                     AppEvent::TrayCapture => {
                         if let Some(cap_h) = capture_window {
                             let _ = cx.update(|cx| {
-                                let _ = cap_h.update(cx, |root, window, cx| {
-                                    if let Ok(cap_ent) =
-                                        root.view().clone().downcast::<CaptureWindow>()
-                                    {
-                                        cap_ent.update(cx, |c, cx| {
-                                            c.show_capture(CaptureStart::default(), window, cx);
-                                        });
-                                    }
-                                });
+                                with_capture(cap_h, cx, |c, window, cx| {
+                                    c.show_capture(CaptureStart::default(), window, cx)
+                                })
                             });
                         }
                     }
-                    AppEvent::TrayOpen => {
-                        let _ = cx.update(|cx| {
-                            if let Some(hwnd) = main_hwnd_slot.get() {
-                                platform::show_and_focus_window(hwnd);
-                            }
-                            let _ = main_window.update(cx, |_, window, _| {
-                                window.activate_window();
-                            });
-                        });
-                    }
+                    AppEvent::TrayOpen => place.show(),
                     AppEvent::TraySettings => {
-                        let _ = cx.update(|cx| {
-                            if let Some(hwnd) = main_hwnd_slot.get() {
-                                platform::show_and_focus_window(hwnd);
-                            }
-                            let _ = main_window.update(cx, |root, window, cx| {
-                                window.activate_window();
-                                if let Ok(main_ent) = root.view().clone().downcast::<MainWindow>() {
-                                    main_ent.update(cx, |m, cx| m.open_settings(cx));
-                                }
-                            });
-                        });
+                        place.show();
+                        on_main(main_window, cx, |m, _, cx| m.open_settings(cx));
                     }
                     AppEvent::VaultChanged => {
-                        let _ = cx.update(|cx| {
-                            let _ = main_window.update(cx, |root, _window, cx| {
-                                if let Ok(main_ent) = root.view().clone().downcast::<MainWindow>() {
-                                    main_ent.update(cx, |m, cx| m.reload_from_vault(cx));
-                                }
-                            });
-                        });
+                        on_main(main_window, cx, |m, _, cx| m.reload_from_vault(cx));
                     }
                     AppEvent::ActivityChanged => {
-                        let _ = cx.update(|cx| {
-                            let _ = main_window.update(cx, |root, _window, cx| {
-                                if let Ok(main_ent) = root.view().clone().downcast::<MainWindow>() {
-                                    main_ent.update(cx, |m, cx| m.activity_changed(cx));
-                                }
-                            });
-                        });
+                        on_main(main_window, cx, |m, _, cx| m.activity_changed(cx));
                     }
-                    AppEvent::TrayQuit => {
+                    AppEvent::TrayQuit | AppEvent::QuitAnyway => {
+                        // Writing that can't be kept is shown with its reason first.
+                        if matches!(ev, AppEvent::TrayQuit)
+                            && on_main(main_window, cx, |m, window, cx| m.ready_to_quit(window, cx))
+                                == Some(false)
+                        {
+                            place.show();
+                            continue;
+                        }
                         clipboard_for_shutdown.shutdown();
                         if !cli.offscreen {
                             let _ = clipboard::cleanup_legacy_temp_previews(&std::env::temp_dir());
@@ -799,9 +800,75 @@ fn main() {
             }
         })
         .detach();
+    });
+}
 
-        if !cli.minimized && !cli.offscreen {
-            cx.activate(true);
+/// Runs `f` on the main view inside its window. None if the window is gone.
+fn on_main<T>(
+    main: gpui::WindowHandle<Root>,
+    cx: &mut gpui::AsyncApp,
+    f: impl FnOnce(&mut MainWindow, &mut gpui::Window, &mut gpui::Context<MainWindow>) -> T,
+) -> Option<T> {
+    main.update(cx, |root, window, cx| {
+        let view = root.view().clone().downcast::<MainWindow>().ok()?;
+        Some(view.update(cx, |m, cx| f(m, window, cx)))
+    })
+    .ok()
+    .flatten()
+}
+
+/// The main window's place on the screen: it's made hidden, and first shown where it was
+/// last time.
+struct MainPlace {
+    hwnd: Option<isize>,
+    kept: Option<settings::KeptPlace>,
+    size: (f32, f32),
+    shown: std::cell::Cell<bool>,
+}
+
+impl MainPlace {
+    fn show(&self) {
+        let Some(hwnd) = self.hwnd else { return };
+        if self.shown.replace(true) {
+            platform::show_and_focus_window(hwnd);
+        } else {
+            platform::open_window_at(hwnd, self.kept, self.size);
+        }
+    }
+
+    fn in_front(&self) -> bool {
+        self.hwnd.is_some_and(platform::in_front)
+    }
+
+    fn hide(&self) {
+        if let Some(hwnd) = self.hwnd {
+            platform::hide_window(hwnd);
+        }
+    }
+}
+
+/// `--test-events <file>`: a test run's stand-in for the tray and the hotkeys. Every word
+/// added to the file is done once: show, open, capture, snip, settings, quit, crash.
+fn follow_test_events(path: PathBuf, tx: async_channel::Sender<AppEvent>) {
+    std::thread::spawn(move || {
+        let mut done = 0;
+        while !tx.is_closed() {
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            for word in text.split_whitespace().skip(done) {
+                done += 1;
+                let ev = match word {
+                    "show" => AppEvent::HotkeyPressed(HotkeySlot::Show),
+                    "snip" => AppEvent::HotkeyPressed(HotkeySlot::Snip),
+                    "open" => AppEvent::TrayOpen,
+                    "capture" => AppEvent::TrayCapture,
+                    "settings" => AppEvent::TraySettings,
+                    "quit" => AppEvent::TrayQuit,
+                    "crash" => panic!("a test run asked for this"),
+                    _ => continue,
+                };
+                let _ = tx.try_send(ev);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
     });
 }

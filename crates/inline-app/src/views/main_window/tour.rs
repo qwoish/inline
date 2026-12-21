@@ -492,6 +492,8 @@ impl MainWindow {
                     &self.settings.hotkey.split('+').collect::<Vec<_>>(),
                     window,
                 ))
+                // A key another app has does nothing here, so it isn't taught as if it did.
+                .body_opt(self.show_key_trouble().map(|e| tour::problem(pal, e)))
                 .note("Snip part of the screen and mark it up from the same place. Both keys can be changed in Settings › Capture.")
                 .left(skip)
                 .right(back)
@@ -569,7 +571,10 @@ impl MainWindow {
                 if items.is_empty() {
                     items.push((false, "No AI tool connected yet: Settings › Agents".into()));
                 }
-                items.push((true, format!("{} brings Inline up", self.settings.hotkey)));
+                items.push(match self.show_key_trouble() {
+                    None => (true, format!("{} brings Inline up", self.settings.hotkey)),
+                    Some(e) => (false, e),
+                });
                 items.push(match &self.settings.update_folder {
                     Some(f) => (true, format!("Updates come from {f}")),
                     None => (false, "No update folder yet: Settings › General".into()),
@@ -702,7 +707,13 @@ impl MainWindow {
                         .args(updates::update_args(std::process::id()))
                         .spawn();
                     match started {
-                        Ok(_) => cx.defer(|cx| cx.quit()),
+                        // Checked again when the window is asked: it says so if something
+                        // you're writing can't be kept, and the setup waits meanwhile.
+                        Ok(_) => {
+                            let _ = view
+                                .event_tx
+                                .try_send(crate::hotkey_tray::AppEvent::TrayQuit);
+                        }
                         Err(e) => {
                             view.updates.line =
                                 Some(UpdateLine::Problem(format!("The setup didn't start: {e}.")));

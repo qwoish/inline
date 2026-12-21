@@ -1,0 +1,126 @@
+//! Closing the window and quitting. Closing puts the window away behind the tray icon, with
+//! everything in it as it was. Quitting first keeps what can be kept, and asks when
+//! something can't be, so writing is never dropped without a word.
+
+use gpui::{Context, Window};
+use inline_core::secrets;
+
+use super::MainWindow;
+use crate::first_party::voice;
+use crate::hotkey_tray::AppEvent;
+use crate::platform;
+
+/// What the message's button carries instead of a change to undo.
+const QUIT_ANYWAY: &str = "quit-anyway";
+
+/// What closing the window does, and whether its place is remembered.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Closing {
+    /// There's a tray icon (or hotkey) to open Inline with again.
+    pub to_tray: bool,
+    /// Not for a test run's window, which sits off the screen.
+    pub keep_place: bool,
+}
+
+impl MainWindow {
+    /// The window was told to close. True lets it.
+    pub(super) fn close_asked(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.closing.to_tray {
+            let ready = self.ready_to_quit(window, cx);
+            if ready {
+                // Quick capture's hidden window would keep Inline running with no way back.
+                cx.defer(|cx| cx.quit());
+            }
+            return ready;
+        }
+        self.save_note_body(cx);
+        if self.edit_target.is_some() {
+            self.save_edit(window, cx);
+        }
+        self.keep_for_next_time(cx);
+        if let Some(hwnd) = self.hwnd {
+            // After this update, so GPUI sees the window go.
+            cx.spawn(async move |_, _| platform::hide_window(hwnd))
+                .detach();
+        }
+        false
+    }
+
+    /// Keeps everything that can be, and says whether Inline can quit without losing
+    /// anything. If not, it says what's left, with `Quit anyway`.
+    pub fn ready_to_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.keep_for_next_time(cx);
+        let cache = self.vault.plugin_cache_dir(voice::ID);
+        let memo = voice::stop_now(&self.vault, &cache, cx);
+        let memo_lost = memo.is_err();
+        if let Err(e) = memo {
+            self.push_toast(e, None, None, cx);
+        }
+        let mut waiting = !self.ready_to_leave(window, cx);
+        if !waiting && let Some(said) = self.not_kept(cx) {
+            self.push_toast(said, None, None, cx);
+            waiting = true;
+        }
+        if waiting || memo_lost {
+            self.push_toast(
+                "Inline is still open, so nothing is lost.".into(),
+                Some("Quit anyway".into()),
+                Some(QUIT_ANYWAY.into()),
+                cx,
+            );
+        }
+        !waiting && !memo_lost
+    }
+
+    /// Where the window is and what's typed on Home, written to the settings file.
+    pub fn keep_for_next_time(&mut self, cx: &mut Context<Self>) {
+        if self.closing.keep_place
+            && let Some(place) = self.hwnd.and_then(platform::place_of)
+        {
+            self.settings.place = Some(place);
+        }
+        let draft = self.catch_input.read(cx).value().trim().to_string();
+        self.settings.home_draft = if secrets::find(&draft).is_none() {
+            draft
+        } else {
+            String::new()
+        };
+        self.keep_tabs();
+    }
+
+    /// Words typed somewhere that quitting would lose.
+    fn not_kept(&self, cx: &gpui::App) -> Option<String> {
+        if let Some(kind) = secrets::find(&self.catch_input.read(cx).value()) {
+            return Some(format!(
+                "What's typed on Home looks like {kind}, so Inline won't keep it."
+            ));
+        }
+        if self.saved.has_unsaved_form(cx) {
+            return Some("There's a form in Saved you haven't saved.".into());
+        }
+        if self.messages.has_unsent(cx) {
+            return Some("There's a message you haven't sent.".into());
+        }
+        if self.notes.has_unadded(cx) {
+            return Some("There's something you were adding to a letter or a note.".into());
+        }
+        None
+    }
+
+    /// Why the Show hotkey does nothing, if another app has it.
+    pub(super) fn show_key_trouble(&self) -> Option<String> {
+        self.hotkey_notes[super::note_index(crate::hotkey_tray::HotkeySlot::Show)]
+            .as_ref()
+            .filter(|n| n.error)
+            .map(|n| format!("{} Pick another in Settings › Capture.", n.text))
+    }
+
+    /// `Quit anyway` was picked in a message, rather than `Undo`.
+    pub(super) fn quit_anyway_picked(&self, op: &str) -> bool {
+        let picked = op == QUIT_ANYWAY;
+        if picked {
+            let _ = self.event_tx.try_send(AppEvent::QuitAnyway);
+        }
+        picked
+    }
+}

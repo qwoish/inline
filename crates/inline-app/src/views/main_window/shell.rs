@@ -316,7 +316,14 @@ impl MainWindow {
             return false;
         }
         // A note's writing saves itself; leaving saves what's still waiting.
+        // What can't be saved stays in front of you, with the reason.
         self.save_note_body(cx);
+        if self.note_body_waiting() {
+            if let Some(b) = &self.notes.body {
+                b.input.update(cx, |s, cx| s.focus(window, cx));
+            }
+            return false;
+        }
         if self.edit_target.is_some() {
             self.save_edit(window, cx);
             if self.edit_target.is_some() {

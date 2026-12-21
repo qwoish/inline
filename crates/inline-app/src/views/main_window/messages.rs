@@ -59,6 +59,17 @@ pub(super) struct MessagesUi {
     pub knock_scroll: ScrollHandle,
 }
 
+impl MessagesUi {
+    /// A message or an answer typed and not sent.
+    pub(super) fn has_unsent(&self, cx: &gpui::App) -> bool {
+        let reply = self.reply.as_ref().map(|(_, i)| i);
+        reply
+            .into_iter()
+            .chain(&self.page_input)
+            .any(|i| !i.read(cx).value().trim().is_empty())
+    }
+}
+
 /// The newest message in a conversation that waits for you.
 pub(super) fn waiting_for_you(c: &Conversation) -> Option<&Message> {
     c.messages.iter().rev().find(|m| m.to == YOU && m.is_open())
