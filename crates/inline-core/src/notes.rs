@@ -755,13 +755,11 @@ impl Vault {
             |m| m.id.is_empty() || m.id.eq_ignore_ascii_case(needle) || is_prefix(&m.id),
             (!complete_id).then_some(needle),
         );
-        let mut exact = notes.iter().filter(|n| n.id.eq_ignore_ascii_case(needle));
-        if let Some(note) = exact.next() {
-            if exact.next().is_some() {
-                return Err(Error::Conflict(format!(
-                    "More than one note has the id {needle}."
-                )));
-            }
+        // A copy of a note file (Explorer, a sync conflict) has the same id until Inline
+        // gives it its own: until then the id means the original, the oldest file.
+        if let Some(note) =
+            self.original_of(notes.iter().filter(|n| n.id.eq_ignore_ascii_case(needle)))
+        {
             return Ok(note.clone());
         }
         if complete_id {
@@ -806,6 +804,60 @@ impl Vault {
     }
 
     /// "the Inline project", "the UI profile", "Rule in ui: …".
+    /// Of notes sharing an id, the original: the file made first, then the first by name.
+    fn original_of<'a>(&self, notes: impl Iterator<Item = &'a Note>) -> Option<&'a Note> {
+        notes.min_by_key(|n| (self.file_made(&n.rel), n.rel.clone()))
+    }
+
+    fn file_made(&self, rel: &str) -> Option<std::time::SystemTime> {
+        std::fs::metadata(self.path(rel))
+            .and_then(|m| m.created().or_else(|_| m.modified()))
+            .ok()
+    }
+
+    /// Gives every copy of a note file its own id. A note copied in Explorer, or a sync
+    /// tool's conflict copy, keeps the original's id; the original (made first) keeps it and
+    /// each copy gets a new one, through the usual write path, so it can be undone. Returns
+    /// how many notes got a new id.
+    pub fn give_copies_their_own_ids(&self) -> Result<usize> {
+        let (notes, _) = self.notes();
+        let mut by_id: std::collections::BTreeMap<String, Vec<&Note>> = Default::default();
+        for n in notes.iter().filter(|n| !n.id.is_empty()) {
+            by_id.entry(n.id.to_ascii_lowercase()).or_default().push(n);
+        }
+        let copies: Vec<&Note> = by_id
+            .into_values()
+            .filter(|group| group.len() > 1)
+            .flat_map(|group| {
+                let keep = self
+                    .original_of(group.iter().copied())
+                    .map(|n| n.rel.clone());
+                group
+                    .into_iter()
+                    .filter(move |n| Some(&n.rel) != keep.as_ref())
+            })
+            .collect();
+        if copies.is_empty() {
+            return Ok(0);
+        }
+        let lock = self.write_lock()?;
+        let mut changes = Vec::new();
+        let mut ids = Vec::new();
+        for n in &copies {
+            let original = self.current_doc_bytes(&n.rel, &n.doc)?;
+            let mut doc = n.doc.clone();
+            let id = crate::util::new_id();
+            doc.set("id", id.clone());
+            ids.push(id);
+            changes.push(
+                Change::write(n.rel.clone(), doc.to_text()?)
+                    .if_unchanged(Some(sha256_hex(original.as_bytes()))),
+            );
+        }
+        self.commit_locked(&lock, "new_id_for_copy", Vec::new(), ids, changes, None)?;
+        Ok(copies.len())
+    }
+
     pub fn about_label(&self, t: &Target) -> String {
         match t {
             Target::Project(p) => match self.project(p) {
@@ -1032,13 +1084,9 @@ impl Vault {
             .into_iter()
             .filter(|n| self.agent_can_see_note(n))
             .collect();
-        let mut exact = visible.iter().filter(|n| n.id.eq_ignore_ascii_case(needle));
-        if let Some(note) = exact.next() {
-            if exact.next().is_some() {
-                return Err(Error::Conflict(format!(
-                    "More than one note has the id {needle}."
-                )));
-            }
+        if let Some(note) =
+            self.original_of(visible.iter().filter(|n| n.id.eq_ignore_ascii_case(needle)))
+        {
             return Ok(note.clone());
         }
         if complete_id {

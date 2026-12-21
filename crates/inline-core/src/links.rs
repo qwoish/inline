@@ -472,16 +472,24 @@ impl Vault {
             })
             .map(Holder::Note),
         );
-        let mut exact = matches
+        let exact: Vec<&Holder> = matches
             .iter()
-            .filter(|h| h.id().eq_ignore_ascii_case(&want));
-        if let Some(holder) = exact.next() {
-            if exact.next().is_some() {
-                return Err(Error::Conflict(format!(
-                    "More than one item has the id {raw}."
-                )));
+            .filter(|h| h.id().eq_ignore_ascii_case(&want))
+            .collect();
+        if exact.len() > 1 {
+            // A copied file shares its original's id until Inline gives it its own: the id
+            // means the file made first.
+            let made = |h: &&Holder| {
+                std::fs::metadata(self.path(h.rel()))
+                    .and_then(|m| m.created().or_else(|_| m.modified()))
+                    .ok()
+            };
+            if let Some(first) = exact.iter().min_by_key(|h| (made(h), h.rel().to_string())) {
+                return Ok((*first).clone());
             }
-            return Ok(holder.clone());
+        }
+        if let Some(holder) = exact.first() {
+            return Ok((*holder).clone());
         }
         if raw.parse::<ulid::Ulid>().is_ok() || raw.ends_with(".md") {
             return Err(Error::NotFound(format!("Nothing has the id {raw}.")));

@@ -171,14 +171,79 @@ impl AppSettings {
     }
 
     pub fn load(path: &Path) -> Self {
+        Self::load_reporting(path).0
+    }
+
+    /// Reads the settings file. A setting that can't be read (a hand edit gone wrong) is left
+    /// out and every other one kept; the file as it was is copied beside it first, and the
+    /// second value says so, to tell the user.
+    pub fn load_reporting(path: &Path) -> (Self, Option<String>) {
         let Ok(text) = fs::read_to_string(path) else {
             // No settings yet: the first start, so the tour shows.
-            return Self {
-                tour_seen: false,
-                ..Self::default()
-            };
+            return (
+                Self {
+                    tour_seen: false,
+                    ..Self::default()
+                },
+                None,
+            );
         };
-        let mut s: Self = toml::from_str(&text).unwrap_or_default();
+        match toml::from_str::<Self>(&text) {
+            Ok(s) => (s.tidied(), None),
+            Err(_) => {
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let backup = path.with_extension(format!("toml.unreadable-{stamp}"));
+                let kept = fs::copy(path, &backup).is_ok();
+                let (s, dropped) = match text.parse::<toml::Table>() {
+                    Ok(table) => Self::salvage(table),
+                    Err(_) => (Self::default(), Vec::new()),
+                };
+                let what = if dropped.is_empty() {
+                    "settings.toml couldn't be read, so Inline started with its own settings."
+                        .to_string()
+                } else {
+                    format!(
+                        "Some of settings.toml couldn't be read ({}), so {} back to how Inline starts.",
+                        dropped.join(", "),
+                        if dropped.len() == 1 {
+                            "that is"
+                        } else {
+                            "those are"
+                        }
+                    )
+                };
+                let saved = if kept {
+                    format!(" The file as it was is in {}.", backup.display())
+                } else {
+                    String::new()
+                };
+                (s.tidied(), Some(format!("{what}{saved}")))
+            }
+        }
+    }
+
+    /// Every setting in `table` that reads on its own, and the names of those that don't.
+    fn salvage(table: toml::Table) -> (Self, Vec<String>) {
+        let mut good = toml::Table::new();
+        let mut bad = Vec::new();
+        for (k, v) in table {
+            let mut one = toml::Table::new();
+            one.insert(k.clone(), v.clone());
+            if toml::Value::Table(one).try_into::<Self>().is_ok() {
+                good.insert(k, v);
+            } else {
+                bad.push(k);
+            }
+        }
+        (toml::Value::Table(good).try_into().unwrap_or_default(), bad)
+    }
+
+    /// Odd values back in range, empty ones unset.
+    fn tidied(self) -> Self {
+        let mut s = self;
         s.ui_scale = s.ui_scale.clamp(0.90, 1.50);
         if s.look < LOOK_VERSION {
             s.ui_scale = 1.0;
@@ -670,6 +735,39 @@ mod old_files {
         };
         s.save(&path).unwrap();
         assert!((AppSettings::load(&path).ui_scale - 0.9).abs() < 0.001);
+    }
+
+    #[test]
+    fn one_bad_line_loses_only_itself_and_the_file_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        fs::write(
+            &path,
+            "hotkey = \"Ctrl+Alt+K\"\nkeep_days = \"seven\"\nupdate_folder = 'C:\\Releases'\n",
+        )
+        .unwrap();
+        let (s, said) = AppSettings::load_reporting(&path);
+        assert_eq!(s.hotkey, "Ctrl+Alt+K");
+        assert_eq!(s.update_folder.as_deref(), Some(r"C:\Releases"));
+        assert_eq!(s.keep_days, 30);
+        let said = said.unwrap();
+        assert!(said.contains("(keep_days)"), "{said}");
+        let kept: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains("unreadable"))
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert!(
+            fs::read_to_string(kept[0].path())
+                .unwrap()
+                .contains("seven")
+        );
+        // Not TOML at all: Inline's own settings, and still the file kept.
+        fs::write(&path, "hotkey = [").unwrap();
+        let (s, said) = AppSettings::load_reporting(&path);
+        assert_eq!(s.hotkey, DEFAULT_HOTKEY);
+        assert!(said.unwrap().contains("couldn't be read"));
     }
 
     #[test]

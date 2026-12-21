@@ -297,15 +297,23 @@ pub fn wait_for(pid: u32, limit: Duration) {
 pub fn delete_after_exit(paths: &[PathBuf]) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut cmd = String::from("ping -n 3 127.0.0.1 >nul");
+    // Every 5 seconds for up to 10 minutes: the uninstaller goes as soon as it exits, and a
+    // program an AI tool still runs (`inl mcp`) goes once that stops.
+    let mut each = String::new();
+    let mut dir = None;
     for p in paths {
         let q = p.display();
         if p.is_dir() {
-            cmd.push_str(&format!(" & rmdir \"{q}\""));
+            each.push_str(&format!(" & rmdir \"{q}\" 2>nul"));
+            dir = Some(q.to_string());
         } else {
-            cmd.push_str(&format!(" & del /f /q \"{q}\""));
+            each.push_str(&format!(" & del /f /q \"{q}\" 2>nul"));
         }
     }
+    let stop = dir
+        .map(|d| format!(" & if not exist \"{d}\" exit"))
+        .unwrap_or_default();
+    let cmd = format!("for /l %i in (1,1,120) do (ping -n 6 127.0.0.1 >nul{each}{stop})");
     // Not in the folder it removes, and holding none of Setup's output handles.
     let _ = std::process::Command::new("cmd")
         .arg("/c")

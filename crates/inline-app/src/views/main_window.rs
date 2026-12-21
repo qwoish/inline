@@ -149,6 +149,8 @@ pub struct LaunchOptions {
     pub crash_log: Option<PathBuf>,
     /// Starts the tour at this step (`--tour <step>`), for pictures of it.
     pub start_tour: Option<usize>,
+    /// Part of settings.toml couldn't be read at start, and what was done about it.
+    pub settings_problem: Option<String>,
 }
 
 impl Default for LaunchOptions {
@@ -207,6 +209,7 @@ impl Default for LaunchOptions {
             bench_4c: false,
             crash_log: None,
             start_tour: None,
+            settings_problem: None,
         }
     }
 }
@@ -319,6 +322,8 @@ pub struct MainWindow {
     startup_notes: Vec<String>,
     /// The first-start tour, when it's showing.
     tour: tour::TourUi,
+    /// Why settings.toml couldn't be saved, said once at the next frame.
+    save_problem: std::cell::Cell<Option<String>>,
     /// What the update folder holds.
     updates: tour::UpdateUi,
     home: HomeModel,
@@ -644,9 +649,11 @@ impl MainWindow {
                         log.display()
                     )
                 })
+                .chain(opts.settings_problem.clone())
                 .chain(tier2.notes)
                 .collect(),
             tour: tour::TourUi::default(),
+            save_problem: std::cell::Cell::new(None),
             updates: tour::UpdateUi::default(),
             home,
             page,
@@ -822,6 +829,7 @@ impl MainWindow {
         }
         drop(startup_batch);
 
+        this.give_copies_their_own_ids(cx);
         this.watch_for_updates(cx);
         // The tour shows on the first start, and at a step for pictures (`--tour <step>`).
         let tour_at = opts.start_tour.or((!this.settings.tour_seen).then_some(0));
@@ -1334,7 +1342,25 @@ impl MainWindow {
     }
 
     /// Reloads Home and the current profile from disk (called by live vault watcher or after Capture saves).
+    /// A note file copied in Explorer or by a sync tool shares its original's id: it gets
+    /// its own, so both open. Writing it brings one more vault change.
+    fn give_copies_their_own_ids(&mut self, cx: &mut Context<Self>) {
+        match self.vault.give_copies_their_own_ids() {
+            Ok(0) => {}
+            Ok(n) => {
+                let what = if n == 1 {
+                    "A copied note got its own id, so it opens on its own.".to_string()
+                } else {
+                    format!("{n} copied notes got their own ids, so each opens on its own.")
+                };
+                self.push_toast(what, None, None, cx);
+            }
+            Err(e) => self.push_toast(e.to_string(), None, None, cx),
+        }
+    }
+
     pub fn reload_from_vault(&mut self, cx: &mut Context<Self>) {
+        self.give_copies_their_own_ids(cx);
         let g = cx
             .try_global::<crate::first_party::clipboard_view::VaultGeneration>()
             .copied()
@@ -2514,7 +2540,9 @@ impl MainWindow {
     }
 
     fn persist_settings(&self) {
-        let _ = self.settings.save(&self.settings_path);
+        if let Err(e) = self.settings.save(&self.settings_path) {
+            self.save_problem.set(Some(e));
+        }
     }
 
     fn push_toast(
@@ -4525,6 +4553,11 @@ impl Focusable for MainWindow {
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::components::set_keyboard_focus(self.keyboard_focus);
+        if let Some(why) = self.save_problem.take() {
+            cx.defer_in(window, move |this, _, cx| {
+                this.push_toast(format!("Settings couldn't be saved: {why}"), None, None, cx)
+            });
+        }
         if self.place_shown().is_some() {
             cx.defer_in(window, |this, window, cx| this.ask_place_board(window, cx));
         }

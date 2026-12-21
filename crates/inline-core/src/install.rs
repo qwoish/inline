@@ -329,22 +329,14 @@ pub fn install(
     })
 }
 
-/// Takes away what Setup added: the entry, PATH, the shortcut and Inline's own files. The
-/// vault, settings and caches stay. Returns what's left for after the running uninstaller
-/// exits (itself and the folder), since Windows can't delete a program while it runs.
+/// Takes away what Setup added: Inline's own files, then the shortcut, PATH and the
+/// Installed apps entry. The vault, settings and caches stay. Returns what's left for after
+/// the running uninstaller exits: itself, programs still running (an open Inline, an agent's
+/// `inl mcp`), moved aside since Windows can't delete a running program but can rename it,
+/// and the folder. The files go first, so if one can't be moved nothing else has changed and
+/// Uninstall can run again.
 pub fn uninstall(target: &Target, sys: &mut dyn System) -> Result<Vec<PathBuf>> {
-    sys.remove_uninstall_entry()?;
-    if let Some(path) = path_without(&sys.user_path()?, &target.dir) {
-        sys.set_user_path(&path)?;
-    }
-    let lnk = target.shortcut();
-    if lnk.exists() {
-        fs::remove_file(&lnk).map_err(|e| Error::io(lnk.display(), e))?;
-    }
-    // The folder is Inline's own, so every file in it goes, whatever version put it there.
-    // A program moved aside that something still runs goes once the uninstaller exits.
     let me = target.uninstaller();
-    let mut left = Vec::new();
     let files: Vec<PathBuf> = fs::read_dir(&target.dir)
         .map(|rd| {
             rd.flatten()
@@ -353,28 +345,64 @@ pub fn uninstall(target: &Target, sys: &mut dyn System) -> Result<Vec<PathBuf>> 
                 .collect()
         })
         .unwrap_or_default();
+    // Every file is moved aside first: a running program can be renamed, and if one can't,
+    // the ones already moved go back, so nothing has changed.
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut gone = Vec::new();
     for p in files {
         if p == me {
             continue;
         }
-        if let Err(e) = fs::remove_file(&p) {
-            if moved_aside(&p) {
-                left.push(p);
-            } else if e.kind() == std::io::ErrorKind::PermissionDenied {
+        if moved_aside(&p) {
+            gone.push(p);
+            continue;
+        }
+        let aside = (0..100)
+            .map(|n| p.with_extension(format!("old{n}")))
+            .find(|a| !a.exists());
+        match aside.map(|a| fs::rename(&p, &a).map(|()| a)) {
+            Some(Ok(a)) => {
+                moved.push((p, a.clone()));
+                gone.push(a);
+            }
+            failed => {
+                for (orig, a) in moved.iter().rev() {
+                    let _ = fs::rename(a, orig);
+                }
+                let why = match failed {
+                    Some(Err(e)) => e.to_string(),
+                    _ => "no free name to move it to".into(),
+                };
                 return Err(Error::Busy(format!(
-                    "{} is in use. Quit Inline from the tray, then try again.",
+                    "{} is in use ({why}). Quit Inline from the tray and close AI tools using Inline, then try again. Nothing was changed.",
                     p.display()
                 )));
-            } else {
-                return Err(Error::io(p.display(), e));
             }
         }
     }
+    // What still runs stays until it stops; the uninstaller's cleanup keeps trying.
+    let mut left: Vec<PathBuf> = gone
+        .into_iter()
+        .filter(|a| fs::remove_file(a).is_err())
+        .collect();
+    let lnk = target.shortcut();
+    if lnk.exists() {
+        fs::remove_file(&lnk).map_err(|e| Error::io(lnk.display(), e))?;
+    }
+    if let Some(path) = path_without(&sys.user_path()?, &target.dir) {
+        sys.set_user_path(&path)?;
+    }
+    sys.remove_uninstall_entry()?;
     if me.exists() {
         left.push(me);
     }
     left.push(target.dir.clone());
     Ok(left)
+}
+
+/// Whether some of what's left is a program that's still running, not only the uninstaller.
+pub fn still_running(left: &[PathBuf]) -> bool {
+    left.iter().any(|p| moved_aside(p))
 }
 
 #[cfg(test)]
@@ -522,6 +550,21 @@ mod tests {
         assert!(err.to_string().contains("newer than 0.11.0"), "{err}");
         assert_eq!(fs::read(target.app()).unwrap(), b"app 0.12.0");
 
+        // A file that can't even be moved stops Uninstall before anything else changes.
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let held = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(target.dir.join(INL_EXE))
+                .unwrap();
+            let e = uninstall(&target, &mut sys).unwrap_err();
+            assert!(e.to_string().contains("Nothing was changed"), "{e}");
+            assert!(sys.entry.is_some() && target.shortcut().exists());
+            assert!(target.app().exists() && target.uninstaller().exists());
+            assert!(sys.path.ends_with(&*target.dir.to_string_lossy()));
+            drop(held);
+        }
         // Uninstall takes every file of Inline's, also ones a later version added.
         fs::write(target.dir.join("FONTS-later.txt"), b"x").unwrap();
         let left = uninstall(&target, &mut sys).unwrap();

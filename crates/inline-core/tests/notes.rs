@@ -1016,3 +1016,34 @@ fn a_pasted_picture_is_kept_beside_the_note_and_its_line_comes_back() {
         .to_path_buf();
     assert_eq!(fs::read(notes_dir.join(rel)).unwrap(), PNG);
 }
+
+#[test]
+fn a_copied_note_file_opens_and_then_gets_its_own_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = Vault::open(tmp.path()).unwrap().with_agent("you");
+    let saved = v
+        .add_note(NewNote {
+            title: Some("Desk lamp to buy".into()),
+            body: "The brass one.".into(),
+            ..NewNote::default()
+        })
+        .unwrap();
+    let original = tmp.path().join(&saved.path);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let copy = original.with_file_name("desk-lamp-to-buy - Copy.md");
+    fs::copy(&original, &copy).unwrap();
+    // Before Inline notices, the id means the original, for the app and for agents.
+    let found = v.find_note(&saved.id).unwrap();
+    assert_eq!(tmp.path().join(&found.rel), original);
+    assert_eq!(v.give_copies_their_own_ids().unwrap(), 1);
+    let (notes, _) = v.notes();
+    let mut ids: Vec<&str> = notes.iter().map(|n| n.id.as_str()).collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 2, "both files open now, each by its own id");
+    assert_eq!(
+        tmp.path().join(&v.find_note(&saved.id).unwrap().rel),
+        original
+    );
+    assert_eq!(v.give_copies_their_own_ids().unwrap(), 0);
+}

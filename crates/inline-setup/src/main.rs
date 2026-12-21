@@ -86,7 +86,7 @@ fn run(a: &Args) -> Result<Option<String>, String> {
     if a.uninstall {
         if !a.quiet
             && !system::ask(&format!(
-                "Take Inline away from this PC?\n\nYour vault, settings and themes stay where they are. Inline is in {}.",
+                "Take Inline away from this PC?\n\nQuit Inline from the tray first. Your vault, settings and themes stay where they are. Inline is in {}.",
                 target.dir.display()
             ))
         {
@@ -94,8 +94,13 @@ fn run(a: &Args) -> Result<Option<String>, String> {
         }
         let left = install::uninstall(&target, &mut sys).map_err(|e| e.to_string())?;
         system::delete_after_exit(&left);
+        let running = if install::still_running(&left) {
+            " Inline or an AI tool is still using it: its last files go once that closes."
+        } else {
+            ""
+        };
         return Ok(Some(format!(
-            "Inline is gone from this PC. Your vault is still in {}.",
+            "Inline is gone from this PC.{running} Your vault is still in {}.",
             inline_core::default_vault().display()
         )));
     }
