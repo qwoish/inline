@@ -1293,7 +1293,6 @@ impl MainWindow {
     pub(super) fn render_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> Sidebar {
         let (projects, profiles) = self.place_rows();
         Sidebar::new(self.theme_mode.palette(), self.shell.tabs.here().clone())
-            .messages_waiting(self.messages_waiting())
             .names(self.sidebar_names(window), self.settings.list_px)
             .settings_open(self.settings_open)
             .places(projects, profiles)

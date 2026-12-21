@@ -50,6 +50,7 @@ impl VaultWatcher {
             let mut pending: Option<Instant> = None;
             let mut activity_pending: Option<Instant> = None;
             let mut said_listening: Option<Instant> = None;
+            let mut listening_held = false;
             let listening = activity.join("listening");
             let mut last_error: Option<Instant> = None;
             let debounce = Duration::from_millis(120);
@@ -61,8 +62,11 @@ impl VaultWatcher {
                 // Wake often only while a change waits for its debounce.
                 if said_listening.is_some_and(|at| at.elapsed() >= LISTEN_QUIET) {
                     said_listening = None;
+                    if std::mem::take(&mut listening_held) {
+                        activity_pending = Some(Instant::now());
+                    }
                 }
-                let wait = if pending.is_some() || activity_pending.is_some() {
+                let wait = if pending.is_some() || activity_pending.is_some() || listening_held {
                     Duration::from_millis(50)
                 } else {
                     Duration::from_secs(1)
@@ -76,6 +80,9 @@ impl VaultWatcher {
                                 // Messages and previews: only they are read again. A
                                 // listening file's beat says so at most every few seconds.
                                 activity_pending = Some(Instant::now());
+                            } else {
+                                // Held back, not lost: a wait that ended must still show.
+                                listening_held = true;
                             }
                         }
                     }

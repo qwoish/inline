@@ -1016,8 +1016,12 @@ impl Vault {
                 .into_iter()
                 .filter(|b| b.about.as_deref() == Some(about.as_str()))
                 .min_by(|a, b| a.slug.cmp(&b.slug));
+            // A board that can't be read or written doesn't stop the other projects'.
             let board = match found {
-                Some(b) => self.find_board(&b.slug)?,
+                Some(b) => match self.find_board(&b.slug) {
+                    Ok(b) => b,
+                    Err(_) => continue,
+                },
                 None => match self.place_board(&Target::Project(project.clone())) {
                     Ok(b) => b,
                     Err(_) => continue,
@@ -1042,8 +1046,9 @@ impl Vault {
                 .map(|p| BoardEdit::Add(NewNode::new(What::Preview(p.id.clone()))))
                 .chain(std::iter::once(BoardEdit::Seen { items: seen }))
                 .collect();
-            placed += previews.len();
-            self.edit_board(&board.slug, edits)?;
+            if self.edit_board(&board.slug, edits).is_ok() {
+                placed += previews.len();
+            }
         }
         Ok(placed)
     }

@@ -3,7 +3,7 @@
 //! is written once:
 //! - `activity/previews/<id>/v<n>.<ext>`: version `n`, a copy of the agent's file.
 //! - `activity/previews/<id>/v<n>.md`: who made it, its title, caption, tags and state.
-//! - `activity/previews/<id>/finished.md`: the user said it looks right, on which version.
+//! - `activity/previews/<id>/finished-v<n>.md`: the user said version `n` looks right.
 //! - `activity/previews/<id>/kept.md`: the user kept a version as a saved picture.
 //! - `activity/previews/<id>/feedback/<message>.json` and `.png`: the user's marks on a
 //!   version, and the version with them drawn on, for the message with that id.
@@ -225,13 +225,21 @@ impl Vault {
     pub(crate) fn read_preview(&self, id: &str) -> Option<Preview> {
         let dir = self.preview_dir(id);
         let mut versions = Vec::new();
-        let mut title = None;
+        let mut title: Option<(u32, String)> = None;
         let mut project = None;
+        let mut finished = None;
         for e in fs::read_dir(&dir).ok()?.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
             let Some(stem) = name.strip_suffix(".md") else {
                 continue;
             };
+            if let Some(n) = stem
+                .strip_prefix("finished-v")
+                .and_then(|n| n.parse::<u32>().ok())
+            {
+                finished = finished.max(Some(n));
+                continue;
+            }
             let Some(n) = version_of(&format!("{stem}.md")) else {
                 continue;
             };
@@ -242,8 +250,11 @@ impl Vault {
             let Some(file) = doc.get_str("file") else {
                 continue;
             };
-            if title.is_none() || n == 1 {
-                title = doc.get_str("title");
+            // The newest version's title is the preview's: a version may rename it.
+            if let Some(t) = doc.get_str("title")
+                && title.as_ref().is_none_or(|(at, _)| n > *at)
+            {
+                title = Some((n, t));
             }
             if project.is_none() {
                 project = doc.get_str("project");
@@ -275,10 +286,10 @@ impl Vault {
         };
         Some(Preview {
             id: id.to_string(),
-            title: title.unwrap_or_else(|| "A preview".into()),
+            title: title.map_or_else(|| "A preview".into(), |(_, t)| t),
             project,
             from: versions[0].from.clone(),
-            finished: read("finished.md", "version").and_then(|v| v.parse().ok()),
+            finished,
             kept: read("kept.md", "item"),
             versions,
         })
@@ -318,6 +329,7 @@ impl Vault {
         let earlier = match new.of.as_deref() {
             Some(of) => {
                 let p = self.preview(of)?;
+                // Agents only see their own previews, so this guards a change to that.
                 if !p.from.eq_ignore_ascii_case(&me) {
                     return Err(Error::Invalid(format!(
                         "{} is {}'s preview. Publish your own.",
@@ -495,21 +507,22 @@ impl Vault {
         })
     }
 
-    /// The user says the newest version looks right: the preview is finished, and the agent
-    /// is told.
-    pub fn finish_preview(&self, id: &str) -> Result<Sent> {
+    /// The user says a version looks right (the newest when none is named): the agent is
+    /// told, and the preview is finished while no newer version comes.
+    pub fn finish_preview(&self, id: &str, version: Option<u32>) -> Result<Sent> {
         let p = self.user_preview(id)?;
-        let Some(v) = p.latest() else {
-            return Err(Error::NotFound(format!("{} has no versions.", p.id)));
-        };
+        let v = self.pick_version(&p, version)?;
         let mut doc = Doc::default();
         doc.set("preview", p.id.clone());
         doc.set("version", v.n as u64);
         doc.set("by", YOU);
         doc.set("at", now_rfc3339());
-        let rel = format!("{PREVIEWS_DIR}/{}/finished.md", p.id);
-        if p.finished.is_some() {
-            return Err(Error::Invalid(format!("{} is already finished.", p.title)));
+        let rel = format!("{PREVIEWS_DIR}/{}/finished-v{}.md", p.id, v.n);
+        if p.finished.is_some_and(|f| f >= v.n) {
+            return Err(Error::Invalid(format!(
+                "Version {} of {} is already finished.",
+                v.n, p.title
+            )));
         }
         let parent = self.newest_from_agent(&p)?;
         self.write_message(Outgoing {
@@ -549,7 +562,7 @@ impl Vault {
         doc.set("item", saved.id.clone());
         doc.set("at", now_rfc3339());
         let lock = self.write_lock()?;
-        self.commit_locked(
+        let kept = self.commit_locked(
             &lock,
             "keep_preview",
             Vec::new(),
@@ -559,8 +572,19 @@ impl Vault {
                     .if_unchanged(None),
             ],
             None,
-        )?;
-        Ok(saved.id)
+        );
+        drop(lock);
+        match kept {
+            Ok(_) => Ok(saved.id),
+            // Kept at the same moment from elsewhere: that one stands, and this copy goes.
+            Err(e) => {
+                let _ = self.remove_item(&saved.id);
+                match self.read_preview(&p.id).and_then(|p| p.kept) {
+                    Some(item) => Ok(item),
+                    None => Err(e),
+                }
+            }
+        }
     }
 
     /// The marks the user sent with a message, and the picture with them drawn on.

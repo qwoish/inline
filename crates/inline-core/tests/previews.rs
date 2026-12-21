@@ -322,7 +322,7 @@ fn work_in_progress_waits_for_nobody_and_looks_right_finishes_it() {
 
     w.publish("claude-code", "arch-2.png", Some(&p.id));
     assert!(w.user().conversations()[0].waiting);
-    w.user().finish_preview(&p.id).unwrap();
+    w.user().finish_preview(&p.id, None).unwrap();
     let pv = w.user().preview(&p.id).unwrap();
     assert_eq!(pv.state(), PreviewState::Done);
     assert_eq!(pv.sentence(), "Finished. Version 2 from claude-code.");
@@ -335,11 +335,29 @@ fn work_in_progress_waits_for_nobody_and_looks_right_finishes_it() {
         "{}",
         heard[0].text
     );
-    assert!(w.user().finish_preview(&p.id).is_err(), "finished once");
     assert!(
-        w.agent("claude-code").finish_preview(&p.id).is_err(),
+        w.user().finish_preview(&p.id, None).is_err(),
+        "finished once"
+    );
+    assert!(
+        w.agent("claude-code").finish_preview(&p.id, None).is_err(),
         "only the user finishes a preview"
     );
+
+    // A newer version is ready for you again, and can be finished in its turn; it may rename it.
+    w.agent("claude-code")
+        .publish_preview(NewPreview {
+            file: w.market.join("arch.png"),
+            of: Some(p.id.clone()),
+            title: Some("The arch at night".into()),
+            ..NewPreview::default()
+        })
+        .unwrap();
+    let pv = w.user().preview(&p.id).unwrap();
+    assert_eq!(pv.state(), PreviewState::Review);
+    assert_eq!(pv.title, "The arch at night", "the newest version's title");
+    w.user().finish_preview(&p.id, Some(3)).unwrap();
+    assert_eq!(w.user().preview(&p.id).unwrap().state(), PreviewState::Done);
 }
 
 #[test]

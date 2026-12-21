@@ -871,8 +871,9 @@ impl Vault {
                     .filter(|n| n.preview.as_ref().is_some_and(|p| previews.contains(p)))
                     .map(|n| crate::BoardEdit::Remove { id: n.id.clone() })
                     .collect();
+                // One board that fails doesn't keep the others' broken pictures.
                 if !edits.is_empty() {
-                    self.edit_board(&board.slug, edits)?;
+                    let _ = self.edit_board(&board.slug, edits);
                 }
             }
         }

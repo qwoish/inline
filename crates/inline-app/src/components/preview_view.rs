@@ -14,7 +14,7 @@ use gpui::{
     prelude::FluentBuilder, px, svg,
 };
 use gpui_component::input::{Input, InputState};
-use inline_core::{MARK_RED, Mark, MarkKind, Message, Preview, PreviewState, Vault, YOU};
+use inline_core::{MARK_RED, Mark, MarkKind, Message, Preview, Vault, YOU};
 
 use crate::assets;
 use crate::components::markup_stage::MarkupStage;
@@ -269,7 +269,8 @@ impl PreviewView {
             failed = Some("Write something, or draw on it, first.".into());
         }
         if finish && failed.is_none() {
-            match self.vault.finish_preview(&id) {
+            // The version on screen is the one that looks right.
+            match self.vault.finish_preview(&id, Some(self.version)) {
                 Ok(_) => said = vec![format!("Finished. {from} is told it looks right.")],
                 Err(e) => failed = Some(e.to_string()),
             }
@@ -603,7 +604,7 @@ impl PreviewView {
         } else {
             "It isn't listening now; it reads what you send at its next start."
         };
-        let finished = p.state() == PreviewState::Done;
+        let finished = p.finished.is_some_and(|f| f >= self.version);
         let mut versions = div().flex().flex_wrap().gap(theme::s8());
         for v in &p.versions {
             let n = v.n;
