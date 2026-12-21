@@ -59,6 +59,7 @@ impl MainWindow {
             k.status.as_ref(),
             &k.done,
             now_ms(),
+            u64::from(self.settings.earlier_after_hours) * 3_600_000,
         );
         // Boards messages point to, read again with the rest, so a renamed or removed board
         // shows as it is.

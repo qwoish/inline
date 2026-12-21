@@ -388,6 +388,7 @@ pub fn agents_overview(
     knock: Option<&crate::KnockStatus>,
     done: &[crate::KnockDone],
     now_ms: u64,
+    quiet_after_ms: u64,
 ) -> AgentsOverview {
     use std::collections::HashMap;
     let you = crate::messages::YOU;
@@ -555,7 +556,7 @@ pub fn agents_overview(
             AgentState::Working
         } else if let Some(f) = fin {
             AgentState::Finished(f)
-        } else if named_open.contains(&i) && now_ms.saturating_sub(r.last_ms) < QUIET_AFTER_MS {
+        } else if named_open.contains(&i) && now_ms.saturating_sub(r.last_ms) < quiet_after_ms {
             AgentState::Working
         } else {
             AgentState::Quiet(r.last_ms)
@@ -623,6 +624,7 @@ impl Vault {
             knock,
             done,
             now_ms(),
+            QUIET_AFTER_MS,
         )
     }
 }

@@ -39,6 +39,15 @@ pub struct CaptureStart {
     pub rule: bool,
 }
 
+/// What Settings says about Quick capture, kept current by the main window.
+#[derive(Debug, Clone, Copy)]
+pub struct CaptureSettings {
+    /// Takes a picture you copied in the last 30 seconds.
+    pub attach_copied: bool,
+}
+
+impl gpui::Global for CaptureSettings {}
+
 #[derive(Clone)]
 pub struct CaptureInit {
     pub theme_mode: ThemeMode,
@@ -343,7 +352,11 @@ impl CaptureWindow {
         self.places = notes_model::places(&self.vault);
         self.all_notes = None;
         self.close_menu(window, cx);
+        let attach = cx
+            .try_global::<CaptureSettings>()
+            .is_none_or(|s| s.attach_copied);
         if self.screenshot.is_none()
+            && attach
             && let Some(img) = self.clipboard.recent_image()
         {
             self.screenshot = Some(img);

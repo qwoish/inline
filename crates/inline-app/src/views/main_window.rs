@@ -427,7 +427,10 @@ impl MainWindow {
 
         let windows_dark = platform::windows_prefers_dark();
         let theme_mode = settings.appearance.resolve(windows_dark);
-        let reduce_motion = platform::reduce_motion_enabled();
+        let reduce_motion = settings.motion.reduce(platform::reduce_motion_enabled());
+        cx.set_global(crate::views::capture_window::CaptureSettings {
+            attach_copied: settings.attach_copied,
+        });
         cx.set_global(MotionPrefs {
             reduce: reduce_motion,
         });
@@ -805,17 +808,18 @@ impl MainWindow {
         })
         .detach();
 
-        // Conversations everyone answered more than 30 days ago are cleared, once a start,
-        // off the window's thread.
+        // Conversations everyone answered longer ago than Settings keeps them are cleared,
+        // once a start, off the window's thread.
         {
             let vault = this.vault.clone();
+            let keep_days = u64::from(this.settings.keep_days);
             cx.background_executor()
                 .spawn(async move {
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_millis() as u64)
                         .unwrap_or(0);
-                    let _ = vault.clear_old_messages(now);
+                    let _ = vault.clear_messages_after(now, keep_days);
                 })
                 .detach();
         }

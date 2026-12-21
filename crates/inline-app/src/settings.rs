@@ -42,6 +42,27 @@ impl Appearance {
     }
 }
 
+/// How much things move: as Windows says (Reduce motion), less, or in full.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Motion {
+    #[default]
+    FollowWindows,
+    Less,
+    Full,
+}
+
+impl Motion {
+    /// Whether things should hardly move, given Windows' Reduce motion.
+    pub fn reduce(self, windows_reduces: bool) -> bool {
+        match self {
+            Motion::FollowWindows => windows_reduces,
+            Motion::Less => true,
+            Motion::Full => false,
+        }
+    }
+}
+
 /// The sizing `ui_scale` is measured against: 2 is the smaller look.
 pub const LOOK_VERSION: u32 = 2;
 
@@ -84,6 +105,18 @@ pub struct AppSettings {
     /// The tab in front, and every open tab, so they come back when Inline opens again.
     pub tab: usize,
     pub tabs: Vec<crate::tabs::KeptTab>,
+    /// The theme for Night and the theme for Day, by name (themes folder). Unset: the built-in.
+    pub theme_night: Option<String>,
+    pub theme_day: Option<String>,
+    /// Inline opens the tabs you had when it starts again.
+    pub reopen_tabs: bool,
+    /// Quick capture takes a picture you copied in the last 30 seconds.
+    pub attach_copied: bool,
+    /// Days a conversation everyone answered is kept; 0 keeps it always.
+    pub keep_days: u32,
+    /// Hours without a word before an agent goes to Earlier on the Knock page.
+    pub earlier_after_hours: u32,
+    pub motion: Motion,
 }
 
 impl Default for AppSettings {
@@ -108,6 +141,13 @@ impl Default for AppSettings {
             boards_seen: Default::default(),
             tab: 0,
             tabs: Vec::new(),
+            theme_night: None,
+            theme_day: None,
+            reopen_tabs: true,
+            attach_copied: true,
+            keep_days: inline_core::KEEP_DAYS as u32,
+            earlier_after_hours: (inline_core::QUIET_AFTER_MS / 3_600_000) as u32,
+            motion: Motion::FollowWindows,
         }
     }
 }
@@ -150,6 +190,14 @@ impl AppSettings {
             s.hotkey = DEFAULT_HOTKEY.to_string();
         }
         s.snip_hotkey = s.snip_hotkey.filter(|h| !h.trim().is_empty());
+        s.theme_night = s.theme_night.filter(|t| !t.trim().is_empty());
+        s.theme_day = s.theme_day.filter(|t| !t.trim().is_empty());
+        s.keep_days = s.keep_days.min(3650);
+        s.earlier_after_hours = s.earlier_after_hours.clamp(1, 24 * 7);
+        if !s.reopen_tabs {
+            s.tabs.clear();
+            s.tab = 0;
+        }
         s
     }
 
@@ -203,6 +251,278 @@ impl AppSettings {
     }
 }
 
+/// A group of Settings, in the order the page shows them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // The Settings page uses it in Part 2.
+pub enum Group {
+    General,
+    Capture,
+    Notes,
+    Agents,
+    Appearance,
+    Plugins,
+    Data,
+}
+
+#[allow(dead_code)]
+impl Group {
+    pub const ALL: [Group; 7] = [
+        Group::General,
+        Group::Capture,
+        Group::Notes,
+        Group::Agents,
+        Group::Appearance,
+        Group::Plugins,
+        Group::Data,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Group::General => "General",
+            Group::Capture => "Capture",
+            Group::Notes => "Notes",
+            Group::Agents => "Agents",
+            Group::Appearance => "Appearance",
+            Group::Plugins => "Plugins",
+            Group::Data => "Your files",
+        }
+    }
+}
+
+/// One setting as Settings shows it and search finds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // The Settings page uses it in Part 2.
+pub struct SettingInfo {
+    pub id: &'static str,
+    pub group: Group,
+    pub label: &'static str,
+    pub sentence: &'static str,
+    /// Other words people search with.
+    pub words: &'static str,
+}
+
+#[allow(dead_code)] // The Settings page uses it in Part 2.
+const fn info(
+    id: &'static str,
+    group: Group,
+    label: &'static str,
+    sentence: &'static str,
+    words: &'static str,
+) -> SettingInfo {
+    SettingInfo {
+        id,
+        group,
+        label,
+        sentence,
+        words,
+    }
+}
+
+/// Every setting, in page order.
+#[allow(dead_code)] // The Settings page uses it in Part 2.
+pub const SETTINGS: &[SettingInfo] = &[
+    info(
+        "hotkey",
+        Group::General,
+        "Hotkey",
+        "Shows or hides Inline from any app. Click it, then press any key or combination.",
+        "shortcut keyboard key open show hide",
+    ),
+    info(
+        "start_at_login",
+        Group::General,
+        "Start at login",
+        "Keeps Inline in the tray when Windows starts.",
+        "startup boot launch windows tray",
+    ),
+    info(
+        "reopen_tabs",
+        Group::General,
+        "Reopen your tabs",
+        "When Inline starts, the tabs you had open come back.",
+        "restore session pages",
+    ),
+    info(
+        "snip_hotkey",
+        Group::Capture,
+        "Snip hotkey",
+        "Snips part of the screen, then opens Quick capture with the snip attached.",
+        "screenshot shortcut keyboard key screen",
+    ),
+    info(
+        "attach_copied",
+        Group::Capture,
+        "Attach a picture you just copied",
+        "Quick capture takes a picture copied in the last 30 seconds.",
+        "clipboard paste screenshot image",
+    ),
+    info(
+        "note_size",
+        Group::Notes,
+        "Note size",
+        "How big a note's words read. A\u{2212} and A+ over a note change it too.",
+        "font text size bigger smaller zoom read",
+    ),
+    info(
+        "claude_code",
+        Group::Agents,
+        "Claude Code",
+        "Starts every Claude Code session with Main, and gives it Inline's tools.",
+        "ai mcp hook connect setup",
+    ),
+    info(
+        "other_tools",
+        Group::Agents,
+        "Other AI tools",
+        "Copy what connects Codex, Cursor or any tool that reads AGENTS.md or MCP.",
+        "ai mcp codex cursor agents.md connect setup",
+    ),
+    info(
+        "knock",
+        Group::Agents,
+        "Knock",
+        "Where knock.exe is. Unset, Inline looks for knock on PATH.",
+        "tray requests approvals path exe",
+    ),
+    info(
+        "keep_days",
+        Group::Agents,
+        "Keep answered conversations",
+        "How long a conversation everyone answered stays before it's cleared.",
+        "messages delete clear history retention old",
+    ),
+    info(
+        "earlier_after",
+        Group::Agents,
+        "Move an agent to Earlier",
+        "After this long without a word, an agent leaves Working now on the Knock page.",
+        "knock quiet idle working past",
+    ),
+    info(
+        "appearance",
+        Group::Appearance,
+        "Day or Night",
+        "Follows Windows unless you pick Day or Night.",
+        "dark light mode theme",
+    ),
+    info(
+        "theme_night",
+        Group::Appearance,
+        "Night theme",
+        "The colours Inline uses at night.",
+        "dark colour color accent theme",
+    ),
+    info(
+        "theme_day",
+        Group::Appearance,
+        "Day theme",
+        "The colours Inline uses by day.",
+        "light colour color accent theme",
+    ),
+    info(
+        "ui_scale",
+        Group::Appearance,
+        "Size",
+        "Scales text, spacing and controls together. Ctrl+= and Ctrl+- work too.",
+        "zoom bigger smaller font text size scale",
+    ),
+    info(
+        "sidebar_names",
+        Group::Appearance,
+        "Names in the sidebar",
+        "Shows each place's name beside its picture. Off, the sidebar is pictures and icons.",
+        "labels icons narrow",
+    ),
+    info(
+        "motion",
+        Group::Appearance,
+        "Motion",
+        "How much things move as they open and close.",
+        "animation reduce movement",
+    ),
+    info(
+        "plugins",
+        Group::Plugins,
+        "Plugins",
+        "Turn each one on or off. One that stops working is turned off for you.",
+        "tools extensions turn off",
+    ),
+    info(
+        "vault",
+        Group::Data,
+        "Vault folder",
+        "Where your profiles, notes and pictures are kept, as plain files.",
+        "files location storage folder",
+    ),
+    info(
+        "settings_file",
+        Group::Data,
+        "Settings file",
+        "These settings, kept on this PC only.",
+        "toml config file",
+    ),
+    info(
+        "themes_folder",
+        Group::Data,
+        "Themes folder",
+        "Put a theme file here and it shows under Night theme or Day theme.",
+        "theme colour color files",
+    ),
+];
+
+/// The settings whose words hold every word of the search, in page order. An empty search
+/// is all of them.
+#[allow(dead_code)] // The Settings page uses it in Part 2.
+pub fn find_settings(query: &str) -> Vec<&'static SettingInfo> {
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    SETTINGS
+        .iter()
+        .filter(|s| {
+            let hay = format!("{} {} {} {}", s.label, s.sentence, s.words, s.group.label())
+                .to_lowercase();
+            words.iter().all(|w| hay.contains(w.as_str()))
+        })
+        .collect()
+}
+
+/// The themes folder: `themes` beside `settings.toml`.
+pub fn themes_dir(settings_path: &Path) -> PathBuf {
+    settings_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("themes")
+}
+
+/// The palette a chosen theme makes, if it's there, reads and is for that mode.
+pub fn theme_palette(
+    themes: &[inline_core::ThemeEntry],
+    name: Option<&str>,
+    mode: ThemeMode,
+) -> Option<crate::theme::Palette> {
+    let name = name?;
+    let night = mode == ThemeMode::Night;
+    themes
+        .iter()
+        .filter_map(|e| e.theme.as_ref().ok())
+        .find(|t| t.name.eq_ignore_ascii_case(name) && t.night == night)
+        .map(|t| {
+            mode.built_in()
+                .with_colours(t.colours.iter().map(|(k, v)| (k.as_str(), *v)))
+        })
+}
+
+/// Reads the themes folder and draws Night and Day in the themes chosen for them. A chosen
+/// theme that's gone, broken or for the other mode leaves its mode built-in. Returns what's
+/// in the folder, for Settings.
+pub fn apply_themes(settings: &AppSettings, dir: &Path) -> Vec<inline_core::ThemeEntry> {
+    let themes = inline_core::read_themes(dir);
+    crate::theme::choose_palettes(
+        theme_palette(&themes, settings.theme_night.as_deref(), ThemeMode::Night),
+        theme_palette(&themes, settings.theme_day.as_deref(), ThemeMode::Day),
+    );
+    themes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -231,6 +551,13 @@ mod tests {
             boards_seen: [("ideas".to_string(), "2026-12-19T10:00:00Z".to_string())].into(),
             tab: 1,
             tabs: crate::tabs::Tabs::default().keep(),
+            theme_night: Some("Slate".into()),
+            theme_day: None,
+            reopen_tabs: true,
+            attach_copied: false,
+            keep_days: 0,
+            earlier_after_hours: 24,
+            motion: Motion::Less,
         };
         s.save(&path).unwrap();
         let loaded = AppSettings::load(&path);
@@ -238,6 +565,10 @@ mod tests {
         assert_eq!(loaded.snip_hotkey.as_deref(), Some("F13"));
         assert_eq!(loaded.plugins_off, ["snip"]);
         assert_eq!((loaded.tab, loaded.tabs.len()), (1, 1));
+        assert_eq!(loaded.theme_night.as_deref(), Some("Slate"));
+        assert!(!loaded.attach_copied);
+        assert_eq!((loaded.keep_days, loaded.earlier_after_hours), (0, 24));
+        assert_eq!(loaded.motion, Motion::Less);
         assert!(!loaded.sidebar_names);
         assert_eq!(loaded.sidebar_folded, ["library"]);
         assert_eq!(loaded.bookmarks, ["profile:ui"]);
@@ -318,6 +649,98 @@ mod old_files {
         };
         s.save(&path).unwrap();
         assert!((AppSettings::load(&path).ui_scale - 0.9).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_file_from_before_stage_10_keeps_how_inline_behaved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        fs::write(&path, "appearance = \"night\"\ntab = 0\n").unwrap();
+        let s = AppSettings::load(&path);
+        assert!(s.reopen_tabs && s.attach_copied);
+        assert_eq!((s.keep_days, s.earlier_after_hours), (30, 6));
+        assert_eq!(
+            (s.motion, s.theme_night.clone()),
+            (Motion::FollowWindows, None)
+        );
+        assert!(Motion::FollowWindows.reduce(true) && !Motion::FollowWindows.reduce(false));
+        assert!(Motion::Less.reduce(false) && !Motion::Full.reduce(true));
+
+        // Not reopening tabs starts with none, and odd numbers come back in range.
+        let mut s = AppSettings {
+            reopen_tabs: false,
+            earlier_after_hours: 0,
+            keep_days: 99_999,
+            theme_day: Some("  ".into()),
+            ..AppSettings::default()
+        };
+        s.tabs = crate::tabs::Tabs::default().keep();
+        s.save(&path).unwrap();
+        let s = AppSettings::load(&path);
+        assert!(s.tabs.is_empty());
+        assert_eq!((s.earlier_after_hours, s.keep_days), (1, 3650));
+        assert_eq!(s.theme_day, None);
+    }
+
+    #[test]
+    fn a_chosen_theme_colours_its_mode_only() {
+        let colour = |p: crate::theme::Palette, k: &str| {
+            p.colours()
+                .into_iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| v)
+        };
+        // Night with Day's accent, written as a theme file would be.
+        let day_accent = colour(crate::theme::Palette::day(), "accent").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("slate.toml"),
+            format!(
+                "name = \"Slate\"\nmode = \"night\"\n[colours]\naccent = \"#{day_accent:08X}\"\n"
+            ),
+        )
+        .unwrap();
+        let themes = inline_core::read_themes(dir.path());
+        let slate = theme_palette(&themes, Some("slate"), ThemeMode::Night).unwrap();
+        assert_eq!(colour(slate, "accent"), Some(day_accent));
+        assert_eq!(
+            colour(slate, "shell"),
+            colour(crate::theme::Palette::night(), "shell")
+        );
+        // A Night theme isn't used for Day, and one that's gone is the built-in.
+        assert!(theme_palette(&themes, Some("Slate"), ThemeMode::Day).is_none());
+        assert!(theme_palette(&themes, Some("Gone"), ThemeMode::Night).is_none());
+        assert!(theme_palette(&themes, None, ThemeMode::Night).is_none());
+    }
+
+    #[test]
+    fn every_colour_a_theme_names_is_one_the_palette_has() {
+        let names: Vec<&str> = crate::theme::Palette::night()
+            .colours()
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+        assert_eq!(names, inline_core::THEME_COLOURS);
+    }
+
+    #[test]
+    fn search_finds_settings_by_the_words_people_use() {
+        let ids = |q: &str| find_settings(q).iter().map(|s| s.id).collect::<Vec<_>>();
+        assert_eq!(find_settings("").len(), SETTINGS.len());
+        assert_eq!(ids("dark"), ["appearance", "theme_night"]);
+        assert_eq!(ids("Font"), ["note_size", "ui_scale"]);
+        assert_eq!(ids("clipboard"), ["attach_copied"]);
+        assert_eq!(ids("shortcut screen"), ["snip_hotkey"]);
+        assert!(ids("nothing like this").is_empty());
+        // Every group has something, and the page reads them in group order.
+        for g in Group::ALL {
+            assert!(SETTINGS.iter().any(|s| s.group == g), "{g:?}");
+        }
+        let order: Vec<usize> = SETTINGS
+            .iter()
+            .map(|s| Group::ALL.iter().position(|g| *g == s.group).unwrap())
+            .collect();
+        assert!(order.is_sorted());
     }
 
     #[test]

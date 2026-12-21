@@ -381,6 +381,7 @@ fn main() {
 
     let settings_path = cli.settings.unwrap_or_else(AppSettings::default_path);
     let mut settings = AppSettings::load(&settings_path);
+    settings::apply_themes(&settings, &settings::themes_dir(&settings_path));
     if let Some(hk) = cli.hotkey_override {
         settings.hotkey = hk;
     }

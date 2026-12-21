@@ -858,7 +858,15 @@ impl Vault {
     /// Clears conversations nobody waits on any more whose last message is older than
     /// [`KEEP_DAYS`], with their acknowledgements. Returns how many messages went.
     pub fn clear_old_messages(&self, now_ms: u64) -> Result<usize> {
-        let keep_ms = KEEP_DAYS * 24 * 60 * 60 * 1000;
+        self.clear_messages_after(now_ms, KEEP_DAYS)
+    }
+
+    /// As [`Vault::clear_old_messages`], keeping them `keep_days` (Settings); 0 keeps them always.
+    pub fn clear_messages_after(&self, now_ms: u64, keep_days: u64) -> Result<usize> {
+        if keep_days == 0 {
+            return Ok(0);
+        }
+        let keep_ms = keep_days * 24 * 60 * 60 * 1000;
         let mut threads: HashMap<String, Vec<Message>> = HashMap::new();
         for m in self.all_messages() {
             threads.entry(m.thread.clone()).or_default().push(m);

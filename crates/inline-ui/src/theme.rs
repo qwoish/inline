@@ -1120,11 +1120,32 @@ pub enum ThemeMode {
 }
 
 impl ThemeMode {
+    /// The palette for this mode: the theme chosen for it in Settings, else the built-in.
     pub fn palette(self) -> Palette {
+        let chosen = CHOSEN.read().ok().and_then(|c| match self {
+            ThemeMode::Night => c.0,
+            ThemeMode::Day => c.1,
+        });
+        chosen.unwrap_or_else(|| self.built_in())
+    }
+
+    /// Night or Day as Inline ships them.
+    pub fn built_in(self) -> Palette {
         match self {
             ThemeMode::Day => Palette::day(),
             ThemeMode::Night => Palette::night(),
         }
+    }
+}
+
+/// The themes chosen for Night and Day; `None` is the built-in.
+static CHOSEN: std::sync::RwLock<(Option<Palette>, Option<Palette>)> =
+    std::sync::RwLock::new((None, None));
+
+/// Uses these palettes for Night and Day from now on. Redraw after.
+pub fn choose_palettes(night: Option<Palette>, day: Option<Palette>) {
+    if let Ok(mut c) = CHOSEN.write() {
+        *c = (night, day);
     }
 }
 
@@ -1228,6 +1249,69 @@ impl Palette {
             shadow_lift: Some((rgba(0x00000014).into(), rgba(0x0000000F).into())),
             shadow_float_color: rgba(0x00000030).into(),
         }
+    }
+
+    /// Every colour a theme can set, by name (`inline_core::THEME_COLOURS`), as `0xRRGGBBAA`.
+    pub fn colours(&self) -> Vec<(&'static str, u32)> {
+        let c = |h: Hsla| {
+            let r = h.to_rgb();
+            let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+            b(r.r) << 24 | b(r.g) << 16 | b(r.b) << 8 | b(r.a)
+        };
+        vec![
+            ("bar", c(self.bar)),
+            ("shell", c(self.shell)),
+            ("well", c(self.well)),
+            ("paper", c(self.paper)),
+            ("surface", c(self.surface)),
+            ("surface_hi", c(self.surface_hi)),
+            ("lift", c(self.lift)),
+            ("float", c(self.float)),
+            ("control", c(self.control)),
+            ("control_hi", c(self.control_hi)),
+            ("edge", c(self.edge)),
+            ("line", c(self.line)),
+            ("line_strong", c(self.line_strong)),
+            ("text", c(self.text)),
+            ("ink", c(self.ink)),
+            ("muted", c(self.muted)),
+            ("accent", c(self.accent)),
+            ("on_accent", c(self.on_accent)),
+            ("danger", c(self.danger)),
+            ("badge", c(self.badge)),
+        ]
+    }
+
+    /// This palette with the named colours (`0xRRGGBBAA`) put in. Unknown names are left out.
+    pub fn with_colours<'a>(mut self, colours: impl IntoIterator<Item = (&'a str, u32)>) -> Self {
+        for (name, v) in colours {
+            let h: Hsla = rgba(v).into();
+            let slot = match name {
+                "bar" => &mut self.bar,
+                "shell" => &mut self.shell,
+                "well" => &mut self.well,
+                "paper" => &mut self.paper,
+                "surface" => &mut self.surface,
+                "surface_hi" => &mut self.surface_hi,
+                "lift" => &mut self.lift,
+                "float" => &mut self.float,
+                "control" => &mut self.control,
+                "control_hi" => &mut self.control_hi,
+                "edge" => &mut self.edge,
+                "line" => &mut self.line,
+                "line_strong" => &mut self.line_strong,
+                "text" => &mut self.text,
+                "ink" => &mut self.ink,
+                "muted" => &mut self.muted,
+                "accent" => &mut self.accent,
+                "on_accent" => &mut self.on_accent,
+                "danger" => &mut self.danger,
+                "badge" => &mut self.badge,
+                _ => continue,
+            };
+            *slot = h;
+        }
+        self
     }
 
     /// Text on a photo or on the inbox number, in both modes.
@@ -1410,6 +1494,28 @@ pub fn inbox_max_height() -> Rems {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_palette_gives_its_colours_and_takes_a_themes() {
+        for p in [Palette::night(), Palette::day()] {
+            assert_eq!(p.with_colours(p.colours()).colours(), p.colours());
+        }
+        let blue = Palette::night().with_colours([("accent", 0x4C8DFFFF), ("nope", 0)]);
+        let got: std::collections::HashMap<_, _> = blue.colours().into_iter().collect();
+        assert_eq!(got["accent"], 0x4C8DFFFF);
+        assert_eq!(got["shell"], 0x0D0D0DFF);
+        assert_eq!(got["edge"], 0xFFFFFF12);
+
+        // A chosen theme is what its mode draws with, until it's let go.
+        choose_palettes(Some(blue), None);
+        assert_eq!(ThemeMode::Night.palette().colours(), blue.colours());
+        assert_eq!(ThemeMode::Day.palette().colours(), Palette::day().colours());
+        choose_palettes(None, None);
+        assert_eq!(
+            ThemeMode::Night.palette().colours(),
+            Palette::night().colours()
+        );
+    }
 
     #[test]
     fn sizes_come_from_the_design() {
