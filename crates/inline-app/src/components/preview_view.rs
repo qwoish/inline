@@ -44,7 +44,6 @@ pub struct PreviewView {
     pal: Palette,
     preview: Preview,
     said: Vec<Message>,
-    listening: bool,
     project_title: String,
     /// The version showing.
     version: u32,
@@ -95,7 +94,6 @@ impl PreviewView {
             pal,
             preview,
             said: Vec::new(),
-            listening: false,
             project_title: String::new(),
             version,
             compare: None,
@@ -150,12 +148,6 @@ impl PreviewView {
             self.said_count = self.said.len();
             self.talk_scroll.scroll_to_bottom();
         }
-        let from = self.preview.from.clone();
-        self.listening = self
-            .vault
-            .listening()
-            .iter()
-            .any(|l| l.agent.eq_ignore_ascii_case(&from));
         self.project_title = self
             .preview
             .project
@@ -222,20 +214,6 @@ impl PreviewView {
         cx.notify();
     }
 
-    fn marks_words(&self) -> Option<String> {
-        let marks = self.marks.get(&self.version).filter(|m| !m.is_empty())?;
-        let what = if marks.len() == 1 {
-            match marks[0].kind {
-                MarkKind::Circle => "the circle".to_string(),
-                MarkKind::Arrow => "the arrow".to_string(),
-                _ => "the box".to_string(),
-            }
-        } else {
-            format!("the {} marks", marks.len())
-        };
-        Some(format!("With {what} you drew on version {}.", self.version))
-    }
-
     // ---- what you say ----------------------------------------------------------------------
 
     fn send(&mut self, finish: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -257,11 +235,7 @@ impl PreviewView {
                 Ok(_) => {
                     self.marks.remove(&self.version);
                     self.input.update(cx, |i, cx| i.set_value("", window, cx));
-                    said.push(if self.listening {
-                        format!("Sent to {from}. It's listening, so it has it now.")
-                    } else {
-                        format!("Sent to {from}. It reads it at its next start.")
-                    });
+                    said.push(format!("Sent to {from}."));
                 }
                 Err(e) => failed = Some(e.to_string()),
             }
@@ -378,6 +352,7 @@ impl PreviewView {
             .on_up(cx.listener(|this, p: &(f32, f32), _, cx| this.up(*p, cx)));
         div()
             .w(px(self.fit_width(self.version)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(stage)
             .into_any_element()
     }
@@ -518,6 +493,7 @@ impl PreviewView {
         float_panel(pal, window)
             .id("preview-tools")
             .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .p(theme::r(5.0))
             .flex()
             .items_center()
@@ -597,12 +573,7 @@ impl PreviewView {
         let place = if self.project_title.is_empty() {
             String::new()
         } else {
-            format!(" for {}", self.project_title)
-        };
-        let hears = if self.listening {
-            "It's listening, so it hears you now."
-        } else {
-            "It isn't listening now; it reads what you send at its next start."
+            format!(", for {}", self.project_title)
         };
         let finished = p.finished.is_some_and(|f| f >= self.version);
         let mut versions = div().flex().flex_wrap().gap(theme::s8());
@@ -715,14 +686,6 @@ impl PreviewView {
                         .text_token(theme::BODY),
                 ),
         );
-        if let Some(words) = self.marks_words() {
-            foot = foot.child(
-                div()
-                    .text_token(theme::SMALL)
-                    .text_color(pal.muted)
-                    .child(words),
-            );
-        }
         let mut buttons = div().flex().items_center().gap(theme::s8()).child(
             Button::new("preview-send", "Send", pal)
                 .kind(ButtonKind::Main)
@@ -777,7 +740,7 @@ impl PreviewView {
                                 div()
                                     .text_token(theme::BODY)
                                     .text_color(pal.muted)
-                                    .child(format!("{} made this{place}. {hears}", p.from)),
+                                    .child(format!("{}{place}.", p.from)),
                             ),
                     )
                     .child(versions)
@@ -818,6 +781,11 @@ impl Render for PreviewView {
             .occlude()
             .flex()
             .bg(pal.shell.opacity(0.96))
+            // A click on the blank space round the picture puts it away.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Close)),
+            )
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {

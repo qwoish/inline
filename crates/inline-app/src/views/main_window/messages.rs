@@ -138,13 +138,6 @@ impl MainWindow {
         cx.notify();
     }
 
-    fn listening_to(&self, agent: &str) -> bool {
-        self.messages
-            .listening
-            .iter()
-            .any(|l| l.eq_ignore_ascii_case(agent))
-    }
-
     fn project_title(&self, name: Option<&str>) -> Option<String> {
         let name = name?;
         Some(
@@ -265,11 +258,6 @@ impl MainWindow {
                 .map(|(_, i)| i.clone());
             if let Some(input) = open {
                 let send = id.clone();
-                let hears = if self.listening_to(&m.from) {
-                    format!("{} is listening", m.from)
-                } else {
-                    format!("{} reads it at its next start", m.from)
-                };
                 let field = div()
                     .flex()
                     .flex_col()
@@ -323,13 +311,6 @@ impl MainWindow {
                                         cx.notify();
                                     },
                                 )),
-                            )
-                            .child(div().flex_1())
-                            .child(
-                                div()
-                                    .text_token(theme::SMALL)
-                                    .text_color(pal.muted)
-                                    .child(hears),
                             ),
                     );
                 rows.push(InboxRow {
@@ -405,11 +386,7 @@ impl MainWindow {
         match self.vault.reply_message(id, &text) {
             Ok(s) => {
                 self.messages.reply = None;
-                let said = if s.heard_now {
-                    format!("Sent to {}. It's listening, so it has it now.", s.to)
-                } else {
-                    format!("Sent to {}. It reads it at its next start.", s.to)
-                };
+                let said = format!("Sent to {}.", s.to);
                 self.push_toast(said, None, None, cx);
             }
             Err(e) => self.push_toast(e.to_string(), None, None, cx),
@@ -573,22 +550,9 @@ impl MainWindow {
         let title = self.conversation_title(&c.thread);
         let place = self
             .project_title(c.first().project.as_deref())
-            .map(|t| format!("About {t}. "))
+            .map(|t| format!("About {t}."))
             .unwrap_or_default();
-        let (on, off): (Vec<String>, Vec<String>) =
-            others(&c).into_iter().partition(|a| self.listening_to(a));
-        let hears = match (on.len(), off.len()) {
-            (0, 1) => format!("{} reads what's new at its next start.", off[0]),
-            (0, _) => "They read what's new at their next start.".to_string(),
-            (1, 0) => format!("{} is listening.", on[0]),
-            (_, 0) => "They're listening.".to_string(),
-            _ => format!(
-                "{} listening; {} reads what's new at its next start.",
-                on.join(" and ") + if on.len() == 1 { " is" } else { " are" },
-                off.join(" and ")
-            ),
-        };
-        let line = format!("{place}{hears}");
+        let line = place.trim_end().to_string();
 
         let mut talk = div().flex().flex_col().gap(theme::s16());
         let mut day_was = String::new();
@@ -680,14 +644,7 @@ impl MainWindow {
             talk = talk.child(said);
         }
 
-        let target = Self::answer_target(&c).map(|(_, to)| to);
         let foot = self.messages.page_input.clone().map(|input| {
-            let to = target.clone().unwrap_or_else(|| "them".into());
-            let goes = if self.listening_to(&to) {
-                format!("Goes to {to}, who wrote last. {to} is listening.")
-            } else {
-                format!("Goes to {to}, who wrote last. It reads it at its next start.")
-            };
             let thread = c.thread.clone();
             div()
                 .pt(theme::s24())
@@ -714,23 +671,13 @@ impl MainWindow {
                         ),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(theme::s12())
-                        .child(
-                            Button::new("messages-send", "Send", pal)
-                                .kind(ButtonKind::Main)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.send_on_page(&thread, window, cx)
-                                })),
-                        )
-                        .child(
-                            div()
-                                .text_token(theme::SMALL)
-                                .text_color(pal.muted)
-                                .child(goes),
-                        ),
+                    div().flex().items_center().gap(theme::s12()).child(
+                        Button::new("messages-send", "Send", pal)
+                            .kind(ButtonKind::Main)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.send_on_page(&thread, window, cx)
+                            })),
+                    ),
                 )
         });
 

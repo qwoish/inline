@@ -412,6 +412,8 @@ pub struct BoardView {
     connect_from: Option<String>,
     pen: Option<Pen>,
     tray_open: bool,
+    /// Where the last pen stroke ended: Shift and a click draw a straight line from there.
+    pen_end: Option<(f32, f32)>,
     /// Coming into view with pictures still to load: the items wait, then fade in together,
     /// so a board never shows grey tiles that fill in one by one.
     reveal: Option<Reveal>,
@@ -481,6 +483,7 @@ impl BoardView {
             connect_from: None,
             pen: None,
             tray_open: false,
+            pen_end: None,
             reveal: Some(Reveal::now()),
             things_found: false,
             next: Ink::default(),
@@ -1166,6 +1169,22 @@ impl BoardView {
             } else {
                 self.hit(p, window)
             };
+            if self.tool == Tool::Pen
+                && ev.modifiers.shift
+                && let Some(from) = self.pen_end
+            {
+                self.pen_end = Some(p);
+                let ink = self.next_for(Tool::Pen);
+                self.save(
+                    vec![BoardEdit::Add(
+                        NewNode::new(What::Drawing(vec![from, p])).ink(ink),
+                    )],
+                    true,
+                    cx,
+                );
+                cx.notify();
+                return;
+            }
             self.tool_down(p, hit, window, cx);
             return;
         }
@@ -1579,6 +1598,7 @@ impl BoardView {
                 self.drawn(tool, from, to, start, far, window, cx);
             }
             Drag::Pen { points } => {
+                self.pen_end = points.last().copied();
                 // The pen stays picked, for the next stroke.
                 let ink = self.next_for(Tool::Pen);
                 self.save(
@@ -3489,11 +3509,14 @@ impl BoardView {
                                 })),
                         )
                     })
+                    // One width for every zoom, so the bar doesn't change size as you zoom.
                     .child(
-                        Button::new("board-fit", zoom, pal)
-                            .kind(ButtonKind::Quiet)
-                            .tooltip("Show everything", Some("0"))
-                            .on_click(cx.listener(|this, _, window, cx| this.fit(window, cx))),
+                        div().w(theme::r(64.0)).flex().justify_center().child(
+                            Button::new("board-fit", zoom, pal)
+                                .kind(ButtonKind::Quiet)
+                                .tooltip("Show everything", Some("0"))
+                                .on_click(cx.listener(|this, _, window, cx| this.fit(window, cx))),
+                        ),
                     ),
             )
             .into_any_element()
