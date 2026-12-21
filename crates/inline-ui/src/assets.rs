@@ -29,6 +29,8 @@ const ICON_CHECK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="
 // The shell's own family: a 20 px grid, a 1.5 px line, round ends, and most
 // with one small solid part. Settings is a plain gear.
 const ICON_HOME: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 9 10 3.75 16.5 9v6.25a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5z"/><rect fill="black" x="8.5" y="12" width="3" height="4.75" rx=".75"/></svg>"##;
+/// Send: drawn heavy, since it sits cut out of a small filled circle.
+const ICON_ARROW_UP: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M10 15.5V4.5M5 9.5l5-5 5 5"/></svg>"##;
 const ICON_MESSAGES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.75 4h10.5A1.75 1.75 0 0 1 17 5.75v6.5A1.75 1.75 0 0 1 15.25 14H10l-4 3v-3H4.75A1.75 1.75 0 0 1 3 12.25v-6.5A1.75 1.75 0 0 1 4.75 4z"/></svg>"##;
 const ICON_NOTES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M11.25 3.25H5.5A1.5 1.5 0 0 0 4 4.75v10.5a1.5 1.5 0 0 0 1.5 1.5h9a1.5 1.5 0 0 0 1.5-1.5V8z"/><path fill="black" d="M11.25 3.25V6.5A1.5 1.5 0 0 0 12.75 8H16z"/><path d="M7 11.25h6M7 14h3.5"/></svg>"##;
 const ICON_SAVED: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.25h8"/><rect x="3.75" y="5.5" width="12.5" height="11.25" rx="2.25"/><path fill="black" d="M7.75 5.5h4.5v5.25L10 9.25l-2.25 1.5z"/></svg>"##;
@@ -91,6 +93,7 @@ pub const ARROW_LEFT: &str = "icons/arrow-left.svg";
 pub const SEARCH: &str = "icons/search.svg";
 pub const INBOX: &str = "icons/inbox.svg";
 pub const MESSAGES: &str = "icons/messages.svg";
+pub const ARROW_UP: &str = "icons/arrow-up.svg";
 pub const CHECK: &str = "icons/check.svg";
 pub const HOME: &str = "icons/home.svg";
 pub const NOTES: &str = "icons/notes.svg";
@@ -158,6 +161,7 @@ impl AssetSource for InlineAssets {
             SEARCH => Some(ICON_SEARCH),
             INBOX => Some(ICON_INBOX),
             MESSAGES => Some(ICON_MESSAGES),
+            ARROW_UP => Some(ICON_ARROW_UP),
             CHECK => Some(ICON_CHECK),
             HOME => Some(ICON_HOME),
             NOTES => Some(ICON_NOTES),
@@ -222,6 +226,7 @@ impl AssetSource for InlineAssets {
             CHEVRON_RIGHT.into(),
             CLOSE.into(),
             ARROW_LEFT.into(),
+            ARROW_UP.into(),
             SEARCH.into(),
             INBOX.into(),
             CHECK.into(),

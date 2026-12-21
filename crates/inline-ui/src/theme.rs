@@ -1287,6 +1287,15 @@ impl Palette {
         rgb(if light > 0.55 { 0x171717 } else { 0xFFFFFF }).into()
     }
 
+    /// A small tag over a picture, such as a version's number: the same on either theme,
+    /// since it sits on the picture. Its ground and its words.
+    pub fn over_picture(&self) -> (Hsla, Hsla) {
+        (
+            Hsla::from(rgb(0x000000)).opacity(0.6),
+            Hsla::from(rgb(0xFFFFFF)),
+        )
+    }
+
     /// A raised key's edge, drawn as shadows so it follows the corners: a soft shadow under
     /// it, a hairline ring, and a light along the top edge over the ring.
     pub fn shadow_key(&self, window: &Window) -> Vec<BoxShadow> {

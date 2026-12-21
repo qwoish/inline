@@ -4307,12 +4307,8 @@ impl Render for MainWindow {
                 self.render_saved(theme::layout_width(window) >= theme::PANEL_BREAKPOINT, cx),
             ),
             ActivePage::Note(_) => frame.wide().child(self.render_note_page(cx)),
-            ActivePage::Messages(thread) => {
-                let thread = thread.clone();
-                frame.wide().child(guide_column(vec![
-                    self.render_messages_page(thread, window, cx),
-                ]))
-            }
+            // A conversation is a chat: it scrolls inside, with the box at its foot.
+            ActivePage::Messages(_) => frame,
         };
         // It stays in reach while the note scrolls under it.
         let page_bar = match &self.active_page {
@@ -4342,6 +4338,15 @@ impl Render for MainWindow {
                 .w_full()
                 .flex()
                 .child(self.render_board_page())
+                .into_any_element()
+        } else if let ActivePage::Messages(thread) = &self.active_page {
+            let thread = thread.clone();
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .child(self.render_messages_page(thread, window, cx))
                 .into_any_element()
         } else if self.place_shown().is_some() {
             let page = if matches!(self.active_page, ActivePage::Project(_)) {

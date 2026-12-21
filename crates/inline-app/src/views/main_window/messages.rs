@@ -5,11 +5,15 @@
 
 use std::collections::HashMap;
 
+use std::path::PathBuf;
+
 use gpui::{
-    AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    SharedString, Styled, Subscription, Window, div, prelude::FluentBuilder,
+    AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ObjectFit,
+    ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage,
+    Subscription, Window, div, img, linear_color_stop, linear_gradient, prelude::FluentBuilder,
+    svg,
 };
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::{Enter, Input, InputState};
 use inline_core::{Conversation, Message, Preview, YOU};
 
 use super::{ActivePage, MainWindow};
@@ -38,6 +42,12 @@ pub(super) struct MessagesUi {
     pub preview: Option<(Entity<PreviewView>, Subscription)>,
     /// Project titles by name, for labels.
     titles: HashMap<String, String>,
+    /// The picture you drew on, by the message you sent it with.
+    drawn: HashMap<String, PathBuf>,
+    /// The conversation's scroll, and what it last showed: it goes to the newest message
+    /// when you open one or a message comes.
+    talk_scroll: ScrollHandle,
+    talk_shown: (String, usize),
 }
 
 /// The newest message in a conversation that waits for you.
@@ -115,6 +125,19 @@ impl MainWindow {
             .previews
             .values()
             .map(|p| (p.id.clone(), (p.title.clone(), p.sentence())))
+            .collect();
+        m.drawn = m
+            .convs
+            .iter()
+            .flat_map(|c| c.messages.iter())
+            .filter(|x| x.from == YOU)
+            .filter_map(|x| {
+                let picture = self
+                    .vault
+                    .feedback_of(x.preview.as_deref()?, &x.id)?
+                    .picture?;
+                Some((x.id.clone(), picture))
+            })
             .collect();
         m.titles = self
             .projects_cache
@@ -478,7 +501,7 @@ impl MainWindow {
             let input = cx.new(|cx| {
                 InputState::new(window, cx)
                     .multi_line(true)
-                    .auto_grow(2, 10)
+                    .auto_grow(1, 10)
             });
             self.messages.page_input = Some(input);
         }
@@ -553,159 +576,320 @@ impl MainWindow {
             .map(|t| format!("About {t}."))
             .unwrap_or_default();
         let line = place.trim_end().to_string();
+        let night = pal.mode == theme::ThemeMode::Night;
+        // What's raised off the page, like Inline's keys: your messages and the box.
+        let raised = if night { pal.surface_hi } else { pal.control };
 
-        let mut talk = div().flex().flex_col().gap(theme::s16());
+        // The newest version anyone sent is shown large; the rest small.
+        let newest = c
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.from != YOU && m.preview.is_some())
+            .map(|m| m.id.clone());
+        let picture = |m: &Message| -> Option<(String, u32, PathBuf)> {
+            let id = m.preview.as_ref()?;
+            let p = self.messages.previews.get(id)?;
+            let v = match m.version {
+                Some(n) => p.version(n)?,
+                None => p.latest()?,
+            };
+            // Yours carries a picture only when you drew on it.
+            let file = if m.from == YOU {
+                self.messages.drawn.get(&m.id)?.clone()
+            } else {
+                v.path.clone()
+            };
+            Some((id.clone(), v.n, file))
+        };
+
+        let mut talk = div()
+            .w_full()
+            .max_w(theme::r(COLUMN))
+            .flex()
+            .flex_col()
+            .gap(theme::s20())
+            .pt(theme::s24())
+            .pb(theme::s16());
         let mut day_was = String::new();
         for m in &c.messages {
             let (day, time) = when(m);
             if day != day_was && !day.is_empty() {
                 talk = talk.child(
                     div()
+                        .w_full()
+                        .flex()
+                        .justify_center()
                         .text_token(theme::SMALL_MEDIUM)
                         .text_color(pal.muted)
-                        .mb(theme::r(-6.0))
                         .child(day.clone()),
                 );
                 day_was = day;
             }
             let mine = m.from == YOU;
-            let who = if mine {
-                "You".to_string()
-            } else {
-                m.from.clone()
-            };
-            let to = match m.to.as_str() {
-                YOU => "you".to_string(),
-                inline_core::ANYONE => "any agent".to_string(),
-                t => t.to_string(),
-            };
-            let preview = m
-                .preview
-                .as_ref()
-                .filter(|p| self.messages.previews.contains_key(*p))
-                .cloned();
-            let mut said = div()
-                .id(SharedString::from(format!("said-{}", m.id)))
-                .flex()
-                .flex_col()
-                .gap(theme::r(3.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_baseline()
-                        .gap(theme::s4())
-                        .child(
-                            div()
-                                .text_token(theme::BODY_STRONG)
-                                .text_color(pal.text)
-                                .child(who),
-                        )
-                        .child(
-                            div()
-                                .text_token(theme::BODY)
-                                .text_color(pal.muted)
-                                .child(format!("to {to} · {time}")),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_token(theme::BODY)
-                        .text_color(pal.text)
-                        .child(SharedString::from(m.text.clone())),
-                )
-                .when_some(preview, |el, p| {
-                    el.child(
-                        div().pt(theme::s4()).child(
-                            Button::new(
-                                SharedString::from(format!("said-open-{}", m.id)),
-                                match m.version {
-                                    Some(v) => format!("Open version {v}"),
-                                    None => "Open the preview".into(),
-                                },
-                                pal,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| this.open_preview(&p, window, cx),
-                            )),
-                        ),
+            let shown = picture(m).map(|(preview, n, file)| {
+                let big = newest.as_deref() == Some(m.id.as_str());
+                let (w, h) = if big { (280.0, 186.0) } else { (108.0, 72.0) };
+                div()
+                    .id(SharedString::from(format!("said-pic-{}", m.id)))
+                    .relative()
+                    .w(theme::r(w))
+                    .h(theme::r(h))
+                    .rounded(theme::r(10.0))
+                    .overflow_hidden()
+                    .bg(pal.surface)
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_preview(&preview, window, cx)
+                    }))
+                    .child(
+                        img(file)
+                            .size_full()
+                            .rounded(theme::r(10.0))
+                            .object_fit(ObjectFit::Cover),
                     )
-                });
-            if mine {
-                said = said
-                    .rounded(theme::r_row())
-                    .bg(pal.well)
-                    .border(theme::hairline(window))
-                    .border_color(pal.line)
-                    .pl(theme::s12())
-                    .pr(theme::s12())
-                    .py(theme::r(10.0))
-                    .mx(theme::r(-12.0));
-            }
+                    .child(
+                        div()
+                            .absolute()
+                            .left(theme::r(6.0))
+                            .bottom(theme::r(6.0))
+                            .pl(theme::r(6.0))
+                            .pr(theme::r(6.0))
+                            .rounded(theme::r(5.0))
+                            .bg(pal.over_picture().0)
+                            .text_token(theme::SMALL_STRONG)
+                            .text_color(pal.over_picture().1)
+                            .child(n.to_string()),
+                    )
+            });
+            let said = if mine {
+                // Yours: on the right, raised.
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .gap(theme::s8())
+                    .children(shown)
+                    .child(
+                        div()
+                            .max_w(theme::r(470.0))
+                            .rounded(theme::r(16.0))
+                            .rounded_br(theme::r(6.0))
+                            .bg(raised)
+                            .shadow(pal.shadow_key(window))
+                            .pl(theme::r(14.0))
+                            .pr(theme::r(14.0))
+                            .py(theme::r(9.0))
+                            .text_token(theme::BODY)
+                            .text_color(pal.text)
+                            .child(SharedString::from(m.text.clone())),
+                    )
+            } else {
+                // An agent's: on the page, under its name.
+                let to = match m.to.as_str() {
+                    YOU => String::new(),
+                    inline_core::ANYONE => " to any agent".to_string(),
+                    t => format!(" to {t}"),
+                };
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(theme::r(3.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap(theme::s8())
+                            .child(
+                                div()
+                                    .text_token(theme::SMALL_STRONG)
+                                    .text_color(pal.text)
+                                    .child(format!("{}{to}", m.from)),
+                            )
+                            .child(
+                                div()
+                                    .text_token(theme::SMALL)
+                                    .text_color(pal.muted)
+                                    .child(time),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_token(theme::BODY)
+                            .text_color(pal.ink)
+                            .child(SharedString::from(m.text.clone())),
+                    )
+                    .when_some(shown, |el, pic| el.child(div().pt(theme::s4()).child(pic)))
+            };
             talk = talk.child(said);
         }
 
+        // Opening a conversation, or a new message in it, shows the newest.
+        let shown_now = (c.thread.clone(), c.messages.len());
+        if self.messages.talk_shown != shown_now {
+            self.messages.talk_shown = shown_now;
+            self.messages.talk_scroll.scroll_to_bottom();
+            if let (Some(input), Some((_, to))) =
+                (self.messages.page_input.clone(), Self::answer_target(&c))
+            {
+                input.update(cx, |i, cx| {
+                    i.set_placeholder(format!("Write to {to}"), window, cx)
+                });
+            }
+        }
+
         let foot = self.messages.page_input.clone().map(|input| {
-            let thread = c.thread.clone();
+            let empty = input.read(cx).value().trim().is_empty();
+            let on_enter = c.thread.clone();
+            let on_send = c.thread.clone();
+            let breaks = input.clone();
             div()
-                .pt(theme::s24())
-                .flex()
-                .flex_col()
-                .gap(theme::s8())
+                .w_full()
+                .max_w(theme::r(COLUMN))
+                .pt(theme::s8())
+                .pb(theme::s24())
                 .child(
                     div()
-                        .rounded(theme::r_row())
-                        .bg(pal.well)
-                        .border(theme::hairline(window))
-                        .border_color(pal.line)
-                        .pl(theme::r(11.0))
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(theme::s12())
+                        .rounded(theme::r(20.0))
+                        .bg(raised)
+                        .shadow(pal.shadow_lifted(window))
+                        .pl(theme::r(18.0))
                         .pr(theme::r(11.0))
-                        .py(theme::r(9.0))
+                        .py(theme::r(11.0))
                         .min_h(theme::r(58.0))
+                        // Enter sends; Shift+Enter breaks the line.
+                        .capture_action(cx.listener(move |this, a: &Enter, window, cx| {
+                            if !a.secondary {
+                                cx.stop_propagation();
+                                this.send_on_page(&on_enter, window, cx);
+                            }
+                        }))
+                        .capture_key_down(move |ev, window, cx| {
+                            let k = &ev.keystroke;
+                            if k.key == "enter" && k.modifiers.shift && !k.modifiers.control {
+                                breaks.update(cx, |s, cx| s.insert("\n", window, cx));
+                                cx.stop_propagation();
+                            }
+                        })
                         .child(
-                            Input::new(&input)
-                                .appearance(false)
-                                .bordered(false)
-                                .focus_bordered(false)
-                                .p_0()
-                                .text_token(theme::BODY),
+                            div().flex_1().min_w_0().child(
+                                Input::new(&input)
+                                    .appearance(false)
+                                    .bordered(false)
+                                    .focus_bordered(false)
+                                    .p_0()
+                                    .text_token(theme::BODY),
+                            ),
+                        )
+                        // A filled circle with the arrow cut out: the arrow is the box's own colour.
+                        .child(
+                            div()
+                                .id("messages-send")
+                                .flex_none()
+                                .size(theme::r(34.0))
+                                .rounded_full()
+                                .bg(pal.accent)
+                                .opacity(if empty { 0.35 } else { 1.0 })
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .when(!empty, |el| el.cursor_pointer())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.send_on_page(&on_send, window, cx)
+                                }))
+                                .child(
+                                    svg()
+                                        .path(crate::assets::ARROW_UP)
+                                        .size(theme::r(18.0))
+                                        .text_color(raised),
+                                ),
                         ),
-                )
-                .child(
-                    div().flex().items_center().gap(theme::s12()).child(
-                        Button::new("messages-send", "Send", pal)
-                            .kind(ButtonKind::Main)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.send_on_page(&thread, window, cx)
-                            })),
-                    ),
                 )
         });
 
+        let column = |el: gpui::Div| {
+            div()
+                .w_full()
+                .flex()
+                .justify_center()
+                .pl(theme::s24())
+                .pr(theme::s24())
+                .child(el)
+        };
         div()
+            .flex_1()
+            .min_h_0()
             .w_full()
-            .max_w(theme::r(700.0))
-            .pt(theme::s24())
             .flex()
             .flex_col()
+            .child(column(
+                div()
+                    .w_full()
+                    .max_w(theme::r(COLUMN))
+                    .pt(theme::s24())
+                    .child(
+                        div()
+                            .text_token(theme::TITLE)
+                            .text_color(pal.text)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .pt(theme::s4())
+                            .text_token(theme::BODY)
+                            .text_color(pal.muted)
+                            .child(line),
+                    ),
+            ))
             .child(
                 div()
-                    .text_token(theme::TITLE)
-                    .text_color(pal.text)
-                    .child(title),
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(
+                        div()
+                            .id("messages-talk")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.messages.talk_scroll)
+                            .child(
+                                div()
+                                    .min_h_full()
+                                    .flex()
+                                    .flex_col()
+                                    .justify_end()
+                                    .child(column(talk)),
+                            ),
+                    )
+                    // What scrolls up fades under the title instead of being cut.
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(theme::s24())
+                            .bg(linear_gradient(
+                                180.0,
+                                linear_color_stop(pal.shell, 0.0),
+                                linear_color_stop(pal.shell.opacity(0.0), 1.0),
+                            )),
+                    ),
             )
-            .child(
-                div()
-                    .pt(theme::s4())
-                    .pb(theme::s24())
-                    .text_token(theme::BODY)
-                    .text_color(pal.muted)
-                    .child(line),
-            )
-            .child(talk)
-            .children(foot)
+            .children(foot.map(column))
             .into_any_element()
     }
 }
+
+/// The conversation's reading width.
+const COLUMN: f32 = 680.0;
 
 #[cfg(test)]
 mod tests {
