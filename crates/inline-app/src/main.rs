@@ -362,8 +362,35 @@ fn parse_args() -> CliArgs {
     }
 }
 
+/// Writes what happened to the crash log when Inline panics, then lets the usual report run.
+/// A plugin's contained panic is logged without "Inline stopped" at the next start.
+fn record_crashes() {
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let thread = std::thread::current();
+        let what = format!(
+            "{info}\nThread: {}\n\n{}",
+            thread.name().unwrap_or("unnamed"),
+            std::backtrace::Backtrace::force_capture()
+        );
+        inline_core::crash::record(
+            &inline_core::cache_dir(),
+            env!("CARGO_PKG_VERSION"),
+            &what,
+            now,
+            !inline_ui::plugin::containing(),
+        );
+        usual(info);
+    }));
+}
+
 fn main() {
-    let cli = parse_args();
+    record_crashes();
+    let mut cli = parse_args();
 
     // Single-instance check. Bypassable with `--allow-multiple` for isolated tests.
     let _instance_guard = if cli.allow_multiple {
@@ -377,6 +404,7 @@ fn main() {
 
     if !cli.offscreen {
         let _ = clipboard::cleanup_legacy_temp_previews(&std::env::temp_dir());
+        cli.launch.crash_log = inline_core::crash::take_unseen(&inline_core::cache_dir());
     }
 
     let settings_path = cli.settings.unwrap_or_else(AppSettings::default_path);

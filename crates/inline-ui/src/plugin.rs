@@ -151,9 +151,29 @@ pub fn take_stopped() -> Vec<(&'static str, String)> {
         .unwrap_or_default()
 }
 
+thread_local! {
+    static CONTAINING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether plugin code is running inside [`contain`] on this thread: a panic now turns that
+/// plugin off and Inline carries on, so the crash log shouldn't say Inline stopped.
+pub fn containing() -> bool {
+    CONTAINING.with(|c| c.get() > 0)
+}
+
 /// Runs plugin code, turning a panic into the sentence Inline shows.
 pub fn contain<R>(id: &'static str, f: impl FnOnce() -> R) -> Result<R, String> {
-    catch_unwind(AssertUnwindSafe(f)).map_err(|payload| {
+    struct Inside;
+    impl Drop for Inside {
+        fn drop(&mut self) {
+            CONTAINING.with(|c| c.set(c.get().saturating_sub(1)));
+        }
+    }
+    CONTAINING.with(|c| c.set(c.get() + 1));
+    let inside = Inside;
+    let result = catch_unwind(AssertUnwindSafe(f));
+    drop(inside);
+    result.map_err(|payload| {
         let detail = payload
             .downcast_ref::<&str>()
             .map(|s| s.to_string())

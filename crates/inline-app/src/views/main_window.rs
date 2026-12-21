@@ -144,6 +144,8 @@ pub struct LaunchOptions {
     pub bench_gallery: bool,
     /// Runs the performance benchmarks on the open vault and exits (`--bench-4c`).
     pub bench_4c: bool,
+    /// Inline stopped unexpectedly last time, and this is what it wrote (crash.rs).
+    pub crash_log: Option<PathBuf>,
 }
 
 impl Default for LaunchOptions {
@@ -200,6 +202,7 @@ impl Default for LaunchOptions {
             start_needs_expanded: false,
             bench_gallery: false,
             bench_4c: false,
+            crash_log: None,
         }
     }
 }
@@ -624,7 +627,17 @@ impl MainWindow {
             tier2: tier2.running,
             tools: tools::ToolsUi::default(),
             _tier2_subscriptions: tier2_subscriptions,
-            startup_notes: tier2.notes,
+            startup_notes: opts
+                .crash_log
+                .iter()
+                .map(|log| {
+                    format!(
+                        "Inline stopped unexpectedly last time. What happened is written in {}.",
+                        log.display()
+                    )
+                })
+                .chain(tier2.notes)
+                .collect(),
             home,
             page,
             thumbs,
