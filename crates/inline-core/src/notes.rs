@@ -1446,6 +1446,61 @@ impl Vault {
         self.edit_note_part_inner(spec, index, None, text)
     }
 
+    /// Keeps a picture beside a note without touching its text, for the note page to put
+    /// where you are writing. Gives back the line that shows it: `![](<note>/<file>)`.
+    pub fn add_note_picture(&self, spec: &str, image: ImageInput) -> Result<String> {
+        let lock = self.write_lock()?;
+        let note = self.find_note(spec)?;
+        let mut names = Names::new(self);
+        let (change, file) = self.note_image(&mut names, &note.name, &image)?;
+        self.commit_locked(
+            &lock,
+            "add_note_picture",
+            Vec::new(),
+            vec![note.id.clone()],
+            vec![change],
+            None,
+        )?;
+        Ok(format!("![]({}/{file})", note.name))
+    }
+
+    /// Writes a note's whole text, as the note page does while you write in it. `expected` is
+    /// the text the editor started from: if the file's text is no longer that (something
+    /// else wrote to it meanwhile), it refuses with [`Error::Conflict`] and writes nothing.
+    /// The frontmatter keeps its fields.
+    pub fn set_note_body_checked(&self, spec: &str, expected: &str, text: &str) -> Result<Saved> {
+        let lock = self.write_lock()?;
+        let mut n = self.find_note(spec)?;
+        let original = self.current_doc_bytes(&n.rel, &n.doc)?;
+        if n.body() != expected {
+            return Err(Error::Conflict(
+                "This note changed on disk while you were writing in it.".into(),
+            ));
+        }
+        let trimmed = text.trim_end();
+        let new_body = if trimmed.is_empty() {
+            String::new()
+        } else {
+            format!("{trimmed}\n")
+        };
+        if new_body == n.body() {
+            return Ok(self.note_saved(&n, None, "Nothing to change.".into()));
+        }
+        n.doc.body = new_body;
+        let op = self.commit_locked(
+            &lock,
+            "edit_note",
+            Vec::new(),
+            vec![n.id.clone()],
+            vec![
+                Change::write(n.rel.clone(), n.doc.to_text()?)
+                    .if_unchanged(Some(sha256_hex(original.as_bytes()))),
+            ],
+            None,
+        )?;
+        Ok(self.note_saved(&n, Some(op), "Saved.".into()))
+    }
+
     /// Optimistic-concurrency version of [`Vault::edit_note_part`]: verifies that part `index`
     /// still matches the Markdown entries the editor saw before writing, refusing with
     /// [`Error::Conflict`] if the entry changed or shifted externally.

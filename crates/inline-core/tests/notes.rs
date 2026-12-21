@@ -945,3 +945,59 @@ fn a_deleted_note_is_gone_until_undo() {
     assert_eq!(back.title(), "Short lived");
     assert!(back.body().contains("Words"));
 }
+
+#[test]
+fn a_note_is_written_whole_and_refuses_when_it_changed_meanwhile() {
+    let w = World::new();
+    let v = w.vault();
+    let id = w.note(note("Warm, dimmable.", None));
+    let path = PathBuf::from(v.note_show(&id).unwrap().summary.path);
+    let seen = v.find_note(&id).unwrap().body().to_string();
+
+    // Anything you write, anywhere in it.
+    v.set_note_body_checked(&id, &seen, "Warm, **dimmable**, clamps on.\n\n- Under 60")
+        .unwrap();
+    let n = v.find_note(&id).unwrap();
+    assert_eq!(n.body(), "Warm, **dimmable**, clamps on.\n\n- Under 60\n");
+    assert!(fs::read_to_string(&path).unwrap().starts_with("---\n"));
+
+    // Something else adds to it while you write: nothing of either is lost.
+    let mine = n.body().to_string();
+    v.append_note(&format!("id:{id}"), "From Quick capture.", None)
+        .unwrap();
+    let after_append = fs::read_to_string(&path).unwrap();
+    assert!(matches!(
+        v.set_note_body_checked(&id, &mine, "Mine, written over it."),
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(fs::read_to_string(&path).unwrap(), after_append);
+
+    // The same text again writes nothing.
+    let now = v.find_note(&id).unwrap().body().to_string();
+    let same = v.set_note_body_checked(&id, &now, &now).unwrap();
+    assert!(same.op.is_none());
+}
+
+#[test]
+fn a_pasted_picture_is_kept_beside_the_note_and_its_line_comes_back() {
+    let w = World::new();
+    let v = w.vault();
+    let id = w.note(note("Lamp.", None));
+    let before = v.find_note(&id).unwrap().body().to_string();
+    let line = v
+        .add_note_picture(&id, ImageInput::Bytes(PNG.to_vec()))
+        .unwrap();
+    let n = v.find_note(&id).unwrap();
+    assert_eq!(
+        n.body(),
+        before,
+        "the text waits for the page to put the line in"
+    );
+    let rel = line.trim_start_matches("![](").trim_end_matches(')');
+    assert!(line.starts_with("![]("));
+    let notes_dir = PathBuf::from(v.note_show(&id).unwrap().summary.path)
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    assert_eq!(fs::read(notes_dir.join(rel)).unwrap(), PNG);
+}
