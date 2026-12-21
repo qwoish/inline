@@ -759,3 +759,75 @@ impl MainWindow {
             .into_any_element()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use inline_core::Answer;
+
+    fn msg(id: &str, from: &str, to: &str, answered_by: &[&str]) -> Message {
+        Message {
+            id: id.into(),
+            thread: "T".into(),
+            reply_to: None,
+            from: from.into(),
+            to: to.into(),
+            project: None,
+            created: String::new(),
+            text: String::new(),
+            preview: None,
+            version: None,
+            answered: answered_by
+                .iter()
+                .map(|b| Answer {
+                    by: (*b).into(),
+                    at: String::new(),
+                    replied: false,
+                    rel: String::new(),
+                })
+                .collect(),
+            rel: String::new(),
+        }
+    }
+
+    fn conv(messages: Vec<Message>) -> Conversation {
+        Conversation {
+            thread: "T".into(),
+            waiting: messages.iter().any(Message::is_open),
+            messages,
+        }
+    }
+
+    #[test]
+    fn writing_into_a_conversation_goes_to_whoever_wrote_last_that_isnt_you() {
+        let c = conv(vec![
+            msg("1", "codex", "claude-code", &["claude-code"]),
+            msg("2", "claude-code", "codex", &[]),
+            msg("3", "you", "codex", &[]),
+        ]);
+        assert_eq!(
+            MainWindow::answer_target(&c),
+            Some(("2".into(), "claude-code".into()))
+        );
+        // Only you wrote: it goes to whom you wrote to.
+        let mine = conv(vec![msg("1", "you", "codex", &[])]);
+        assert_eq!(
+            MainWindow::answer_target(&mine),
+            Some(("1".into(), "codex".into()))
+        );
+    }
+
+    #[test]
+    fn only_what_is_open_and_for_you_waits() {
+        let answered = conv(vec![msg("1", "codex", "you", &["you"])]);
+        assert!(waiting_for_you(&answered).is_none());
+        let between = conv(vec![msg("1", "codex", "claude-code", &[])]);
+        assert!(waiting_for_you(&between).is_none());
+        let open = conv(vec![
+            msg("1", "codex", "you", &["you"]),
+            msg("2", "codex", "you", &[]),
+        ]);
+        assert_eq!(waiting_for_you(&open).map(|m| m.id.as_str()), Some("2"));
+        assert_eq!(others(&open), vec!["codex".to_string()]);
+    }
+}

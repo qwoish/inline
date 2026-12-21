@@ -67,6 +67,9 @@ pub struct PreviewView {
     pair: Area,
     focus: FocusHandle,
     busy: bool,
+    /// The conversation opens at its newest message.
+    talk_scroll: gpui::ScrollHandle,
+    said_count: usize,
 }
 
 impl EventEmitter<PreviewEvent> for PreviewView {}
@@ -108,6 +111,8 @@ impl PreviewView {
             pair: Rc::new(Cell::new(None)),
             focus: cx.focus_handle(),
             busy: false,
+            talk_scroll: gpui::ScrollHandle::new(),
+            said_count: 0,
         };
         me.read_again();
         me
@@ -140,6 +145,11 @@ impl PreviewView {
             .conversation(&self.preview.id)
             .map(|c| c.messages)
             .unwrap_or_default();
+        // Something new was said: the conversation shows its end.
+        if self.said.len() != self.said_count {
+            self.said_count = self.said.len();
+            self.talk_scroll.scroll_to_bottom();
+        }
         let from = self.preview.from.clone();
         self.listening = self
             .vault
@@ -778,6 +788,7 @@ impl PreviewView {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
+                            .track_scroll(&self.talk_scroll)
                             .child(talk),
                     )
                     .child(foot),
