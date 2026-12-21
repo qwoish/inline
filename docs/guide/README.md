@@ -26,7 +26,8 @@ Run `Inline-Setup-<version>.exe` and say yes. Setup:
 It never touches your vault or settings. Setup isn't signed yet, so Windows SmartScreen may warn the first time:
 choose **More info**, then **Run anyway**.
 
-Running Setup again over an installed Inline updates it; one older than what's installed is refused. For scripts:
+Running Setup again over an installed Inline updates it; one older than what's installed is refused. An open Inline is
+asked to save and quit first (one from before 0.11.1 you quit yourself, from its icon by the clock). For scripts:
 `Inline-Setup-<version>.exe --quiet --no-launch` asks nothing and says how it went in its exit code.
 
 ## The first start
@@ -34,6 +35,12 @@ Running Setup again over an installed Inline updates it; one older than what's i
 The first time Inline opens, a short tour walks through it: your profiles, connecting your AI tools, catching things
 from anywhere, Knock, your library, and where your files are. Skip or Esc leaves at any point. To see it again:
 **Settings › General › Show the tour again**.
+
+## Closing and quitting
+
+The window's X puts Inline away by the clock, so its hotkeys and Quick capture keep working. The Show hotkey, its icon
+there or the Start menu brings it back as you left it. To end it, right-click the icon and pick **Quit**. If something
+you wrote can't be saved, Inline shows it to you first.
 
 ## Connect your AI tools
 
@@ -96,8 +103,9 @@ places.
 The vault is plain files you can open, back up or sync like any other folder. **Settings › Your files** shows each place
 with a button to open it.
 
-To keep the vault somewhere else, quit Inline, move the folder, and add a line such as `vault = 'C:\Users\you\OneDrive\Inline'`
-at the top of `settings.toml`. Inline, `inl` and every connected AI tool then use that folder.
+To keep the vault somewhere else, quit Inline from its icon by the clock, move the folder, and add a line such as
+`vault = 'C:\Users\you\OneDrive\Inline'` at the top of `settings.toml`. Inline, `inl` and every connected AI tool then
+use that folder. If it's ever not there, such as on a drive that isn't connected, Inline lets you pick another.
 
 ## Copies of the vault
 
