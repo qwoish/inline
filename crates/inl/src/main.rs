@@ -631,6 +631,22 @@ enum SetupCmd {
         #[arg(long, hide = true)]
         claude_dir: Option<PathBuf>,
     },
+    /// Give Codex Inline's tools (config.toml) and tell it to run inl start first (AGENTS.md).
+    Codex {
+        #[arg(long)]
+        yes: bool,
+        /// Codex's folder, if not ~/.codex (for testing).
+        #[arg(long, hide = true)]
+        codex_dir: Option<PathBuf>,
+    },
+    /// Give Cursor Inline's tools (~/.cursor/mcp.json).
+    Cursor {
+        #[arg(long)]
+        yes: bool,
+        /// Cursor's folder, if not ~/.cursor (for testing).
+        #[arg(long, hide = true)]
+        cursor_dir: Option<PathBuf>,
+    },
     /// Print the MCP config block for any other MCP tool.
     McpSnippet,
     /// Write the short "run inl start first" block into <folder>/AGENTS.md.
@@ -1293,6 +1309,16 @@ fn run(cli: Cli) -> Result<i32, Error> {
                 open()?;
                 let plan = setup::claude_code(&paths, &exe()?, !no_mcp)?;
                 show_plan(&plan, yes)?;
+            }
+            SetupCmd::Codex { yes, codex_dir } => {
+                open()?;
+                let dir = codex_dir.unwrap_or_else(|| inline_core::home().join(".codex"));
+                show_plan(&setup::codex(&dir, &exe()?)?, yes)?;
+            }
+            SetupCmd::Cursor { yes, cursor_dir } => {
+                open()?;
+                let dir = cursor_dir.unwrap_or_else(|| inline_core::home().join(".cursor"));
+                show_plan(&setup::cursor(&dir, &exe()?)?, yes)?;
             }
             SetupCmd::McpSnippet => {
                 println!("{}", setup::mcp_snippet(&exe()?));

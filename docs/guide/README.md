@@ -1,0 +1,115 @@
+# Using Inline
+
+Inline keeps one set of guidance that every AI tool you use follows, and a place beside it for your notes,
+pictures, boards and the agents working for you. It runs on Windows 10 and 11, for one user, without admin rights.
+It never calls an AI model and never goes online by itself.
+
+- [Install](#install)
+- [The first start](#the-first-start)
+- [Connect your AI tools](#connect-your-ai-tools)
+- [Updates](#updates)
+- [A portable copy](#a-portable-copy)
+- [Where your files are](#where-your-files-are)
+- [Copies of the vault](#copies-of-the-vault)
+- [If Inline stops unexpectedly](#if-inline-stops-unexpectedly)
+- [Uninstall](#uninstall)
+
+## Install
+
+Run `Inline-Setup-<version>.exe` and say yes. Setup:
+
+- puts Inline in `%LOCALAPPDATA%\Programs\Inline` (Inline, `inl`, the font licences and the uninstaller);
+- adds Inline to the Start menu;
+- puts that folder on your PATH, so `inl` works in any terminal you open from now on;
+- adds Inline to Windows' Installed apps.
+
+It never touches your vault or settings. Setup isn't signed yet, so Windows SmartScreen may warn the first time:
+choose **More info**, then **Run anyway**.
+
+Running Setup again over an installed Inline updates it; one older than what's installed is refused. For scripts:
+`Inline-Setup-<version>.exe --quiet --no-launch` asks nothing and says how it went in its exit code.
+
+## The first start
+
+The first time Inline opens, a short tour walks through it: your profiles, connecting your AI tools, catching things
+from anywhere, Knock, your library, and where your files are. Skip or Esc leaves at any point. To see it again:
+**Settings › General › Show the tour again**.
+
+## Connect your AI tools
+
+Connecting makes a tool read your profiles at the start of every task, and gives it Inline's tools (search, load a
+profile, add a rule and so on). Inline shows the exact change first and keeps a copy of every file it changes, next to
+it, named `<file>.inline-backup-<time>`.
+
+- **In the app:** step 2 of the tour ticks the tools it finds on this PC; replay the tour to do it later. **Settings ›
+  Agents** connects Claude Code and copies what connects the others.
+- **In a terminal:** each command prints the change; add `--yes` to make it.
+
+| Tool | Command | What changes |
+|---|---|---|
+| Claude Code | `inl setup claude-code` | Inline's MCP server, and a SessionStart hook that gives every session Main |
+| Codex | `inl setup codex` | `[mcp_servers.inline]` in `~\.codex\config.toml`, and a short block in `~\.codex\AGENTS.md` |
+| Cursor | `inl setup cursor` | `inline` under `mcpServers` in `~\.cursor\mcp.json` |
+| Any MCP tool | `inl setup mcp-snippet` | Nothing: prints the block to paste into its MCP settings |
+| A project's agents | `inl setup agents-md <folder>` | A short "run inl start first" block in `<folder>\AGENTS.md` |
+
+Restart the tool afterwards so it reads its settings again.
+
+## Updates
+
+Inline updates from a folder you pick, such as a shared folder or one OneDrive syncs. Nothing is downloaded from the
+internet.
+
+1. Put a release in the folder: `Inline-Setup-<version>.exe` and `latest.json`, as a release build writes them in
+   `dist\`.
+2. In **Settings › General › Updates**, choose that folder.
+
+Inline looks there when it starts and once a day, and says once when a newer version is waiting. **Update to
+<version> and restart** copies the setup out of the folder, checks it against the SHA-256 in `latest.json`, makes a copy
+of your vault, then hands over to the setup, which waits for Inline to close, updates it and opens it again. A setup
+that doesn't match its SHA-256 is refused and nothing changes.
+
+## A portable copy
+
+Unzip `Inline-<version>-portable.zip` anywhere, a USB stick included, and run `Inline.exe` from it. The file named
+`portable` beside `Inline.exe` keeps everything in that folder:
+
+- `data\` holds the settings, themes, cache and thumbnails;
+- `vault\` holds the vault, unless you pick another one in Settings;
+- `vault copies\` holds the copies of the vault.
+
+`inl.exe` beside it follows the same rule, so agents started from there reach the same vault. A portable copy doesn't
+start at login, since its drive may not be there. To update it, quit Inline and unzip the newer zip over the folder;
+your `data`, `vault` and copies stay. Delete the `portable` file to make it an ordinary copy that uses the usual
+places.
+
+## Where your files are
+
+| What | Installed | Portable |
+|---|---|---|
+| Your vault: profiles, notes, pictures, boards | `%USERPROFILE%\Inline` | `vault\` |
+| Copies of the vault | `%USERPROFILE%\Inline copies` | `vault copies\` |
+| Settings and themes | `%APPDATA%\Inline\settings.toml`, `%APPDATA%\Inline\themes` | `data\` |
+| Cache, thumbnails and the crash log (safe to delete) | `%LOCALAPPDATA%\Inline` | `data\cache`, `data\thumbs` |
+| The programs | `%LOCALAPPDATA%\Programs\Inline` | beside the `portable` file |
+
+The vault is plain files you can open, back up or sync like any other folder. **Settings › Your files** shows each place
+with a button to open it.
+
+## Copies of the vault
+
+A copy is a zip of the vault without its undo history (`.inline\history`), made before every update and whenever you
+ask: **Settings › Your files › Make a copy now**, or `inl snapshot` in a terminal (`--into <folder>` for somewhere
+else, `--keep <n>` for how many to keep). The newest three are kept. To go back to one, quit Inline, move your vault
+folder aside, and unzip the copy in its place.
+
+## If Inline stops unexpectedly
+
+Inline writes what happened to `crash.log` in its cache folder and says so the next time it starts. The log holds the
+version, the time and where in Inline's code it stopped. `inl --version` says which version you have.
+
+## Uninstall
+
+Use **Installed apps** in Windows Settings, or run `Uninstall Inline.exe` in `%LOCALAPPDATA%\Programs\Inline`. It takes
+away the programs, the Start menu entry, the PATH entry and the Installed apps entry. Your vault, its copies, your
+settings and what you connected in your AI tools stay; remove those yourself if you want them gone.
