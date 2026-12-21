@@ -259,12 +259,18 @@ fn put(path: &Path, data: &[u8]) -> Result<()> {
 pub fn tidy(dir: &Path) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     for e in rd.flatten() {
-        let name = e.file_name().to_string_lossy().to_lowercase();
-        let ext = name.rsplit('.').next().unwrap_or("");
-        if ext.starts_with("old") && ext[3..].chars().all(|c| c.is_ascii_digit()) {
+        if moved_aside(&e.path()) {
             let _ = fs::remove_file(e.path());
         }
     }
+}
+
+/// A file [`put`] moved aside: `name.old<N>`.
+fn moved_aside(p: &Path) -> bool {
+    p.extension()
+        .map(|x| x.to_string_lossy().to_lowercase())
+        .and_then(|x| x.strip_prefix("old").map(str::to_string))
+        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// Installs `payload` into `target`, with `stub` (Setup without its payload) as the
@@ -293,6 +299,8 @@ pub fn install(
     }
     put(&target.uninstaller(), stub)?;
     put(&target.dir.join(VERSION_FILE), payload.version.as_bytes())?;
+    // What was moved aside and isn't running goes now; what is running goes next time.
+    tidy(&target.dir);
 
     if let Some(path) = path_with(&sys.user_path()?, &target.dir) {
         sys.set_user_path(&path)?;
@@ -333,24 +341,35 @@ pub fn uninstall(target: &Target, sys: &mut dyn System) -> Result<Vec<PathBuf>> 
     if lnk.exists() {
         fs::remove_file(&lnk).map_err(|e| Error::io(lnk.display(), e))?;
     }
+    // The folder is Inline's own, so every file in it goes, whatever version put it there.
+    // A program moved aside that something still runs goes once the uninstaller exits.
+    let me = target.uninstaller();
     let mut left = Vec::new();
-    let ours = [APP_EXE, INL_EXE, VERSION_FILE, "OFL-Geist.txt"];
-    for name in ours {
-        let p = target.dir.join(name);
-        if p.exists()
-            && let Err(e) = fs::remove_file(&p)
-        {
-            return Err(if e.kind() == std::io::ErrorKind::PermissionDenied {
-                Error::Busy(format!(
+    let files: Vec<PathBuf> = fs::read_dir(&target.dir)
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                .map(|e| e.path())
+                .collect()
+        })
+        .unwrap_or_default();
+    for p in files {
+        if p == me {
+            continue;
+        }
+        if let Err(e) = fs::remove_file(&p) {
+            if moved_aside(&p) {
+                left.push(p);
+            } else if e.kind() == std::io::ErrorKind::PermissionDenied {
+                return Err(Error::Busy(format!(
                     "{} is in use. Quit Inline from the tray, then try again.",
                     p.display()
-                ))
+                )));
             } else {
-                Error::io(p.display(), e)
-            });
+                return Err(Error::io(p.display(), e));
+            }
         }
     }
-    let me = target.uninstaller();
     if me.exists() {
         left.push(me);
     }
@@ -488,7 +507,7 @@ mod tests {
         assert!(e.uninstall.contains("--uninstall"));
 
         // An update replaces the program even while the old one runs: it moves aside, and
-        // the next install tidies it away.
+        // is removed straight after when nothing runs it (else by the next install).
         fs::write(target.dir.join("inl.old7"), b"left from before").unwrap();
         let path_before = sys.path.clone();
         let up = install(&target, &payload("0.12.0"), b"stub", false, &mut sys).unwrap();
@@ -496,8 +515,6 @@ mod tests {
         assert_eq!(fs::read(target.app()).unwrap(), b"app 0.12.0");
         assert_eq!(sys.path, path_before);
         assert!(!target.dir.join("inl.old7").exists());
-        assert!(target.dir.join("Inline.old0").exists());
-        tidy(&target.dir);
         assert!(!target.dir.join("Inline.old0").exists());
 
         // An older one is refused and changes nothing.
@@ -505,8 +522,16 @@ mod tests {
         assert!(err.to_string().contains("newer than 0.11.0"), "{err}");
         assert_eq!(fs::read(target.app()).unwrap(), b"app 0.12.0");
 
+        // Uninstall takes every file of Inline's, also ones a later version added.
+        fs::write(target.dir.join("FONTS-later.txt"), b"x").unwrap();
         let left = uninstall(&target, &mut sys).unwrap();
         assert_eq!(left, [target.uninstaller(), target.dir.clone()]);
+        let rest: Vec<_> = fs::read_dir(&target.dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        assert_eq!(rest, [target.uninstaller()]);
         assert!(!target.app().exists() && !target.shortcut().exists());
         assert_eq!(sys.entry, None);
         assert_eq!(sys.path, r"C:\tools");

@@ -306,9 +306,14 @@ pub fn delete_after_exit(paths: &[PathBuf]) {
             cmd.push_str(&format!(" & del /f /q \"{q}\""));
         }
     }
+    // Not in the folder it removes, and holding none of Setup's output handles.
     let _ = std::process::Command::new("cmd")
         .arg("/c")
         .raw_arg(&cmd)
+        .current_dir(std::env::temp_dir())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
 }
