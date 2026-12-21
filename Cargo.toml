@@ -1,10 +1,11 @@
 [workspace]
 resolver = "3"
 members = ["crates/inline-core", "crates/inline-ui", "crates/inl", "crates/inline-app", "crates/inline-setup"]
+exclude = ["vendor"]
 
 [workspace.package]
 edition = "2024"
-version = "0.11.0"
+version = "0.11.1"
 license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
@@ -46,15 +47,31 @@ windows = { version = "0.61.3", features = [
     "Win32_Media_Multimedia",
     "Win32_System_Com",
     "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_Debug",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_System_Time",
+    "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+# The published 0.5.1 with a few fixes of ours; see vendor/gpui-component/INLINE.md.
+[patch.crates-io]
+gpui-component = { path = "vendor/gpui-component" }
 
 [profile.release]
 codegen-units = 1
 lto = "thin"
+# Function names and lines for crash.log, in a file of their own that `the test kit package` keeps
+# (dist/symbols) and nobody has to download.
+debug = "line-tables-only"
+split-debuginfo = "packed"
+
+# Other people's crates keep their function names there but not their lines, or linking takes
+# minutes longer.
+[profile.release.package."*"]
+debug = false

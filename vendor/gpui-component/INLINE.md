@@ -1,0 +1,12 @@
+# gpui-component 0.5.1, with Inline's fixes
+
+This is the crate as published on crates.io (Apache-2.0), used through `[patch.crates-io]` in the root
+`Cargo.toml`. Every change is marked `INLINE:` in the source:
+
+- `src/input/state.rs`, `src/input/movement.rs`: the cursor never lands inside a character. A click is worked out
+  from the last drawn frame, so a click straight after typing an emoji could, and that stopped the app.
+- `src/input/state.rs`: the selection while composing (IME) counts from the composed text.
+- `src/highlighter/highlighter.rs`: an injected node (a paragraph's bold and links) is parsed once for each text,
+  not once for each line on screen, and not at all over 128 KB.
+
+Moving to a newer gpui-component: take the new crate, check whether these are fixed there, and carry over what isn't.
