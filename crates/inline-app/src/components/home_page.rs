@@ -76,6 +76,7 @@ impl RenderOnce for HomePage {
             )
             .child(
                 div()
+                    .relative()
                     .w_full()
                     .h(theme::go_input_height())
                     .px(theme::s16())
@@ -98,7 +99,8 @@ impl RenderOnce for HomePage {
                             .text_token(theme::LEAD)
                             .text_color(pal.text)
                             .child(crate::components::plain_input(&self.catch, theme::LEAD)),
-                    ),
+                    )
+                    .child(crate::components::tour::mark("capture")),
             )
             .when(!self.recent.is_empty() || !self.places.is_empty(), |el| {
                 el.child(heading("Where you left off"))

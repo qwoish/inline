@@ -51,6 +51,7 @@ mod projects;
 mod saved;
 mod shell;
 mod tools;
+mod tour;
 mod workflows;
 
 /// How many notes and saved things Inline remembers as touched last.
@@ -146,6 +147,8 @@ pub struct LaunchOptions {
     pub bench_4c: bool,
     /// Inline stopped unexpectedly last time, and this is what it wrote (crash.rs).
     pub crash_log: Option<PathBuf>,
+    /// Starts the tour at this step (`--tour <step>`), for pictures of it.
+    pub start_tour: Option<usize>,
 }
 
 impl Default for LaunchOptions {
@@ -203,6 +206,7 @@ impl Default for LaunchOptions {
             bench_gallery: false,
             bench_4c: false,
             crash_log: None,
+            start_tour: None,
         }
     }
 }
@@ -313,6 +317,10 @@ pub struct MainWindow {
     _tier2_subscriptions: Vec<gpui::Subscription>,
     /// Said once the window is up, such as a plugin turned off at launch.
     startup_notes: Vec<String>,
+    /// The first-start tour, when it's showing.
+    tour: tour::TourUi,
+    /// What the update folder holds.
+    updates: tour::UpdateUi,
     home: HomeModel,
     page: PageModel,
     thumbs: ThumbCache,
@@ -638,6 +646,8 @@ impl MainWindow {
                 })
                 .chain(tier2.notes)
                 .collect(),
+            tour: tour::TourUi::default(),
+            updates: tour::UpdateUi::default(),
             home,
             page,
             thumbs,
@@ -811,6 +821,16 @@ impl MainWindow {
             this.show_tab(window, cx);
         }
         drop(startup_batch);
+
+        this.watch_for_updates(cx);
+        // The tour shows on the first start, and at a step for pictures (`--tour <step>`).
+        let tour_at = opts.start_tour.or((!this.settings.tour_seen).then_some(0));
+        if let Some(step) = tour_at {
+            this.start_tour(window, cx);
+            if step > 0 {
+                this.tour_go(step, window, cx);
+            }
+        }
 
         if opts.start_review && this.active_page == ActivePage::Profile {
             this.review_mode = this.page.review_count() > 0;
@@ -1989,6 +2009,19 @@ impl MainWindow {
             claude_preview: self.claude_preview.clone(),
             claude_error: self.claude_error.clone(),
             plugins: self.plugin_settings(),
+            version: tour::VERSION.to_string(),
+            update_folder: self.settings.update_folder.as_ref().map(PathBuf::from),
+            update: self
+                .updates
+                .line
+                .clone()
+                .unwrap_or(settings_page::UpdateLine::Unknown),
+            copies_dir: inline_core::copies::default_copies_dir(self.vault.root()),
+            newest_copy: shown
+                .iter()
+                .any(|s| s.id == "copies")
+                .then(|| self.newest_copy())
+                .flatten(),
         };
         let on_change: settings_page::ChangeHandler =
             Rc::new(cx.listener(|this, c: &settings_page::Change, window, cx| {
@@ -2171,6 +2204,26 @@ impl MainWindow {
                 if let Err(e) = platform::reveal_in_explorer(&path) {
                     self.push_toast(e, None, None, cx);
                 }
+                return;
+            }
+            Change::PickUpdateFolder => {
+                self.pick_update_folder(window, cx);
+                return;
+            }
+            Change::CheckUpdates => {
+                self.check_updates(false, cx);
+                return;
+            }
+            Change::UpdateNow => {
+                self.update_now(cx);
+                return;
+            }
+            Change::ShowTour => {
+                self.start_tour(window, cx);
+                return;
+            }
+            Change::MakeCopy => {
+                self.make_copy_now(cx);
                 return;
             }
             Change::MakeTheme => match self.make_theme() {
@@ -4754,6 +4807,7 @@ impl Render for MainWindow {
                     .child(content),
             )
             .children(viewer)
+            .child(crate::components::tour::mark("page"))
             .bg(pal.shell)
             .rounded_tl(theme::r_page())
             .border_t(theme::hairline(window))
@@ -4885,6 +4939,7 @@ impl Render for MainWindow {
             .when_some(self.render_make_menu(window, cx), |el, m| el.child(m))
             .when_some(self.render_profile_naming(window, cx), |el, m| el.child(m))
             .when_some(self.render_settings_float(window, cx), |el, m| el.child(m))
+            .when_some(self.render_tour(window, cx), |el, m| el.child(m))
             .when_some(self.render_list_drag(cx), |el, m| el.child(m))
             .when(!self.toasts.is_empty(), |el| {
                 el.child(
@@ -4898,7 +4953,7 @@ impl Render for MainWindow {
     }
 }
 
-const INSTALL_INL_FIRST: &str = "Install inl first (cargo install --path crates/inl). Inline won't point Claude Code at a Cargo target folder.";
+const INSTALL_INL_FIRST: &str = "Inline can't find inl.exe beside it or on PATH. Install Inline with Inline-Setup.exe (or cargo install --path crates/inl), then try again.";
 
 /// The `inl` path to put in copied snippets: the hooked one, an installed one, or plain `inl`.
 fn inl_exe_for_snippets() -> PathBuf {

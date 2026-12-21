@@ -608,6 +608,10 @@ impl MainWindow {
     ) -> bool {
         let key = ev.keystroke.key.as_str();
         let mods = ev.keystroke.modifiers;
+        if key == "escape" && self.tour_running() {
+            self.end_tour(window, cx);
+            return true;
+        }
         if key == "escape" && self.make.open {
             self.make.open = false;
             cx.notify();

@@ -117,6 +117,13 @@ pub struct AppSettings {
     /// Hours without a word before an agent goes to Earlier on the Knock page.
     pub earlier_after_hours: u32,
     pub motion: Motion,
+    /// The first-start tour was seen (or skipped). A settings file from before the tour
+    /// counts as seen; only a first start without one shows it.
+    pub tour_seen: bool,
+    /// The folder Inline looks in for a newer version (`latest.json`). Unset: no updates.
+    pub update_folder: Option<String>,
+    /// When Inline last looked there, in seconds since 1970, so it looks once a day.
+    pub update_checked: u64,
 }
 
 impl Default for AppSettings {
@@ -148,6 +155,9 @@ impl Default for AppSettings {
             keep_days: inline_core::KEEP_DAYS as u32,
             earlier_after_hours: (inline_core::QUIET_AFTER_MS / 3_600_000) as u32,
             motion: Motion::FollowWindows,
+            tour_seen: true,
+            update_folder: None,
+            update_checked: 0,
         }
     }
 }
@@ -162,7 +172,11 @@ impl AppSettings {
 
     pub fn load(path: &Path) -> Self {
         let Ok(text) = fs::read_to_string(path) else {
-            return Self::default();
+            // No settings yet: the first start, so the tour shows.
+            return Self {
+                tour_seen: false,
+                ..Self::default()
+            };
         };
         let mut s: Self = toml::from_str(&text).unwrap_or_default();
         s.ui_scale = s.ui_scale.clamp(0.90, 1.50);
@@ -188,6 +202,7 @@ impl AppSettings {
         s.snip_hotkey = s.snip_hotkey.filter(|h| !h.trim().is_empty());
         s.theme_night = s.theme_night.filter(|t| !t.trim().is_empty());
         s.theme_day = s.theme_day.filter(|t| !t.trim().is_empty());
+        s.update_folder = s.update_folder.filter(|t| !t.trim().is_empty());
         s.keep_days = s.keep_days.min(3650);
         s.earlier_after_hours = s.earlier_after_hours.clamp(1, 24 * 7);
         if !s.reopen_tabs {
@@ -334,6 +349,20 @@ pub const SETTINGS: &[SettingInfo] = &[
         "restore session pages",
     ),
     info(
+        "updates",
+        Group::General,
+        "Updates",
+        "Inline looks in a folder you pick for a newer version, when it starts and once a day, and asks before it updates. Nothing goes online.",
+        "update upgrade version new release install folder",
+    ),
+    info(
+        "tour",
+        Group::General,
+        "Tour",
+        "The short walk through Inline from the first start.",
+        "tour help start welcome guide introduction tutorial",
+    ),
+    info(
         "snip_hotkey",
         Group::Capture,
         "Snip hotkey",
@@ -439,6 +468,13 @@ pub const SETTINGS: &[SettingInfo] = &[
         "files location storage folder",
     ),
     info(
+        "copies",
+        Group::Data,
+        "Copies of the vault",
+        "A zip of the vault, made before every update and when you ask. The newest three are kept.",
+        "backup snapshot copy zip restore",
+    ),
+    info(
         "settings_file",
         Group::Data,
         "Settings file",
@@ -539,6 +575,9 @@ mod tests {
             keep_days: 0,
             earlier_after_hours: 24,
             motion: Motion::Less,
+            tour_seen: true,
+            update_folder: Some(r"C:\Shared\Inline releases".into()),
+            update_checked: 1_766_327_405,
         };
         s.save(&path).unwrap();
         let loaded = AppSettings::load(&path);
@@ -547,6 +586,7 @@ mod tests {
         assert_eq!(loaded.plugins_off, ["snip"]);
         assert_eq!((loaded.tab, loaded.tabs.len()), (1, 1));
         assert_eq!(loaded.theme_night.as_deref(), Some("Slate"));
+        assert_eq!(loaded.update_checked, 1_766_327_405);
         assert!(!loaded.attach_copied);
         assert_eq!((loaded.keep_days, loaded.earlier_after_hours), (0, 24));
         assert_eq!(loaded.motion, Motion::Less);
@@ -630,6 +670,26 @@ mod old_files {
         };
         s.save(&path).unwrap();
         assert!((AppSettings::load(&path).ui_scale - 0.9).abs() < 0.001);
+    }
+
+    #[test]
+    fn the_tour_shows_only_on_a_first_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        let first = AppSettings::load(&path);
+        assert!(!first.tour_seen && first.update_folder.is_none());
+        // Someone who used Inline before the tour isn't shown it unasked.
+        fs::write(&path, "appearance = \"night\"\nupdate_folder = \" \"\n").unwrap();
+        let before = AppSettings::load(&path);
+        assert!(before.tour_seen);
+        assert_eq!(before.update_folder, None);
+        let mut s = first;
+        s.tour_seen = true;
+        s.update_folder = Some(r"C:\Users\Zoë\OneDrive\Inline releases".into());
+        s.save(&path).unwrap();
+        let again = AppSettings::load(&path);
+        assert!(again.tour_seen);
+        assert_eq!(again.update_folder, s.update_folder);
     }
 
     #[test]
@@ -747,6 +807,9 @@ mod old_files {
         assert_eq!(ids("Font"), ["note_size", "ui_scale"]);
         assert_eq!(ids("clipboard"), ["attach_copied", "plugins"]);
         assert_eq!(ids("shortcut screen"), ["snip_hotkey"]);
+        assert_eq!(ids("update"), ["updates", "copies"]);
+        assert_eq!(ids("backup"), ["copies"]);
+        assert_eq!(ids("tutorial"), ["tour"]);
         assert!(ids("nothing like this").is_empty());
         // Every group has something, and the page reads them in group order.
         for g in Group::ALL {

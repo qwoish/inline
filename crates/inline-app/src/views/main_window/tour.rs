@@ -1,0 +1,747 @@
+//! The first-start tour, updates from a folder and copies
+//! of the vault.
+
+use std::cell::Cell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+use gpui::{
+    AnyElement, ClipboardItem, Context, IntoElement, ParentElement, Styled, Window, canvas, div,
+    prelude::FluentBuilder,
+};
+use inline_core::copies;
+use inline_core::setup::{self, ClaudePaths, Tool};
+use inline_core::updates::{self, Check, Release};
+
+use super::{INSTALL_INL_FIRST, MainWindow, find_stable_inl_exe};
+use crate::components::settings_page::UpdateLine;
+use crate::components::tour::{self, Area, ToolChoice, ToolChoices, TourCard};
+use crate::components::{Button, ButtonKind};
+use crate::tabs::Address;
+use crate::theme::{self, ThemeMode};
+
+/// This build's version.
+pub(super) const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Steps with a number: 1 to 6. 0 is the welcome and 7 the end.
+const STEPS: usize = 6;
+const END: usize = STEPS + 1;
+const DAY_SECS: u64 = 24 * 60 * 60;
+
+/// One row of the connect step: a tool Inline connects, or any other MCP tool (`None`).
+#[derive(Clone)]
+pub(super) struct Pick {
+    tool: Option<Tool>,
+    found: bool,
+    on: bool,
+}
+
+#[derive(Default)]
+pub(super) struct TourUi {
+    /// The step showing, or `None` when the tour isn't.
+    step: Option<usize>,
+    picks: Vec<Pick>,
+    /// The change connecting would make, shown when asked.
+    change: Option<String>,
+    connecting: bool,
+    /// Said under the list: what went wrong.
+    problem: Option<String>,
+    /// The tools connected during this tour, for the end.
+    connected: Vec<&'static str>,
+    /// Where the lit part was last drawn, in design px.
+    lit: Rc<Cell<Option<Area>>>,
+}
+
+#[derive(Default)]
+pub(super) struct UpdateUi {
+    pub(super) line: Option<UpdateLine>,
+    release: Option<Release>,
+    /// The version already said in a toast, so it's said once.
+    told: Option<String>,
+    /// The hourly look is running.
+    watching: bool,
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+impl MainWindow {
+    // --- the tour ----------------------------------------------------------------------
+
+    pub(super) fn tour_running(&self) -> bool {
+        self.tour.step.is_some()
+    }
+
+    pub(super) fn start_tour(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_settings(cx);
+        self.close_floats();
+        let home = inline_core::home();
+        let mut picks: Vec<Pick> = Tool::ALL
+            .iter()
+            .map(|t| {
+                let found = t.found(&home);
+                Pick {
+                    tool: Some(*t),
+                    found,
+                    on: found,
+                }
+            })
+            .collect();
+        picks.push(Pick {
+            tool: None,
+            found: false,
+            on: false,
+        });
+        self.tour = TourUi {
+            step: Some(0),
+            picks,
+            ..TourUi::default()
+        };
+        tour::set_running(true);
+        self.go_to(&Address::Home, crate::components::How::Here, window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn end_tour(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let finished = self.tour.step == Some(END);
+        self.tour.step = None;
+        tour::set_running(false);
+        if !self.settings.tour_seen {
+            self.settings.tour_seen = true;
+            self.persist_settings();
+        }
+        if finished {
+            self.go_to(&Address::Home, crate::components::How::Here, window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn tour_go(&mut self, step: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.tour.step = Some(step);
+        self.tour.change = None;
+        self.tour.problem = None;
+        self.tour.lit.set(None);
+        let to = match step {
+            1 | 2 => Some(Address::Profile(
+                "main".into(),
+                crate::tabs::ProfileView::Guide,
+            )),
+            0 | 3 | 6 | END => Some(Address::Home),
+            4 => Some(Address::Messages),
+            5 => Some(Address::Tools),
+            _ => None,
+        };
+        if let Some(to) = to {
+            self.go_to(&to, crate::components::How::Here, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn toggle_pick(&mut self, i: usize, cx: &mut Context<Self>) {
+        if let Some(p) = self.tour.picks.get_mut(i) {
+            p.on = !p.on;
+        }
+        self.tour.change = None;
+        self.tour.problem = None;
+        cx.notify();
+    }
+
+    /// The plans for the ticked tools, or why there aren't any.
+    fn tour_plans(&self) -> Result<Vec<(&'static str, setup::Plan)>, String> {
+        let ticked: Vec<Tool> = self
+            .tour
+            .picks
+            .iter()
+            .filter(|p| p.on)
+            .filter_map(|p| p.tool)
+            .collect();
+        if ticked.is_empty() {
+            return Ok(Vec::new());
+        }
+        let exe = find_stable_inl_exe().ok_or_else(|| INSTALL_INL_FIRST.to_string())?;
+        let home = inline_core::home();
+        ticked
+            .into_iter()
+            .map(|t| {
+                let plan = match t {
+                    Tool::ClaudeCode => {
+                        setup::claude_code(&ClaudePaths::default_paths(), &exe, true)
+                    }
+                    Tool::Codex => setup::codex(&home.join(".codex"), &exe),
+                    Tool::Cursor => setup::cursor(&home.join(".cursor"), &exe),
+                };
+                plan.map(|p| (t.name(), p))
+                    .map_err(|e| format!("{}: {e}", t.name()))
+            })
+            .collect()
+    }
+
+    fn tour_show_change(&mut self, cx: &mut Context<Self>) {
+        if self.tour.change.is_some() {
+            self.tour.change = None;
+        } else {
+            match self.tour_plans() {
+                Ok(plans) if plans.is_empty() => {
+                    self.tour.change = Some("Nothing is changed for the other tool: Inline copies what to paste into it.".into());
+                }
+                Ok(plans) => {
+                    let text = plans
+                        .iter()
+                        .map(|(name, p)| format!("{name}\n{}", p.describe()))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    self.tour.change = Some(text);
+                }
+                Err(e) => self.tour.problem = Some(e),
+            }
+        }
+        cx.notify();
+    }
+
+    fn tour_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let other = self.tour.picks.iter().any(|p| p.on && p.tool.is_none());
+        if other && self.clipboard_allowed {
+            let snippet = setup::mcp_snippet(&super::inl_exe_for_snippets());
+            cx.write_to_clipboard(ClipboardItem::new_string(snippet));
+            self.push_toast(
+                "Copied what connects another tool. Paste it into its MCP settings.".into(),
+                None,
+                None,
+                cx,
+            );
+        }
+        let plans = match self.tour_plans() {
+            Ok(p) => p,
+            Err(e) => {
+                self.tour.problem = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        if plans.is_empty() {
+            self.tour_go(3, window, cx);
+            return;
+        }
+        self.tour.connecting = true;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let done = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut ok = Vec::new();
+                    let mut bad = Vec::new();
+                    for (name, plan) in plans {
+                        match plan.apply() {
+                            Ok(_) => ok.push(name),
+                            Err(e) => bad.push(format!("{name}: {e}")),
+                        }
+                    }
+                    (ok, bad)
+                })
+                .await;
+            let _ = this.update_in(cx, |view, window, cx| {
+                view.tour.connecting = false;
+                let (ok, bad) = done;
+                for name in ok {
+                    if !view.tour.connected.contains(&name) {
+                        view.tour.connected.push(name);
+                    }
+                }
+                view.claude_connected = super::check_claude_connected();
+                if bad.is_empty() {
+                    view.tour_go(3, window, cx);
+                } else {
+                    view.tour.problem = Some(bad.join("\n"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn pick_update_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.file_picker_allowed {
+            return;
+        }
+        let choice = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose the folder updates come from".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = choice.await;
+            let _ = this.update_in(cx, |view, _, cx| {
+                if let Ok(Ok(Some(mut folders))) = result
+                    && let Some(folder) = folders.pop()
+                {
+                    view.settings.update_folder = Some(folder.to_string_lossy().into_owned());
+                    view.persist_settings();
+                    view.check_updates(false, cx);
+                    view.watch_for_updates(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The tour over the window, if it's showing.
+    pub(super) fn render_tour(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let step = self.tour.step?;
+        let pal = self.theme_mode.palette();
+        let night = self.theme_mode == ThemeMode::Night;
+        let key = match step {
+            1 => Some("profiles"),
+            3 => Some("capture"),
+            4 => Some("page"),
+            5 => Some("library"),
+            _ => None,
+        };
+        // Where the lit part is: measured while this frame is laid out, used from the next.
+        let lit = key.and_then(|_| self.tour.lit.get());
+        let measure = key.map(|key| {
+            let cell = self.tour.lit.clone();
+            let me = cx.entity().entity_id();
+            canvas(
+                move |_, window, cx| {
+                    let unit = f32::from(window.rem_size()) / theme::BASE_REM_PX;
+                    let found = tour::take(key).map(|b| {
+                        (
+                            f32::from(b.origin.x) / unit,
+                            f32::from(b.origin.y) / unit,
+                            f32::from(b.size.width) / unit,
+                            f32::from(b.size.height) / unit,
+                        )
+                    });
+                    if found != cell.get() {
+                        cell.set(found);
+                        cx.notify(me);
+                        window.request_animation_frame();
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_0()
+        });
+
+        let card = self.tour_card(step, window, cx);
+        let wide = matches!(step, 0 | 2 | 6 | END);
+        let card_w = TourCard::width_px(wide);
+        let ww = theme::window_width(window);
+        let wh = f32::from(window.viewport_size().height)
+            / (f32::from(window.rem_size()) / theme::BASE_REM_PX);
+        let gap = theme::TOUR_GAP_PX;
+        let placed = match (step, lit) {
+            // Knock's page is lit nearly whole: the card sits in its lower right corner.
+            (4, Some(_)) => div()
+                .absolute()
+                .right(theme::r(gap * 2.0))
+                .bottom(theme::r(gap * 2.0))
+                .child(card),
+            (_, Some((x, y, w, h))) => {
+                let pad = theme::TOUR_LIT_PAD_PX;
+                let beside = x + w + pad + gap + card_w <= ww - gap;
+                let (left, top) = if beside {
+                    (x + w + pad + gap, y.min((wh - 380.0).max(gap)))
+                } else {
+                    (x.min(ww - card_w - gap).max(gap), y + h + pad + gap)
+                };
+                div()
+                    .absolute()
+                    .left(theme::r(left))
+                    .top(theme::r(top))
+                    .child(card)
+            }
+            // Not measured yet (one frame), or a step over the whole window.
+            _ => div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(card),
+        };
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .child(tour::shade(pal, night, lit, window))
+                .children(measure)
+                .when(key.is_none() || lit.is_some(), |el| el.child(placed))
+                .into_any_element(),
+        )
+    }
+
+    fn tour_card(&mut self, step: usize, window: &mut Window, cx: &mut Context<Self>) -> TourCard {
+        let pal = self.theme_mode.palette();
+        let skip = Button::new("tour-skip", "Skip the tour", pal)
+            .kind(ButtonKind::Quiet)
+            .flush(true)
+            .on_click(cx.listener(|this, _, window, cx| this.end_tour(window, cx)));
+        let back =
+            Button::new("tour-back", "Back", pal).on_click(cx.listener(
+                move |this, _, window, cx| this.tour_go(step.saturating_sub(1), window, cx),
+            ));
+        let next = |label: &'static str| {
+            Button::new("tour-next", label, pal)
+                .kind(ButtonKind::Main)
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.tour_go(step + 1, window, cx)),
+                )
+        };
+        let numbered = |card: TourCard| card.step(step, STEPS);
+        match step {
+            0 => TourCard::new(pal, "Welcome to Inline")
+                .wide()
+                .big_title()
+                .line("One set of guidance that every AI tool you use follows, and a place beside it for your notes, pictures, boards and the agents working for you.")
+                .line("Six short steps show you around. You can leave any time and see it again from Settings.")
+                .left(skip)
+                .right(next("Show me around")),
+            1 => numbered(TourCard::new(pal, "Profiles hold your guidance"))
+                .line("Main is what every AI tool reads first, every session. The others, like UI, load when the work is about them.")
+                .line("When you tell an agent you like or dislike something, it lands here as a rule, in your words.")
+                .left(skip)
+                .right(back)
+                .right(next("Next")),
+            2 => {
+                let rows = self
+                    .tour
+                    .picks
+                    .iter()
+                    .map(|p| ToolChoice {
+                        name: p
+                            .tool
+                            .map_or("Another tool that takes MCP", Tool::name)
+                            .into(),
+                        note: match (p.tool, p.found) {
+                            (None, _) => "copies what to paste",
+                            (Some(t), _) if self.tour.connected.contains(&t.name()) => "connected",
+                            (_, true) => "found on this PC",
+                            (_, false) => "not found",
+                        }
+                        .into(),
+                        on: p.on,
+                    })
+                    .collect();
+                let list = ToolChoices::new(pal, rows)
+                    .on_toggle(cx.listener(|this, i: &usize, _, cx| this.toggle_pick(*i, cx)));
+                let any = self.tour.picks.iter().any(|p| p.on);
+                let see = Button::new(
+                    "tour-see-change",
+                    if self.tour.change.is_some() {
+                        "Hide the change"
+                    } else {
+                        "See the change"
+                    },
+                    pal,
+                )
+                .kind(ButtonKind::Quiet)
+                .flush(true)
+                .on_click(cx.listener(|this, _, _, cx| this.tour_show_change(cx)));
+                let connect = Button::new(
+                    "tour-connect",
+                    if self.tour.connecting {
+                        "Connecting…"
+                    } else {
+                        "Connect"
+                    },
+                    pal,
+                )
+                .kind(ButtonKind::Main)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if !this.tour.connecting {
+                        this.tour_connect(window, cx)
+                    }
+                }));
+                let not_now = Button::new("tour-not-now", "Not now", pal)
+                    .on_click(cx.listener(|this, _, window, cx| this.tour_go(3, window, cx)));
+                let mut card = numbered(TourCard::new(pal, "Connect your AI tool"))
+                    .wide()
+                    .line("So it reads your profiles at the start of each task. Pick the ones you use.")
+                    .body(list);
+                if let Some(text) = self.tour.change.clone() {
+                    card = card.body(tour::change_text(pal, text, window));
+                }
+                if let Some(p) = self.tour.problem.clone() {
+                    card = card.body(tour::problem(pal, p));
+                }
+                card = card
+                    .note("Inline keeps a copy of each file it changes. You can do this later in Settings › Agents.")
+                    .left(skip)
+                    .right(see)
+                    .right(back)
+                    .right(not_now);
+                if any { card.right(connect) } else { card }
+            }
+            3 => numbered(TourCard::new(pal, "Catch things from anywhere"))
+                .line("Write a note, paste a link or a picture here. From any other app, this brings Inline up:")
+                .body(tour::keys(
+                    pal,
+                    &self.settings.hotkey.split('+').collect::<Vec<_>>(),
+                    window,
+                ))
+                .note("Snip part of the screen and mark it up from the same place. Both keys can be changed in Settings › Capture.")
+                .left(skip)
+                .right(back)
+                .right(next("Next")),
+            4 => numbered(TourCard::new(pal, "Knock"))
+                .line("Agents say here what they're working on, ask you things and wait for your answer. Reply right here; they get it straight away.")
+                .note("The bell at the top right counts what's waiting for you.")
+                .left(skip)
+                .right(back)
+                .right(next("Next")),
+            5 => numbered(TourCard::new(pal, "Your library"))
+                .line("Notes to write in, Saved for links and pictures you kept, Boards to lay things out side by side, and Tools for small jobs like colour codes and image sizes.")
+                .note("Plugins add more tools. Turn them on or off in Settings › Plugins.")
+                .left(skip)
+                .right(back)
+                .right(next("Next")),
+            6 => {
+                let root = self.vault.root().to_path_buf();
+                let copies_dir = copies::default_copies_dir(&root);
+                let updates_body = match &self.settings.update_folder {
+                    None => vec![
+                        Button::new("tour-pick-updates", "Choose a folder…", pal)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.pick_update_folder(window, cx)
+                            }))
+                            .into_any_element(),
+                    ],
+                    Some(folder) => vec![
+                        tour::path(pal, folder.clone()),
+                        Button::new("tour-change-updates", "Change…", pal)
+                            .kind(ButtonKind::Quiet)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.pick_update_folder(window, cx)
+                            }))
+                            .into_any_element(),
+                    ],
+                };
+                numbered(TourCard::new(pal, "Your files stay yours"))
+                    .wide()
+                    .body(tour::row(
+                        pal,
+                        true,
+                        "Your vault",
+                        "Plain files you can open, back up or sync like any other folder.",
+                        vec![tour::path(pal, root.display().to_string())],
+                        window,
+                    ))
+                    .body(tour::row(
+                        pal,
+                        false,
+                        "Copies of the vault",
+                        "Made before every update. The newest three are kept.",
+                        vec![tour::path(pal, copies_dir.display().to_string())],
+                        window,
+                    ))
+                    .body(tour::row(
+                        pal,
+                        false,
+                        "Updates",
+                        "Inline looks in a folder you pick for a newer version, and asks before it updates. Nothing goes online.",
+                        updates_body,
+                        window,
+                    ))
+                    .left(skip)
+                    .right(back)
+                    .right(next("Finish"))
+            }
+            _ => {
+                let mut items: Vec<(bool, String)> = self
+                    .tour
+                    .connected
+                    .iter()
+                    .map(|n| (true, format!("{n} reads your profiles")))
+                    .collect();
+                if items.is_empty() {
+                    items.push((false, "No AI tool connected yet: Settings › Agents".into()));
+                }
+                items.push((true, format!("{} brings Inline up", self.settings.hotkey)));
+                items.push(match &self.settings.update_folder {
+                    Some(f) => (true, format!("Updates come from {f}")),
+                    None => (false, "No update folder yet: Settings › General".into()),
+                });
+                TourCard::new(pal, "You're set")
+                    .wide()
+                    .big_title()
+                    .body(tour::done_list(pal, items))
+                    .note("See this tour again from Settings › General.")
+                    .right(
+                        Button::new("tour-done", "Start using Inline", pal)
+                            .kind(ButtonKind::Main)
+                            .on_click(cx.listener(|this, _, window, cx| this.end_tour(window, cx))),
+                    )
+            }
+        }
+    }
+
+    // --- updates -----------------------------------------------------------------------
+
+    /// Looks in the update folder off the window's thread. `quiet` checks only say
+    /// something when a newer version is there, and only once per version.
+    pub(super) fn check_updates(&mut self, quiet: bool, cx: &mut Context<Self>) {
+        let Some(folder) = self.settings.update_folder.clone().map(PathBuf::from) else {
+            self.updates.line = None;
+            return;
+        };
+        if self.updates.line == Some(UpdateLine::Updating) {
+            return;
+        }
+        self.updates.line = Some(UpdateLine::Looking);
+        self.settings.update_checked = now_secs();
+        self.persist_settings();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async move { updates::check_folder(&folder, VERSION) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                match found {
+                    Ok(Check::UpToDate { .. }) => {
+                        view.updates.release = None;
+                        view.updates.line = Some(UpdateLine::UpToDate);
+                    }
+                    Ok(Check::Newer(r)) => {
+                        let v = r.version.clone();
+                        view.updates.line = Some(UpdateLine::Ready(v.clone()));
+                        view.updates.release = Some(r);
+                        if quiet && view.updates.told.as_deref() != Some(v.as_str()) {
+                            view.updates.told = Some(v.clone());
+                            view.push_toast(
+                                format!("Inline {v} is ready to install, in Settings › General."),
+                                None,
+                                None,
+                                cx,
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        view.updates.release = None;
+                        view.updates.line = Some(UpdateLine::Problem(e.to_string()));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// At start, then every hour: looks when a day has gone by since the last look.
+    pub(super) fn watch_for_updates(&mut self, cx: &mut Context<Self>) {
+        if self.updates.watching || self.settings.update_folder.is_none() {
+            return;
+        }
+        self.updates.watching = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            let _ = this.update(cx, |view, cx| view.check_updates(true, cx));
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(60 * 60))
+                    .await;
+                let Ok(()) = this.update(cx, |view, cx| {
+                    if now_secs().saturating_sub(view.settings.update_checked) >= DAY_SECS {
+                        view.check_updates(true, cx);
+                    }
+                }) else {
+                    break;
+                };
+            }
+        })
+        .detach();
+    }
+
+    /// A copy of the vault, the checked setup, then Inline hands over and quits.
+    pub(super) fn update_now(&mut self, cx: &mut Context<Self>) {
+        let Some(release) = self.updates.release.clone() else {
+            return;
+        };
+        if inline_core::portable_root().is_some() {
+            self.updates.line = Some(UpdateLine::Problem(
+                "This is a portable copy: unzip the new portable zip over this folder instead."
+                    .into(),
+            ));
+            cx.notify();
+            return;
+        }
+        self.updates.line = Some(UpdateLine::Updating);
+        cx.notify();
+        let vault = self.vault.root().to_path_buf();
+        let copies_dir = copies::default_copies_dir(&vault);
+        let cache = inline_core::cache_dir().join("updates");
+        cx.spawn(async move |this, cx| {
+            let ready = cx
+                .background_executor()
+                .spawn(async move {
+                    updates::tidy_cache(&cache);
+                    updates::prepare(&release, &cache, &vault, &copies_dir, now_secs())
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| match ready {
+                Ok((setup, _copy)) => {
+                    let started = std::process::Command::new(&setup)
+                        .args(updates::update_args(std::process::id()))
+                        .spawn();
+                    match started {
+                        Ok(_) => cx.defer(|cx| cx.quit()),
+                        Err(e) => {
+                            view.updates.line =
+                                Some(UpdateLine::Problem(format!("The setup didn't start: {e}.")));
+                            cx.notify();
+                        }
+                    }
+                }
+                Err(e) => {
+                    view.updates.line = Some(UpdateLine::Problem(e.to_string()));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    // --- copies of the vault -----------------------------------------------------------
+
+    pub(super) fn make_copy_now(&mut self, cx: &mut Context<Self>) {
+        let vault = self.vault.root().to_path_buf();
+        let into = copies::default_copies_dir(&vault);
+        cx.spawn(async move |this, cx| {
+            let made =
+                cx.background_executor()
+                    .spawn(async move {
+                        copies::make_copy(&vault, &into, now_secs(), copies::KEEP_COPIES)
+                    })
+                    .await;
+            let _ = this.update(cx, |view, cx| {
+                let said = match made {
+                    Ok(c) => format!("Copied the vault to {}.", c.path.display()),
+                    Err(e) => e.to_string(),
+                };
+                view.push_toast(said, None, None, cx);
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn newest_copy(&self) -> Option<String> {
+        let dir = copies::default_copies_dir(self.vault.root());
+        copies::list_copies(&dir)
+            .into_iter()
+            .next()
+            .map(|c| format!("{} UTC", c.made))
+    }
+}

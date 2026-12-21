@@ -98,6 +98,9 @@ fn parse_args() -> CliArgs {
             }
             "--home" => launch.start_home = true,
             "--sample-plugins" => launch.sample_plugins = true,
+            "--tour" => {
+                launch.start_tour = Some(args.next().and_then(|n| n.parse().ok()).unwrap_or(0));
+            }
             "--no-plugins" => launch.no_plugins = true,
             "--tool" => launch.start_tool = args.next(),
             "--tool-file" => launch.start_tool_file = args.next(),

@@ -73,6 +73,30 @@ pub enum Change {
     OpenFolder(PathBuf),
     /// Copies the theme in use into a new file, to change.
     MakeTheme,
+    /// Picks the folder updates come from.
+    PickUpdateFolder,
+    /// Looks in the update folder now.
+    CheckUpdates,
+    /// Makes a copy of the vault, runs the newer setup and quits.
+    UpdateNow,
+    /// Shows the first-start tour again.
+    ShowTour,
+    /// Makes a copy of the vault now.
+    MakeCopy,
+}
+
+/// What Settings says about updates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateLine {
+    /// Not looked yet, or no folder.
+    Unknown,
+    Looking,
+    UpToDate,
+    /// A newer version is in the folder.
+    Ready(String),
+    /// Updating: the copy of the vault, then the setup.
+    Updating,
+    Problem(String),
 }
 
 #[derive(Debug, Clone)]
@@ -104,6 +128,12 @@ pub struct SettingsViewData {
     pub claude_error: Option<String>,
     /// Settings › Plugins, in the order shown.
     pub plugins: Vec<PluginSetting>,
+    pub version: String,
+    pub update_folder: Option<PathBuf>,
+    pub update: UpdateLine,
+    pub copies_dir: PathBuf,
+    /// The newest copy of the vault, as "21 December at 14.30 UTC", if any.
+    pub newest_copy: Option<String>,
 }
 
 /// One plugin's row: what it does, what it runs, and whether it's on.
@@ -1053,6 +1083,114 @@ impl RenderOnce for SettingsPage {
                     ],
                 ),
                 "settings_file" => path_row(pal, &d.settings_path, Vec::new()),
+                "copies" => {
+                    if let Some(made) = &d.newest_copy {
+                        sentence = format!("{sentence} The newest is from {made}.");
+                    }
+                    path_row(
+                        pal,
+                        &d.copies_dir,
+                        vec![
+                            change_button(
+                                "set-make-copy",
+                                "Make a copy now",
+                                pal,
+                                on.clone(),
+                                Change::MakeCopy,
+                            )
+                            .into_any_element(),
+                            change_button(
+                                "set-open-copies",
+                                "Open folder",
+                                pal,
+                                on.clone(),
+                                Change::OpenFolder(d.copies_dir.clone()),
+                            )
+                            .into_any_element(),
+                        ],
+                    )
+                }
+                "updates" => {
+                    let v = &d.version;
+                    sentence = match (&d.update_folder, &d.update) {
+                        (None, _) => format!("Inline {v}. {sentence}"),
+                        (Some(_), UpdateLine::Ready(new)) => format!(
+                            "Inline {new} is ready. A copy of your vault is made first, then Inline restarts."
+                        ),
+                        (Some(_), UpdateLine::Updating) => {
+                            "Making a copy of your vault, then Inline restarts.".to_string()
+                        }
+                        (Some(_), UpdateLine::Looking) => format!("Inline {v}. Looking…"),
+                        (Some(_), UpdateLine::UpToDate) => {
+                            format!("Inline {v}, the newest in this folder.")
+                        }
+                        (Some(_), UpdateLine::Problem(why)) => format!("Inline {v}. {why}"),
+                        (Some(_), UpdateLine::Unknown) => format!(
+                            "Inline {v}. Inline looks in this folder when it starts and once a day."
+                        ),
+                    };
+                    match &d.update_folder {
+                        None => div()
+                            .child(change_button(
+                                "set-pick-updates",
+                                "Choose a folder…",
+                                pal,
+                                on.clone(),
+                                Change::PickUpdateFolder,
+                            ))
+                            .into_any_element(),
+                        Some(folder) => {
+                            let mut buttons = Vec::new();
+                            if let UpdateLine::Ready(new) = &d.update {
+                                let label: SharedString =
+                                    format!("Update to {new} and restart").into();
+                                let cb = on.clone();
+                                buttons.push(
+                                    Button::new("set-update-now", label, pal)
+                                        .kind(crate::components::ButtonKind::Main)
+                                        .on_click(move |_, w, cx| {
+                                            if let Some(f) = cb.as_ref() {
+                                                f(&Change::UpdateNow, w, cx);
+                                            }
+                                        })
+                                        .into_any_element(),
+                                );
+                            } else if d.update != UpdateLine::Updating {
+                                buttons.push(
+                                    change_button(
+                                        "set-check-updates",
+                                        "Check now",
+                                        pal,
+                                        on.clone(),
+                                        Change::CheckUpdates,
+                                    )
+                                    .into_any_element(),
+                                );
+                            }
+                            buttons.push(
+                                change_button(
+                                    "set-change-updates",
+                                    "Change…",
+                                    pal,
+                                    on.clone(),
+                                    Change::PickUpdateFolder,
+                                )
+                                .kind(crate::components::ButtonKind::Quiet)
+                                .into_any_element(),
+                            );
+                            path_row(pal, folder, buttons)
+                        }
+                    }
+                }
+                "tour" => div()
+                    .child(change_button(
+                        "set-show-tour",
+                        "Show the tour again",
+                        pal,
+                        on.clone(),
+                        Change::ShowTour,
+                    ))
+                    .into_any_element(),
                 "themes_folder" => path_row(
                     pal,
                     &d.themes_dir,

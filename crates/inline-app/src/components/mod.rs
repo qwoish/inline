@@ -31,6 +31,7 @@ pub mod sidebar;
 pub mod things;
 pub mod title_bar;
 pub mod tool_page;
+pub mod tour;
 pub mod voice_live;
 pub mod wall;
 pub mod written;

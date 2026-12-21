@@ -474,6 +474,128 @@ pub fn agents_md(folder: &Path, exe: &Path) -> Result<Plan> {
     Ok(plan)
 }
 
+/// The AI tools Inline can connect from the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tool {
+    ClaudeCode,
+    Codex,
+    Cursor,
+}
+
+impl Tool {
+    pub const ALL: [Tool; 3] = [Tool::ClaudeCode, Tool::Codex, Tool::Cursor];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Tool::ClaudeCode => "Claude Code",
+            Tool::Codex => "Codex",
+            Tool::Cursor => "Cursor",
+        }
+    }
+
+    /// Whether the tool looks installed for this user: its folder in the home folder.
+    pub fn found(self, home: &Path) -> bool {
+        let dir = match self {
+            Tool::ClaudeCode => ".claude",
+            Tool::Codex => ".codex",
+            Tool::Cursor => ".cursor",
+        };
+        home.join(dir).is_dir()
+    }
+}
+
+/// Codex: Inline's MCP server in `~/.codex/config.toml`, and the "run inl start first"
+/// block in `~/.codex/AGENTS.md`, which Codex reads before every task.
+pub fn codex(codex_dir: &Path, exe: &Path) -> Result<Plan> {
+    let mut plan = Plan::default();
+    let config = codex_dir.join("config.toml");
+    let old = read_opt(&config)?;
+    let text = old.clone().unwrap_or_default();
+    let has = text.lines().any(|l| {
+        l.trim()
+            .trim_start_matches('[')
+            .starts_with("mcp_servers.inline]")
+    });
+    if !has {
+        let cmd = match inl_command(exe).as_str() {
+            "inl" => "inl".to_string(),
+            _ => exe.to_string_lossy().into_owned(),
+        };
+        let quoted = format!("\"{}\"", cmd.replace('\\', "\\\\").replace('"', "\\\""));
+        let sep = if text.is_empty() || text.ends_with("\n\n") {
+            ""
+        } else if text.ends_with('\n') {
+            "\n"
+        } else {
+            "\n\n"
+        };
+        plan.steps.push(Step::File {
+            path: config,
+            old,
+            new: format!("{text}{sep}[mcp_servers.inline]\ncommand = {quoted}\nargs = [\"mcp\"]\n"),
+            why: "Give Codex Inline's tools.".into(),
+        });
+    }
+    let agents = agents_md(codex_dir, exe)?;
+    plan.steps.extend(agents.steps.into_iter().map(|s| match s {
+        Step::File { path, old, new, .. } => Step::File {
+            path,
+            old,
+            new,
+            why: "Tell Codex to run inl start before every task.".into(),
+        },
+        other => other,
+    }));
+    Ok(plan)
+}
+
+/// Cursor: Inline's MCP server in `~/.cursor/mcp.json`. Its instructions tell Cursor's agent
+/// to call `start` first.
+pub fn cursor(cursor_dir: &Path, exe: &Path) -> Result<Plan> {
+    let path = cursor_dir.join("mcp.json");
+    let old = read_opt(&path)?;
+    let mut v: Value = match old.as_deref().map(str::trim) {
+        None | Some("") => json!({}),
+        Some(t) => serde_json::from_str(t).map_err(|e| {
+            Error::Invalid(format!(
+                "{} isn't JSON Inline can read ({e}). Fix it or add Inline by hand.",
+                path.display()
+            ))
+        })?,
+    };
+    let cmd = match inl_command(exe).as_str() {
+        "inl" => "inl".to_string(),
+        _ => exe.to_string_lossy().into_owned(),
+    };
+    let want = json!({ "command": cmd, "args": ["mcp"] });
+    let Some(root) = v.as_object_mut() else {
+        return Err(Error::Invalid(format!(
+            "{} isn't a JSON object. Fix it or add Inline by hand.",
+            path.display()
+        )));
+    };
+    let servers = root.entry("mcpServers").or_insert_with(|| json!({}));
+    let Some(servers) = servers.as_object_mut() else {
+        return Err(Error::Invalid(format!(
+            "mcpServers in {} isn't a JSON object.",
+            path.display()
+        )));
+    };
+    let mut plan = Plan::default();
+    if servers.get("inline") != Some(&want) {
+        servers.insert("inline".into(), want);
+        let new =
+            serde_json::to_string_pretty(&v).map_err(|e| Error::Invalid(e.to_string()))? + "\n";
+        plan.steps.push(Step::File {
+            path,
+            old,
+            new,
+            why: "Give Cursor Inline's tools.".into(),
+        });
+    }
+    Ok(plan)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -613,5 +735,59 @@ mod tests {
             r"C:\Work\app\target\x86_64-pc-windows-msvc\release\inl.exe"
         )));
         assert!(!is_cargo_target_path(installed));
+    }
+
+    #[test]
+    fn codex_gets_the_server_and_the_start_block_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("Zoë Long Name/.codex");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("config.toml"), "model = \"x\"\n").unwrap();
+        let exe = tmp.path().join("Programs/Inline/inl.exe");
+        let plan = codex(&dir, &exe).unwrap();
+        assert_eq!(plan.steps.len(), 2, "{}", plan.describe());
+        plan.apply().unwrap();
+        let config = fs::read_to_string(dir.join("config.toml")).unwrap();
+        assert!(
+            config.starts_with("model = \"x\"\n\n[mcp_servers.inline]\n"),
+            "{config}"
+        );
+        let parsed: toml::Value = toml::from_str(&config).unwrap();
+        let server = &parsed["mcp_servers"]["inline"];
+        assert_eq!(server["command"].as_str(), Some(&*exe.to_string_lossy()));
+        assert!(
+            fs::read_to_string(dir.join("AGENTS.md"))
+                .unwrap()
+                .contains("start")
+        );
+        assert!(codex(&dir, &exe).unwrap().is_empty());
+        assert!(fs::read_dir(&dir).unwrap().flatten().any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("config.toml.inline-backup-")
+        }));
+    }
+
+    #[test]
+    fn cursor_gets_the_server_and_keeps_the_others() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(".cursor");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("mcp.json"),
+            r#"{"mcpServers":{"other":{"command":"x"}}}"#,
+        )
+        .unwrap();
+        let exe = tmp.path().join("inl.exe");
+        cursor(&dir, &exe).unwrap().apply().unwrap();
+        let v: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("mcp.json")).unwrap()).unwrap();
+        assert_eq!(v["mcpServers"]["other"]["command"], "x");
+        assert_eq!(v["mcpServers"]["inline"]["args"][0], "mcp");
+        assert!(cursor(&dir, &exe).unwrap().is_empty());
+        fs::write(dir.join("mcp.json"), "{ broken").unwrap();
+        let e = cursor(&dir, &exe).unwrap_err();
+        assert!(e.to_string().contains("isn't JSON"), "{e}");
+        assert!(Tool::Cursor.found(tmp.path()) && !Tool::Codex.found(tmp.path()));
     }
 }

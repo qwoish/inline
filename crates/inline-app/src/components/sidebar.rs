@@ -616,8 +616,10 @@ impl RenderOnce for Sidebar {
             // Folded, a group keeps the place you're in and its bookmarks. Without names
             // there's no arrow to open it again, so everything shows.
             let folded = names && self.is_folded(key);
+            let lit = (key == "profiles").then_some("profiles");
             if names {
-                rows.push(self.caption(label, key, Some(to), add.map(|f| (f, tip)), window, cx));
+                let cap = self.caption(label, key, Some(to), add.map(|f| (f, tip)), window, cx);
+                rows.push(marked(lit, cap));
             } else {
                 rows.push(self.divider());
             }
@@ -641,16 +643,18 @@ impl RenderOnce for Sidebar {
                     window,
                     cx,
                 );
-                rows.push(
+                rows.push(marked(
+                    lit,
                     goes_to(el, p.address.clone(), go.clone(), menu.clone()).into_any_element(),
-                );
+                ));
             }
         }
 
         // The library.
         let folded = names && self.is_folded("library");
         if names {
-            rows.push(self.caption("Library", "library", None, None, window, cx));
+            let cap = self.caption("Library", "library", None, None, window, cx);
+            rows.push(marked(Some("library"), cap));
         } else {
             rows.push(self.divider());
         }
@@ -669,7 +673,10 @@ impl RenderOnce for Sidebar {
                 Kind::Boards => Address::Boards,
                 _ => Address::Tools,
             };
-            rows.push(goes_to(el, to, go.clone(), None).into_any_element());
+            rows.push(marked(
+                Some("library"),
+                goes_to(el, to, go.clone(), None).into_any_element(),
+            ));
         }
 
         // The foot: Settings, and hiding the names.
@@ -761,6 +768,20 @@ impl RenderOnce for Sidebar {
             )
             .child(foot)
             .children(edge)
+    }
+}
+
+/// A row the tour can light up: wrapped with its mark only while the tour runs, so the
+/// sidebar is laid out as always otherwise.
+fn marked(key: Option<&'static str>, row: AnyElement) -> AnyElement {
+    match key {
+        Some(key) if crate::components::tour::running() => div()
+            .relative()
+            .w_full()
+            .child(row)
+            .child(crate::components::tour::mark(key))
+            .into_any_element(),
+        _ => row,
     }
 }
 

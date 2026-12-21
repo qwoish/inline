@@ -978,6 +978,16 @@ pub const SETTINGS_NAV_GAP_PX: f32 = 2.0;
 /// The small dot before a state word, such as Connected or Working.
 pub const DOT_PX: f32 = 7.0;
 
+/// The first-start tour: its card beside a lit part, the wider card for a
+/// step that asks something, the room kept round a lit part, and how far the card sits off it.
+pub const TOUR_CARD_PX: f32 = 420.0;
+pub const TOUR_WIDE_PX: f32 = 560.0;
+pub const TOUR_LIT_PAD_PX: f32 = 6.0;
+pub const TOUR_GAP_PX: f32 = 18.0;
+/// How dark the tour makes everything but the lit part, by night and by day.
+pub const TOUR_SHADE_NIGHT: f32 = 0.62;
+pub const TOUR_SHADE_DAY: f32 = 0.38;
+
 /// Theme pictures in one row of Settings.
 pub const THEME_TILES_A_ROW: usize = 4;
 
