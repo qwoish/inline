@@ -66,3 +66,18 @@ fn status_is_read_only_while_the_tray_runs() {
         Some(fake.clone())
     );
 }
+
+/// Against a real Knock tray: set `INLINE_REAL_KNOCK` to its knock.exe (and `KNOCK_DATA_DIR`
+/// to a throwaway folder that tray uses), then run with `--ignored`.
+#[test]
+#[ignore = "needs a running Knock tray"]
+fn a_real_knock_is_read() {
+    let Some(exe) = std::env::var_os("INLINE_REAL_KNOCK") else {
+        return;
+    };
+    let exe = std::path::PathBuf::from(exe);
+    let s = inline_core::knock_status(&exe).unwrap().expect("tray running");
+    let done = inline_core::knock_finished(&exe).unwrap().expect("tray running");
+    println!("status: {s:?}\nfinished: {done:?}");
+    assert!(s.requests_pending as usize >= s.input_queue.len());
+}

@@ -25,6 +25,16 @@ const EARLIER_SHOWN: usize = 8;
 /// The most of an agent's question a card shows; its page has all of it.
 const ASK_CHARS: usize = 220;
 
+/// "started 13:31", or nothing when Inline doesn't know: an agent that only waits in
+/// Knock's bar comes without a time.
+fn started(ms: u64) -> String {
+    if ms == 0 {
+        String::new()
+    } else {
+        format!("started {}", said_at(ms))
+    }
+}
+
 /// "Wants to use your mouse and keyboard for 5 minutes".
 pub(super) fn input_words(seconds: u32) -> String {
     match seconds {
@@ -441,7 +451,7 @@ impl MainWindow {
                     .map(|(ms, _)| *ms);
                 let when = match asked {
                     Some(ms) => format!("asked {}", said_at(ms)),
-                    None => format!("started {}", said_at(a.started_ms)),
+                    None => started(a.started_ms),
                 };
                 let name = a.name.clone();
                 cards = cards.child(
@@ -935,9 +945,13 @@ impl MainWindow {
         let status = row.map(|a| {
             let (lead, what, when) = match a.state {
                 AgentState::Working => (
-                    "Working on",
+                    if a.doing.is_empty() {
+                        "Working"
+                    } else {
+                        "Working on"
+                    },
                     a.doing.clone(),
-                    format!("started {}", said_at(a.started_ms)),
+                    started(a.started_ms),
                 ),
                 AgentState::Finished(ms) => ("Finished", said_at(ms), String::new()),
                 AgentState::Quiet(ms) => ("Last heard from", said_at(ms), String::new()),

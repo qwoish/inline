@@ -249,12 +249,14 @@ impl RenderOnce for AgentCard {
                     .items_end()
                     .gap(theme::r(2.0))
                     .child(state)
-                    .child(
-                        div()
-                            .text_token(theme::SMALL)
-                            .text_color(pal.muted)
-                            .child(SharedString::from(self.when)),
-                    ),
+                    .when(!self.when.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .text_token(theme::SMALL)
+                                .text_color(pal.muted)
+                                .child(SharedString::from(self.when)),
+                        )
+                    }),
             )
     }
 }
