@@ -607,6 +607,10 @@ impl Vault {
         doc.body = format!("{text}\n");
         // Whom it's for is in the name, so a reader opens only what's for it.
         let rel = format!("{MESSAGES_DIR}/{id}.{}.md", slug(to));
+        // Who is listening is read before the message lands: a wait that gets it at once
+        // stops listening, and the sender should still hear it was heard.
+        let hears = |ls: &[Listener]| ls.iter().any(|l| same(to, ANYONE) || same(&l.agent, to));
+        let heard_before = to != YOU && hears(&self.listening());
         let lock = self.write_lock()?;
         let mut changes = vec![Change::write(rel, doc.to_text()?).if_unchanged(None)];
         // A reply answers its message for the one who replies, in the same operation.
@@ -647,11 +651,7 @@ impl Vault {
             None,
         )?;
         drop(lock);
-        let heard_now = to == YOU
-            || self
-                .listening()
-                .iter()
-                .any(|l| same(to, ANYONE) || same(&l.agent, to));
+        let heard_now = to == YOU || heard_before || hears(&self.listening());
         let whom = match to {
             YOU => "the user".to_string(),
             ANYONE => "any agent".to_string(),
