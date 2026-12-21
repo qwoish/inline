@@ -1,0 +1,314 @@
+//! What Setup changes in Windows itself: the user's PATH, the Installed apps entry and the
+//! Start menu shortcut, plus asking and telling.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use inline_core::install::{System, UninstallEntry};
+use inline_core::{Error, Result};
+use windows::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, HWND, LPARAM, WPARAM};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IPersistFile,
+};
+use windows::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_EXPAND_SZ,
+    REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW,
+    RegQueryValueExW, RegSetValueExW,
+};
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+use windows::Win32::UI::WindowsAndMessaging::{
+    HWND_BROADCAST, IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO,
+    MessageBoxW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
+};
+use windows::core::{HSTRING, Interface, PCWSTR};
+
+const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Inline";
+const ENV_KEY: &str = "Environment";
+
+pub struct WinSystem {
+    /// Tests: everything under this key instead, and no broadcast.
+    root: Option<String>,
+}
+
+impl WinSystem {
+    pub fn new() -> Self {
+        WinSystem {
+            root: std::env::var("INLINE_SETUP_REG_ROOT")
+                .ok()
+                .filter(|r| !r.trim().is_empty()),
+        }
+    }
+
+    fn env_key(&self) -> String {
+        match &self.root {
+            Some(r) => format!(r"{r}\Environment"),
+            None => ENV_KEY.into(),
+        }
+    }
+
+    fn uninstall_key(&self) -> String {
+        match &self.root {
+            Some(r) => format!(r"{r}\Uninstall\Inline"),
+            None => UNINSTALL_KEY.into(),
+        }
+    }
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+fn reg_err(what: &str, code: windows::Win32::Foundation::WIN32_ERROR) -> Error {
+    Error::Io(format!("Windows wouldn't {what} (error {}).", code.0))
+}
+
+/// Opens (making it if needed) a key under HKCU.
+fn open_key(path: &str) -> Result<HKEY> {
+    let mut key = HKEY::default();
+    let name = wide(path);
+    // SAFETY: a valid, NUL-ended key name and an out pointer to a key the caller closes.
+    let rc = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(name.as_ptr()),
+            None,
+            PCWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_READ | KEY_WRITE,
+            None,
+            &mut key,
+            None,
+        )
+    };
+    if rc.is_err() {
+        return Err(reg_err(&format!("open {path}"), rc));
+    }
+    Ok(key)
+}
+
+struct Key(HKEY);
+
+impl Drop for Key {
+    fn drop(&mut self) {
+        // SAFETY: a key this program opened, closed once.
+        unsafe {
+            let _ = RegCloseKey(self.0);
+        }
+    }
+}
+
+fn set_string(key: HKEY, name: &str, value: &str, kind: REG_VALUE_TYPE) -> Result<()> {
+    let n = wide(name);
+    let v = wide(value);
+    // SAFETY: the value is the UTF-16 string's bytes, NUL included, as the registry wants.
+    let bytes = unsafe { std::slice::from_raw_parts(v.as_ptr().cast::<u8>(), v.len() * 2) };
+    // SAFETY: an open key and a NUL-ended value name.
+    let rc = unsafe { RegSetValueExW(key, PCWSTR(n.as_ptr()), None, kind, Some(bytes)) };
+    if rc.is_err() {
+        return Err(reg_err(&format!("save {name}"), rc));
+    }
+    Ok(())
+}
+
+fn set_dword(key: HKEY, name: &str, value: u32) -> Result<()> {
+    let n = wide(name);
+    // SAFETY: an open key, a NUL-ended name and four bytes of value.
+    let rc = unsafe {
+        RegSetValueExW(
+            key,
+            PCWSTR(n.as_ptr()),
+            None,
+            REG_DWORD,
+            Some(&value.to_le_bytes()),
+        )
+    };
+    if rc.is_err() {
+        return Err(reg_err(&format!("save {name}"), rc));
+    }
+    Ok(())
+}
+
+impl System for WinSystem {
+    fn user_path(&self) -> Result<String> {
+        let key = Key(open_key(&self.env_key())?);
+        let name = wide("Path");
+        let mut len = 0u32;
+        // SAFETY: asks only for the size first.
+        let rc = unsafe {
+            RegQueryValueExW(
+                key.0,
+                PCWSTR(name.as_ptr()),
+                None,
+                None,
+                None,
+                Some(&mut len),
+            )
+        };
+        if rc == ERROR_FILE_NOT_FOUND {
+            return Ok(String::new());
+        }
+        if rc.is_err() {
+            return Err(reg_err("read your PATH", rc));
+        }
+        let mut buf = vec![0u16; (len as usize).div_ceil(2) + 1];
+        let mut bytes = (buf.len() * 2) as u32;
+        // SAFETY: the buffer holds `bytes` bytes, as said.
+        let rc = unsafe {
+            RegQueryValueExW(
+                key.0,
+                PCWSTR(name.as_ptr()),
+                None,
+                None,
+                Some(buf.as_mut_ptr().cast()),
+                Some(&mut bytes),
+            )
+        };
+        if rc.is_err() {
+            return Err(reg_err("read your PATH", rc));
+        }
+        let end = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+        Ok(String::from_utf16_lossy(&buf[..end]))
+    }
+
+    fn set_user_path(&mut self, path: &str) -> Result<()> {
+        let key = Key(open_key(&self.env_key())?);
+        set_string(key.0, "Path", path, REG_EXPAND_SZ)?;
+        if self.root.is_none() {
+            // Tells Explorer, so terminals opened from now on find inl.
+            let env = wide("Environment");
+            // SAFETY: a broadcast with a NUL-ended string that outlives the call.
+            unsafe {
+                SendMessageTimeoutW(
+                    HWND_BROADCAST,
+                    WM_SETTINGCHANGE,
+                    WPARAM(0),
+                    LPARAM(env.as_ptr() as isize),
+                    SMTO_ABORTIFHUNG,
+                    5000,
+                    None,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn set_uninstall_entry(&mut self, e: &UninstallEntry) -> Result<()> {
+        let key = Key(open_key(&self.uninstall_key())?);
+        set_string(key.0, "DisplayName", &e.name, REG_SZ)?;
+        set_string(key.0, "DisplayVersion", &e.version, REG_SZ)?;
+        set_string(key.0, "Publisher", &e.publisher, REG_SZ)?;
+        set_string(
+            key.0,
+            "InstallLocation",
+            &e.location.to_string_lossy(),
+            REG_SZ,
+        )?;
+        set_string(key.0, "UninstallString", &e.uninstall, REG_SZ)?;
+        set_string(key.0, "DisplayIcon", &e.icon.to_string_lossy(), REG_SZ)?;
+        set_dword(key.0, "EstimatedSize", e.size_kb)?;
+        set_dword(key.0, "NoModify", 1)?;
+        set_dword(key.0, "NoRepair", 1)?;
+        Ok(())
+    }
+
+    fn remove_uninstall_entry(&mut self) -> Result<()> {
+        let name = wide(&self.uninstall_key());
+        // SAFETY: a NUL-ended key name under HKCU.
+        let rc = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(name.as_ptr())) };
+        if rc.is_err() && rc != ERROR_FILE_NOT_FOUND {
+            return Err(reg_err("remove Inline from Installed apps", rc));
+        }
+        Ok(())
+    }
+
+    fn make_shortcut(&mut self, lnk: &Path, target: &Path) -> Result<()> {
+        let fail = |e: windows::core::Error| {
+            Error::Io(format!("Windows wouldn't make the Start menu entry: {e}"))
+        };
+        // SAFETY: COM on this thread, a shell link made and saved, all through the windows
+        // crate's reference-counted interfaces.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let link: IShellLinkW =
+                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).map_err(fail)?;
+            link.SetPath(&HSTRING::from(target.as_os_str()))
+                .map_err(fail)?;
+            if let Some(dir) = target.parent() {
+                link.SetWorkingDirectory(&HSTRING::from(dir.as_os_str()))
+                    .map_err(fail)?;
+            }
+            link.SetIconLocation(&HSTRING::from(target.as_os_str()), 0)
+                .map_err(fail)?;
+            link.SetDescription(&HSTRING::from("Inline"))
+                .map_err(fail)?;
+            let file: IPersistFile = link.cast().map_err(fail)?;
+            file.Save(&HSTRING::from(lnk.as_os_str()), true)
+                .map_err(fail)?;
+        }
+        Ok(())
+    }
+}
+
+/// A yes or no question in Windows' own box.
+pub fn ask(question: &str) -> bool {
+    // SAFETY: a modal box with owned strings that outlive it.
+    unsafe {
+        MessageBoxW(
+            None,
+            &HSTRING::from(question),
+            &HSTRING::from("Inline Setup"),
+            MB_YESNO | MB_ICONQUESTION,
+        ) == IDYES
+    }
+}
+
+/// Tells the person something, as news or as a problem.
+pub fn tell(text: &str, problem: bool) {
+    let icon = if problem {
+        MB_ICONERROR
+    } else {
+        MB_ICONINFORMATION
+    };
+    // SAFETY: as in `ask`.
+    unsafe {
+        MessageBoxW(
+            None::<HWND>,
+            &HSTRING::from(text),
+            &HSTRING::from("Inline Setup"),
+            MB_OK | icon,
+        );
+    }
+}
+
+/// Waits up to `limit` for the program with id `pid` to quit.
+pub fn wait_for(pid: u32, limit: Duration) {
+    // SAFETY: a handle opened for waiting only, closed after.
+    unsafe {
+        if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            WaitForSingleObject(h, limit.as_millis() as u32);
+            let _ = CloseHandle(h);
+        }
+    }
+}
+
+/// Deletes these once this program has exited: Windows can't delete a running program. A
+/// folder goes only if it's empty by then.
+pub fn delete_after_exit(paths: &[PathBuf]) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut cmd = String::from("ping -n 3 127.0.0.1 >nul");
+    for p in paths {
+        let q = p.display();
+        if p.is_dir() {
+            cmd.push_str(&format!(" & rmdir \"{q}\""));
+        } else {
+            cmd.push_str(&format!(" & del /f /q \"{q}\""));
+        }
+    }
+    let _ = std::process::Command::new("cmd")
+        .arg("/c")
+        .raw_arg(&cmd)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+}
