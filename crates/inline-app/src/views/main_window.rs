@@ -471,6 +471,17 @@ impl MainWindow {
             })
             .collect::<Vec<_>>();
         tier2_subscriptions.extend(tier2_subscriptions_more);
+        // A note's writing saves a moment after the last key. Quitting or closing the window
+        // inside that moment saves it there and then.
+        tier2_subscriptions.push(cx.on_app_quit(|this: &mut Self, cx| {
+            this.save_note_body(cx);
+            async {}
+        }));
+        let me = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            let _ = me.update(cx, |this, cx| this.save_note_body(cx));
+            true
+        });
 
         let thumbs = ThumbCache::default();
         let load_t0 = std::time::Instant::now();

@@ -605,7 +605,7 @@ impl MainWindow {
 
         let mut talk = div()
             .w_full()
-            .max_w(theme::r(COLUMN))
+            .max_w(theme::r(theme::CHAT_COLUMN_PX))
             .flex()
             .flex_col()
             .gap(theme::s20())
@@ -629,13 +629,13 @@ impl MainWindow {
             let mine = m.from == YOU;
             let shown = picture(m).map(|(preview, n, file)| {
                 let big = newest.as_deref() == Some(m.id.as_str());
-                let (w, h) = if big { (280.0, 186.0) } else { (108.0, 72.0) };
+                let (w, h) = theme::chat_picture(big);
                 div()
                     .id(SharedString::from(format!("said-pic-{}", m.id)))
                     .relative()
-                    .w(theme::r(w))
-                    .h(theme::r(h))
-                    .rounded(theme::r(10.0))
+                    .w(w)
+                    .h(h)
+                    .rounded(theme::r_chat_picture())
                     .overflow_hidden()
                     .bg(pal.surface)
                     .cursor_pointer()
@@ -645,7 +645,7 @@ impl MainWindow {
                     .child(
                         img(file)
                             .size_full()
-                            .rounded(theme::r(10.0))
+                            .rounded(theme::r_chat_picture())
                             .object_fit(ObjectFit::Cover),
                     )
                     .child(
@@ -661,6 +661,26 @@ impl MainWindow {
                             .text_color(pal.over_picture().1)
                             .child(n.to_string()),
                     )
+                    .into_any_element()
+            });
+            // An agent's message about a preview whose picture can't be found still opens it.
+            let shown = shown.or_else(|| {
+                let id = m
+                    .preview
+                    .clone()
+                    .filter(|id| !mine && self.messages.previews.contains_key(id))?;
+                Some(
+                    Button::new(
+                        SharedString::from(format!("said-open-{}", m.id)),
+                        "Open the preview",
+                        pal,
+                    )
+                    .kind(ButtonKind::Quiet)
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.open_preview(&id, window, cx)),
+                    )
+                    .into_any_element(),
+                )
             });
             let said = if mine {
                 // Yours: on the right, raised.
@@ -673,7 +693,7 @@ impl MainWindow {
                     .children(shown)
                     .child(
                         div()
-                            .max_w(theme::r(470.0))
+                            .max_w(theme::r(theme::CHAT_BUBBLE_MAX_PX))
                             .rounded(theme::r(16.0))
                             .rounded_br(theme::r(6.0))
                             .bg(raised)
@@ -747,7 +767,7 @@ impl MainWindow {
             let breaks = input.clone();
             div()
                 .w_full()
-                .max_w(theme::r(COLUMN))
+                .max_w(theme::r(theme::CHAT_COLUMN_PX))
                 .pt(theme::s8())
                 .pb(theme::s24())
                 .child(
@@ -831,7 +851,7 @@ impl MainWindow {
             .child(column(
                 div()
                     .w_full()
-                    .max_w(theme::r(COLUMN))
+                    .max_w(theme::r(theme::CHAT_COLUMN_PX))
                     .pt(theme::s24())
                     .child(
                         div()
@@ -887,9 +907,6 @@ impl MainWindow {
             .into_any_element()
     }
 }
-
-/// The conversation's reading width.
-const COLUMN: f32 = 680.0;
 
 #[cfg(test)]
 mod tests {

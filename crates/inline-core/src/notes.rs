@@ -90,6 +90,37 @@ fn more_letters_text(rest: &[Note], room: usize) -> String {
     out
 }
 
+/// The text as a note's file keeps it: no trailing blank lines, one newline at the end, and
+/// nothing at all when it's empty.
+pub fn note_text_as_saved(text: &str) -> String {
+    let t = text.trim_end();
+    if t.is_empty() {
+        String::new()
+    } else {
+        format!("{t}\n")
+    }
+}
+
+/// What [`Vault::write_note_body`] did.
+#[derive(Debug, Clone)]
+pub struct BodyWrite {
+    pub saved: Saved,
+    /// The note's text on disk now.
+    pub body: String,
+    pub how: BodyHow,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BodyHow {
+    /// Yours, as written.
+    Plain,
+    /// Something was added at the end meanwhile: it went under yours. What was added, for the
+    /// editor to put under its text.
+    UnderYours(String),
+    /// It had changed some other way: yours was written over it.
+    Over,
+}
+
 #[derive(Debug, Clone)]
 pub struct Note {
     pub id: String,
@@ -1464,29 +1495,36 @@ impl Vault {
         Ok(format!("![]({}/{file})", note.name))
     }
 
-    /// Writes a note's whole text, as the note page does while you write in it. `expected` is
-    /// the text the editor started from: if the file's text is no longer that (something
-    /// else wrote to it meanwhile), it refuses with [`Error::Conflict`] and writes nothing.
-    /// The frontmatter keeps its fields.
-    pub fn set_note_body_checked(&self, spec: &str, expected: &str, text: &str) -> Result<Saved> {
+    /// Writes a note's whole text, as the note page does while you write in it. `base` is the
+    /// text the editor started from (or last saved). If the file still has it, `mine` is
+    /// written. If something was added at the end meanwhile (Quick capture, a voice memo, an
+    /// agent's append), it goes under your writing. If it changed some other way, yours is
+    /// written over it and the answer says so, with the op to undo. All under one lock, so
+    /// nothing written in between is lost unseen. The frontmatter keeps its fields.
+    pub fn write_note_body(&self, spec: &str, base: &str, mine: &str) -> Result<BodyWrite> {
         let lock = self.write_lock()?;
         let mut n = self.find_note(spec)?;
         let original = self.current_doc_bytes(&n.rel, &n.doc)?;
-        if n.body() != expected {
-            return Err(Error::Conflict(
-                "This note changed on disk while you were writing in it.".into(),
-            ));
-        }
-        let trimmed = text.trim_end();
-        let new_body = if trimmed.is_empty() {
-            String::new()
+        let disk = n.body().to_string();
+        let mine_saved = note_text_as_saved(mine);
+        let (new_body, how) = if disk == base || mine_saved == disk {
+            (mine_saved, BodyHow::Plain)
+        } else if let Some(tail) = disk.strip_prefix(base) {
+            let tail = tail.trim_start_matches('\n').trim_end().to_string();
+            let merged = format!("{}\n\n{tail}", mine.trim_end());
+            (note_text_as_saved(&merged), BodyHow::UnderYours(tail))
         } else {
-            format!("{trimmed}\n")
+            (mine_saved, BodyHow::Over)
         };
-        if new_body == n.body() {
-            return Ok(self.note_saved(&n, None, "Nothing to change.".into()));
+        if new_body == disk {
+            let saved = self.note_saved(&n, None, "Nothing to change.".into());
+            return Ok(BodyWrite {
+                saved,
+                body: disk,
+                how,
+            });
         }
-        n.doc.body = new_body;
+        n.doc.body = new_body.clone();
         let op = self.commit_locked(
             &lock,
             "edit_note",
@@ -1498,7 +1536,11 @@ impl Vault {
             ],
             None,
         )?;
-        Ok(self.note_saved(&n, Some(op), "Saved.".into()))
+        Ok(BodyWrite {
+            saved: self.note_saved(&n, Some(op), "Saved.".into()),
+            body: new_body,
+            how,
+        })
     }
 
     /// Optimistic-concurrency version of [`Vault::edit_note_part`]: verifies that part `index`

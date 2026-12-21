@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
-    AppContext, Context, Entity, EntityInputHandler, ExternalPaths, IntoElement, KeyDownEvent,
-    Subscription, Window,
+    AppContext, Context, Entity, EntityInputHandler, ExternalPaths, Focusable, IntoElement,
+    KeyDownEvent, Subscription, Window,
 };
 use gpui_component::input::{InputEvent, InputState, Position};
 use inline_core::{ImageInput, Target};
@@ -75,8 +75,6 @@ pub(super) struct NotesUi {
     pub(super) playing: Option<PathBuf>,
     /// The open note's editor.
     pub(super) body: Option<super::note_body::BodyEditor>,
-    /// The next save writes over something that changed on disk, so it offers Undo.
-    pub(super) wrote_over: bool,
     /// Counts plays, so an earlier memo's end doesn't stop a later one's button.
     plays: u64,
     pub(super) menu_open: bool,
@@ -122,7 +120,6 @@ impl NotesUi {
             add_image: None,
             playing: None,
             body: None,
-            wrote_over: false,
             plays: 0,
             menu_open: false,
             menu_anchor: Anchor::default(),
@@ -1257,7 +1254,11 @@ impl MainWindow {
             _ => return false,
         };
         let on_note = matches!(self.active_page, ActivePage::Note(_));
-        if !on_note || !mods.control || mods.alt || mods.shift || self.pen_input(cx).is_none() {
+        // Only in the text being written: Ctrl+B in a search box isn't for the note.
+        let writing_in_it = self
+            .pen_input(cx)
+            .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window));
+        if !on_note || !mods.control || mods.alt || mods.shift || !writing_in_it {
             return false;
         }
         self.use_pen(pen, window, cx);

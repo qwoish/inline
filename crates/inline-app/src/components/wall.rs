@@ -242,7 +242,7 @@ impl Wall {
                 // Pointed at, the picture keeps its size; the fade comes up from its foot and
                 // the words sit over it with room on every side. They're light on any theme,
                 // since they're over the picture.
-                let light = gpui::Hsla::from(gpui::rgb(0xF2F2F2));
+                let light = pal.words_on_picture();
                 el.h(theme::r(height))
                     .bg(pal.surface)
                     .child(

@@ -1,19 +1,19 @@
 //! A note is one page you write on: click anywhere and you're writing
-//! there. Its whole text is one editor that saves itself a moment after you stop, through
-//! `set_note_body_checked`, so it never writes over something it hasn't seen: what Quick
-//! capture or a voice memo adds at the end while you write is put under your writing, and
-//! anything else that changed meanwhile is written over with `Undo` offered.
+//! there. Its whole text is one editor that saves itself a moment after you stop, and when
+//! you leave, quit or close the window, through `write_note_body`, which works out what
+//! changed meanwhile: what Quick capture or a voice memo adds at the end while you write is
+//! put under your writing, and anything else is written over with `Undo` offered.
 
 use std::path::Path;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ObjectFit,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription,
-    Window, div, img, prelude::FluentBuilder,
+    AnyElement, AppContext, Context, Entity, EntityInputHandler, Focusable, InteractiveElement,
+    IntoElement, ObjectFit, ParentElement, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage, Subscription, Window, div, img, prelude::FluentBuilder,
 };
 use gpui_component::input::{Input, InputEvent, InputState, Paste};
-use inline_core::{Error, ImageInput};
+use inline_core::{BodyHow, Error, ImageInput, note_text_as_saved};
 
 use super::MainWindow;
 use crate::clipboard;
@@ -35,42 +35,41 @@ pub(super) struct BodyEditor {
     dirty: bool,
     /// Counts changes, so only the last one's wait saves.
     turn: u64,
+    /// Added at the end of the note while you wrote, saved under your writing, and still to
+    /// show under it in the editor.
+    under: Option<String>,
     _sub: Subscription,
 }
 
-/// The text as the note's file keeps it: no trailing blank lines, one newline at the end.
-fn as_saved(text: &str) -> String {
-    let t = text.trim_end();
-    if t.is_empty() {
-        String::new()
-    } else {
-        format!("{t}\n")
-    }
+/// The editor's text and the note's file text say the same thing.
+fn same_text(editor: &str, file: &str) -> bool {
+    note_text_as_saved(editor) == note_text_as_saved(file)
 }
 
-/// What to do when the file changed under the editor.
-#[derive(Debug, PartialEq, Eq)]
-enum Meanwhile {
-    /// Nothing of yours is waiting: show what's on disk.
-    Take,
-    /// Something was added at the end: put it under your writing.
-    Append(String),
-    /// It changed some other way: yours is saved over it.
-    Over,
+/// UTF-16 length, as the editor counts ranges.
+fn len16(s: &str) -> usize {
+    s.encode_utf16().count()
 }
 
-fn meanwhile(base: &str, disk: &str, mine: &str, dirty: bool) -> Meanwhile {
-    if !dirty || as_saved(mine) == disk {
-        return Meanwhile::Take;
-    }
-    match disk.strip_prefix(base) {
-        Some(tail) => Meanwhile::Append(format!(
-            "{}\n\n{}",
-            mine.trim_end(),
-            tail.trim_start_matches('\n')
-        )),
-        None => Meanwhile::Over,
-    }
+/// Replaces the editor's text from byte `from` to the end as an edit of its own: no jump to
+/// the top, and Undo still lines up. The cursor stays where it was if you're writing.
+fn replace_from(
+    input: &Entity<InputState>,
+    from: usize,
+    text: &str,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) {
+    let focused = input.read(cx).focus_handle(cx).is_focused(window);
+    input.update(cx, |s, cx| {
+        let value = s.value().to_string();
+        let from = from.min(value.len());
+        let at = s.cursor_position();
+        s.replace_text_in_range(Some(len16(&value[..from])..len16(&value)), text, window, cx);
+        if focused {
+            s.set_cursor_position(at, window, cx);
+        }
+    });
 }
 
 impl MainWindow {
@@ -79,6 +78,16 @@ impl MainWindow {
     pub(super) fn sync_note_body(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.active_page, super::ActivePage::Note(_)) {
             crate::note_editor::apply(self.theme_mode.palette(), cx);
+        }
+        // What was added under your writing goes into the editor.
+        if let Some(b) = self.notes.body.as_mut()
+            && let Some(tail) = b.under.take()
+        {
+            let input = b.input.clone();
+            let value = input.read(cx).value().to_string();
+            let mine = value.trim_end().len();
+            let lead = if mine == 0 { "" } else { "\n\n" };
+            replace_from(&input, mine, &format!("{lead}{tail}"), window, cx);
         }
         let Some((id, disk)) = self
             .notes
@@ -89,43 +98,31 @@ impl MainWindow {
         else {
             return;
         };
-        let Some(b) = self.notes.body.as_mut().filter(|b| b.id == id) else {
+        if self.notes.body.as_ref().is_none_or(|b| b.id != id) {
+            // The last note's writing is saved first. The save works out anything written
+            // there meanwhile, so it only fails if the disk does.
             self.save_note_body(cx);
+            if self.note_body_waiting() {
+                self.save_note_body(cx);
+            }
             self.notes.body = Some(self.new_body_editor(id, disk, window, cx));
+            return;
+        }
+        let Some(b) = self.notes.body.as_mut() else {
             return;
         };
         if disk == b.base {
             return;
         }
-        let input = b.input.clone();
-        let mine = input.read(cx).value().to_string();
-        let what = meanwhile(&b.base, &disk, &mine, b.dirty);
+        if b.dirty {
+            // Yours is waiting: saving now puts both together.
+            self.save_note_body(cx);
+            return;
+        }
         b.base = disk.clone();
-        let focused = input.read(cx).focus_handle(cx).is_focused(window);
-        let show = |text: String, window: &mut Window, cx: &mut Context<Self>| {
-            input.update(cx, |s, cx| {
-                let at = s.cursor_position();
-                s.set_value(text, window, cx);
-                if focused {
-                    s.set_cursor_position(at, window, cx);
-                }
-            });
-        };
-        match what {
-            Meanwhile::Take => {
-                b.dirty = false;
-                if as_saved(&mine) != disk {
-                    show(disk.trim_end().to_string(), window, cx);
-                }
-            }
-            Meanwhile::Append(merged) => {
-                show(merged, window, cx);
-                self.save_note_body_soon(cx);
-            }
-            Meanwhile::Over => {
-                self.notes.wrote_over = true;
-                self.save_note_body_soon(cx);
-            }
+        let input = b.input.clone();
+        if !same_text(&input.read(cx).value(), &disk) {
+            replace_from(&input, 0, disk.trim_end(), window, cx);
         }
     }
 
@@ -151,7 +148,7 @@ impl MainWindow {
             if let InputEvent::Change = ev
                 && let Some(b) = this.notes.body.as_mut().filter(|b| &b.input == input)
             {
-                b.dirty = as_saved(&input.read(cx).value()) != b.base;
+                b.dirty = !same_text(&input.read(cx).value(), &b.base);
                 if b.dirty {
                     this.save_note_body_soon(cx);
                 }
@@ -164,6 +161,7 @@ impl MainWindow {
             base: text,
             dirty: false,
             turn: 0,
+            under: None,
             _sub: sub,
         }
     }
@@ -188,30 +186,34 @@ impl MainWindow {
 
     /// Writes what's in the open note's editor, if anything is waiting.
     pub(super) fn save_note_body(&mut self, cx: &mut Context<Self>) {
-        let Some(b) = self.notes.body.as_mut().filter(|b| b.dirty) else {
+        let Some(b) = self.notes.body.as_ref().filter(|b| b.dirty) else {
             return;
         };
-        let text = b.input.read(cx).value().to_string();
+        let mine = b.input.read(cx).value().to_string();
         let spec = format!("id:{}", b.id);
-        match self.vault.set_note_body_checked(&spec, &b.base, &text) {
-            Ok(saved) => {
-                b.base = as_saved(&text);
-                b.dirty = false;
-                let over = std::mem::take(&mut self.notes.wrote_over);
-                if saved.op.is_some() {
+        match self.vault.write_note_body(&spec, &b.base, &mine) {
+            Ok(wrote) => {
+                if let Some(b) = self.notes.body.as_mut() {
+                    b.base = wrote.body;
+                    b.dirty = false;
+                    if let BodyHow::UnderYours(tail) = &wrote.how {
+                        b.under = Some(tail.clone());
+                    }
+                }
+                if wrote.saved.op.is_some() {
                     self.reload_notes(cx);
                 }
-                if over {
+                if wrote.how == BodyHow::Over {
                     self.push_toast(
                         "This note had changed on disk. Yours is saved over it.".into(),
-                        saved.op.as_ref().map(|_| "Undo".to_string()),
-                        saved.op,
+                        wrote.saved.op.as_ref().map(|_| "Undo".to_string()),
+                        wrote.saved.op,
                         cx,
                     );
                 }
             }
-            // Changed meanwhile: read it again, and the editor works out what to do.
-            Err(Error::Conflict(_)) => self.reload_notes(cx),
+            // The note is gone (deleted, or moved away): its editor goes with it.
+            Err(Error::NotFound(_)) => self.notes.body = None,
             Err(e) => self.push_toast(e.to_string(), None, None, cx),
         }
         cx.notify();
@@ -417,27 +419,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn what_was_added_at_the_end_goes_under_your_writing() {
-        let base = "Lamp.\n";
-        let disk = "Lamp.\n\n## 2026-12-21 10:00 UTC\nFrom Quick capture.\n";
-        assert_eq!(
-            meanwhile(base, disk, "Lamp, warm.", true),
-            Meanwhile::Append(
-                "Lamp, warm.\n\n## 2026-12-21 10:00 UTC\nFrom Quick capture.\n".into()
-            )
-        );
+    fn the_same_words_with_other_line_ends_are_the_same_text() {
+        assert!(same_text("foo", "foo\n"));
+        assert!(same_text("foo\n\n", "foo"));
+        assert!(!same_text("foo", "foo bar\n"));
     }
 
     #[test]
-    fn with_nothing_waiting_the_disk_wins_and_otherwise_yours_does() {
-        assert_eq!(meanwhile("A\n", "B\n", "A", false), Meanwhile::Take);
-        assert_eq!(meanwhile("A\n", "B\n", "B", true), Meanwhile::Take);
-        assert_eq!(meanwhile("A\n", "B\n", "A, more", true), Meanwhile::Over);
-    }
-
-    #[test]
-    fn saved_text_ends_with_one_newline() {
-        assert_eq!(as_saved("a\n\n\n"), "a\n");
-        assert_eq!(as_saved("  \n"), "");
+    fn ranges_count_as_the_editor_does() {
+        assert_eq!(len16("a\u{1F600}b"), 4);
     }
 }

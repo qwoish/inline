@@ -5,8 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use inline_core::{
-    AddRule, Error, GitEnv, ImageInput, Level, NewNote, NoteFilter, NotePart, NotePartEdit, Target,
-    Vault, hook_text,
+    AddRule, BodyHow, Error, GitEnv, ImageInput, Level, NewNote, NoteFilter, NotePart,
+    NotePartEdit, Target, Vault, hook_text, note_text_as_saved,
 };
 
 /// A 1x1 PNG.
@@ -947,7 +947,7 @@ fn a_deleted_note_is_gone_until_undo() {
 }
 
 #[test]
-fn a_note_is_written_whole_and_refuses_when_it_changed_meanwhile() {
+fn a_note_is_written_whole_and_what_came_meanwhile_is_kept_or_written_over_with_undo() {
     let w = World::new();
     let v = w.vault();
     let id = w.note(note("Warm, dimmable.", None));
@@ -955,27 +955,42 @@ fn a_note_is_written_whole_and_refuses_when_it_changed_meanwhile() {
     let seen = v.find_note(&id).unwrap().body().to_string();
 
     // Anything you write, anywhere in it.
-    v.set_note_body_checked(&id, &seen, "Warm, **dimmable**, clamps on.\n\n- Under 60")
+    let wrote = v
+        .write_note_body(&id, &seen, "Warm, **dimmable**, clamps on.\n\n- Under 60")
         .unwrap();
+    assert_eq!(wrote.how, BodyHow::Plain);
     let n = v.find_note(&id).unwrap();
     assert_eq!(n.body(), "Warm, **dimmable**, clamps on.\n\n- Under 60\n");
+    assert_eq!(wrote.body, n.body());
     assert!(fs::read_to_string(&path).unwrap().starts_with("---\n"));
 
-    // Something else adds to it while you write: nothing of either is lost.
+    // Something is added at the end while you write: it goes under yours.
     let mine = n.body().to_string();
     v.append_note(&format!("id:{id}"), "From Quick capture.", None)
         .unwrap();
-    let after_append = fs::read_to_string(&path).unwrap();
-    assert!(matches!(
-        v.set_note_body_checked(&id, &mine, "Mine, written over it."),
-        Err(Error::Conflict(_))
-    ));
-    assert_eq!(fs::read_to_string(&path).unwrap(), after_append);
+    let wrote = v.write_note_body(&id, &mine, "Warm, clamps on.").unwrap();
+    let BodyHow::UnderYours(tail) = &wrote.how else {
+        panic!("expected under yours, got {:?}", wrote.how);
+    };
+    assert!(tail.ends_with("From Quick capture."));
+    assert_eq!(
+        v.find_note(&id).unwrap().body(),
+        note_text_as_saved(&format!("Warm, clamps on.\n\n{tail}"))
+    );
+
+    // It changed some other way: yours goes over it, with the op to undo.
+    let base = v.find_note(&id).unwrap().body().to_string();
+    v.write_note_body(&id, &base, "Someone else's.").unwrap();
+    let wrote = v.write_note_body(&id, &base, "Mine.").unwrap();
+    assert_eq!(wrote.how, BodyHow::Over);
+    assert_eq!(v.find_note(&id).unwrap().body(), "Mine.\n");
+    v.undo(wrote.saved.op.as_deref()).unwrap();
+    assert_eq!(v.find_note(&id).unwrap().body(), "Someone else's.\n");
 
     // The same text again writes nothing.
     let now = v.find_note(&id).unwrap().body().to_string();
-    let same = v.set_note_body_checked(&id, &now, &now).unwrap();
-    assert!(same.op.is_none());
+    let same = v.write_note_body(&id, &now, &now).unwrap();
+    assert!(same.saved.op.is_none());
 }
 
 #[test]

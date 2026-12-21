@@ -971,6 +971,20 @@ pub const READ_MAX_PX: f32 = 24.0;
 /// top right one turned.
 pub const PAPER_MAX_PX: f32 = 860.0;
 pub const PAPER_MIN_PX: f32 = 520.0;
+/// A conversation's column on the Messages page, and the widest one of your messages gets.
+pub const CHAT_COLUMN_PX: f32 = 680.0;
+pub const CHAT_BUBBLE_MAX_PX: f32 = 470.0;
+/// A version's picture in a conversation: the newest big, earlier ones small.
+pub fn chat_picture(big: bool) -> (Rems, Rems) {
+    if big {
+        (r(280.0), r(186.0))
+    } else {
+        (r(108.0), r(72.0))
+    }
+}
+pub fn r_chat_picture() -> Rems {
+    r(10.0)
+}
 pub fn r_paper() -> Rems {
     r(4.0)
 }
@@ -1289,6 +1303,11 @@ impl Palette {
 
     /// A small tag over a picture, such as a version's number: the same on either theme,
     /// since it sits on the picture. Its ground and its words.
+    /// Words laid over a picture's dark fade (a Saved tile pointed at).
+    pub fn words_on_picture(&self) -> Hsla {
+        Hsla::from(rgb(0xF2F2F2))
+    }
+
     pub fn over_picture(&self) -> (Hsla, Hsla) {
         (
             Hsla::from(rgb(0x000000)).opacity(0.6),
