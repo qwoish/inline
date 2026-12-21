@@ -314,7 +314,28 @@ pub fn delete_after_exit(paths: &[PathBuf]) {
         .map(|d| format!(" & if not exist \"{d}\" exit"))
         .unwrap_or_default();
     let cmd = format!("for /l %i in (1,1,120) do (ping -n 6 127.0.0.1 >nul{each}{stop})");
-    // Not in the folder it removes, and holding none of Setup's output handles.
+    // Not in the folder it removes, and holding none of Setup's output handles. Null
+    // handles of its own aren't enough: Windows hands a child every inheritable handle,
+    // so whoever started Setup and reads its output (a pipe) would wait for this loop
+    // too. Setup ends straight after, so its own handles stop being inheritable.
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::{
+            HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation,
+        };
+        for raw in [
+            std::io::stdin().as_raw_handle(),
+            std::io::stdout().as_raw_handle(),
+            std::io::stderr().as_raw_handle(),
+        ] {
+            if !raw.is_null() {
+                // SAFETY: a handle of this process's own; only its inherit flag changes.
+                let _ = unsafe {
+                    SetHandleInformation(HANDLE(raw), HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0))
+                };
+            }
+        }
+    }
     let _ = std::process::Command::new("cmd")
         .arg("/c")
         .raw_arg(&cmd)
