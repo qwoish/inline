@@ -3,6 +3,7 @@
 //! Views compose only these components and never style raw elements.
 
 pub mod agent_view;
+pub mod agents;
 pub mod board;
 pub mod capture_panel;
 pub mod clip_grid;
@@ -11,7 +12,6 @@ pub mod go_panel;
 pub mod guide;
 pub mod home_page;
 pub mod inline_editor;
-pub mod knock_page;
 pub mod make_menu;
 pub mod markup_stage;
 pub mod markup_tools;

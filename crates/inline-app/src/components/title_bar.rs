@@ -35,7 +35,7 @@ pub type TabMenuHandler = Rc<dyn Fn(usize, &MouseDownEvent, &mut Window, &mut Ap
 pub fn kind_icon(kind: Kind) -> &'static str {
     match kind {
         Kind::Home => assets::HOME,
-        Kind::Messages => assets::MESSAGES,
+        Kind::Messages => assets::KNOCK,
         Kind::Notes => assets::NOTES,
         Kind::Saved => assets::SAVED,
         Kind::Boards => assets::BOARDS,

@@ -27,9 +27,12 @@ pub enum Address {
     /// Every note and letter.
     Notes,
     Note(String),
-    /// Every conversation, and one by its id.
+    /// Knock: every agent (the Messages page before). A conversation by its id opens the
+    /// agent it's with.
     Messages,
     Conversation(String),
+    /// One agent's page, by its name.
+    Agent(String),
     Saved,
     /// Every board, and one board by its file name.
     Boards,
@@ -66,7 +69,7 @@ impl Kind {
     pub fn label(self) -> &'static str {
         match self {
             Kind::Home => "Home",
-            Kind::Messages => "Messages",
+            Kind::Messages => "Knock",
             Kind::Notes => "Notes",
             Kind::Saved => "Saved",
             Kind::Boards => "Boards",
@@ -83,7 +86,7 @@ impl Address {
         match self {
             Address::Home | Address::Request(_) => Kind::Home,
             Address::Notes | Address::Note(_) => Kind::Notes,
-            Address::Messages | Address::Conversation(_) => Kind::Messages,
+            Address::Messages | Address::Conversation(_) | Address::Agent(_) => Kind::Messages,
             Address::Saved => Kind::Saved,
             Address::Boards | Address::Board(_) => Kind::Boards,
             Address::Profiles | Address::Profile(..) => Kind::Profiles,
@@ -124,6 +127,7 @@ impl Address {
             "note" => Address::Note(named()?),
             "messages" => Address::Messages,
             "conversation" => Address::Conversation(named()?),
+            "agent" => Address::Agent(named()?),
             "saved" => Address::Saved,
             "boards" => Address::Boards,
             "board" => Address::Board(named()?),
@@ -157,6 +161,7 @@ impl fmt::Display for Address {
             Address::Note(id) => write!(f, "note:{id}"),
             Address::Messages => write!(f, "messages"),
             Address::Conversation(id) => write!(f, "conversation:{id}"),
+            Address::Agent(name) => write!(f, "agent:{name}"),
             Address::Saved => write!(f, "saved"),
             Address::Boards => write!(f, "boards"),
             Address::Board(slug) => write!(f, "board:{slug}"),

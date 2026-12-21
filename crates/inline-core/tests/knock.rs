@@ -32,7 +32,7 @@ fn status_is_read_only_while_the_tray_runs() {
     assert_eq!(s.agents[0].chat, "UI-1");
     assert_eq!(
         s.waiting_line().as_deref(),
-        Some("1 request is waiting in Knock.")
+        Some("1 request is waiting in Knock's bar.")
     );
     inline_core::knock_open(&fake).unwrap();
     assert_eq!(

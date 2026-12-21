@@ -931,10 +931,10 @@ impl MainWindow {
     pub(super) fn knock_inbox_row(&self, cx: &mut Context<Self>) -> Option<InboxRow> {
         let line = self.tools.knock_waiting.clone()?;
         Some(InboxRow {
-            label: "Knock".into(),
+            label: "Knock's bar".into(),
             text: line,
             buttons: vec![(
-                "Answer in Knock".into(),
+                "Answer in Knock's bar".into(),
                 Box::new(cx.listener(|this, _, _, cx| {
                     this.inbox_open = false;
                     this.open_knock(cx);
@@ -946,7 +946,7 @@ impl MainWindow {
     }
 
     /// Opens Knock's tray, off the UI thread.
-    fn open_knock(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn open_knock(&mut self, cx: &mut Context<Self>) {
         let Some(exe) = cx
             .try_global::<crate::first_party::knock_tab::KnockPath>()
             .and_then(|p| p.0.clone())
@@ -975,6 +975,7 @@ impl MainWindow {
         } else if id == crate::first_party::knock_tab::ID {
             cx.set_global(crate::first_party::knock_tab::KnockPath(None));
             cx.set_global(crate::first_party::knock_tab::KnockWaiting(None));
+            cx.set_global(crate::first_party::knock_tab::KnockLive::default());
         }
     }
 

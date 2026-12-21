@@ -41,6 +41,7 @@ mod boards;
 mod drive;
 mod gallery;
 mod home;
+mod knock;
 mod make;
 mod messages;
 mod note_body;
@@ -1484,7 +1485,7 @@ impl MainWindow {
         let mut said = self.message_inbox_rows(window, cx);
         let foot = said
             .last()
-            .filter(|r| r.label == "Messages")
+            .filter(|r| r.label == "Knock")
             .is_some()
             .then(|| said.pop())
             .flatten();
@@ -4166,6 +4167,7 @@ impl Render for MainWindow {
         self.tools.knock_waiting = cx
             .try_global::<crate::first_party::knock_tab::KnockWaiting>()
             .and_then(|w| w.0.clone());
+        self.sync_knock_live(cx);
         if let Some(page) = crate::first_party::take_page(cx) {
             if self.tier2.iter().any(|r| r.info().id == page) {
                 self.open_plugin(&page, cx);

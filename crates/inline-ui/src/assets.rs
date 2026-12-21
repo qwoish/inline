@@ -30,6 +30,7 @@ const ICON_CHECK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="
 // with one small solid part. Settings is a plain gear.
 const ICON_HOME: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 9 10 3.75 16.5 9v6.25a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5z"/><rect fill="black" x="8.5" y="12" width="3" height="4.75" rx=".75"/></svg>"##;
 /// Send: drawn heavy, since it sits cut out of a small filled circle.
+const ICON_KNOCK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 17V4.75A1.75 1.75 0 0 1 6.75 3h6.5A1.75 1.75 0 0 1 15 4.75V17"/><path d="M3 17h14"/><path d="M11.75 10.25v.01"/></svg>"##;
 const ICON_ARROW_UP: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M10 15.5V4.5M5 9.5l5-5 5 5"/></svg>"##;
 /// Record a voice memo, and stop it.
 const ICON_MIC: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="7.5" y="2.75" width="5" height="9" rx="2.5"/><path d="M4.75 9.5a5.25 5.25 0 0 0 10.5 0M10 14.75v2.5"/></svg>"##;
@@ -97,6 +98,7 @@ pub const SEARCH: &str = "icons/search.svg";
 pub const INBOX: &str = "icons/inbox.svg";
 pub const MESSAGES: &str = "icons/messages.svg";
 pub const ARROW_UP: &str = "icons/arrow-up.svg";
+pub const KNOCK: &str = "icons/knock.svg";
 pub const MIC: &str = "icons/mic.svg";
 pub const STOP: &str = "icons/stop.svg";
 pub const CHECK: &str = "icons/check.svg";
@@ -167,6 +169,7 @@ impl AssetSource for InlineAssets {
             INBOX => Some(ICON_INBOX),
             MESSAGES => Some(ICON_MESSAGES),
             ARROW_UP => Some(ICON_ARROW_UP),
+            KNOCK => Some(ICON_KNOCK),
             MIC => Some(ICON_MIC),
             STOP => Some(ICON_STOP),
             CHECK => Some(ICON_CHECK),
@@ -234,6 +237,7 @@ impl AssetSource for InlineAssets {
             CLOSE.into(),
             ARROW_LEFT.into(),
             ARROW_UP.into(),
+            KNOCK.into(),
             MIC.into(),
             STOP.into(),
             SEARCH.into(),

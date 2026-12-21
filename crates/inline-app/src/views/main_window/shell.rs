@@ -174,7 +174,7 @@ impl MainWindow {
             ActivePage::ProjectAgent(n) => Address::Project(n.clone(), true),
             ActivePage::Request(id) => Address::Request(id.clone()),
             ActivePage::Notes => Address::Notes,
-            ActivePage::Messages(Some(t)) => Address::Conversation(t.clone()),
+            ActivePage::Messages(Some(a)) => Address::Agent(a.clone()),
             ActivePage::Messages(None) => Address::Messages,
             ActivePage::Note(id) => Address::Note(id.clone()),
             ActivePage::Saved => Address::Saved,
@@ -239,6 +239,7 @@ impl MainWindow {
                 .find(|b| b.slug == *slug)
                 .map(|b| b.title.clone()),
             Address::Conversation(t) => Some(self.conversation_title(t)),
+            Address::Agent(a) => Some(a.clone()),
             _ => None,
         };
         found
@@ -398,7 +399,11 @@ impl MainWindow {
             Address::Home => self.go_home(cx),
             Address::Notes => self.open_notes_tab(None, cx),
             Address::Messages => self.open_messages(None, window, cx),
-            Address::Conversation(t) => self.open_messages(Some(t.clone()), window, cx),
+            Address::Conversation(t) => {
+                let agent = self.agent_of_thread(t);
+                self.open_messages(agent, window, cx)
+            }
+            Address::Agent(a) => self.open_messages(Some(a.clone()), window, cx),
             Address::Note(id) => {
                 self.open_note(id, window, cx);
                 return self.active_page == ActivePage::Note(id.clone());
@@ -465,6 +470,10 @@ impl MainWindow {
                 self.leave_page_state();
                 self.active_page = ActivePage::Tools;
                 cx.notify();
+            }
+            // Knock's old tab: what Knock's bar knows is on the Knock page now.
+            Address::Plugin(id) if id == crate::first_party::knock_tab::ID => {
+                self.open_messages(None, window, cx)
             }
             Address::Tool(_) | Address::Plugin(_) => {
                 if matches!(address, Address::Tool(_)) && self.tools.plugins.is_empty() {
@@ -640,11 +649,7 @@ impl MainWindow {
     pub(super) fn page_list_shown(&self, window: &Window) -> bool {
         matches!(
             self.active_page,
-            ActivePage::Notes
-                | ActivePage::Note(_)
-                | ActivePage::Boards
-                | ActivePage::Board(_)
-                | ActivePage::Messages(_)
+            ActivePage::Notes | ActivePage::Note(_) | ActivePage::Boards | ActivePage::Board(_)
         ) && Self::page_list_fits(window)
     }
 
@@ -737,15 +742,7 @@ impl MainWindow {
         }
         let pal = self.theme_mode.palette();
         let here = self.shell.tabs.here().clone();
-        let list = if matches!(self.active_page, ActivePage::Messages(_)) {
-            PageList::new(
-                pal,
-                "Messages",
-                "What agents write to you lands here.",
-                self.message_groups(),
-                here,
-            )
-        } else if matches!(self.active_page, ActivePage::Boards | ActivePage::Board(_)) {
+        let list = if matches!(self.active_page, ActivePage::Boards | ActivePage::Board(_)) {
             PageList::new(
                 pal,
                 "Boards",

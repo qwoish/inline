@@ -155,7 +155,7 @@ impl Vault {
                 out.push(a);
             }
         }
-        out.sort_by(|a, b| b.started_ms.cmp(&a.started_ms));
+        out.sort_by_key(|a| std::cmp::Reverse(a.started_ms));
         out
     }
 
@@ -413,9 +413,12 @@ pub fn agents_overview(
             None => named_open.push(i),
         }
     }
-    // Everyone who wrote or was written to.
-    for c in convs {
-        for m in &c.messages {
+    // Everyone who wrote or was written to, oldest first, so an agent's project is where it
+    // first wrote from.
+    let mut all: Vec<&crate::Message> = convs.iter().flat_map(|c| c.messages.iter()).collect();
+    all.sort_by(|a, b| a.id.cmp(&b.id));
+    for m in &all {
+        {
             let ms = m.millis();
             for n in [&m.from, &m.to] {
                 if n == you || n == anyone {
@@ -426,8 +429,11 @@ pub fn agents_overview(
                 if r.started_ms == 0 || ms < r.started_ms {
                     r.started_ms = ms;
                 }
-                if r.project.is_none() {
-                    r.project = m.project.clone();
+            }
+            if m.from != you && m.project.is_some() {
+                let i = row(&m.from, &mut rows);
+                if rows[i].project.is_none() {
+                    rows[i].project = m.project.clone();
                 }
             }
             if m.from != you {
@@ -545,7 +551,7 @@ pub fn agents_overview(
         (None, Some(_)) => std::cmp::Ordering::Greater,
         (None, None) => b.started_ms.cmp(&a.started_ms),
     });
-    earlier.sort_by(|a, b| b.last_ms.cmp(&a.last_ms));
+    earlier.sort_by_key(|a| std::cmp::Reverse(a.last_ms));
     AgentsOverview {
         working,
         earlier,

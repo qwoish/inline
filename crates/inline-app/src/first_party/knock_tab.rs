@@ -5,12 +5,11 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use gpui::{AnyElement, AppContext, Context, Global, IntoElement, Window};
-use inline_core::{KnockStatus, knock_open, knock_status};
-use inline_ui::plugin::{Plugin, PluginContext, PluginInfo, listener};
+use gpui::{AnyElement, AppContext, Context, Global, Window};
+use inline_core::{KnockDone, KnockStatus, knock_finished, knock_status};
+use inline_ui::plugin::{Plugin, PluginContext, PluginInfo};
 
 use crate::components::empty_state;
-use crate::components::knock_page::{KnockPage, KnockRow};
 use crate::theme;
 
 pub const ID: &str = "knock";
@@ -30,10 +29,18 @@ pub struct KnockWaiting(pub Option<String>);
 
 impl Global for KnockWaiting {}
 
+/// What Knock's bar says, for the Knock page: who's checked in and waiting, and the jobs
+/// agents finished. Empty while Knock's tray isn't running or the plugin is off.
+#[derive(Clone, Default, PartialEq)]
+pub struct KnockLive {
+    pub status: Option<KnockStatus>,
+    pub done: Vec<KnockDone>,
+}
+
+impl Global for KnockLive {}
+
 pub struct KnockPlugin {
     status: Option<Result<Option<KnockStatus>, String>>,
-    view: usize,
-    said: Option<String>,
 }
 
 impl Plugin for KnockPlugin {
@@ -41,7 +48,7 @@ impl Plugin for KnockPlugin {
         PluginInfo {
             id: ID,
             name: "Knock",
-            about: "Shows what Knock's agents are doing and what waits for your answer.",
+            about: "Puts what Knock's bar knows on the Knock page: who's working, what they're waiting for, and what they finished.",
         }
     }
 
@@ -53,14 +60,24 @@ impl Plugin for KnockPlugin {
                     .update(|cx| cx.try_global::<KnockPath>().and_then(|p| p.0.clone()))
                     .ok()
                     .flatten();
-                let status = match exe {
-                    Some(exe) => Some(
-                        cx.background_spawn(async move {
-                            knock_status(&exe).map_err(|e| e.to_string())
-                        })
-                        .await,
-                    ),
-                    None => None,
+                let (status, done) = match exe {
+                    Some(exe) => {
+                        let (status, done) = cx
+                            .background_spawn(async move {
+                                let status = knock_status(&exe).map_err(|e| e.to_string());
+                                // Finished jobs only when the tray answered.
+                                let done = match &status {
+                                    Ok(Some(_)) => {
+                                        knock_finished(&exe).ok().flatten().unwrap_or_default()
+                                    }
+                                    _ => Vec::new(),
+                                };
+                                (status, done)
+                            })
+                            .await;
+                        (Some(status), done)
+                    }
+                    None => (None, Vec::new()),
                 };
                 let alive = this.update(cx, |this, cx| {
                     let waiting = match &status {
@@ -68,6 +85,16 @@ impl Plugin for KnockPlugin {
                         _ => None,
                     };
                     cx.set_global(KnockWaiting(waiting));
+                    let live = KnockLive {
+                        status: match &status {
+                            Some(Ok(Some(s))) => Some(s.clone()),
+                            _ => None,
+                        },
+                        done,
+                    };
+                    if cx.try_global::<KnockLive>() != Some(&live) {
+                        cx.set_global(live);
+                    }
                     if this.status != status {
                         this.status = status;
                         cx.notify();
@@ -80,125 +107,19 @@ impl Plugin for KnockPlugin {
             }
         })
         .detach();
-        Self {
-            status: None,
-            view: 0,
-            said: None,
-        }
+        Self { status: None }
     }
 
     fn page(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // What Knock's bar knows is on the Knock page; this page is only reached by an old tab.
         let pal = theme::palette(cx);
-        let status = match &self.status {
+        let said = match &self.status {
             None => {
-                return empty_state(
-                    "Inline can't find knock.exe. Set where it is in Settings › Plugins.",
-                    pal,
-                );
+                "Inline can't find knock.exe. Set where it is in Settings › Plugins.".to_string()
             }
-            Some(Err(e)) => return empty_state(e.clone(), pal),
-            Some(Ok(None)) => {
-                return KnockPage::new(pal, Vec::new(), Vec::new(), 0)
-                    .not_running(true)
-                    .said(self.said.clone())
-                    .on_open(listener(cx, |this, _, _, cx| this.open(cx)))
-                    .into_any_element();
-            }
-            Some(Ok(Some(s))) => s.clone(),
+            Some(Err(e)) => e.clone(),
+            Some(Ok(_)) => "What Knock's bar knows is on the Knock page.".to_string(),
         };
-        let mut requests = Vec::new();
-        if let Some(line) = status.waiting_line() {
-            requests.push(KnockRow::Waiting(line.replace(" in Knock.", " for you.")));
-        } else {
-            requests.push(KnockRow::Line("Nothing is waiting for you.".into()));
-        }
-        if let Some(lease) = &status.lease {
-            requests.push(KnockRow::Line(format!(
-                "{} has the mouse and keyboard until {}.",
-                lease.chat,
-                clock_ms(lease.until)
-            )));
-        }
-        let mut ahead = status.lease.as_ref().map(|l| l.chat.clone());
-        for q in &status.input_queue {
-            requests.push(KnockRow::Line(match &ahead {
-                Some(a) => format!(
-                    "{} is waiting for the mouse and keyboard, next after {a}.",
-                    q.chat
-                ),
-                None => format!("{} is waiting for the mouse and keyboard.", q.chat),
-            }));
-            ahead = Some(q.chat.clone());
-        }
-        if status.quiet_window.open {
-            let q = &status.quiet_window;
-            let reason = if q.reason.trim().is_empty() {
-                String::new()
-            } else {
-                format!(": {}", q.reason.trim())
-            };
-            requests.push(KnockRow::Line(format!(
-                "{} asked for quiet until {}{reason}.",
-                if q.chat.is_empty() {
-                    "An agent"
-                } else {
-                    &q.chat
-                },
-                clock_ms(q.until)
-            )));
-        }
-        if !status.presence.message.trim().is_empty() {
-            requests.push(KnockRow::Line(status.presence.message.trim().to_string()));
-        }
-        let agents = status
-            .agents
-            .iter()
-            .map(|a| KnockRow::Agent {
-                name: if a.title.trim().is_empty() {
-                    a.chat.clone()
-                } else {
-                    a.title.clone()
-                },
-                doing: a.status_text.clone(),
-            })
-            .collect();
-        KnockPage::new(pal, requests, agents, self.view)
-            .said(self.said.clone())
-            .on_view(listener(cx, |this, i: &usize, _, cx| {
-                this.view = *i;
-                cx.notify();
-            }))
-            .on_open(listener(cx, |this, _, _, cx| this.open(cx)))
-            .into_any_element()
+        empty_state(said, pal)
     }
-}
-
-impl KnockPlugin {
-    /// Opens Knock's tray, where the person answers. This is the one thing that may start it,
-    /// because the person asked.
-    fn open(&mut self, cx: &mut Context<Self>) {
-        let Some(exe) = cx.try_global::<KnockPath>().and_then(|p| p.0.clone()) else {
-            return;
-        };
-        let task = cx.background_spawn(async move { knock_open(&exe).map_err(|e| e.to_string()) });
-        cx.spawn(async move |this, cx| {
-            let out = task.await;
-            let _ = this.update(cx, |this, cx| {
-                this.said = Some(match out {
-                    Ok(()) => "Opened Knock. Answer there.".into(),
-                    Err(e) => e,
-                });
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-}
-
-/// Unix milliseconds as local `14:30`.
-fn clock_ms(ms: i64) -> String {
-    let secs = u64::try_from(ms / 1000).unwrap_or(0);
-    crate::platform::local_time(secs)
-        .map(|t| format!("{:02}:{:02}", t.hour, t.minute))
-        .unwrap_or_else(|| "later".into())
 }

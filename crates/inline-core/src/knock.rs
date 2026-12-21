@@ -99,8 +99,8 @@ impl KnockStatus {
     pub fn waiting_line(&self) -> Option<String> {
         match self.requests_pending {
             0 => None,
-            1 => Some("1 request is waiting in Knock.".into()),
-            n => Some(format!("{n} requests are waiting in Knock.")),
+            1 => Some("1 request is waiting in Knock's bar.".into()),
+            n => Some(format!("{n} requests are waiting in Knock's bar.")),
         }
     }
 }
@@ -318,7 +318,7 @@ mod tests {
         assert_eq!(s.lease.as_ref().map(|l| l.chat.as_str()), Some("UI-1"));
         assert_eq!(
             s.waiting_line().as_deref(),
-            Some("2 requests are waiting in Knock.")
+            Some("2 requests are waiting in Knock's bar.")
         );
         assert_eq!(KnockStatus::default().waiting_line(), None);
         assert!(
