@@ -9,6 +9,8 @@ mod boards;
 mod changes;
 mod clips;
 mod content_mark;
+pub mod copies;
+pub mod crash;
 mod error;
 mod folder_links;
 mod frontmatter;
@@ -40,6 +42,7 @@ mod seed;
 pub mod setup;
 mod store;
 mod themes;
+pub mod updates;
 mod util;
 mod vault;
 

@@ -16,6 +16,8 @@ yaml_serde = "0.10.7"
 toml = "1.2.3"
 ulid = "3.0.0"
 sha2 = "0.10.9"
+# Copies of the vault are zips. Only deflate, through zlib-rs that flate2 already uses.
+zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 regex = "1.13.2"
 base64 = "0.23.1"
 clap = { version = "4.6.10", features = ["derive"] }

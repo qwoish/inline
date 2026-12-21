@@ -186,6 +186,15 @@ enum Cmd {
     },
     /// Restore the previous version of an item, or undo the last change.
     Undo { id: Option<String> },
+    /// Zip the vault, without its undo history, into a folder; the newest copies are kept.
+    Snapshot {
+        /// Where copies go. Default: a folder named after the vault, beside it.
+        #[arg(long)]
+        into: Option<PathBuf>,
+        /// How many copies to keep there.
+        #[arg(long, default_value_t = inline_core::copies::KEEP_COPIES)]
+        keep: usize,
+    },
     /// Recent loads and writes.
     Log {
         #[arg(short = 'n', long, default_value_t = 20)]
@@ -1216,6 +1225,28 @@ fn run(cli: Cli) -> Result<i32, Error> {
                     r.undone_action,
                     r.files.join(", "),
                     r.op
+                );
+            }
+        }
+        Cmd::Snapshot { into, keep } => {
+            let into = into.unwrap_or_else(|| inline_core::copies::default_copies_dir(&root));
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let c = inline_core::copies::make_copy(&root, &into, now, keep)?;
+            if json {
+                print_json(&serde_json::json!({
+                    "path": c.path,
+                    "bytes": c.bytes,
+                    "made_utc": c.made,
+                }))?;
+            } else {
+                println!(
+                    "Copied the vault to {} ({} KB). The newest {} copies are kept there.",
+                    c.path.display(),
+                    c.bytes.div_ceil(1024),
+                    keep.max(1)
                 );
             }
         }
