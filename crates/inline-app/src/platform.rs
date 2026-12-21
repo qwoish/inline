@@ -695,6 +695,38 @@ pub fn video_still(path: &Path, size: u32) -> Option<image::DynamicImage> {
     }
 }
 
+/// Shows a file in Windows Explorer, selected, without opening it.
+pub fn select_in_explorer(file: &Path) -> Result<(), String> {
+    let mut arg = std::ffi::OsString::from("/select,");
+    arg.push(file.as_os_str());
+    Command::new("explorer.exe")
+        .arg(arg)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Could not open Explorer: {e}"))
+}
+
+/// A file an agent names that's safe to open with its app: words, pages and pictures, never
+/// something that runs.
+pub fn is_document(file: &Path) -> bool {
+    file.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        matches!(
+            e.to_ascii_lowercase().as_str(),
+            "md" | "markdown"
+                | "txt"
+                | "log"
+                | "pdf"
+                | "json"
+                | "csv"
+                | "png"
+                | "jpg"
+                | "jpeg"
+                | "webp"
+                | "gif"
+        )
+    })
+}
+
 /// Opens a folder in Windows Explorer.
 pub fn reveal_in_explorer(folder: &Path) -> Result<(), String> {
     Command::new("explorer.exe")

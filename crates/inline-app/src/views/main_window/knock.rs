@@ -38,22 +38,6 @@ pub(super) fn input_words(seconds: u32) -> String {
     }
 }
 
-/// What writing to an agent answers: what it asked you and is still open, else the last thing
-/// it wrote you, else the last thing you wrote it. None starts a new conversation.
-fn agent_target(msgs: &[Message], name: &str) -> Option<String> {
-    let from_it = |m: &&Message| m.from.eq_ignore_ascii_case(name) && m.to == YOU;
-    msgs.iter()
-        .rev()
-        .find(|m| from_it(m) && m.is_open())
-        .or_else(|| msgs.iter().rev().find(from_it))
-        .or_else(|| {
-            msgs.iter()
-                .rev()
-                .find(|m| m.from == YOU && m.to.eq_ignore_ascii_case(name))
-        })
-        .map(|m| m.id.clone())
-}
-
 impl MainWindow {
     /// Reads who's working again, from what's in the vault and what Knock's bar said last.
     pub(super) fn recompute_agents(&mut self) {
@@ -66,7 +50,9 @@ impl MainWindow {
             &k.done,
             now_ms(),
         );
-        // Boards messages point to, read once each.
+        // Boards messages point to, read again with the rest, so a renamed or removed board
+        // shows as it is.
+        self.messages.boards.clear();
         let wanted: Vec<String> = self
             .messages
             .convs
@@ -192,7 +178,7 @@ impl MainWindow {
             return;
         }
         let msgs = self.agent_messages(name);
-        let sent = match agent_target(&msgs, name) {
+        let sent = match inline_core::agent_reply_target(&msgs, name) {
             Some(id) => self.vault.reply_message(&id, &text),
             None => {
                 let project = self.agent_row(name).and_then(|a| a.project.clone());
@@ -482,7 +468,7 @@ impl MainWindow {
             for (i, a) in o.earlier.iter().take(shown).enumerate() {
                 let (what, when) = match a.state {
                     AgentState::Finished(ms) => (
-                        first_sentence(&a.summary).unwrap_or_else(|| a.doing.clone()),
+                        inline_core::first_sentence(&a.summary).unwrap_or_else(|| a.doing.clone()),
                         format!("Finished {}", said_at(ms)),
                     ),
                     AgentState::Quiet(ms) => {
@@ -673,10 +659,8 @@ impl MainWindow {
                     ),
                 );
             }
-            // Its report, when it's done.
-            if let AgentState::Finished(ms) = a.state
-                && !a.summary.is_empty()
-            {
+            // Its report: what it said it did, last time it finished.
+            if !a.summary.is_empty() {
                 let copy = a.summary.clone();
                 let mut buttons = vec![
                     Button::new("agent-copy-report", "Copy report", pal)
@@ -690,14 +674,25 @@ impl MainWindow {
                     buttons.push(
                         Button::new("agent-open-report", "Open the report file", pal)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_external(std::path::Path::new(&path), cx)
+                                let file = std::path::Path::new(&path);
+                                // An agent names the file: anything that could run is only
+                                // shown in its folder.
+                                if crate::platform::is_document(file) {
+                                    this.open_external(file, cx)
+                                } else if let Err(e) = crate::platform::select_in_explorer(file) {
+                                    this.push_toast(e, None, None, cx);
+                                }
                             }))
                             .into_any_element(),
                     );
                 }
+                let top = match a.state {
+                    AgentState::Finished(ms) => format!("Report · {}", said_at(ms)),
+                    _ => "Report".to_string(),
+                };
                 talk = talk.child(
                     self.agent_card(
-                        format!("Report · {}", said_at(ms)),
+                        top,
                         div()
                             .text_token(theme::BODY)
                             .text_color(pal.ink)
@@ -1147,16 +1142,6 @@ impl MainWindow {
     }
 }
 
-/// The first sentence of a summary, for one line.
-fn first_sentence(text: &str) -> Option<String> {
-    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
-    let end = line
-        .char_indices()
-        .find(|&(i, c)| matches!(c, '.' | '!' | '?') && line[i + c.len_utf8()..].starts_with(' '))
-        .map_or(line.len(), |(i, c)| i + c.len_utf8());
-    Some(line[..end].to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1197,25 +1182,37 @@ mod tests {
             msg("4", "FIX-1", "codex", &[]),
         ];
         // What it asked and is still open, before anything newer.
-        assert_eq!(agent_target(&msgs, "fix-1"), Some("2".into()));
+        assert_eq!(
+            inline_core::agent_reply_target(&msgs, "fix-1"),
+            Some("2".into())
+        );
         let answered = vec![msg("1", "FIX-1", "you", &["you"])];
-        assert_eq!(agent_target(&answered, "FIX-1"), Some("1".into()));
+        assert_eq!(
+            inline_core::agent_reply_target(&answered, "FIX-1"),
+            Some("1".into())
+        );
         let only_mine = vec![msg("1", "you", "FIX-1", &[])];
-        assert_eq!(agent_target(&only_mine, "FIX-1"), Some("1".into()));
-        assert_eq!(agent_target(&[], "FIX-1"), None);
+        assert_eq!(
+            inline_core::agent_reply_target(&only_mine, "FIX-1"),
+            Some("1".into())
+        );
+        assert_eq!(inline_core::agent_reply_target(&[], "FIX-1"), None);
     }
 
     #[test]
-    fn an_earlier_agent_shows_the_first_sentence_of_what_it_did() {
-        assert_eq!(
-            first_sentence("All 48 tests pass. Two were failing.").as_deref(),
-            Some("All 48 tests pass.")
-        );
-        assert_eq!(
-            first_sentence("\n v1.2 is out\n").as_deref(),
-            Some("v1.2 is out")
-        );
-        assert_eq!(first_sentence("  "), None);
+    fn a_report_opens_only_if_it_cannot_run() {
+        use std::path::Path;
+        assert!(crate::platform::is_document(Path::new("C:/r/report.md")));
+        assert!(crate::platform::is_document(Path::new("C:/r/Report.PDF")));
+        for f in [
+            "C:/r/setup.bat",
+            "C:/r/run.exe",
+            "C:/r/x.ps1",
+            "C:/r/x.lnk",
+            "C:/r/noext",
+        ] {
+            assert!(!crate::platform::is_document(Path::new(f)), "{f}");
+        }
     }
 
     #[test]

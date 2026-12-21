@@ -108,23 +108,33 @@ fn read(doc: &Doc) -> Option<AgentSession> {
 
 fn write_doc(a: &AgentSession) -> Doc {
     let mut doc = Doc::default();
+    fill_doc(&mut doc, a);
+    doc
+}
+
+/// Puts what Inline knows of an agent into its file's frontmatter and body, keeping any
+/// other key the file has.
+fn fill_doc(doc: &mut Doc, a: &AgentSession) {
     doc.set("name", a.name.clone());
     doc.set("tool", a.tool.clone());
     doc.set_opt("project", a.project.as_deref());
     doc.set("doing", a.doing.clone());
     doc.set("started_ms", a.started_ms);
     doc.set("updated_ms", a.updated_ms);
-    if let Some(f) = a.finished_ms {
-        doc.set("finished_ms", f);
+    match a.finished_ms {
+        Some(f) => doc.set("finished_ms", f),
+        None => doc.remove("finished_ms"),
     }
-    doc.set_opt("report", a.report.as_deref());
+    match a.report.as_deref() {
+        Some(r) => doc.set("report", r.to_string()),
+        None => doc.remove("report"),
+    }
     doc.set("at", now_rfc3339());
     doc.body = if a.summary.is_empty() {
         String::new()
     } else {
         format!("{}\n", a.summary)
     };
-    doc
 }
 
 fn doing_line(text: &str) -> Result<String> {
@@ -228,35 +238,47 @@ impl Vault {
         })
     }
 
-    fn rewrite_agent(&self, a: &AgentSession, action: &str) -> Result<()> {
+    /// Reads the caller's file under the write lock, changes it and writes it back, so two
+    /// changes at once can't lose either. Keys Inline doesn't know stay.
+    fn change_my_session(
+        &self,
+        action: &str,
+        change: impl FnOnce(&mut AgentSession),
+    ) -> Result<AgentSession> {
+        let me = self.my_session()?;
+        let rel = rel_of(&me.name);
         let lock = self.write_lock()?;
+        let text = fs::read_to_string(self.path(&rel)).map_err(|e| Error::io(&rel, e))?;
+        let mut doc = Doc::parse(&text)?;
+        let mut a = read(&doc)
+            .ok_or_else(|| Error::NotFound(format!("No agent is called {}.", me.name)))?;
+        change(&mut a);
+        fill_doc(&mut doc, &a);
         self.commit_locked(
             &lock,
             action,
             Vec::new(),
             vec![a.name.clone()],
-            vec![Change::write(rel_of(&a.name), write_doc(a).to_text()?)],
+            vec![Change::write(rel, doc.to_text()?)],
             None,
         )?;
-        Ok(())
+        Ok(a)
     }
 
     /// Says what the caller is working on now. A finished agent that says so is working again.
     pub fn agent_doing(&self, doing: &str) -> Result<AgentSession> {
-        let mut a = self.my_session()?;
         let doing = doing_line(doing)?;
-        if !doing.is_empty() {
-            a.doing = doing;
-        }
-        a.updated_ms = now_ms();
-        a.finished_ms = None;
-        self.rewrite_agent(&a, "agent_doing")?;
-        Ok(a)
+        self.change_my_session("agent_doing", |a| {
+            if !doing.is_empty() {
+                a.doing = doing;
+            }
+            a.updated_ms = now_ms();
+            a.finished_ms = None;
+        })
     }
 
     /// The caller is done: what it did, and a report file if it wrote one.
     pub fn finish_agent(&self, summary: &str, report: Option<&str>) -> Result<AgentSession> {
-        let mut a = self.my_session()?;
         let summary = summary.trim();
         if summary.is_empty() {
             return Err(Error::Invalid("Say in a few words what you did.".into()));
@@ -277,12 +299,12 @@ impl Vault {
             None => None,
         };
         let now = now_ms();
-        a.summary = summary.to_string();
-        a.report = report;
-        a.updated_ms = now;
-        a.finished_ms = Some(now);
-        self.rewrite_agent(&a, "finish_agent")?;
-        Ok(a)
+        self.change_my_session("finish_agent", |a| {
+            a.summary = summary.to_string();
+            a.report = report;
+            a.updated_ms = now;
+            a.finished_ms = Some(now);
+        })
     }
 }
 
@@ -531,7 +553,7 @@ pub fn agents_overview(
         let fin = finished.get(&i).copied();
         r.state = if !r.waits.is_empty() || checked_in {
             AgentState::Working
-        } else if let Some(f) = fin.filter(|&f| f + 1_000 >= r.last_ms) {
+        } else if let Some(f) = fin {
             AgentState::Finished(f)
         } else if named_open.contains(&i) && now_ms.saturating_sub(r.last_ms) < QUIET_AFTER_MS {
             AgentState::Working
@@ -559,6 +581,34 @@ pub fn agents_overview(
     }
 }
 
+/// What writing to an agent answers: what it asked you and is still open, else the last thing
+/// it wrote you, else the last thing you wrote it. None starts a new conversation. `msgs` is
+/// oldest first.
+pub fn agent_reply_target(msgs: &[crate::Message], name: &str) -> Option<String> {
+    let you = crate::messages::YOU;
+    let from_it = |m: &&crate::Message| m.from.eq_ignore_ascii_case(name) && m.to == you;
+    msgs.iter()
+        .rev()
+        .find(|m| from_it(m) && m.is_open())
+        .or_else(|| msgs.iter().rev().find(from_it))
+        .or_else(|| {
+            msgs.iter()
+                .rev()
+                .find(|m| m.from == you && m.to.eq_ignore_ascii_case(name))
+        })
+        .map(|m| m.id.clone())
+}
+
+/// The first sentence of a summary, for one line.
+pub fn first_sentence(text: &str) -> Option<String> {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let end = line
+        .char_indices()
+        .find(|&(i, c)| matches!(c, '.' | '!' | '?') && line[i + c.len_utf8()..].starts_with(' '))
+        .map_or(line.len(), |(i, c)| i + c.len_utf8());
+    Some(line[..end].to_string())
+}
+
 impl Vault {
     /// The Knock page's agents, with what Knock's bar says when it's running.
     pub fn agents_overview(
@@ -580,6 +630,19 @@ impl Vault {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_earlier_agent_shows_the_first_sentence_of_what_it_did() {
+        assert_eq!(
+            first_sentence("All 48 tests pass. Two were failing.").as_deref(),
+            Some("All 48 tests pass.")
+        );
+        assert_eq!(
+            first_sentence("\n v1.2 is out\n").as_deref(),
+            Some("v1.2 is out")
+        );
+        assert_eq!(first_sentence("  "), None);
+    }
 
     #[test]
     fn a_name_is_one_word_in_capitals() {

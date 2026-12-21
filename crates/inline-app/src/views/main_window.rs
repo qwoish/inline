@@ -474,6 +474,12 @@ impl MainWindow {
         tier2_subscriptions.extend(tier2_subscriptions_more);
         // A note's writing saves a moment after the last key. Quitting or closing the window
         // inside that moment saves it there and then.
+        // What Knock's bar says is followed as it changes, outside drawing.
+        tier2_subscriptions.push(
+            cx.observe_global::<crate::first_party::knock_tab::KnockLive>(|this: &mut Self, cx| {
+                this.sync_knock_live(cx)
+            }),
+        );
         tier2_subscriptions.push(cx.on_app_quit(|this: &mut Self, cx| {
             this.save_note_body(cx);
             async {}
@@ -1254,6 +1260,8 @@ impl MainWindow {
         self.place_boards_stale();
         self.refresh_tools(cx);
         self.reload_with_stamp(VaultStamp::capture(&self.vault), cx);
+        // Reviews and boards live outside activity/: who waits for what is read again too.
+        self.recompute_agents();
     }
 
     fn reload_with_stamp(&mut self, vault_stamp: Option<VaultStamp>, cx: &mut Context<Self>) {
@@ -4167,7 +4175,6 @@ impl Render for MainWindow {
         self.tools.knock_waiting = cx
             .try_global::<crate::first_party::knock_tab::KnockWaiting>()
             .and_then(|w| w.0.clone());
-        self.sync_knock_live(cx);
         if let Some(page) = crate::first_party::take_page(cx) {
             if self.tier2.iter().any(|r| r.info().id == page) {
                 self.open_plugin(&page, cx);

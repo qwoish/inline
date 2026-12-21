@@ -400,6 +400,9 @@ impl MainWindow {
             Address::Notes => self.open_notes_tab(None, cx),
             Address::Messages => self.open_messages(None, window, cx),
             Address::Conversation(t) => {
+                if self.messages.convs.is_empty() {
+                    self.refresh_activity(cx);
+                }
                 let agent = self.agent_of_thread(t);
                 self.open_messages(agent, window, cx)
             }

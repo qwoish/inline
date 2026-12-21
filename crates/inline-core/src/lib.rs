@@ -43,7 +43,7 @@ mod vault;
 pub use account::{AccountCheck, AccountFacts, CheckState, Expected, PushSignIn};
 pub use agents::{
     AGENTS_DIR, AgentRow, AgentSession, AgentState, AgentsOverview, QUIET_AFTER_MS, Wait,
-    agents_overview,
+    agent_reply_target, agents_overview, first_sentence,
 };
 pub use boards::{
     Align, BOARDS_DIR, Board, BoardEdge, BoardEdit, BoardEdited, BoardNode, BoardSummary, Dash,

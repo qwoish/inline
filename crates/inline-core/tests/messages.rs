@@ -591,3 +591,35 @@ fn the_knock_page_puts_working_agents_first_and_the_ones_waiting_for_you_at_the_
     let codex = o.earlier.iter().find(|a| a.name == "codex").unwrap();
     assert!(matches!(codex.state, AgentState::Quiet(_)));
 }
+
+#[test]
+fn a_finished_agent_that_writes_afterwards_stays_finished_with_its_summary() {
+    use inline_core::AgentState;
+    let w = World::new();
+    w.agent("codex").start_agent("tests", "Fixing").unwrap();
+    let t = w.agent("TESTS-1");
+    t.finish_agent("All 48 tests pass.", None).unwrap();
+    let note = t
+        .send_message("you", None, "Finished, see the summary.")
+        .unwrap();
+    w.user().ack_message(&note.id).unwrap();
+    let o = w.user().agents_overview(None, &[]);
+    let a = o.earlier.iter().find(|a| a.name == "TESTS-1").unwrap();
+    assert!(matches!(a.state, AgentState::Finished(_)), "{:?}", a.state);
+    assert_eq!(a.summary, "All 48 tests pass.");
+}
+
+#[test]
+fn an_agents_file_keeps_keys_inline_does_not_know() {
+    let w = World::new();
+    w.agent("codex").start_agent("fix", "Fixing").unwrap();
+    let file = w.vault.join("activity/agents/fix-1.md");
+    let text = fs::read_to_string(&file)
+        .unwrap()
+        .replacen("---\n", "---\ncolor: blue\n", 1);
+    fs::write(&file, text).unwrap();
+    w.agent("FIX-1").agent_doing("Still fixing").unwrap();
+    let after = fs::read_to_string(&file).unwrap();
+    assert!(after.contains("color: blue"), "{after}");
+    assert!(after.contains("doing: Still fixing"), "{after}");
+}
