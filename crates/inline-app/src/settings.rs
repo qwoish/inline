@@ -376,14 +376,14 @@ pub const SETTINGS: &[SettingInfo] = &[
         "keep_days",
         Group::Agents,
         "Keep answered conversations",
-        "How long a conversation everyone answered stays before it's cleared.",
+        "How long a conversation everyone answered stays. Older ones are cleared when you pick, and each time Inline starts.",
         "messages delete clear history retention old",
     ),
     info(
         "earlier_after",
         Group::Agents,
         "Move an agent to Earlier",
-        "After this long without a word, an agent leaves Working now on the Knock page.",
+        "On the Knock page, an agent that's said nothing for this long moves from Working now to Earlier.",
         "knock quiet idle working past",
     ),
     info(
@@ -446,14 +446,14 @@ pub const SETTINGS: &[SettingInfo] = &[
         "settings_file",
         Group::Data,
         "Settings file",
-        "These settings, kept on this PC only.",
+        "These settings, saved here as you change them and kept on this PC only. To change the file by hand, quit Inline first.",
         "toml config file",
     ),
     info(
         "themes_folder",
         Group::Data,
         "Themes folder",
-        "Put a theme file here and it shows under Night theme or Day theme. Make a theme copies the one in use now into a new file to change.",
+        "Put a theme file here and it shows under Night theme or Day theme. Make a theme copies the colours you see now, Night or Day, into a new file and opens it. Save it and come back to Inline to see it.",
         "theme colour color files",
     ),
 ];

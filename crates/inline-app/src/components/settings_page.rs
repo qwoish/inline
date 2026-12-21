@@ -211,7 +211,7 @@ pub fn settings_nav(
         .h_full()
         .flex()
         .flex_col()
-        .gap(theme::r(2.0))
+        .gap(theme::r(theme::SETTINGS_NAV_GAP_PX))
         .px(theme::s8())
         .py(theme::s12())
         .border_r(theme::hairline(window))
@@ -732,7 +732,12 @@ impl RenderOnce for SettingsPage {
                             .gap(theme::s8())
                             .text_token(theme::SMALL_MEDIUM)
                             .text_color(pal.text)
-                            .child(div().size(theme::r(7.0)).rounded_full().bg(pal.text))
+                            .child(
+                                div()
+                                    .size(theme::r(theme::DOT_PX))
+                                    .rounded_full()
+                                    .bg(pal.text),
+                            )
                             .child("Connected")
                             .into_any_element()
                     } else if let Some(preview) = d.claude_preview.clone() {
@@ -1047,20 +1052,7 @@ impl RenderOnce for SettingsPage {
                         .into_any_element(),
                     ],
                 ),
-                "settings_file" => path_row(
-                    pal,
-                    &d.settings_path,
-                    vec![
-                        change_button(
-                            "set-open-settings",
-                            "Open",
-                            pal,
-                            on.clone(),
-                            Change::OpenFile(d.settings_path.clone()),
-                        )
-                        .into_any_element(),
-                    ],
-                ),
+                "settings_file" => path_row(pal, &d.settings_path, Vec::new()),
                 "themes_folder" => path_row(
                     pal,
                     &d.themes_dir,

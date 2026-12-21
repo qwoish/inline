@@ -435,9 +435,7 @@ impl MainWindow {
         let windows_dark = platform::windows_prefers_dark();
         let theme_mode = settings.appearance.resolve(windows_dark);
         let reduce_motion = settings.motion.reduce(platform::reduce_motion_enabled());
-        cx.set_global(crate::views::capture_window::CaptureSettings {
-            attach_copied: settings.attach_copied,
-        });
+        cx.set_global(capture_settings(&settings, &settings_path));
         cx.set_global(MotionPrefs {
             reduce: reduce_motion,
         });
@@ -2105,12 +2103,25 @@ impl MainWindow {
             Change::ReopenTabs(on) => self.settings.reopen_tabs = on,
             Change::AttachCopied(on) => {
                 self.settings.attach_copied = on;
-                cx.set_global(crate::views::capture_window::CaptureSettings { attach_copied: on });
+                cx.set_global(capture_settings(&self.settings, &self.settings_path));
             }
             Change::NoteSize(px) => {
                 self.settings.note_size = px.clamp(theme::READ_MIN_PX, theme::READ_MAX_PX);
             }
-            Change::KeepDays(days) => self.settings.keep_days = days,
+            Change::KeepDays(days) => {
+                self.settings.keep_days = days;
+                // Older answered conversations go now, as they would at the next start.
+                let vault = self.vault.clone();
+                cx.background_executor()
+                    .spawn(async move {
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis() as u64)
+                            .unwrap_or(0);
+                        let _ = vault.clear_messages_after(now, u64::from(days));
+                    })
+                    .detach();
+            }
             Change::EarlierAfter(hours) => {
                 self.settings.earlier_after_hours = hours;
                 self.recompute_agents();
@@ -2134,6 +2145,7 @@ impl MainWindow {
                     self.settings.theme_day = name;
                 }
                 self.reload_themes(cx);
+                cx.set_global(capture_settings(&self.settings, &self.settings_path));
             }
             Change::OpenFile(path) => {
                 if let Err(e) = platform::open_in_external_editor(&path) {
@@ -5046,6 +5058,19 @@ fn should_open_note_after_capture(
         ActivePage::Notes => true,
         ActivePage::Note(cur) => cur != saved_id && !has_active_note_draft,
         _ => false,
+    }
+}
+
+/// What Quick capture needs from Settings.
+fn capture_settings(
+    settings: &AppSettings,
+    settings_path: &std::path::Path,
+) -> crate::views::capture_window::CaptureSettings {
+    crate::views::capture_window::CaptureSettings {
+        attach_copied: settings.attach_copied,
+        themes_dir: crate::settings::themes_dir(settings_path),
+        theme_night: settings.theme_night.clone(),
+        theme_day: settings.theme_day.clone(),
     }
 }
 

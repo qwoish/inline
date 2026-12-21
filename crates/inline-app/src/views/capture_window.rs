@@ -40,10 +40,15 @@ pub struct CaptureStart {
 }
 
 /// What Settings says about Quick capture, kept current by the main window.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct CaptureSettings {
     /// Takes a picture you copied in the last 30 seconds.
     pub attach_copied: bool,
+    /// Where the themes are and which are chosen, so Quick capture opened from the tray
+    /// shows a theme file saved since.
+    pub themes_dir: std::path::PathBuf,
+    pub theme_night: Option<String>,
+    pub theme_day: Option<String>,
 }
 
 impl gpui::Global for CaptureSettings {}
@@ -342,6 +347,15 @@ impl CaptureWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(c) = cx.try_global::<CaptureSettings>().cloned() {
+            let themes = inline_core::all_themes(&c.themes_dir);
+            theme::choose_palettes(
+                crate::settings::theme_palette(&themes, c.theme_night.as_deref(), ThemeMode::Night),
+                crate::settings::theme_palette(&themes, c.theme_day.as_deref(), ThemeMode::Day),
+            );
+            sync_component_theme(self.theme_mode.palette(), self.ui_scale, cx);
+            crate::note_editor::apply(self.theme_mode.palette(), cx);
+        }
         let preferred_profile = start.profile.clone();
         let fg_app = if preferred_profile.is_none() {
             platform::foreground_app_stem()

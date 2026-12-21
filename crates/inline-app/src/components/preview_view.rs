@@ -117,7 +117,8 @@ impl PreviewView {
     }
 
     pub fn set_palette(&mut self, pal: Palette, cx: &mut Context<Self>) {
-        if self.pal.mode != pal.mode {
+        // A theme changes colours without changing Night or Day.
+        if self.pal.colours() != pal.colours() {
             self.pal = pal;
             cx.notify();
         }

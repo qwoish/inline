@@ -974,6 +974,9 @@ pub const READ_LARGE_PX: f32 = 20.0;
 /// Settings floats at most this wide, with its groups down the left this wide.
 pub const SETTINGS_MAX_PX: f32 = 900.0;
 pub const SETTINGS_NAV_PX: f32 = 176.0;
+pub const SETTINGS_NAV_GAP_PX: f32 = 2.0;
+/// The small dot before a state word, such as Connected or Working.
+pub const DOT_PX: f32 = 7.0;
 
 /// Theme pictures in one row of Settings.
 pub const THEME_TILES_A_ROW: usize = 4;
