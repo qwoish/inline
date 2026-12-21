@@ -824,8 +824,14 @@ impl MainWindow {
             let on = !self.settings.plugins_off.iter().any(|o| o == info.id);
             let (extra, action) = if info.id == crate::first_party::knock_tab::ID {
                 match inline_core::knock_exe(self.settings.knock_exe.as_deref()) {
-                    Some(p) => (format!(" Knock is at {}.", p.display()), "Change…"),
-                    None => (" Inline can't find knock.exe yet.".to_string(), "Choose…"),
+                    Some(p) => (
+                        format!(" Knock is at {}.", p.display()),
+                        "Choose knock.exe…",
+                    ),
+                    None => (
+                        " Inline can't find knock.exe yet.".to_string(),
+                        "Choose knock.exe…",
+                    ),
                 }
             } else {
                 (" Built into Inline.".to_string(), "")

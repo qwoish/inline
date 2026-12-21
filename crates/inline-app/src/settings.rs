@@ -253,7 +253,6 @@ impl AppSettings {
 
 /// A group of Settings, in the order the page shows them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // The Settings page uses it in Part 2.
 pub enum Group {
     General,
     Capture,
@@ -264,7 +263,6 @@ pub enum Group {
     Data,
 }
 
-#[allow(dead_code)]
 impl Group {
     pub const ALL: [Group; 7] = [
         Group::General,
@@ -291,7 +289,6 @@ impl Group {
 
 /// One setting as Settings shows it and search finds it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // The Settings page uses it in Part 2.
 pub struct SettingInfo {
     pub id: &'static str,
     pub group: Group,
@@ -301,7 +298,6 @@ pub struct SettingInfo {
     pub words: &'static str,
 }
 
-#[allow(dead_code)] // The Settings page uses it in Part 2.
 const fn info(
     id: &'static str,
     group: Group,
@@ -319,7 +315,6 @@ const fn info(
 }
 
 /// Every setting, in page order.
-#[allow(dead_code)] // The Settings page uses it in Part 2.
 pub const SETTINGS: &[SettingInfo] = &[
     info(
         "hotkey",
@@ -376,13 +371,6 @@ pub const SETTINGS: &[SettingInfo] = &[
         "Other AI tools",
         "Copy what connects Codex, Cursor or any tool that reads AGENTS.md or MCP.",
         "ai mcp codex cursor agents.md connect setup",
-    ),
-    info(
-        "knock",
-        Group::Agents,
-        "Knock",
-        "Where knock.exe is. Unset, Inline looks for knock on PATH.",
-        "tray requests approvals path exe",
     ),
     info(
         "keep_days",
@@ -445,7 +433,7 @@ pub const SETTINGS: &[SettingInfo] = &[
         Group::Plugins,
         "Plugins",
         "Turn each one on or off. One that stops working is turned off for you.",
-        "tools extensions turn off",
+        "tools extensions turn off knock knock.exe snip clipboard voice",
     ),
     info(
         "vault",
@@ -465,14 +453,13 @@ pub const SETTINGS: &[SettingInfo] = &[
         "themes_folder",
         Group::Data,
         "Themes folder",
-        "Put a theme file here and it shows under Night theme or Day theme.",
+        "Put a theme file here and it shows under Night theme or Day theme. Make a theme copies the one in use now into a new file to change.",
         "theme colour color files",
     ),
 ];
 
 /// The settings whose words hold every word of the search, in page order. An empty search
 /// is all of them.
-#[allow(dead_code)] // The Settings page uses it in Part 2.
 pub fn find_settings(query: &str) -> Vec<&'static SettingInfo> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     SETTINGS
@@ -515,7 +502,7 @@ pub fn theme_palette(
 /// theme that's gone, broken or for the other mode leaves its mode built-in. Returns what's
 /// in the folder, for Settings.
 pub fn apply_themes(settings: &AppSettings, dir: &Path) -> Vec<inline_core::ThemeEntry> {
-    let themes = inline_core::read_themes(dir);
+    let themes = inline_core::all_themes(dir);
     crate::theme::choose_palettes(
         theme_palette(&themes, settings.theme_night.as_deref(), ThemeMode::Night),
         theme_palette(&themes, settings.theme_day.as_deref(), ThemeMode::Day),
@@ -714,6 +701,41 @@ mod old_files {
     }
 
     #[test]
+    fn the_themes_that_come_with_inline_are_easy_to_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let themes = inline_core::all_themes(dir.path());
+        assert_eq!(themes.len(), inline_core::EXAMPLE_THEMES.len());
+        for t in themes.iter().map(|e| e.theme.as_ref().unwrap()) {
+            let mode = if t.night {
+                ThemeMode::Night
+            } else {
+                ThemeMode::Day
+            };
+            let p = theme_palette(&themes, Some(&t.name), mode).unwrap();
+            let colours = p
+                .colours()
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect();
+            assert_eq!(
+                inline_core::theme_warnings(&colours),
+                Vec::<String>::new(),
+                "{}",
+                t.name
+            );
+        }
+        // Night and Day themselves too.
+        for p in [crate::theme::Palette::night(), crate::theme::Palette::day()] {
+            let colours = p
+                .colours()
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect();
+            assert!(inline_core::theme_warnings(&colours).is_empty());
+        }
+    }
+
+    #[test]
     fn every_colour_a_theme_names_is_one_the_palette_has() {
         let names: Vec<&str> = crate::theme::Palette::night()
             .colours()
@@ -729,7 +751,7 @@ mod old_files {
         assert_eq!(find_settings("").len(), SETTINGS.len());
         assert_eq!(ids("dark"), ["appearance", "theme_night"]);
         assert_eq!(ids("Font"), ["note_size", "ui_scale"]);
-        assert_eq!(ids("clipboard"), ["attach_copied"]);
+        assert_eq!(ids("clipboard"), ["attach_copied", "plugins"]);
         assert_eq!(ids("shortcut screen"), ["snip_hotkey"]);
         assert!(ids("nothing like this").is_empty());
         // Every group has something, and the page reads them in group order.

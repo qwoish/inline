@@ -34,6 +34,64 @@ pub const THEME_COLOURS: [&str; 20] = [
     "badge",
 ];
 
+/// The themes that come with Inline besides Night and Day: file name and text.
+pub const EXAMPLE_THEMES: [(&str, &str); 4] = [
+    (
+        "graphite.toml",
+        "name = \"Graphite\"\nmode = \"night\"\n\n# A step lighter than Night, for long sessions.\n[colours]\nbar = \"#222222\"\nshell = \"#1A1A1A\"\nwell = \"#141414\"\npaper = \"#1F1F1F\"\nsurface = \"#202020\"\nsurface_hi = \"#2A2A2A\"\nlift = \"#2F2F2F\"\nfloat = \"#242424\"\ncontrol = \"#353535\"\ncontrol_hi = \"#404040\"\nline = \"#FFFFFF17\"\nink = \"#D9D9D9\"\nmuted = \"#ABABAB\"\n",
+    ),
+    (
+        "black.toml",
+        "name = \"Black\"\nmode = \"night\"\n\n# True black, for OLED screens.\n[colours]\nbar = \"#0A0A0A\"\nshell = \"#000000\"\nwell = \"#000000\"\npaper = \"#0A0A0A\"\nsurface = \"#0C0C0C\"\nsurface_hi = \"#181818\"\nlift = \"#1C1C1C\"\nfloat = \"#111111\"\ncontrol = \"#222222\"\ncontrol_hi = \"#2E2E2E\"\n",
+    ),
+    (
+        "mist.toml",
+        "name = \"Mist\"\nmode = \"day\"\n\n# Softer than Day: less glare.\n[colours]\nbar = \"#E4E4E4\"\nshell = \"#EFEFEF\"\nwell = \"#E6E6E5\"\npaper = \"#F7F7F7\"\nsurface = \"#F7F7F7\"\nsurface_hi = \"#EAEAEA\"\nlift = \"#F7F7F7\"\nfloat = \"#F7F7F7\"\ncontrol = \"#F7F7F7\"\ncontrol_hi = \"#ECECEC\"\nline = \"#0000001A\"\ntext = \"#1C1C1C\"\nink = \"#383838\"\nmuted = \"#595959\"\n",
+    ),
+    (
+        "sky.toml",
+        "name = \"Sky\"\nmode = \"day\"\n\n# Day with a blue main button.\n[colours]\naccent = \"#1F63D8\"\non_accent = \"#FFFFFF\"\n",
+    ),
+];
+
+/// What a theme file says, written out: for making a new theme from one in use.
+pub fn theme_text(name: &str, night: bool, colours: &[(&str, u32)]) -> String {
+    let mut out = format!(
+        "name = {}\nmode = \"{}\"\n\n# Change any colour, or take a line out to use {}'s.\n[colours]\n",
+        toml::Value::String(name.to_string()),
+        if night { "night" } else { "day" },
+        if night { "Night" } else { "Day" },
+    );
+    for (k, v) in colours {
+        if v & 0xFF == 0xFF {
+            out.push_str(&format!("{k} = \"#{:06X}\"\n", v >> 8));
+        } else {
+            out.push_str(&format!("{k} = \"#{v:08X}\"\n"));
+        }
+    }
+    out
+}
+
+/// The themes that come with Inline, then the ones in `dir`. One in `dir` with the same name
+/// as an example takes its place, so a copy you changed is the one used.
+pub fn all_themes(dir: &Path) -> Vec<ThemeEntry> {
+    let mine = read_themes(dir);
+    let mut out: Vec<ThemeEntry> = EXAMPLE_THEMES
+        .iter()
+        .map(|(file, text)| ThemeEntry {
+            path: PathBuf::from(file),
+            theme: parse_theme(text).map_err(|e| e.to_string()),
+        })
+        .filter(|e| {
+            !mine
+                .iter()
+                .any(|m| m.theme.is_ok() && m.name().eq_ignore_ascii_case(&e.name()))
+        })
+        .collect();
+    out.extend(mine);
+    out
+}
+
 /// A theme as its file says it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Theme {
@@ -266,6 +324,36 @@ mod tests {
             theme_warnings(&c),
             ["Quiet text on the page would be hard to read (1.5 to 1)."]
         );
+    }
+
+    #[test]
+    fn the_examples_read_and_a_written_theme_reads_back() {
+        for (file, text) in EXAMPLE_THEMES {
+            let t = parse_theme(text).unwrap_or_else(|e| panic!("{file}: {e}"));
+            assert_eq!(file, format!("{}.toml", t.name.to_lowercase()));
+        }
+        let text = theme_text(
+            "My \"Night\"",
+            true,
+            &[("accent", 0x1F63D8FF), ("edge", 0xFFFFFF12)],
+        );
+        let t = parse_theme(&text).unwrap();
+        assert_eq!(t.name, "My \"Night\"");
+        assert!(t.night);
+        assert_eq!(t.colours["accent"], 0x1F63D8FF);
+        assert_eq!(t.colours["edge"], 0xFFFFFF12);
+
+        // Your own Sky takes the example's place; the others stay.
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(
+            tmp.path().join("sky.toml"),
+            "name = \"Sky\"\nmode = \"day\"\n",
+        )
+        .unwrap();
+        let all = all_themes(tmp.path());
+        let names: Vec<String> = all.iter().map(ThemeEntry::name).collect();
+        assert_eq!(names, ["Graphite", "Black", "Mist", "Sky"]);
+        assert!(all[3].path.starts_with(tmp.path()));
     }
 
     #[test]

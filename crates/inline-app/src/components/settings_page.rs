@@ -1,7 +1,8 @@
-//! Settings: a page like a profile. One sheet with side headings General,
-//! Appearance, Vault and AI tools; each setting is its label, a sentence, and its control
-//! directly under them, all from one left edge.
+//! Settings: the groups down the left, one group at a
+//! time on the right, and search across all of them. Each setting is its label, a sentence and
+//! its control under them, from one left edge. The words come from `settings::SETTINGS`.
 
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
@@ -9,12 +10,9 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 
-use crate::components::{
-    Button, ButtonKind, ClickHandler, PageHeader, Segmented, Sheet, SheetGroup, motion,
-    tooltip_view,
-};
+use crate::components::{Button, ButtonKind, ClickHandler, Segmented, motion, tooltip_view};
 use crate::hotkey_tray::HotkeySlot;
-use crate::settings::Appearance;
+use crate::settings::{Appearance, Group, Motion, SettingInfo};
 use crate::theme::{self, Palette, TextStyled};
 
 /// A sentence under a hotkey recorder: a warning in `text`, or an error in `danger`.
@@ -34,6 +32,49 @@ impl HotkeyNote {
     }
 }
 
+/// A theme to pick: its name, the palette it makes (for its small picture), and whether it's
+/// the one in use.
+#[derive(Debug, Clone)]
+pub struct ThemeChoice {
+    /// `None` is Night or Day as Inline ships them.
+    pub name: Option<String>,
+    pub palette: Palette,
+    pub chosen: bool,
+    /// Something in it that would be hard to read.
+    pub warning: Option<String>,
+}
+
+/// A file in the themes folder that can't be used, and why.
+#[derive(Debug, Clone)]
+pub struct BrokenTheme {
+    pub file: String,
+    pub error: String,
+    pub path: PathBuf,
+}
+
+/// What a click in Settings asks for, besides hotkeys, Claude Code and plugins.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Change {
+    Group(Group),
+    ReopenTabs(bool),
+    AttachCopied(bool),
+    NoteSize(f32),
+    KeepDays(u32),
+    EarlierAfter(u32),
+    Motion(Motion),
+    SidebarNames(bool),
+    Theme {
+        night: bool,
+        name: Option<String>,
+    },
+    /// Opens a file in its app.
+    OpenFile(PathBuf),
+    /// Opens a folder in Explorer.
+    OpenFolder(PathBuf),
+    /// Copies the theme in use into a new file, to change.
+    MakeTheme,
+}
+
 #[derive(Debug, Clone)]
 pub struct SettingsViewData {
     pub hotkey: String,
@@ -43,9 +84,21 @@ pub struct SettingsViewData {
     /// Notes under the Show and Snip recorders.
     pub hotkey_notes: [Option<HotkeyNote>; 2],
     pub start_at_login: bool,
+    pub reopen_tabs: bool,
+    pub attach_copied: bool,
+    pub note_size: f32,
     pub appearance: Appearance,
     pub ui_scale: f32,
-    pub vault_path: String,
+    pub sidebar_names: bool,
+    pub motion: Motion,
+    pub keep_days: u32,
+    pub earlier_after_hours: u32,
+    pub night_themes: Vec<ThemeChoice>,
+    pub day_themes: Vec<ThemeChoice>,
+    pub broken_themes: Vec<BrokenTheme>,
+    pub vault_path: PathBuf,
+    pub settings_path: PathBuf,
+    pub themes_dir: PathBuf,
     pub claude_connected: bool,
     pub claude_preview: Option<String>,
     pub claude_error: Option<String>,
@@ -61,7 +114,7 @@ pub struct PluginSetting {
     pub sentence: String,
     /// `None` while it waits in the inbox: there's nothing to turn on yet.
     pub on: Option<bool>,
-    /// A button beside the switch, such as "Change…" for where knock.exe is.
+    /// A button beside the switch, such as "Choose knock.exe…".
     pub action: Option<String>,
 }
 
@@ -71,8 +124,9 @@ type ScaleHandler = Rc<dyn Fn(&f32, &mut Window, &mut App) + 'static>;
 type BoolHandler = Rc<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
 type PluginHandler = Rc<dyn Fn(&(String, bool), &mut Window, &mut App) + 'static>;
 type PluginActionHandler = Rc<dyn Fn(&str, &mut Window, &mut App) + 'static>;
+pub type ChangeHandler = Rc<dyn Fn(&Change, &mut Window, &mut App) + 'static>;
 
-const THEMES: [Appearance; 3] = [
+const APPEARANCES: [Appearance; 3] = [
     Appearance::FollowWindows,
     Appearance::Day,
     Appearance::Night,
@@ -83,20 +137,89 @@ const SCALES: [(&str, f32); 4] = [
     ("125%", 1.25),
     ("150%", 1.50),
 ];
+/// How big a note reads, in px.
+const NOTE_SIZES: [(&str, f32); 4] = [
+    ("Small", theme::READ_SMALL_PX),
+    ("Normal", theme::READ_PX),
+    ("Large", theme::READ_LARGE_PX),
+    ("Larger", theme::READ_MAX_PX),
+];
+const KEEP_DAYS: [(&str, u32); 4] = [
+    ("7 days", 7),
+    ("30 days", 30),
+    ("90 days", 90),
+    ("Always", 0),
+];
+const EARLIER: [(&str, u32); 3] = [("1 hour", 1), ("6 hours", 6), ("1 day", 24)];
+const MOTIONS: [(&str, Motion); 3] = [
+    ("Follow Windows", Motion::FollowWindows),
+    ("Less", Motion::Less),
+    ("Full", Motion::Full),
+];
+
+/// The groups down the left of Settings. None is picked while searching.
+pub fn settings_nav(
+    pal: Palette,
+    picked: Option<Group>,
+    on: ChangeHandler,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let mut col = div()
+        .w(theme::r(theme::SETTINGS_NAV_PX))
+        .flex_none()
+        .h_full()
+        .flex()
+        .flex_col()
+        .gap(theme::r(2.0))
+        .px(theme::s8())
+        .py(theme::s12())
+        .border_r(theme::hairline(window))
+        .border_color(pal.line);
+    for g in Group::ALL {
+        let on_pick = on.clone();
+        let id = SharedString::from(format!("settings-group-{}", g.label()));
+        let (h, on_hover) = motion::hover(id.clone(), window, cx);
+        let is = picked == Some(g);
+        col = col.child(
+            div()
+                .id(id)
+                .h(theme::ctl_height())
+                .px(theme::s12())
+                .flex()
+                .items_center()
+                .rounded(theme::r_ctl())
+                .cursor_pointer()
+                .text_token(theme::SMALL_MEDIUM)
+                .text_color(if is { pal.text } else { pal.muted })
+                .when(is, |el| {
+                    el.bg(pal.control)
+                        .border(theme::hairline(window))
+                        .border_color(pal.edge)
+                        .shadow(pal.shadow_key(window))
+                })
+                .when(!is, |el| el.bg(theme::mix(pal.shell, pal.surface_hi, h)))
+                .on_hover(on_hover)
+                .on_click(move |_, w, cx| on_pick(&Change::Group(g), w, cx))
+                .child(g.label()),
+        );
+    }
+    col.into_any_element()
+}
 
 #[derive(IntoElement)]
 pub struct SettingsPage {
     palette: Palette,
-    /// In its floating panel this wide (design px), which has its own title and frame.
-    floating: Option<f32>,
     data: SettingsViewData,
+    /// The settings to show, in page order, under their groups' names.
+    shown: Vec<&'static SettingInfo>,
     on_record: Option<SlotHandler>,
     on_cancel_record: Option<ClickHandler>,
     on_snip_off: Option<ClickHandler>,
     on_login: Option<BoolHandler>,
     on_appearance: Option<AppearanceHandler>,
     on_scale: Option<ScaleHandler>,
-    on_open_vault: Option<ClickHandler>,
+    on_change: Option<ChangeHandler>,
     on_claude_preview: Option<ClickHandler>,
     on_claude_apply: Option<ClickHandler>,
     on_claude_cancel: Option<ClickHandler>,
@@ -116,23 +239,18 @@ macro_rules! click_setter {
 }
 
 impl SettingsPage {
-    pub fn floating(mut self, width_px: f32) -> Self {
-        self.floating = Some(width_px);
-        self
-    }
-
-    pub fn new(palette: Palette, data: SettingsViewData) -> Self {
+    pub fn new(palette: Palette, data: SettingsViewData, shown: Vec<&'static SettingInfo>) -> Self {
         Self {
             palette,
-            floating: None,
             data,
+            shown,
             on_record: None,
             on_cancel_record: None,
             on_snip_off: None,
             on_login: None,
             on_appearance: None,
             on_scale: None,
-            on_open_vault: None,
+            on_change: None,
             on_claude_preview: None,
             on_plugin: None,
             on_plugin_action: None,
@@ -167,6 +285,11 @@ impl SettingsPage {
         self
     }
 
+    pub fn on_change(mut self, f: ChangeHandler) -> Self {
+        self.on_change = Some(f);
+        self
+    }
+
     pub fn on_plugin_action(mut self, f: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
         self.on_plugin_action = Some(Rc::new(f));
         self
@@ -182,7 +305,6 @@ impl SettingsPage {
 
     click_setter!(on_cancel_record);
     click_setter!(on_snip_off);
-    click_setter!(on_open_vault);
     click_setter!(on_claude_preview);
     click_setter!(on_claude_apply);
     click_setter!(on_claude_cancel);
@@ -190,353 +312,775 @@ impl SettingsPage {
     click_setter!(on_copy_agents);
 }
 
+/// A choice of a few: the one matching `now` is picked, and picking sends `make(value)`.
+fn choice<T: Copy + 'static>(
+    id: &str,
+    pal: Palette,
+    options: &[(&str, T)],
+    now: impl Fn(T) -> bool,
+    on: Option<ChangeHandler>,
+    make: impl Fn(T) -> Change + 'static,
+) -> AnyElement {
+    let values: Vec<T> = options.iter().map(|(_, v)| *v).collect();
+    let picked = values.iter().position(|v| now(*v)).unwrap_or(usize::MAX);
+    Segmented::new(
+        SharedString::from(id.to_string()),
+        options
+            .iter()
+            .map(|(l, _)| SharedString::from(l.to_string()))
+            .collect(),
+        picked,
+        pal,
+    )
+    .on_select(move |i, w, cx| {
+        if let (Some(cb), Some(v)) = (on.as_ref(), values.get(*i)) {
+            cb(&make(*v), w, cx);
+        }
+    })
+    .into_any_element()
+}
+
+fn off_on(
+    id: &str,
+    pal: Palette,
+    on: bool,
+    cb: Option<ChangeHandler>,
+    make: fn(bool) -> Change,
+) -> AnyElement {
+    choice(
+        id,
+        pal,
+        &[("Off", false), ("On", true)],
+        move |v| v == on,
+        cb,
+        make,
+    )
+}
+
+/// A button that sends one change.
+fn change_button(
+    id: impl Into<SharedString>,
+    label: &'static str,
+    pal: Palette,
+    on: Option<ChangeHandler>,
+    change: Change,
+) -> Button {
+    Button::new(id.into(), label, pal).on_click(move |_, w, cx| {
+        if let Some(f) = on.as_ref() {
+            f(&change, w, cx);
+        }
+    })
+}
+
+/// A path in the code face, and its buttons under it.
+fn path_row(pal: Palette, path: &std::path::Path, buttons: Vec<AnyElement>) -> AnyElement {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(theme::s8())
+        .child(
+            div()
+                .w_full()
+                .text_token(theme::CODE)
+                .text_color(pal.ink)
+                .child(SharedString::from(path.display().to_string())),
+        )
+        .child(div().flex().gap(theme::s8()).children(buttons))
+        .into_any_element()
+}
+
+/// A theme as a small picture of Inline in it, its name under it, and a check when in use.
+fn theme_tile(
+    id: SharedString,
+    c: &ThemeChoice,
+    night: bool,
+    pal: Palette,
+    on: Option<ChangeHandler>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let t = c.palette;
+    let (h, on_hover) = motion::hover(id.clone(), window, cx);
+    let (w, ht) = theme::theme_tile();
+    let line = theme::hairline(window);
+    let bar_h = theme::r(9.0);
+    let side_w = theme::r(24.0);
+    let stroke = |colour: gpui::Hsla, width: f32, high: f32| {
+        div()
+            .h(theme::r(high))
+            .w(theme::r(width))
+            .rounded(theme::r(2.0))
+            .bg(colour)
+    };
+    let picture = div()
+        .relative()
+        .w(w)
+        .h(ht)
+        .rounded(theme::r_ctl())
+        .overflow_hidden()
+        .bg(t.shell)
+        .border(if c.chosen { line * 2.0 } else { line })
+        .border_color(if c.chosen {
+            pal.text
+        } else {
+            theme::mix(pal.line_strong, pal.muted, h)
+        })
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .right_0()
+                .h(bar_h)
+                .bg(t.bar),
+        )
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .top(bar_h)
+                .bottom_0()
+                .w(side_w)
+                .bg(t.bar)
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(theme::r(4.0))
+                .pt(theme::r(6.0))
+                .child(stroke(t.control, 18.0, 5.0))
+                .child(stroke(t.muted, 12.0, 3.0))
+                .child(stroke(t.muted, 12.0, 3.0)),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(side_w)
+                .top(bar_h)
+                .right_0()
+                .bottom_0()
+                .p(theme::r(8.0))
+                .flex()
+                .flex_col()
+                .gap(theme::r(6.0))
+                .child(stroke(t.text, 44.0, 4.0))
+                .child(
+                    div()
+                        .w_full()
+                        .p(theme::r(6.0))
+                        .rounded(theme::r(4.0))
+                        .bg(t.surface)
+                        .border(line)
+                        .border_color(t.line)
+                        .flex()
+                        .flex_col()
+                        .gap(theme::r(4.0))
+                        .child(stroke(t.ink, 64.0, 3.0))
+                        .child(stroke(t.muted, 40.0, 3.0)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(theme::r(4.0))
+                        .child(
+                            div()
+                                .w(theme::r(28.0))
+                                .h(theme::r(9.0))
+                                .rounded(theme::r(3.0))
+                                .bg(t.accent)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(stroke(t.on_accent, 14.0, 2.0)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .h(theme::r(9.0))
+                                .rounded(theme::r(3.0))
+                                .bg(t.well)
+                                .border(line)
+                                .border_color(t.line),
+                        ),
+                ),
+        );
+    let name = c.name.clone();
+    let label: SharedString = c
+        .name
+        .clone()
+        .unwrap_or_else(|| if night { "Night" } else { "Day" }.into())
+        .into();
+    div()
+        .id(id)
+        .w(w)
+        .flex()
+        .flex_col()
+        .gap(theme::s4())
+        .cursor_pointer()
+        .on_hover(on_hover)
+        .when_some(on, |el, f| {
+            el.on_click(move |_, win, cx| {
+                f(
+                    &Change::Theme {
+                        night,
+                        name: name.clone(),
+                    },
+                    win,
+                    cx,
+                )
+            })
+        })
+        .child(picture)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(theme::s4())
+                .text_token(theme::SMALL_MEDIUM)
+                .text_color(pal.text)
+                .when(c.chosen, |el| {
+                    el.child(
+                        gpui::svg()
+                            .path(crate::assets::CHECK)
+                            .size(theme::r(14.0))
+                            .flex_none()
+                            .text_color(pal.text),
+                    )
+                })
+                .child(label)
+                .when(c.name.is_none(), |el| {
+                    el.child(
+                        div()
+                            .text_token(theme::SMALL)
+                            .text_color(pal.muted)
+                            .child("built in"),
+                    )
+                }),
+        )
+        .into_any_element()
+}
+
 impl RenderOnce for SettingsPage {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pal = self.palette;
         let d = self.data;
-
-        // General: one recorder per hotkey. Only one Cancel exists at a time, so it moves to
-        // whichever recorder is listening.
+        let on = self.on_change.clone();
         let mut cancel = self.on_cancel_record;
-        let [show_note, snip_note] = d.hotkey_notes.clone();
-        let show_recording = d.recording == Some(HotkeySlot::Show);
-        let snip_recording = d.recording == Some(HotkeySlot::Snip);
-        let show_ctl = hotkey_control(
-            HotkeyControl {
-                slot: HotkeySlot::Show,
-                value: Some(d.hotkey.clone()),
-                recording: show_recording,
-                note: show_note,
-                on_record: self.on_record.clone(),
-                on_cancel: if show_recording { cancel.take() } else { None },
-                on_off: None,
-            },
-            pal,
-            window,
-            cx,
+        let mut on_snip_off = self.on_snip_off;
+        let (mut preview_h, mut apply_h, mut cancel_h) = (
+            self.on_claude_preview,
+            self.on_claude_apply,
+            self.on_claude_cancel,
         );
-        let snip_ctl = hotkey_control(
-            HotkeyControl {
-                slot: HotkeySlot::Snip,
-                value: d.snip_hotkey.clone(),
-                recording: snip_recording,
-                note: snip_note,
-                on_record: self.on_record.clone(),
-                on_cancel: if snip_recording { cancel.take() } else { None },
-                on_off: self.on_snip_off,
-            },
-            pal,
-            window,
-            cx,
-        );
+        let (mut copy_mcp, mut copy_agents) = (self.on_copy_mcp, self.on_copy_agents);
 
-        let on_login = self.on_login.clone();
-        let login = Segmented::new(
-            "set-login",
-            vec!["Off".into(), "On".into()],
-            usize::from(d.start_at_login),
-            pal,
-        )
-        .on_select(move |i, w, cx| {
-            if let Some(cb) = on_login.as_ref() {
-                cb(&(*i == 1), w, cx);
-            }
-        });
-
-        // Appearance
-        let on_app = self.on_appearance.clone();
-        let theme_ctl = Segmented::new(
-            "set-theme",
-            THEMES
-                .iter()
-                .map(|m| SharedString::from(m.label()))
-                .collect(),
-            THEMES.iter().position(|m| *m == d.appearance).unwrap_or(0),
-            pal,
-        )
-        .on_select(move |i, w, cx| {
-            if let (Some(cb), Some(m)) = (on_app.as_ref(), THEMES.get(*i)) {
-                cb(m, w, cx);
-            }
-        });
-        let on_sc = self.on_scale.clone();
-        let scale_ctl = Segmented::new(
-            "set-scale",
-            SCALES.iter().map(|(l, _)| SharedString::from(*l)).collect(),
-            SCALES
-                .iter()
-                .position(|(_, v)| (d.ui_scale - v).abs() < 0.03)
-                .unwrap_or(usize::MAX),
-            pal,
-        )
-        .on_select(move |i, w, cx| {
-            if let (Some(cb), Some((_, v))) = (on_sc.as_ref(), SCALES.get(*i)) {
-                cb(v, w, cx);
-            }
-        });
-
-        // Vault
-        let vault =
-            Button::new("set-open-vault", "Open folder", pal).on_click_opt(self.on_open_vault);
-
-        // AI tools
-        let claude_control: AnyElement = if d.claude_connected {
-            div()
-                .text_token(theme::SMALL_MEDIUM)
-                .text_color(pal.muted)
-                .child("Connected")
-                .into_any_element()
-        } else if let Some(preview) = d.claude_preview.clone() {
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(theme::s12())
-                .child(
-                    div()
-                        .w_full()
-                        .p(theme::s12())
-                        .rounded(theme::r_ctl())
-                        .bg(pal.well)
-                        .border(theme::hairline(window))
-                        .border_color(pal.line)
-                        .text_token(theme::CODE)
-                        .text_color(pal.text)
-                        .child(SharedString::from(preview)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(theme::s8())
-                        .child(
-                            Button::new("set-claude-apply", "Apply with backups", pal)
-                                .kind(ButtonKind::Main)
-                                .on_click_opt(self.on_claude_apply),
-                        )
-                        .child(
-                            Button::new("set-claude-cancel", "Cancel", pal)
-                                .kind(ButtonKind::Quiet)
-                                .on_click_opt(self.on_claude_cancel),
-                        ),
-                )
-                .into_any_element()
-        } else {
-            Button::new("set-claude-connect", "Connect…", pal)
-                .on_click_opt(self.on_claude_preview)
-                .into_any_element()
-        };
-        let claude_sentence = if d.claude_connected {
-            "Inline loads at session start and Claude Code can call it."
-        } else if d.claude_preview.is_some() {
-            "This is the exact change. Nothing is written until you apply it, and the old files are kept."
-        } else {
-            "Adds a session-start hook and the inline server. You see the change first."
-        };
-
-        let general = SheetGroup::new(
-            "General",
-            vec![
-                setting(
-                    pal,
-                    "Hotkey",
-                    "Shows or hides Inline from any app. Click it, then press any key or combination.",
-                    false,
-                    show_ctl,
-                ),
-                setting(
-                    pal,
-                    "Snip hotkey",
-                    "Snips part of the screen, then opens Quick capture with the snip attached.",
-                    false,
-                    snip_ctl,
-                ),
-                setting(
-                    pal,
-                    "Start at login",
-                    "Keeps Inline in the tray when Windows starts.",
-                    false,
-                    login.into_any_element(),
-                ),
-            ],
-        );
-        let appearance = SheetGroup::new(
-            "Appearance",
-            vec![
-                setting(
-                    pal,
-                    "Theme",
-                    "Follows Windows unless you pick Day or Night.",
-                    false,
-                    theme_ctl.into_any_element(),
-                ),
-                setting(
-                    pal,
-                    "UI scale",
-                    "Scales text, spacing and controls together. Ctrl+= and Ctrl+- work too.",
-                    false,
-                    scale_ctl.into_any_element(),
-                ),
-            ],
-        );
-        let vault_group = SheetGroup::new(
-            "Vault",
-            vec![setting(
-                pal,
-                "Vault folder",
-                &d.vault_path,
-                false,
-                vault.into_any_element(),
-            )],
-        );
-        let mut ai_rows = vec![setting(
-            pal,
-            "Claude Code",
-            claude_sentence,
-            false,
-            claude_control,
-        )];
-        if let Some(err) = d.claude_error {
-            ai_rows.push(
+        let mut col = div().w_full().flex().flex_col();
+        let mut last_group: Option<Group> = None;
+        if self.shown.is_empty() {
+            col = col.child(
                 div()
-                    .pb(theme::s12())
-                    .text_token(theme::SMALL)
-                    .text_color(pal.danger)
-                    .child(SharedString::from(err))
-                    .into_any_element(),
+                    .pt(theme::s24())
+                    .text_token(theme::BODY)
+                    .text_color(pal.muted)
+                    .child("No setting has those words."),
             );
         }
-        ai_rows.push(setting(
-            pal,
-            "MCP clients",
-            "The inline server entry, for any tool that speaks MCP.",
-            false,
-            Button::new("set-copy-mcp", "Copy snippet", pal)
-                .on_click_opt(self.on_copy_mcp)
-                .into_any_element(),
-        ));
-        ai_rows.push(setting(
-            pal,
-            "AGENTS.md",
-            "An instruction block for agents that run shell commands.",
-            false,
-            Button::new("set-copy-agents", "Copy block", pal)
-                .on_click_opt(self.on_copy_agents)
-                .into_any_element(),
-        ));
-        let ai = SheetGroup::new("AI tools", ai_rows);
-        let mut plugin_rows: Vec<AnyElement> = Vec::new();
-        for (i, p) in d.plugins.iter().enumerate() {
-            let control = match p.on {
-                Some(on) => {
-                    let mut seg = Segmented::new(
-                        SharedString::from(format!("set-plugin-{i}")),
-                        vec!["Off".into(), "On".into()],
-                        usize::from(on),
-                        pal,
-                    );
-                    if let Some(f) = self.on_plugin.clone() {
-                        let id = p.id.clone();
-                        seg = seg.on_select(move |k, w, cx| f(&(id.clone(), *k == 1), w, cx));
-                    }
-                    div().flex().child(seg).into_any_element()
-                }
-                None => div().into_any_element(),
-            };
-            let control = match (&p.action, self.on_plugin_action.clone()) {
-                (Some(label), Some(f)) => {
-                    let id = p.id.clone();
+        for info in self.shown {
+            if last_group != Some(info.group) {
+                col = col.child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(theme::s8())
-                        .child(control)
-                        .child(
-                            Button::new(
-                                SharedString::from(format!("set-plugin-action-{i}")),
-                                label.clone(),
-                                pal,
-                            )
-                            .on_click(move |_, w, cx| f(&id, w, cx)),
-                        )
-                        .into_any_element()
+                        .when(last_group.is_some(), |el| {
+                            el.mt(theme::s24())
+                                .border_t(theme::hairline(window))
+                                .border_color(pal.line)
+                        })
+                        .pt(theme::s16())
+                        .text_token(theme::SMALL_STRONG)
+                        .text_color(pal.muted)
+                        .child(info.group.label()),
+                );
+                last_group = Some(info.group);
+            }
+            let mut sentence = info.sentence.to_string();
+            let mut extra: Option<AnyElement> = None;
+            let control: AnyElement = match info.id {
+                "hotkey" | "snip_hotkey" => {
+                    let slot = if info.id == "hotkey" {
+                        HotkeySlot::Show
+                    } else {
+                        HotkeySlot::Snip
+                    };
+                    let recording = d.recording == Some(slot);
+                    let [show_note, snip_note] = d.hotkey_notes.clone();
+                    let (value, note, on_off) = match slot {
+                        HotkeySlot::Show => (Some(d.hotkey.clone()), show_note, None),
+                        HotkeySlot::Snip => (d.snip_hotkey.clone(), snip_note, on_snip_off.take()),
+                    };
+                    hotkey_control(
+                        HotkeyControl {
+                            slot,
+                            value,
+                            recording,
+                            note,
+                            on_record: self.on_record.clone(),
+                            on_cancel: if recording { cancel.take() } else { None },
+                            on_off,
+                        },
+                        pal,
+                        window,
+                        cx,
+                    )
                 }
-                _ => control,
-            };
-            plugin_rows.push(setting(pal, &p.name, &p.sentence, false, control));
-        }
-        if !plugin_rows.is_empty() {
-            plugin_rows.push(
-                div()
-                    .pb(theme::s12())
-                    .text_token(theme::SMALL)
-                    .text_color(pal.muted)
+                "start_at_login" => {
+                    let cb = self.on_login.clone();
+                    Segmented::new(
+                        "set-login",
+                        vec!["Off".into(), "On".into()],
+                        usize::from(d.start_at_login),
+                        pal,
+                    )
+                    .on_select(move |i, w, cx| {
+                        if let Some(cb) = cb.as_ref() {
+                            cb(&(*i == 1), w, cx);
+                        }
+                    })
+                    .into_any_element()
+                }
+                "reopen_tabs" => off_on(
+                    "set-reopen",
+                    pal,
+                    d.reopen_tabs,
+                    on.clone(),
+                    Change::ReopenTabs,
+                ),
+                "attach_copied" => off_on(
+                    "set-attach",
+                    pal,
+                    d.attach_copied,
+                    on.clone(),
+                    Change::AttachCopied,
+                ),
+                "note_size" => {
+                    let now = d.note_size;
+                    choice(
+                        "set-note-size",
+                        pal,
+                        &NOTE_SIZES,
+                        move |v| (v - now).abs() < 0.5,
+                        on.clone(),
+                        Change::NoteSize,
+                    )
+                }
+                "claude_code" => {
+                    if let Some(err) = d.claude_error.clone() {
+                        extra = Some(
+                            div()
+                                .mt(theme::s8())
+                                .text_token(theme::SMALL)
+                                .text_color(pal.danger)
+                                .child(SharedString::from(err))
+                                .into_any_element(),
+                        );
+                    }
+                    if d.claude_connected {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(theme::s8())
+                            .text_token(theme::SMALL_MEDIUM)
+                            .text_color(pal.text)
+                            .child(div().size(theme::r(7.0)).rounded_full().bg(pal.text))
+                            .child("Connected")
+                            .into_any_element()
+                    } else if let Some(preview) = d.claude_preview.clone() {
+                        sentence = "This is the exact change. Nothing is written until you apply it, and the old files are kept.".into();
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(theme::s12())
+                            .child(
+                                div()
+                                    .w_full()
+                                    .p(theme::s12())
+                                    .rounded(theme::r_ctl())
+                                    .bg(pal.well)
+                                    .border(theme::hairline(window))
+                                    .border_color(pal.line)
+                                    .text_token(theme::CODE)
+                                    .text_color(pal.text)
+                                    .child(SharedString::from(preview)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(theme::s8())
+                                    .child(
+                                        Button::new("set-claude-apply", "Apply with backups", pal)
+                                            .kind(ButtonKind::Main)
+                                            .on_click_opt(apply_h.take()),
+                                    )
+                                    .child(
+                                        Button::new("set-claude-cancel", "Cancel", pal)
+                                            .kind(ButtonKind::Quiet)
+                                            .on_click_opt(cancel_h.take()),
+                                    ),
+                            )
+                            .into_any_element()
+                    } else {
+                        Button::new("set-claude-connect", "Connect…", pal)
+                            .on_click_opt(preview_h.take())
+                            .into_any_element()
+                    }
+                }
+                "other_tools" => div()
+                    .flex()
+                    .gap(theme::s8())
                     .child(
-                        "If a plugin misbehaves, start Inline with --no-plugins and turn it off here.",
+                        Button::new("set-copy-mcp", "Copy MCP snippet", pal)
+                            .on_click_opt(copy_mcp.take()),
+                    )
+                    .child(
+                        Button::new("set-copy-agents", "Copy AGENTS.md block", pal)
+                            .on_click_opt(copy_agents.take()),
                     )
                     .into_any_element(),
-            );
-        }
-        let has_plugins = !plugin_rows.is_empty();
-        let plugins = SheetGroup::new("Plugins", plugin_rows);
-
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(theme::block_gap())
-            .when(self.floating.is_none(), |el| {
-                el.child(PageHeader::new(pal, "Settings").when("Saved to settings.toml."))
-            })
-            .child({
-                let sheet = Sheet::new(pal).groups(if has_plugins {
-                    vec![general, appearance, vault_group, ai, plugins]
-                } else {
-                    vec![general, appearance, vault_group, ai]
-                });
-                match self.floating {
-                    Some(w) => sheet.inside(w),
-                    None => sheet,
+                "keep_days" => {
+                    let now = d.keep_days;
+                    choice(
+                        "set-keep",
+                        pal,
+                        &KEEP_DAYS,
+                        move |v| v == now,
+                        on.clone(),
+                        Change::KeepDays,
+                    )
                 }
-            })
+                "earlier_after" => {
+                    let now = d.earlier_after_hours;
+                    choice(
+                        "set-earlier",
+                        pal,
+                        &EARLIER,
+                        move |v| v == now,
+                        on.clone(),
+                        Change::EarlierAfter,
+                    )
+                }
+                "appearance" => {
+                    let cb = self.on_appearance.clone();
+                    Segmented::new(
+                        "set-theme",
+                        APPEARANCES
+                            .iter()
+                            .map(|m| SharedString::from(m.label()))
+                            .collect(),
+                        APPEARANCES
+                            .iter()
+                            .position(|m| *m == d.appearance)
+                            .unwrap_or(0),
+                        pal,
+                    )
+                    .on_select(move |i, w, cx| {
+                        if let (Some(cb), Some(m)) = (cb.as_ref(), APPEARANCES.get(*i)) {
+                            cb(m, w, cx);
+                        }
+                    })
+                    .into_any_element()
+                }
+                "theme_night" | "theme_day" => {
+                    let night = info.id == "theme_night";
+                    let list = if night {
+                        &d.night_themes
+                    } else {
+                        &d.day_themes
+                    };
+                    // Rows of four: GPUI doesn't measure wrapped rows' height.
+                    let mut tiles = div().flex().flex_col().gap(theme::s12());
+                    for (r, row) in list.chunks(theme::THEME_TILES_A_ROW).enumerate() {
+                        let mut line = div().flex().gap(theme::s12());
+                        for (k, c) in row.iter().enumerate() {
+                            line = line.child(theme_tile(
+                                SharedString::from(format!(
+                                    "{}-{}",
+                                    info.id,
+                                    r * theme::THEME_TILES_A_ROW + k
+                                )),
+                                c,
+                                night,
+                                pal,
+                                on.clone(),
+                                window,
+                                cx,
+                            ));
+                        }
+                        tiles = tiles.child(line);
+                    }
+                    let warning = list
+                        .iter()
+                        .find(|c| c.chosen)
+                        .and_then(|c| c.warning.clone());
+                    // Files that can't be used are said once, under Night theme.
+                    let broken: &[BrokenTheme] = if night { &d.broken_themes } else { &[] };
+                    if warning.is_some() || !broken.is_empty() {
+                        let mut notes = div()
+                            .w_full()
+                            .mt(theme::s12())
+                            .flex()
+                            .flex_col()
+                            .gap(theme::s8());
+                        if let Some(w) = warning {
+                            notes = notes.child(
+                                div()
+                                    .text_token(theme::SMALL)
+                                    .text_color(pal.muted)
+                                    .child(SharedString::from(w)),
+                            );
+                        }
+                        for (k, b) in broken.iter().enumerate() {
+                            notes = notes.child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(theme::s8())
+                                            .text_token(theme::SMALL)
+                                            .text_color(pal.muted)
+                                            .child(
+                                                div()
+                                                    .text_token(theme::SMALL_MEDIUM)
+                                                    .text_color(pal.text)
+                                                    .child(SharedString::from(b.file.clone())),
+                                            )
+                                            .child("can't be used.")
+                                            .child(
+                                                change_button(
+                                                    format!("set-broken-{k}"),
+                                                    "Open the file",
+                                                    pal,
+                                                    on.clone(),
+                                                    Change::OpenFile(b.path.clone()),
+                                                )
+                                                .kind(ButtonKind::Quiet),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .text_token(theme::SMALL)
+                                            .text_color(pal.muted)
+                                            .child(SharedString::from(b.error.clone())),
+                                    ),
+                            );
+                        }
+                        extra = Some(notes.into_any_element());
+                    }
+                    tiles.into_any_element()
+                }
+                "ui_scale" => {
+                    let cb = self.on_scale.clone();
+                    Segmented::new(
+                        "set-scale",
+                        SCALES.iter().map(|(l, _)| SharedString::from(*l)).collect(),
+                        SCALES
+                            .iter()
+                            .position(|(_, v)| (d.ui_scale - v).abs() < 0.03)
+                            .unwrap_or(usize::MAX),
+                        pal,
+                    )
+                    .on_select(move |i, w, cx| {
+                        if let (Some(cb), Some((_, v))) = (cb.as_ref(), SCALES.get(*i)) {
+                            cb(v, w, cx);
+                        }
+                    })
+                    .into_any_element()
+                }
+                "sidebar_names" => off_on(
+                    "set-names",
+                    pal,
+                    d.sidebar_names,
+                    on.clone(),
+                    Change::SidebarNames,
+                ),
+                "motion" => {
+                    let now = d.motion;
+                    choice(
+                        "set-motion",
+                        pal,
+                        &MOTIONS,
+                        move |v| v == now,
+                        on.clone(),
+                        Change::Motion,
+                    )
+                }
+                "plugins" => {
+                    let mut rows = div().w_full().flex().flex_col();
+                    for (i, p) in d.plugins.iter().enumerate() {
+                        let switch = p.on.map(|now| {
+                            let f = self.on_plugin.clone();
+                            let id = p.id.clone();
+                            Segmented::new(
+                                SharedString::from(format!("set-plugin-{i}")),
+                                vec!["Off".into(), "On".into()],
+                                usize::from(now),
+                                pal,
+                            )
+                            .on_select(move |k, w, cx| {
+                                if let Some(f) = f.as_ref() {
+                                    f(&(id.clone(), *k == 1), w, cx);
+                                }
+                            })
+                        });
+                        let action = match (&p.action, self.on_plugin_action.clone()) {
+                            (Some(label), Some(f)) => {
+                                let id = p.id.clone();
+                                Some(
+                                    Button::new(
+                                        SharedString::from(format!("set-plugin-action-{i}")),
+                                        label.clone(),
+                                        pal,
+                                    )
+                                    .kind(ButtonKind::Quiet)
+                                    .on_click(move |_, w, cx| f(&id, w, cx)),
+                                )
+                            }
+                            _ => None,
+                        };
+                        rows = rows.child(
+                            div()
+                                .w_full()
+                                .py(theme::s12())
+                                .flex()
+                                .items_center()
+                                .gap(theme::s12())
+                                .when(i > 0, |el| {
+                                    el.border_t(theme::hairline(window)).border_color(pal.line)
+                                })
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .child(
+                                            div()
+                                                .text_token(theme::BODY_MEDIUM)
+                                                .text_color(pal.text)
+                                                .child(SharedString::from(p.name.clone())),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_token(theme::SMALL)
+                                                .text_color(pal.muted)
+                                                .child(SharedString::from(p.sentence.clone())),
+                                        ),
+                                )
+                                .children(action)
+                                .children(switch),
+                        );
+                    }
+                    rows.into_any_element()
+                }
+                "vault" => path_row(
+                    pal,
+                    &d.vault_path,
+                    vec![
+                        change_button(
+                            "set-open-vault",
+                            "Open folder",
+                            pal,
+                            on.clone(),
+                            Change::OpenFolder(d.vault_path.clone()),
+                        )
+                        .into_any_element(),
+                    ],
+                ),
+                "settings_file" => path_row(
+                    pal,
+                    &d.settings_path,
+                    vec![
+                        change_button(
+                            "set-open-settings",
+                            "Open",
+                            pal,
+                            on.clone(),
+                            Change::OpenFile(d.settings_path.clone()),
+                        )
+                        .into_any_element(),
+                    ],
+                ),
+                "themes_folder" => path_row(
+                    pal,
+                    &d.themes_dir,
+                    vec![
+                        change_button(
+                            "set-open-themes",
+                            "Open folder",
+                            pal,
+                            on.clone(),
+                            Change::OpenFolder(d.themes_dir.clone()),
+                        )
+                        .into_any_element(),
+                        change_button(
+                            "set-make-theme",
+                            "Make a theme",
+                            pal,
+                            on.clone(),
+                            Change::MakeTheme,
+                        )
+                        .into_any_element(),
+                    ],
+                ),
+                _ => div().into_any_element(),
+            };
+            // A setting named as its group (Plugins) needs only the group's name.
+            let label = if info.label == info.group.label() {
+                ""
+            } else {
+                info.label
+            };
+            col = col.child(setting(pal, label, &sentence, control, extra));
+        }
+        col
     }
 }
 
-/// Label (`body`), sentence (`small` `muted`), and the control under them.
+/// Label (`body` medium), sentence (`small` `muted`), the control under them, and anything
+/// that goes under the control.
 fn setting(
     pal: Palette,
     label: &str,
     sentence: &str,
-    sentence_danger: bool,
     control: AnyElement,
+    extra: Option<AnyElement>,
 ) -> AnyElement {
     div()
         .w_full()
-        .py(theme::s12())
+        .pt(theme::s16())
         .flex()
         .flex_col()
-        .child(
-            div()
-                .text_token(theme::BODY_MEDIUM)
-                .text_color(pal.text)
-                .child(SharedString::from(label.to_string())),
-        )
+        .when(!label.is_empty(), |el| {
+            el.child(
+                div()
+                    .text_token(theme::BODY_MEDIUM)
+                    .text_color(pal.text)
+                    .child(SharedString::from(label.to_string())),
+            )
+        })
         .child(
             div()
                 .text_token(theme::SMALL)
-                .text_color(if sentence_danger {
-                    pal.danger
-                } else {
-                    pal.muted
-                })
+                .text_color(pal.muted)
                 .child(SharedString::from(sentence.to_string())),
         )
-        .child(
-            div()
-                .mt(theme::s12())
-                .flex()
-                .when(true, |el| el.child(control)),
-        )
+        .child(div().w_full().mt(theme::s8()).flex().child(control))
+        .children(extra)
         .into_any_element()
 }
 

@@ -18,6 +18,7 @@ use inline_core::{ContentChange, ReviewStatus, Saved, Vault};
 
 use crate::assets;
 use crate::clipboard::ClipboardTracker;
+use crate::components::settings_page::{self, BrokenTheme, ThemeChoice};
 use crate::components::{
     AgentLine, AgentSheet, Button, ButtonKind, CaptureKind, Cover, FloatAlign, GuideRule,
     HotkeyNote, IndexHandler, InlineEditor, LineAnchors, MotionPrefs, NOTES_PLACEHOLDER,
@@ -364,6 +365,12 @@ pub struct MainWindow {
     list_drag: Option<(gpui::Pixels, f32)>,
     /// Settings floats over the page, which stays as it was underneath.
     settings_open: bool,
+    /// The group Settings shows, its search, and the themes there are to pick.
+    settings_group: crate::settings::Group,
+    settings_search: Entity<InputState>,
+    _settings_search_sub: Subscription,
+    settings_themes: Vec<inline_core::ThemeEntry>,
+    settings_scroll: gpui::ScrollHandle,
     make: make::MakeUi,
     copied: bool,
     toasts: Vec<ToastItem>,
@@ -526,6 +533,15 @@ impl MainWindow {
                 _ => {}
             });
 
+        let settings_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
+        let settings_search_sub = cx.subscribe_in(&settings_search, window, |_, _, ev, _, cx| {
+            if let InputEvent::Change = ev {
+                cx.notify();
+            }
+        });
+        let settings_themes = inline_core::all_themes(&crate::settings::themes_dir(&settings_path));
+
         let catch_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Write a note, or paste a link"));
         let catch_sub = cx.subscribe_in(&catch_input, window, |this, _, ev, window, cx| {
@@ -661,6 +677,11 @@ impl MainWindow {
             keyboard_focus: false,
             list_drag: None,
             settings_open: opts.start_settings_open,
+            settings_group: crate::settings::Group::General,
+            settings_search,
+            _settings_search_sub: settings_search_sub,
+            settings_themes,
+            settings_scroll: gpui::ScrollHandle::new(),
             make: Default::default(),
             copied: false,
             toasts: Vec::new(),
@@ -928,7 +949,35 @@ impl MainWindow {
     /// Called when the main window becomes active.
     /// Rechecks project accounts and refreshes any vault data changed since the last model load.
     fn on_window_activated(&mut self, cx: &mut Context<Self>) {
+        self.reload_themes(cx);
         self.activate_on(crate::notes_model::local_date_in(0), cx);
+    }
+
+    /// Reads the themes folder again and draws in the chosen themes, if anything changed.
+    pub(super) fn reload_themes(&mut self, cx: &mut Context<Self>) {
+        let before: Vec<_> = [ThemeMode::Night, ThemeMode::Day]
+            .map(|m| m.palette().colours())
+            .into();
+        self.settings_themes = crate::settings::apply_themes(
+            &self.settings,
+            &crate::settings::themes_dir(&self.settings_path),
+        );
+        let after: Vec<_> = [ThemeMode::Night, ThemeMode::Day]
+            .map(|m| m.palette().colours())
+            .into();
+        if before != after {
+            self.redraw_in_theme(cx);
+        }
+    }
+
+    /// Everything that keeps its own copy of the colours takes them again.
+    fn redraw_in_theme(&mut self, cx: &mut Context<Self>) {
+        sync_component_theme(self.theme_mode.palette(), self.settings.ui_scale, cx);
+        crate::note_editor::apply(self.theme_mode.palette(), cx);
+        if let Some(ref cb) = self.on_appearance_changed {
+            cb(self.theme_mode, self.settings.ui_scale, cx);
+        }
+        cx.notify();
     }
 
     fn activate_on(&mut self, date: String, cx: &mut Context<Self>) {
@@ -1826,27 +1875,118 @@ impl MainWindow {
         cb(start, cx);
     }
 
-    /// What Settings shows, for its floating panel.
+    /// The themes to pick for Night or Day: the built-in one first, then every theme for it.
+    fn theme_choices(&self, mode: ThemeMode) -> Vec<ThemeChoice> {
+        let night = mode == ThemeMode::Night;
+        let picked = if night {
+            self.settings.theme_night.as_deref()
+        } else {
+            self.settings.theme_day.as_deref()
+        };
+        let warn = |p: theme::Palette| {
+            let colours = p
+                .colours()
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect();
+            inline_core::theme_warnings(&colours).into_iter().next()
+        };
+        let mut out = Vec::new();
+        let mut any = false;
+        for t in self
+            .settings_themes
+            .iter()
+            .filter_map(|e| e.theme.as_ref().ok())
+            .filter(|t| t.night == night)
+        {
+            let Some(palette) =
+                crate::settings::theme_palette(&self.settings_themes, Some(&t.name), mode)
+            else {
+                continue;
+            };
+            let chosen = picked.is_some_and(|n| n.eq_ignore_ascii_case(&t.name)) && !any;
+            any |= chosen;
+            out.push(ThemeChoice {
+                name: Some(t.name.clone()),
+                palette,
+                chosen,
+                warning: chosen.then(|| warn(palette)).flatten(),
+            });
+        }
+        out.insert(
+            0,
+            ThemeChoice {
+                name: None,
+                palette: mode.built_in(),
+                chosen: !any,
+                warning: None,
+            },
+        );
+        out
+    }
+
+    /// What Settings shows, for its floating panel: the group picked, or what the search finds.
     fn render_settings_page(
         &mut self,
         pal: theme::Palette,
         cx: &mut Context<Self>,
     ) -> SettingsPage {
+        let query = self.settings_search.read(cx).value().to_string();
+        let shown: Vec<&'static crate::settings::SettingInfo> = if query.trim().is_empty() {
+            crate::settings::SETTINGS
+                .iter()
+                .filter(|s| s.group == self.settings_group)
+                .collect()
+        } else {
+            crate::settings::find_settings(&query)
+        };
+        let broken_themes = self
+            .settings_themes
+            .iter()
+            .filter_map(|e| {
+                e.theme.as_ref().err().map(|err| BrokenTheme {
+                    file: e
+                        .path
+                        .file_name()
+                        .map(|f| f.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    error: err.clone(),
+                    path: e.path.clone(),
+                })
+            })
+            .collect();
         let data = SettingsViewData {
             hotkey: self.settings.hotkey.clone(),
             snip_hotkey: self.settings.snip_hotkey.clone(),
             recording: self.recording,
             hotkey_notes: self.hotkey_notes.clone(),
             start_at_login: self.settings.start_at_login,
+            reopen_tabs: self.settings.reopen_tabs,
+            attach_copied: self.settings.attach_copied,
+            note_size: self.settings.note_size,
             appearance: self.settings.appearance,
             ui_scale: self.settings.ui_scale,
-            vault_path: self.vault.root().display().to_string(),
+            sidebar_names: self.settings.sidebar_names,
+            motion: self.settings.motion,
+            keep_days: self.settings.keep_days,
+            earlier_after_hours: self.settings.earlier_after_hours,
+            night_themes: self.theme_choices(ThemeMode::Night),
+            day_themes: self.theme_choices(ThemeMode::Day),
+            broken_themes,
+            vault_path: self.vault.root().to_path_buf(),
+            settings_path: self.settings_path.clone(),
+            themes_dir: crate::settings::themes_dir(&self.settings_path),
             claude_connected: self.claude_connected,
             claude_preview: self.claude_preview.clone(),
             claude_error: self.claude_error.clone(),
             plugins: self.plugin_settings(),
         };
-        SettingsPage::new(pal, data)
+        let on_change: settings_page::ChangeHandler =
+            Rc::new(cx.listener(|this, c: &settings_page::Change, window, cx| {
+                this.settings_change(c.clone(), window, cx)
+            }));
+        SettingsPage::new(pal, data, shown)
+            .on_change(on_change)
             .on_plugin(cx.listener(|this, p: &(String, bool), _, cx| {
                 this.set_plugin_on(&p.0, p.1, cx);
             }))
@@ -1866,11 +2006,6 @@ impl MainWindow {
             }))
             .on_scale(cx.listener(|this, sc: &f32, window, cx| {
                 this.set_scale(*sc, window, cx);
-            }))
-            .on_open_vault(cx.listener(|this, _, _, cx| {
-                if let Err(e) = platform::reveal_in_explorer(this.vault.root()) {
-                    this.push_toast(e, None, None, cx);
-                }
             }))
             .on_claude_preview(cx.listener(|this, _, _, cx| {
                 let paths = ClaudePaths::default_paths();
@@ -1945,7 +2080,124 @@ impl MainWindow {
         self.close_floats();
         self.settings_open = true;
         self.claude_connected = check_claude_connected();
+        self.reload_themes(cx);
         cx.notify();
+    }
+
+    /// One change made in Settings, saved at once.
+    fn settings_change(
+        &mut self,
+        change: settings_page::Change,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use settings_page::Change;
+        match change {
+            Change::Group(g) => {
+                self.settings_group = g;
+                self.settings_search
+                    .update(cx, |s, cx| s.set_value("", window, cx));
+                self.settings_scroll.set_offset(gpui::Point::default());
+            }
+            Change::ReopenTabs(on) => self.settings.reopen_tabs = on,
+            Change::AttachCopied(on) => {
+                self.settings.attach_copied = on;
+                cx.set_global(crate::views::capture_window::CaptureSettings { attach_copied: on });
+            }
+            Change::NoteSize(px) => {
+                self.settings.note_size = px.clamp(theme::READ_MIN_PX, theme::READ_MAX_PX);
+            }
+            Change::KeepDays(days) => self.settings.keep_days = days,
+            Change::EarlierAfter(hours) => {
+                self.settings.earlier_after_hours = hours;
+                self.recompute_agents();
+            }
+            Change::Motion(m) => {
+                self.settings.motion = m;
+                self.reduce_motion = m.reduce(platform::reduce_motion_enabled());
+                cx.set_global(MotionPrefs {
+                    reduce: self.reduce_motion,
+                });
+            }
+            Change::SidebarNames(on) => {
+                if self.settings.sidebar_names != on {
+                    self.toggle_names(window, cx);
+                }
+            }
+            Change::Theme { night, name } => {
+                if night {
+                    self.settings.theme_night = name;
+                } else {
+                    self.settings.theme_day = name;
+                }
+                self.reload_themes(cx);
+            }
+            Change::OpenFile(path) => {
+                if let Err(e) = platform::open_in_external_editor(&path) {
+                    self.push_toast(e, None, None, cx);
+                }
+                return;
+            }
+            Change::OpenFolder(path) => {
+                let _ = std::fs::create_dir_all(&path);
+                if let Err(e) = platform::reveal_in_explorer(&path) {
+                    self.push_toast(e, None, None, cx);
+                }
+                return;
+            }
+            Change::MakeTheme => match self.make_theme() {
+                Ok(path) => {
+                    self.reload_themes(cx);
+                    if let Err(e) = platform::open_in_external_editor(&path) {
+                        self.push_toast(e, None, None, cx);
+                    }
+                    self.push_toast(
+                        "Your theme is in use. Change its colours, save, and come back.".into(),
+                        None,
+                        None,
+                        cx,
+                    );
+                }
+                Err(e) => self.push_toast(e, None, None, cx),
+            },
+        }
+        self.persist_settings();
+        cx.notify();
+    }
+
+    /// Copies the theme in use now into a new file in the themes folder and picks it.
+    fn make_theme(&mut self) -> Result<std::path::PathBuf, String> {
+        let night = self.theme_mode == ThemeMode::Night;
+        let dir = crate::settings::themes_dir(&self.settings_path);
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("Couldn't make {}: {e}", dir.display()))?;
+        let word = if night { "Night" } else { "Day" };
+        let taken = |name: &str| {
+            self.settings_themes
+                .iter()
+                .any(|e| e.name().eq_ignore_ascii_case(name))
+        };
+        let (name, path) = (1..1000)
+            .map(|n| {
+                let name = if n == 1 {
+                    format!("My {word}")
+                } else {
+                    format!("My {word} {n}")
+                };
+                let file = dir.join(format!("{}.toml", name.to_lowercase().replace(' ', "-")));
+                (name, file)
+            })
+            .find(|(name, file)| !taken(name) && !file.exists())
+            .ok_or_else(|| "There are too many themes called My Night already.".to_string())?;
+        let text = inline_core::theme_text(&name, night, &self.theme_mode.palette().colours());
+        std::fs::write(&path, text)
+            .map_err(|e| format!("Couldn't write {}: {e}", path.display()))?;
+        if night {
+            self.settings.theme_night = Some(name);
+        } else {
+            self.settings.theme_day = Some(name);
+        }
+        Ok(path)
     }
 
     /// Settings over the page: a card in the middle, the page dimmed behind it. A click
@@ -1981,30 +2233,63 @@ impl MainWindow {
         let ww = theme::window_width(window);
         let wh = f32::from(window.viewport_size().height)
             / (f32::from(window.rem_size()) / theme::BASE_REM_PX);
-        let w = (ww - 48.0).clamp(320.0, 820.0);
+        let w = (ww - 48.0).clamp(320.0, theme::SETTINGS_MAX_PX);
         let h = (wh - 96.0).clamp(280.0, 820.0);
-        let page = self.render_settings_page(pal, cx).floating(w - 48.0);
+        let searching = !self.settings_search.read(cx).value().trim().is_empty();
+        let on_change: settings_page::ChangeHandler =
+            Rc::new(cx.listener(|this, c: &settings_page::Change, window, cx| {
+                this.settings_change(c.clone(), window, cx)
+            }));
+        let nav = settings_page::settings_nav(
+            pal,
+            (!searching).then_some(self.settings_group),
+            on_change,
+            window,
+            cx,
+        );
+        let page = self.render_settings_page(pal, cx);
         let close =
             crate::components::icon_button("settings-close", assets::CLOSE, pal, window, cx)
                 .tooltip(move |_, cx| {
                     crate::components::tooltip_view("Close", Some("Esc"), pal, cx)
                 })
                 .on_click(cx.listener(|this, _, _, cx| this.close_settings(cx)));
-        let card = div()
-            .id("settings-card")
-            .occlude()
-            .w(theme::r(w))
-            .h(theme::r(h))
-            .mt(theme::r(12.0 * (1.0 - shown)))
+        let search = div()
+            .flex_shrink_0()
+            .mx(theme::s24())
+            .mt(theme::s12())
+            .h(theme::ctl_height())
+            .pl(theme::ctl_pad_x())
+            .pr(theme::ctl_pad_x())
+            .flex()
+            .items_center()
+            .gap(theme::s8())
+            .rounded(theme::r_ctl())
+            .bg(pal.well)
+            .border(theme::hairline(window))
+            .border_color(if searching { pal.line_strong } else { pal.line })
+            .child(
+                gpui::svg()
+                    .path(assets::SEARCH)
+                    .size(theme::r(16.0))
+                    .flex_none()
+                    .text_color(pal.muted),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(crate::components::plain_input(
+                        &self.settings_search,
+                        theme::SMALL,
+                    )),
+            );
+        let right = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .flex()
             .flex_col()
-            .rounded(theme::r_card())
-            .border(theme::hairline(window))
-            .border_color(pal.edge)
-            .bg(pal.shell)
-            .shadow(pal.shadow_float(window))
-            .overflow_hidden()
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .flex_shrink_0()
@@ -2026,18 +2311,35 @@ impl MainWindow {
                     )
                     .child(close),
             )
+            .child(search)
             .child(
                 div()
                     .id("settings-scroll")
+                    .track_scroll(&self.settings_scroll)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
                     .pl(theme::s24())
                     .pr(theme::s24())
-                    .pt(theme::s8())
                     .pb(theme::s24())
                     .child(page),
             );
+        let card = div()
+            .id("settings-card")
+            .occlude()
+            .w(theme::r(w))
+            .h(theme::r(h))
+            .mt(theme::r(12.0 * (1.0 - shown)))
+            .flex()
+            .rounded(theme::r_card())
+            .border(theme::hairline(window))
+            .border_color(pal.edge)
+            .bg(pal.shell)
+            .shadow(pal.shadow_float(window))
+            .overflow_hidden()
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(nav)
+            .child(right);
         Some(
             div()
                 .id("settings-float")

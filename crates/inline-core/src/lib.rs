@@ -103,8 +103,8 @@ pub use search::{Hit, SearchSnapshot};
 pub use seed::SeedAddition;
 pub use store::{BOARD_HISTORY_KEEP, FileChange, LogEntry, RecoveryReport};
 pub use themes::{
-    THEME_COLOURS, Theme, ThemeEntry, contrast, parse_colour, parse_theme, read_themes,
-    theme_warnings,
+    EXAMPLE_THEMES, THEME_COLOURS, Theme, ThemeEntry, all_themes, contrast, parse_colour,
+    parse_theme, read_themes, theme_text, theme_warnings,
 };
 pub use util::{count_word, folder_contains, one_line};
 pub use vault::{Item, Kind, Level, Profile, Vault};

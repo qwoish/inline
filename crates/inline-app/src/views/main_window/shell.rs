@@ -614,7 +614,14 @@ impl MainWindow {
             return true;
         }
         if key == "escape" && self.settings_open && self.recording.is_none() {
-            self.close_settings(cx);
+            // A search is cleared first, then Settings goes.
+            if self.settings_search.read(cx).value().is_empty() {
+                self.close_settings(cx);
+            } else {
+                self.settings_search
+                    .update(cx, |s, cx| s.set_value("", window, cx));
+                cx.notify();
+            }
             return true;
         }
         if key == "escape" && self.shell.menu.is_some() {

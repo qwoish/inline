@@ -967,6 +967,21 @@ pub fn reading_width() -> Rems {
 pub const READ_MIN_PX: f32 = 14.0;
 pub const READ_PX: f32 = 17.0;
 pub const READ_MAX_PX: f32 = 24.0;
+/// Settings' Note size choices between Normal and the ends.
+pub const READ_SMALL_PX: f32 = 15.0;
+pub const READ_LARGE_PX: f32 = 20.0;
+
+/// Settings floats at most this wide, with its groups down the left this wide.
+pub const SETTINGS_MAX_PX: f32 = 900.0;
+pub const SETTINGS_NAV_PX: f32 = 176.0;
+
+/// Theme pictures in one row of Settings.
+pub const THEME_TILES_A_ROW: usize = 4;
+
+/// A theme's small picture in Settings, wide and high.
+pub fn theme_tile() -> (Rems, Rems) {
+    (r(148.0), r(92.0))
+}
 /// The sheet a note is written on: its width, its least height, and its corners, with the
 /// top right one turned.
 pub const PAPER_MAX_PX: f32 = 860.0;
