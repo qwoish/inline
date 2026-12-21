@@ -55,8 +55,7 @@ pub use inline_editor::InlineEditor;
 pub use make_menu::{Make, MakeMenu};
 pub use needs_you::FixBox;
 pub use notes::{
-    ActionMenu, AddBox, Anchor, DatedParts, KeyHandler, PartLook, PasteHandler, TitleList,
-    TitleListRow, anchored, back_link,
+    ActionMenu, Anchor, DatedParts, PartLook, TitleList, TitleListRow, anchored, back_link,
 };
 pub use opened_rule::{OpenedRule, ReviewActions};
 pub use plugin_page::PluginPage;

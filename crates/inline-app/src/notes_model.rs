@@ -362,6 +362,8 @@ pub struct NotePage {
     /// The one line under the title, after the place.
     pub line: String,
     pub parts: Vec<PartView>,
+    /// The note's whole text, as the page writes it.
+    pub body: String,
     pub linked: Vec<LinkRow>,
     /// A letter as agents get it at start.
     pub agent_text: Option<String>,
@@ -438,6 +440,7 @@ impl NotePage {
             place,
             line,
             parts,
+            body: note.body().to_string(),
             linked,
             agent_text,
             path: PathBuf::from(&summary.path),

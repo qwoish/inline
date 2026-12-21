@@ -43,6 +43,7 @@ mod gallery;
 mod home;
 mod make;
 mod messages;
+mod note_body;
 mod notes;
 mod projects;
 mod saved;
@@ -432,6 +433,7 @@ impl MainWindow {
 
         theme::apply_ui_scale(window, settings.ui_scale);
         sync_component_theme(theme_mode.palette(), settings.ui_scale, cx);
+        crate::note_editor::apply(theme_mode.palette(), cx);
 
         cx.set_global(crate::first_party::knock_tab::KnockPath(
             inline_core::knock_exe(settings.knock_exe.as_deref()),
@@ -2134,6 +2136,7 @@ impl MainWindow {
     fn apply_theme_everywhere(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         theme::apply_ui_scale(window, self.settings.ui_scale);
         sync_component_theme(self.theme_mode.palette(), self.settings.ui_scale, cx);
+        crate::note_editor::apply(self.theme_mode.palette(), cx);
         if let Some(ref cb) = self.on_appearance_changed {
             cb(self.theme_mode, self.settings.ui_scale, cx);
         }
@@ -4173,6 +4176,7 @@ impl Render for MainWindow {
         let pal = self.theme_mode.palette();
         self.sync_tabs();
         self.tidy_boards(window, cx);
+        self.sync_note_body(window, cx);
         theme::set_beside_the_page(self.beside_the_page_px(window));
         let title_bar = self.render_title_bar(window, cx);
         let sidebar = self.render_sidebar(window, cx);
@@ -4306,7 +4310,8 @@ impl Render for MainWindow {
             ActivePage::Saved => frame.wide().child(
                 self.render_saved(theme::layout_width(window) >= theme::PANEL_BREAKPOINT, cx),
             ),
-            ActivePage::Note(_) => frame.wide().child(self.render_note_page(cx)),
+            ActivePage::Note(_) if self.notes.page.as_ref().is_some_and(|p| !p.letter) => frame,
+            ActivePage::Note(_) => frame.wide().child(self.render_note_page(window, cx)),
             // A conversation is a chat: it scrolls inside, with the box at its foot.
             ActivePage::Messages(_) => frame,
         };
@@ -4338,6 +4343,17 @@ impl Render for MainWindow {
                 .w_full()
                 .flex()
                 .child(self.render_board_page())
+                .into_any_element()
+        } else if matches!(self.active_page, ActivePage::Note(_))
+            && self.notes.page.as_ref().is_some_and(|p| !p.letter)
+        {
+            // A note is one sheet to the foot of the window; its text scrolls inside it.
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .child(self.render_note_page(window, cx))
                 .into_any_element()
         } else if let ActivePage::Messages(thread) = &self.active_page {
             let thread = thread.clone();

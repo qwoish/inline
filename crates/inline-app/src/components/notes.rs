@@ -1,24 +1,21 @@
-//! Notes parts: title lists, dated parts, the add
-//! box, the `…` menu and the back link above a page.
+//! Notes parts: title lists, a letter's dated parts,
+//! the `…` menu and the back link above a page.
 
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, ElementId, Entity, Image, InteractiveElement, IntoElement,
-    KeyDownEvent, ObjectFit, ParentElement, Pixels, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Window, canvas, div, img,
-    prelude::FluentBuilder,
+    AnyElement, App, Bounds, ClickEvent, ElementId, InteractiveElement, IntoElement, ObjectFit,
+    ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage, Window, canvas, div, img, prelude::FluentBuilder,
 };
-use gpui_component::input::{Enter, Input, InputState, Paste};
 
 use crate::components::needs_you::block_heading;
 use crate::components::profile_menu::float_panel;
 use crate::components::{
-    Button, ButtonKind, ClickHandler, GoHandler, GoMenuHandler, IndexHandler, Link, LinkTone,
-    SpotHandler, StrHandler, Written, motion, tooltip_view,
+    Button, ClickHandler, GoHandler, GoMenuHandler, IndexHandler, Link, LinkTone, SpotHandler,
+    StrHandler, Written, motion, tooltip_view,
 };
 use crate::tabs::Address;
 use crate::theme::{self, Palette, TextStyled};
@@ -271,7 +268,6 @@ pub struct DatedParts {
     palette: Palette,
     parts: Vec<PartLook>,
     editing: Option<(usize, AnyElement)>,
-    last: Option<AnyElement>,
     /// How big it reads.
     size: f32,
     on_write: Option<SpotHandler>,
@@ -289,7 +285,6 @@ impl DatedParts {
             palette,
             parts,
             editing: None,
-            last: None,
             size,
             on_write: None,
             on_link: None,
@@ -310,12 +305,6 @@ impl DatedParts {
     /// The part being edited, and its editor in place of its text.
     pub fn editing(mut self, editing: Option<(usize, AnyElement)>) -> Self {
         self.editing = editing;
-        self
-    }
-
-    /// The last part: the add box.
-    pub fn last(mut self, el: Option<AnyElement>) -> Self {
-        self.last = el;
         self
     }
 
@@ -486,168 +475,8 @@ impl RenderOnce for DatedParts {
                     .when(shown > 0, |el| el.border_t(line).border_color(pal.line))
                     .child(orphan_editor),
             );
-            shown += 1;
-        }
-        if let Some(last) = self.last {
-            sheet = sheet.child(
-                div()
-                    .w_full()
-                    .py(theme::part_pad_y())
-                    .when(shown > 0, |el| el.border_t(line).border_color(pal.line))
-                    .child(last),
-            );
         }
         sheet
-    }
-}
-
-/// Called with each key the add box sees; returns true when it took the key.
-pub type KeyHandler = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App) -> bool + 'static>;
-/// Called on a paste; returns true when it took the clipboard (an image).
-pub type PasteHandler = Rc<dyn Fn(&mut Window, &mut App) -> bool + 'static>;
-
-/// The add box at the end of a note: `Enter` adds, `Shift+Enter` breaks
-/// the line, a pasted image waits above it as a thumbnail.
-#[derive(IntoElement)]
-pub struct AddBox {
-    palette: Palette,
-    input: Entity<InputState>,
-    image: Option<Arc<Image>>,
-    on_submit: Option<ClickHandler>,
-    on_key: Option<KeyHandler>,
-    on_paste: Option<PasteHandler>,
-    on_drop_image: Option<ClickHandler>,
-    /// Record or Stop for a voice memo, while the Voice memos plugin is on.
-    record: Option<(&'static str, ClickHandler)>,
-}
-
-impl AddBox {
-    pub fn new(palette: Palette, input: Entity<InputState>, image: Option<Arc<Image>>) -> Self {
-        Self {
-            palette,
-            input,
-            image,
-            on_submit: None,
-            on_key: None,
-            on_paste: None,
-            on_drop_image: None,
-            record: None,
-        }
-    }
-
-    pub fn on_submit(mut self, f: ClickHandler) -> Self {
-        self.on_submit = Some(f);
-        self
-    }
-
-    pub fn on_key(mut self, f: KeyHandler) -> Self {
-        self.on_key = Some(f);
-        self
-    }
-
-    pub fn on_paste(mut self, f: PasteHandler) -> Self {
-        self.on_paste = Some(f);
-        self
-    }
-
-    pub fn on_drop_image(mut self, f: ClickHandler) -> Self {
-        self.on_drop_image = Some(f);
-        self
-    }
-
-    pub fn record(mut self, label: &'static str, f: ClickHandler) -> Self {
-        self.record = Some((label, f));
-        self
-    }
-}
-
-impl RenderOnce for AddBox {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let pal = self.palette;
-        let line = theme::hairline(window);
-        let thumb = self.image.map(|shot| {
-            let (h, on_hover) = motion::hover("add-box-image", window, cx);
-            let drop = self.on_drop_image;
-            div().flex().mb(theme::s8()).child(
-                div()
-                    .id("add-box-image")
-                    .h(theme::add_thumb_height())
-                    .rounded(theme::r_ctl())
-                    .border(line)
-                    .border_color(theme::mix(pal.line_strong, pal.muted, h * 0.6))
-                    .overflow_hidden()
-                    .cursor_pointer()
-                    .on_hover(on_hover)
-                    .tooltip(move |_, cx| tooltip_view("Click to remove the image", None, pal, cx))
-                    .when_some(drop, |el, f| el.on_click(move |ev, w, cx| f(ev, w, cx)))
-                    .child(
-                        img(shot)
-                            .h(theme::add_thumb_height())
-                            .object_fit(ObjectFit::Contain),
-                    ),
-            )
-        });
-        let submit = self.on_submit.map(Rc::new);
-        let on_key = self.on_key;
-        let on_paste = self.on_paste;
-        let record = self.record.map(|(label, f)| {
-            div().flex().justify_end().mt(theme::s8()).child(
-                Button::new("add-box-record", label, pal)
-                    .kind(ButtonKind::Quiet)
-                    .tooltip("Record a voice memo into this note", None)
-                    .on_click(move |e, w, cx| f(e, w, cx)),
-            )
-        });
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .when_some(thumb, |el, t| el.child(t))
-            .child(
-                div()
-                    .id("add-box")
-                    .w_full()
-                    .px(theme::add_box_pad_x())
-                    .py(theme::add_box_pad_y())
-                    .rounded(theme::r_row())
-                    .bg(pal.well)
-                    .border(line)
-                    .border_color(pal.line)
-                    .text_token(theme::BODY)
-                    .text_color(pal.text)
-                    // Enter adds the entry, before the input would break the line.
-                    .when_some(submit, |el, f| {
-                        el.capture_action(move |a: &Enter, w, cx| {
-                            if !a.secondary {
-                                cx.stop_propagation();
-                                f(&gpui::ClickEvent::default(), w, cx);
-                            }
-                        })
-                    })
-                    .when_some(on_paste, |el, f| {
-                        el.capture_action(move |_: &Paste, w, cx| {
-                            if f(w, cx) {
-                                cx.stop_propagation();
-                            }
-                        })
-                    })
-                    .when_some(on_key, |el, f| {
-                        el.capture_key_down(move |ev, w, cx| {
-                            if f(ev, w, cx) {
-                                cx.stop_propagation();
-                            }
-                        })
-                    })
-                    .child(
-                        Input::new(&self.input)
-                            .appearance(false)
-                            .bordered(false)
-                            .focus_bordered(false)
-                            .p_0()
-                            .text_token(theme::BODY),
-                    ),
-            )
-            .when_some(record, |el, r| el.child(r))
     }
 }
 

@@ -11,6 +11,7 @@ mod markdown;
 mod marks;
 mod model;
 mod needs;
+mod note_editor;
 mod notes_model;
 mod platform;
 mod plugin_ui;

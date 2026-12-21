@@ -25,6 +25,10 @@ insta = "1.49.0"
 tempfile = "3.27.0"
 gpui = "=0.2.2"
 gpui-component = "=0.5.1"
+# Notes highlight their Markdown as you write. tree-sitter
+# is the version gpui-component already uses.
+tree-sitter = "0.25.10"
+tree-sitter-md = "0.5.4"
 global-hotkey = "0.11.0"
 tray-icon = { version = "0.28.0", default-features = false }
 arboard = "3.7.0"

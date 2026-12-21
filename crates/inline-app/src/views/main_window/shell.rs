@@ -314,6 +314,8 @@ impl MainWindow {
         if self.block_for_project_editor(cx) {
             return false;
         }
+        // A note's writing saves itself; leaving saves what's still waiting.
+        self.save_note_body(cx);
         if self.edit_target.is_some() {
             self.save_edit(window, cx);
             if self.edit_target.is_some() {

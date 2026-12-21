@@ -7,19 +7,19 @@ use std::rc::Rc;
 
 use gpui::{
     AppContext, Context, Entity, EntityInputHandler, ExternalPaths, IntoElement, KeyDownEvent,
-    Subscription, Window, prelude::FluentBuilder,
+    Subscription, Window,
 };
 use gpui_component::input::{InputEvent, InputState, Position};
 use inline_core::{ImageInput, Target};
 
 use super::{ActivePage, EditTarget, MainWindow};
-use crate::clipboard::{self, CapturedImage};
+use crate::clipboard::CapturedImage;
 use crate::components::How;
 use crate::components::{
-    ActionMenu, AddBox, AgentSheet, Anchor, Button, ButtonKind, DatedParts, FloatAlign, KeyHandler,
-    NotePaper, NoteTitle, PageHeader, PartLook, PasteHandler, PenBar, SearchPanel, SearchRow,
-    Segmented, TitleList, TitleListRow, anchored, dismiss_layer, empty_state, float_at, guide_part,
-    guide_width, note_width,
+    ActionMenu, AgentSheet, Anchor, Button, ButtonKind, DatedParts, FloatAlign, NotePaper,
+    NoteTitle, PageHeader, PartLook, PenBar, SearchPanel, SearchRow, Segmented, TitleList,
+    TitleListRow, anchored, dismiss_layer, empty_state, float_at, guide_part, guide_width,
+    note_width,
 };
 use crate::markdown::{self, Pen};
 use crate::notes_model::{
@@ -72,7 +72,11 @@ pub(super) struct NotesUi {
     /// What was being added to notes you've since left, by id.
     drafts: std::collections::HashMap<String, (String, Option<CapturedImage>)>,
     /// The voice memo playing now.
-    playing: Option<PathBuf>,
+    pub(super) playing: Option<PathBuf>,
+    /// The open note's editor.
+    pub(super) body: Option<super::note_body::BodyEditor>,
+    /// The next save writes over something that changed on disk, so it offers Undo.
+    pub(super) wrote_over: bool,
     /// Counts plays, so an earlier memo's end doesn't stop a later one's button.
     plays: u64,
     pub(super) menu_open: bool,
@@ -117,6 +121,8 @@ impl NotesUi {
             add_input,
             add_image: None,
             playing: None,
+            body: None,
+            wrote_over: false,
             plays: 0,
             menu_open: false,
             menu_anchor: Anchor::default(),
@@ -273,7 +279,8 @@ impl MainWindow {
 
     /// True while the open note has unfinished draft text, an attached image, or an active inline editor.
     pub(super) fn has_active_note_draft(&self, cx: &gpui::App) -> bool {
-        if self.notes.add_image.is_some() || self.edit_target.is_some() {
+        if self.notes.add_image.is_some() || self.edit_target.is_some() || self.note_body_waiting()
+        {
             return true;
         }
         !self.notes.add_input.read(cx).value().trim().is_empty()
@@ -655,7 +662,7 @@ impl MainWindow {
         }
     }
 
-    fn open_external(&mut self, path: &Path, cx: &mut Context<Self>) {
+    pub(super) fn open_external(&mut self, path: &Path, cx: &mut Context<Self>) {
         if let Err(e) = platform::open_in_external_editor(path) {
             self.push_toast(e, None, None, cx);
         }
@@ -944,7 +951,11 @@ impl MainWindow {
     }
 
     /// A note or letter page.
-    pub(super) fn render_note_page(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub(super) fn render_note_page(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let pal = self.theme_mode.palette();
         let Some(p) = self.notes.page.clone() else {
             let mut gone =
@@ -996,6 +1007,14 @@ impl MainWindow {
                 })) as crate::components::ClickHandler,
             )
         });
+        // A note is one page to write on; a letter keeps its dated parts.
+        if !p.letter {
+            let title = NoteTitle::new(pal, p.title.clone(), "")
+                .editor(title_editor)
+                .on_edit(on_edit_title)
+                .place(place);
+            return self.render_note_sheet(&p, title.into_any_element(), window, cx);
+        }
         let mut paper = NotePaper::new(pal).child(
             NoteTitle::new(pal, p.title.clone(), p.line.clone())
                 .editor(title_editor)
@@ -1014,68 +1033,6 @@ impl MainWindow {
             }),
             _ => None,
         };
-        let note_id = p.id.clone();
-        let drafting = !self.notes.add_input.read(cx).value().is_empty();
-        let add_box = (!p.letter).then(|| {
-            let input = self.notes.add_input.clone();
-            let on_key: KeyHandler = Rc::new(move |ev: &KeyDownEvent, window, cx| {
-                let k = &ev.keystroke;
-                if k.key == "enter" && k.modifiers.shift && !k.modifiers.control {
-                    input.update(cx, |s, cx| s.insert("\n", window, cx));
-                    return true;
-                }
-                false
-            });
-            let weak = cx.entity().downgrade();
-            let note_id_at_paste = p.id.clone();
-            let on_paste: PasteHandler = Rc::new(move |_, cx| {
-                if !platform::clipboard_has_image() {
-                    return false;
-                }
-                let weak = weak.clone();
-                let target_note = note_id_at_paste.clone();
-                cx.spawn(async move |cx| {
-                    let img = cx
-                        .background_executor()
-                        .spawn(async move { clipboard::read_pasted_image() })
-                        .await;
-                    if let Some(img) = img {
-                        let _ = weak.update(cx, |this, cx| {
-                            if this.note_id().as_deref() == Some(target_note.as_str()) {
-                                this.notes.add_image = Some(img);
-                                cx.notify();
-                            }
-                        });
-                    }
-                })
-                .detach();
-                true
-            });
-            AddBox::new(
-                pal,
-                self.notes.add_input.clone(),
-                self.notes.add_image.as_ref().map(|i| i.preview()),
-            )
-            .on_submit(Box::new(
-                cx.listener(|this, _, window, cx| this.add_entry(window, cx)),
-            ))
-            .on_key(on_key)
-            .on_paste(on_paste)
-            .on_drop_image(Box::new(cx.listener(|this, _, _, cx| {
-                this.notes.add_image = None;
-                cx.notify();
-            })))
-            .when(self.voice_on(), |b| {
-                let here =
-                    crate::first_party::voice::recording(cx).is_some_and(|r| r.note == note_id);
-                let id = note_id.clone();
-                b.record(
-                    if here { "Stop" } else { "Record" },
-                    Box::new(cx.listener(move |this, _, _, cx| this.toggle_recording(&id, cx))),
-                )
-            })
-            .into_any_element()
-        });
         let parts: Vec<PartLook> = p
             .parts
             .iter()
@@ -1088,14 +1045,9 @@ impl MainWindow {
             .collect();
         let displayed_id = p.id.clone();
         let displayed_parts: Vec<_> = p.parts.iter().map(|part| part.edit_key.clone()).collect();
-        // A note with nothing in it only needs one place to start.
-        let add_box = add_box.filter(|_| {
-            !p.is_blank() || self.voice_on() || self.notes.add_image.is_some() || drafting
-        });
         paper = paper.child(
             DatedParts::new(pal, parts, self.settings.note_size)
                 .editing(editing_part)
-                .last(add_box)
                 .on_write(Rc::new(cx.listener(
                     move |this, (i, line): &(usize, Option<usize>), window, cx| {
                         let displayed =
@@ -1242,6 +1194,16 @@ impl MainWindow {
 
     /// The text the writing bar works on: the part being edited, or what's being added.
     fn pen_input(&self, cx: &gpui::App) -> Option<Entity<InputState>> {
+        // A note's page is one editor: the bar works on it.
+        if let Some(b) = self
+            .notes
+            .body
+            .as_ref()
+            .filter(|b| Some(&b.id) == self.note_id().as_ref())
+            && !matches!(self.edit_target, Some(EditTarget::NoteTitle { .. }))
+        {
+            return Some(b.input.clone());
+        }
         if matches!(self.edit_target, Some(EditTarget::NotePart { .. })) && !self.edit_conflict {
             return self.edit_input.clone();
         }
@@ -1315,7 +1277,7 @@ impl MainWindow {
         });
     }
 
-    fn linked_list(
+    pub(super) fn linked_list(
         &self,
         id: &'static str,
         rows: &[LinkRow],
@@ -1494,7 +1456,7 @@ pub(super) fn url_of_shortcut(path: &Path) -> Option<String> {
 
 impl MainWindow {
     /// Record starts a voice memo for this note; Stop saves it next to the note.
-    fn toggle_recording(&mut self, note: &str, cx: &mut Context<Self>) {
+    pub(super) fn toggle_recording(&mut self, note: &str, cx: &mut Context<Self>) {
         match crate::first_party::voice::recording(cx) {
             Some(r) if r.note == note => {
                 let cache = self.vault.plugin_cache_dir(crate::first_party::voice::ID);
@@ -1535,7 +1497,7 @@ impl MainWindow {
     }
 
     /// Plays a memo in place, or stops it.
-    fn toggle_memo(&mut self, path: &str, cx: &mut Context<Self>) {
+    pub(super) fn toggle_memo(&mut self, path: &str, cx: &mut Context<Self>) {
         let path = PathBuf::from(path);
         if self.notes.playing.as_ref() == Some(&path) {
             crate::platform::sound::stop();

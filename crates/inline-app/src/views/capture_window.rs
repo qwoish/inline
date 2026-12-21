@@ -172,6 +172,7 @@ impl CaptureWindow {
         let ui_scale = init.ui_scale;
         theme::apply_ui_scale(window, ui_scale);
         sync_component_theme(theme_mode.palette(), ui_scale, cx);
+        crate::note_editor::apply(theme_mode.palette(), cx);
 
         let title_input = cx.new(|cx| {
             let mut s = InputState::new(window, cx).placeholder("Rule or note…");
@@ -318,6 +319,7 @@ impl CaptureWindow {
         self.ui_scale = ui_scale;
         theme::apply_ui_scale(window, ui_scale);
         sync_component_theme(mode.palette(), ui_scale, cx);
+        crate::note_editor::apply(mode.palette(), cx);
         cx.notify();
     }
 
