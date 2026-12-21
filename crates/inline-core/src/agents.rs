@@ -286,6 +286,291 @@ impl Vault {
     }
 }
 
+/// How long an agent that took a name and stopped saying anything still counts as working.
+pub const QUIET_AFTER_MS: u64 = 6 * 60 * 60 * 1000;
+
+/// What an agent waits for from the user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum Wait {
+    /// It asked in a message: its id and words.
+    Message { id: String, text: String },
+    /// It asked for a review.
+    Review { id: String, title: String },
+    /// It's waiting in Knock's bar for the mouse and keyboard, for this long.
+    Input { seconds: u32 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum AgentState {
+    Working,
+    /// Finished, at this time (ms).
+    Finished(u64),
+    /// Didn't finish, and hasn't been heard from since (ms).
+    Quiet(u64),
+}
+
+/// One agent on the Knock page, from everything Inline and Knock's bar know of it.
+#[derive(Debug, Clone, Serialize)]
+pub struct AgentRow {
+    pub name: String,
+    /// The tool it runs in, when it took a name.
+    pub tool: String,
+    pub project: Option<String>,
+    pub doing: String,
+    pub started_ms: u64,
+    /// The last time anything was heard from it.
+    pub last_ms: u64,
+    pub state: AgentState,
+    /// Oldest first.
+    pub waits: Vec<(u64, Wait)>,
+    /// It has the mouse and keyboard in Knock's bar until then (ms).
+    pub has_input_until: Option<i64>,
+    pub summary: String,
+    pub report: Option<String>,
+}
+
+impl AgentRow {
+    pub fn working(&self) -> bool {
+        self.state == AgentState::Working
+    }
+    pub fn waiting(&self) -> bool {
+        !self.waits.is_empty()
+    }
+}
+
+/// The Knock page: agents working now (those waiting for the user first), then earlier ones,
+/// last heard first.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct AgentsOverview {
+    pub working: Vec<AgentRow>,
+    pub earlier: Vec<AgentRow>,
+    /// Requests in Knock's bar Inline can't put with an agent: questions asked there.
+    pub other_requests: u32,
+}
+
+fn ulid_ms(id: &str) -> u64 {
+    ulid::Ulid::from_string(id)
+        .map(|u| u.timestamp_ms())
+        .unwrap_or(0)
+}
+
+fn key(name: &str) -> String {
+    name.trim().to_ascii_lowercase()
+}
+
+/// Puts what Inline and Knock's bar know into one list of agents.
+pub fn agents_overview(
+    sessions: &[AgentSession],
+    convs: &[crate::Conversation],
+    reviews: &[crate::Review],
+    knock: Option<&crate::KnockStatus>,
+    done: &[crate::KnockDone],
+    now_ms: u64,
+) -> AgentsOverview {
+    use std::collections::HashMap;
+    let you = crate::messages::YOU;
+    let anyone = crate::messages::ANYONE;
+    let mut rows: Vec<AgentRow> = Vec::new();
+    let mut at: HashMap<String, usize> = HashMap::new();
+    let mut row = |name: &str, rows: &mut Vec<AgentRow>| -> usize {
+        let k = key(name);
+        if let Some(&i) = at.get(&k) {
+            return i;
+        }
+        at.insert(k, rows.len());
+        rows.push(AgentRow {
+            name: name.trim().to_string(),
+            tool: String::new(),
+            project: None,
+            doing: String::new(),
+            started_ms: 0,
+            last_ms: 0,
+            state: AgentState::Working,
+            waits: Vec::new(),
+            has_input_until: None,
+            summary: String::new(),
+            report: None,
+        });
+        rows.len() - 1
+    };
+    // Named sessions are known best.
+    let mut finished: HashMap<usize, u64> = HashMap::new();
+    let mut named_open: Vec<usize> = Vec::new();
+    for a in sessions {
+        let i = row(&a.name, &mut rows);
+        let r = &mut rows[i];
+        r.tool = a.tool.clone();
+        r.project = a.project.clone();
+        r.doing = a.doing.clone();
+        r.started_ms = a.started_ms;
+        r.last_ms = r.last_ms.max(a.updated_ms);
+        r.summary = a.summary.clone();
+        r.report = a.report.clone();
+        match a.finished_ms {
+            Some(f) => {
+                finished.insert(i, f);
+            }
+            None => named_open.push(i),
+        }
+    }
+    // Everyone who wrote or was written to.
+    for c in convs {
+        for m in &c.messages {
+            let ms = m.millis();
+            for n in [&m.from, &m.to] {
+                if n == you || n == anyone {
+                    continue;
+                }
+                let i = row(n, &mut rows);
+                let r = &mut rows[i];
+                if r.started_ms == 0 || ms < r.started_ms {
+                    r.started_ms = ms;
+                }
+                if r.project.is_none() {
+                    r.project = m.project.clone();
+                }
+            }
+            if m.from != you {
+                let i = row(&m.from, &mut rows);
+                rows[i].last_ms = rows[i].last_ms.max(ms);
+                if m.to == you && m.is_open() {
+                    rows[i].waits.push((
+                        ms,
+                        Wait::Message {
+                            id: m.id.clone(),
+                            text: m.text.clone(),
+                        },
+                    ));
+                }
+            }
+        }
+    }
+    for rv in reviews {
+        if rv.status() != crate::ReviewStatus::Pending {
+            continue;
+        }
+        let ms = ulid_ms(&rv.id);
+        let i = row(&rv.by(), &mut rows);
+        let r = &mut rows[i];
+        r.last_ms = r.last_ms.max(ms);
+        if r.project.is_none() {
+            r.project = rv.project();
+        }
+        r.waits.push((
+            ms,
+            Wait::Review {
+                id: rv.id.clone(),
+                title: rv.title(),
+            },
+        ));
+    }
+    // Knock's bar: who's checked in there, who waits for the mouse and keyboard, who has it.
+    let mut in_knock: Vec<usize> = Vec::new();
+    let mut other_requests = 0;
+    if let Some(k) = knock {
+        for a in &k.agents {
+            let i = row(&a.chat, &mut rows);
+            let r = &mut rows[i];
+            if r.doing.is_empty() {
+                r.doing = if a.status_text.trim().is_empty() {
+                    a.title.clone()
+                } else {
+                    a.status_text.clone()
+                };
+            }
+            if r.started_ms == 0 {
+                r.started_ms = a.started_at.max(0) as u64;
+            }
+            r.last_ms = r.last_ms.max(a.updated_at.max(0) as u64);
+            in_knock.push(i);
+        }
+        for q in &k.input_queue {
+            let i = row(&q.chat, &mut rows);
+            rows[i].waits.push((
+                now_ms,
+                Wait::Input {
+                    seconds: q.lease_seconds,
+                },
+            ));
+            in_knock.push(i);
+        }
+        if let Some(l) = &k.lease {
+            let i = row(&l.chat, &mut rows);
+            rows[i].has_input_until = Some(l.until);
+            in_knock.push(i);
+        }
+        other_requests = k
+            .requests_pending
+            .saturating_sub(k.input_queue.len() as u32);
+    }
+    // Jobs finished in Knock's bar, newest first: the latest one per agent.
+    for d in done.iter().filter(|d| !d.archived) {
+        let i = row(&d.chat, &mut rows);
+        let f = d.finished_at.max(0) as u64;
+        if finished.get(&i).is_none_or(|&had| f > had) {
+            finished.insert(i, f);
+            let r = &mut rows[i];
+            if !d.summary.trim().is_empty() {
+                r.summary = d.summary.trim().to_string();
+            }
+            if !d.report.trim().is_empty() {
+                r.report = Some(d.report.clone());
+            }
+        }
+        rows[i].last_ms = rows[i].last_ms.max(f);
+    }
+    for (i, r) in rows.iter_mut().enumerate() {
+        r.waits.sort_by_key(|(ms, _)| *ms);
+        let checked_in = in_knock.contains(&i);
+        let fin = finished.get(&i).copied();
+        r.state = if !r.waits.is_empty() || checked_in {
+            AgentState::Working
+        } else if let Some(f) = fin.filter(|&f| f + 1_000 >= r.last_ms) {
+            AgentState::Finished(f)
+        } else if named_open.contains(&i) && now_ms.saturating_sub(r.last_ms) < QUIET_AFTER_MS {
+            AgentState::Working
+        } else {
+            AgentState::Quiet(r.last_ms)
+        };
+        if r.started_ms == 0 {
+            r.started_ms = r.last_ms;
+        }
+    }
+    let (mut working, mut earlier): (Vec<AgentRow>, Vec<AgentRow>) =
+        rows.into_iter().partition(AgentRow::working);
+    // Waiting for the user first, the longest waiting first; then the newest started.
+    working.sort_by(|a, b| match (a.waits.first(), b.waits.first()) {
+        (Some(x), Some(y)) => x.0.cmp(&y.0),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => b.started_ms.cmp(&a.started_ms),
+    });
+    earlier.sort_by(|a, b| b.last_ms.cmp(&a.last_ms));
+    AgentsOverview {
+        working,
+        earlier,
+        other_requests,
+    }
+}
+
+impl Vault {
+    /// The Knock page's agents, with what Knock's bar says when it's running.
+    pub fn agents_overview(
+        &self,
+        knock: Option<&crate::KnockStatus>,
+        done: &[crate::KnockDone],
+    ) -> AgentsOverview {
+        agents_overview(
+            &self.agent_sessions(),
+            &self.conversations(),
+            &self.reviews(),
+            knock,
+            done,
+            now_ms(),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

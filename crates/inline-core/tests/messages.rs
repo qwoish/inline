@@ -516,3 +516,78 @@ fn a_message_can_point_to_a_board() {
     );
     assert_eq!(w.user().all_messages().len(), 1);
 }
+
+#[test]
+fn the_knock_page_puts_working_agents_first_and_the_ones_waiting_for_you_at_the_top() {
+    use inline_core::{AgentState, KnockAgent, KnockDone, KnockQueued, KnockStatus, Wait};
+    let w = World::new();
+    w.agent("codex")
+        .start_agent("fix", "Fixing the tests")
+        .unwrap();
+    w.agent("codex").start_agent("textures", "Baking").unwrap();
+    w.agent("claude-code")
+        .start_agent("audio", "Mixing")
+        .unwrap();
+    // AUDIO-1 asks you something; TEXTURES-1 finishes; a codex with no name wrote long ago.
+    let ask = w
+        .agent("AUDIO-1")
+        .send_message("you", None, "Should solo mute the sends?")
+        .unwrap();
+    w.agent("TEXTURES-1")
+        .finish_agent("Baked the market textures.", None)
+        .unwrap();
+    let old = w
+        .agent("codex")
+        .send_message("you", None, "Hello.")
+        .unwrap();
+    w.user().ack_message(&old.id).unwrap();
+
+    let knock = KnockStatus {
+        requests_pending: 2,
+        agents: vec![KnockAgent {
+            chat: "EDITOR-9".into(),
+            title: "Editor".into(),
+            status_text: "Running the drag tests".into(),
+            started_at: 1,
+            updated_at: 2,
+        }],
+        input_queue: vec![KnockQueued {
+            id: "r1".into(),
+            chat: "EDITOR-9".into(),
+            lease_seconds: 300,
+        }],
+        ..KnockStatus::default()
+    };
+    let done = [KnockDone {
+        chat: "OLD-2".into(),
+        summary: "Redesigned the window.".into(),
+        finished_at: 5,
+        ..KnockDone::default()
+    }];
+    let o = w.user().agents_overview(Some(&knock), &done);
+    let working: Vec<&str> = o.working.iter().map(|a| a.name.as_str()).collect();
+    // Both waiting ones first, then the one only working.
+    assert_eq!(working.len(), 3, "{working:?}");
+    assert!(working[..2].contains(&"AUDIO-1") && working[..2].contains(&"EDITOR-9"));
+    assert_eq!(working[2], "FIX-1");
+    let audio = o.working.iter().find(|a| a.name == "AUDIO-1").unwrap();
+    assert_eq!(audio.tool, "claude-code");
+    assert!(matches!(&audio.waits[0].1, Wait::Message { id, .. } if id == &ask.id));
+    let editor = o.working.iter().find(|a| a.name == "EDITOR-9").unwrap();
+    assert_eq!(editor.doing, "Running the drag tests");
+    assert_eq!(editor.waits[0].1, Wait::Input { seconds: 300 });
+    // A question asked in Knock's bar that Inline can't put with anyone.
+    assert_eq!(o.other_requests, 1);
+
+    let earlier: Vec<&str> = o.earlier.iter().map(|a| a.name.as_str()).collect();
+    assert!(
+        earlier.contains(&"TEXTURES-1") && earlier.contains(&"OLD-2") && earlier.contains(&"codex")
+    );
+    let tex = o.earlier.iter().find(|a| a.name == "TEXTURES-1").unwrap();
+    assert!(matches!(tex.state, AgentState::Finished(_)));
+    assert_eq!(tex.summary, "Baked the market textures.");
+    let old2 = o.earlier.iter().find(|a| a.name == "OLD-2").unwrap();
+    assert_eq!(old2.summary, "Redesigned the window.");
+    let codex = o.earlier.iter().find(|a| a.name == "codex").unwrap();
+    assert!(matches!(codex.state, AgentState::Quiet(_)));
+}

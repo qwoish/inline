@@ -41,7 +41,10 @@ mod util;
 mod vault;
 
 pub use account::{AccountCheck, AccountFacts, CheckState, Expected, PushSignIn};
-pub use agents::{AGENTS_DIR, AgentSession};
+pub use agents::{
+    AGENTS_DIR, AgentRow, AgentSession, AgentState, AgentsOverview, QUIET_AFTER_MS, Wait,
+    agents_overview,
+};
 pub use boards::{
     Align, BOARDS_DIR, Board, BoardEdge, BoardEdit, BoardEdited, BoardNode, BoardSummary, Dash,
     End, Fill, Font, Ink, NewNode, NodeKind, PlacePicture, TextSize, Thing, TrayEntry, What, Width,
