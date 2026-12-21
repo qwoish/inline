@@ -642,7 +642,12 @@ impl MainWindow {
 
     /// At start, then every hour: looks when a day has gone by since the last look.
     pub(super) fn watch_for_updates(&mut self, cx: &mut Context<Self>) {
-        if self.updates.watching || self.settings.update_folder.is_none() {
+        // A portable copy can't take a setup, so it isn't told about one on its own; a
+        // look from Settings still says what's there.
+        if self.updates.watching
+            || self.settings.update_folder.is_none()
+            || inline_core::portable_root().is_some()
+        {
             return;
         }
         self.updates.watching = true;

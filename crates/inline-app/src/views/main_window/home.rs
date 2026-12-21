@@ -11,7 +11,7 @@ use crate::components::things::{Thing, ThingCard, ToolFace, at_the_edges, grid};
 use crate::components::{
     Button, ButtonKind, GoHandler, HomePage, How, PageHeader, PageTop, empty_state, guide_width,
 };
-use crate::notes_model::first_words;
+use crate::notes_model::words_under;
 use crate::tabs::{Address, Kind, ProfileView};
 use crate::theme;
 
@@ -80,7 +80,7 @@ impl MainWindow {
                 Address::Note(note.id.clone()),
                 Thing::Note {
                     title: note.title(),
-                    text: first_words(note.body()),
+                    text: words_under(&note.title(), note.body()),
                 },
             )
             .tall()
@@ -104,7 +104,7 @@ impl MainWindow {
             Address::Saved,
             Thing::Saved {
                 title: note.title(),
-                text: first_words(note.body()),
+                text: words_under(&note.title(), note.body()),
                 picture: self.saved_picture(&note.id),
                 site: note.saved_url().map(|u| site_name(&u)),
             },
@@ -520,7 +520,17 @@ mod tests {
     #[test]
     fn paper_shows_words_not_marks() {
         let body = "# Title\n\n**Bold** start, *then* `code`.\n\n\n![](a.png)\n> said\n";
-        assert_eq!(first_words(body), "Title\n\nBold start, then code.\n\nsaid");
+        assert_eq!(
+            crate::notes_model::first_words(body),
+            "Title\n\nBold start, then code.\n\nsaid"
+        );
+    }
+
+    #[test]
+    fn a_one_line_note_shows_its_line_once() {
+        assert_eq!(words_under("Buy milk tomorrow", "Buy milk tomorrow\n"), "");
+        assert_eq!(words_under("Title", "# Title\n\nMore here."), "More here.");
+        assert_eq!(words_under("Other", "First\nSecond"), "First\nSecond");
     }
 
     #[test]

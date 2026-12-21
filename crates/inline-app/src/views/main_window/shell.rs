@@ -377,12 +377,26 @@ impl MainWindow {
 
     /// Loads the tab in front. One whose place is gone goes back to where it was before.
     pub(super) fn show_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Pages that are gone leave their tabs with one message for all of them, instead
+        // of one in each page's own words (a gone note used to say nothing).
+        let mut gone = 0;
         loop {
             let here = self.shell.tabs.here().clone();
+            let toasts = self.toasts.len();
             if self.address().as_ref() == Some(&here) || self.open_address(&here, window, cx) {
                 break;
             }
+            self.toasts.truncate(toasts);
             self.shell.tabs.forget(&here);
+            gone += 1;
+        }
+        if gone > 0 {
+            let what = if gone == 1 {
+                "A page you had open isn't there any more.".to_string()
+            } else {
+                format!("{gone} pages you had open aren't there any more.")
+            };
+            self.push_toast(what, None, None, cx);
         }
         self.keep_tabs();
         cx.notify();

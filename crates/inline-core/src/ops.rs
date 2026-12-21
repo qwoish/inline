@@ -495,6 +495,25 @@ impl Vault {
         let lock = self.write_lock()?;
         let profile = self.load_visible(&input.profile)?;
         let text = one_line(&need(&input.text, "The rule text")?);
+        let same = |a: &str, b: &str| {
+            let words = |s: &str| {
+                s.split_whitespace()
+                    .map(|w| w.trim_end_matches(['.', '!', ',', ';']).to_lowercase())
+                    .collect::<Vec<_>>()
+            };
+            words(a) == words(b)
+        };
+        if let Some(there) = profile
+            .rules
+            .iter()
+            .find(|r| r.level() == Some(input.level) && same(&r.text(), &text))
+        {
+            return Err(Error::Invalid(format!(
+                "That rule is already in {} ({}), so nothing was added.",
+                profile.title(),
+                there.id
+            )));
+        }
         let proposed = input
             .user_said
             .as_deref()

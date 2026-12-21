@@ -320,6 +320,8 @@ pub struct MainWindow {
     _tier2_subscriptions: Vec<gpui::Subscription>,
     /// Said once the window is up, such as a plugin turned off at launch.
     startup_notes: Vec<String>,
+    /// Note files already reported as unreadable (`tell_unreadable_notes`).
+    told_unreadable: Vec<String>,
     /// The first-start tour, when it's showing.
     tour: tour::TourUi,
     /// Why settings.toml couldn't be saved, said once at the next frame.
@@ -652,6 +654,7 @@ impl MainWindow {
                 .chain(opts.settings_problem.clone())
                 .chain(tier2.notes)
                 .collect(),
+            told_unreadable: Vec::new(),
             tour: tour::TourUi::default(),
             save_problem: std::cell::Cell::new(None),
             updates: tour::UpdateUi::default(),
@@ -830,6 +833,7 @@ impl MainWindow {
         drop(startup_batch);
 
         this.give_copies_their_own_ids(cx);
+        this.tell_unreadable_notes(cx);
         this.watch_for_updates(cx);
         // The tour shows on the first start, and at a step for pictures (`--tour <step>`).
         let tour_at = opts.start_tour.or((!this.settings.tour_seen).then_some(0));
@@ -1359,8 +1363,36 @@ impl MainWindow {
         }
     }
 
+    /// Says once which note files couldn't be read, so a note damaged by a sync or an
+    /// editor doesn't look deleted.
+    fn tell_unreadable_notes(&mut self, cx: &mut Context<Self>) {
+        let files = self.vault.unreadable_notes();
+        let new: Vec<&String> = files
+            .iter()
+            .filter(|f| !self.told_unreadable.contains(f))
+            .collect();
+        if !new.is_empty() {
+            let what = match new.as_slice() {
+                [one] => format!(
+                    "Inline couldn't read {one}, so it isn't in Notes. Open it in a text editor to fix it."
+                ),
+                many => format!(
+                    "Inline couldn't read {} note files, so they aren't in Notes: {}. Open them in a text editor to fix them.",
+                    many.len(),
+                    many.iter()
+                        .map(|f| f.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            };
+            self.push_toast(what, None, None, cx);
+        }
+        self.told_unreadable = files;
+    }
+
     pub fn reload_from_vault(&mut self, cx: &mut Context<Self>) {
         self.give_copies_their_own_ids(cx);
+        self.tell_unreadable_notes(cx);
         let g = cx
             .try_global::<crate::first_party::clipboard_view::VaultGeneration>()
             .copied()

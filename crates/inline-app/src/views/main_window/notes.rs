@@ -888,7 +888,7 @@ impl MainWindow {
             .filter(|n| !letters && n.saved_kind().is_none() && !n.is_letter())
             .take(LATELY)
             .map(|n| {
-                let words = crate::notes_model::first_words(n.body());
+                let words = crate::notes_model::words_under(&n.title(), n.body());
                 self.paper_card("lately", &n.id, &n.title(), &words, cx)
             })
             .collect();

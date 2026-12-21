@@ -93,7 +93,9 @@ fn simultaneous_creations_with_identical_titles_allocate_distinct_files() {
                 .add_rule(AddRule {
                     profile: "ui".into(),
                     level: Level::Prefer,
-                    text: "Identical rule text for collision check.".into(),
+                    // The same file name for every worker (the name stops after "check"),
+                    // with words of its own, since the same rule twice is refused.
+                    text: format!("Identical rule text for the collision check, worker {w}."),
                     why: Some(format!("Reason from worker {w}")),
                     user_said: Some(format!("User said from worker {w}")),
                     screenshot: None,

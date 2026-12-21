@@ -490,6 +490,8 @@ pub fn set_keyboard_focus(on: bool) {
 /// Quiet tooltip: a small `float` label with its keys.
 struct InlineTooltip {
     label: SharedString,
+    /// Reads the label at every frame, for one that changes while it shows (a count).
+    live: Option<Rc<dyn Fn() -> SharedString>>,
     keys: Option<SharedString>,
     palette: Palette,
 }
@@ -529,7 +531,11 @@ impl Render for InlineTooltip {
             .whitespace_nowrap()
             .text_token(theme::SMALL)
             .text_color(fg)
-            .child(self.label.clone())
+            .child(
+                self.live
+                    .as_ref()
+                    .map_or_else(|| self.label.clone(), |f| f()),
+            )
             .when(!keys.is_empty(), |el| {
                 el.child(div().flex().items_center().gap(theme::r(3.0)).children(
                     keys.into_iter().map(|k| {
@@ -560,7 +566,24 @@ pub fn tooltip_view(
     let keys = keys.map(SharedString::from);
     cx.new(|_| InlineTooltip {
         label,
+        live: None,
         keys,
+        palette,
+    })
+    .into()
+}
+
+/// A tooltip whose words are read again at every frame, so one left open while its
+/// number changes (the inbox's count) never shows an older number than the badge.
+pub fn live_tooltip_view(
+    label: impl Fn() -> SharedString + 'static,
+    palette: Palette,
+    cx: &mut App,
+) -> AnyView {
+    cx.new(|_| InlineTooltip {
+        label: SharedString::default(),
+        live: Some(Rc::new(label)),
+        keys: None,
         palette,
     })
     .into()

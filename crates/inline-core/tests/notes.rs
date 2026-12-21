@@ -1072,3 +1072,48 @@ fn a_short_id_that_fits_two_items_undoes_neither() {
     v.undo(Some(&a.id)).unwrap();
     assert!(v.find_note(&a.id).is_err() && v.find_note(&b.id).is_ok());
 }
+
+#[test]
+fn an_outside_edit_is_blamed_on_the_outside_not_a_later_change() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = Vault::open(tmp.path()).unwrap().with_agent("you");
+    let n = v
+        .add_note(NewNote {
+            body: "First".into(),
+            ..NewNote::default()
+        })
+        .unwrap();
+    let created = v
+        .log_entries()
+        .unwrap()
+        .into_iter()
+        .rev()
+        .find_map(|e| e.op)
+        .unwrap();
+    v.append_note(&n.id, "Then more", None).unwrap();
+    let path = tmp.path().join(&n.path);
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("{text}\nWritten in another editor.\n")).unwrap();
+    let e = v.undo(Some(&created)).unwrap_err().to_string();
+    assert!(e.contains("externally"), "{e}");
+    assert!(!e.contains("by a later"), "{e}");
+}
+
+#[test]
+fn the_same_rule_twice_is_added_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = Vault::open(tmp.path()).unwrap().with_agent("you");
+    let rule = |text: &str| AddRule {
+        profile: "ui".into(),
+        level: Level::Avoid,
+        text: text.into(),
+        why: None,
+        user_said: Some("too dark".into()),
+        screenshot: None,
+    };
+    let before = v.load("ui").unwrap().rules.len();
+    v.add_rule(rule("Pure black backgrounds")).unwrap();
+    let e = v.add_rule(rule("pure black  backgrounds.")).unwrap_err();
+    assert!(e.to_string().contains("already in"), "{e}");
+    assert_eq!(v.load("ui").unwrap().rules.len(), before + 1);
+}

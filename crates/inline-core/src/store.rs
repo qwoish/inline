@@ -1048,10 +1048,27 @@ impl Vault {
             let path = self.path(&f.path);
             let cur_hash = file_sha256(&path)?;
             let later = later_active(&f.path);
+            // The later change is only to blame when the file is still as it left it.
+            // Otherwise something outside Inline changed it after, and undoing the later
+            // change wouldn't help.
+            let blame = later.filter(|l| {
+                l.files
+                    .iter()
+                    .rev()
+                    .find(|lf| lf.path == f.path)
+                    .is_none_or(|lf| {
+                        if lf.deleted {
+                            cur_hash.is_none()
+                        } else {
+                            lf.after_sha256.is_none()
+                                || lf.after_sha256.as_deref() == cur_hash.as_deref()
+                        }
+                    })
+            });
 
             if f.deleted {
                 if cur_hash.is_some() {
-                    return Err(Error::Conflict(match later {
+                    return Err(Error::Conflict(match blame {
                         Some(l) => format!(
                             "Can't undo {} ({op}): {} was recreated by a later {} ({}). Undo that change first so newer work isn't overwritten.",
                             entry.action,
@@ -1069,7 +1086,7 @@ impl Vault {
                 match cur_hash.as_deref() {
                     Some(actual) if actual == expected_after.as_str() => {}
                     Some(_) => {
-                        return Err(Error::Conflict(match later {
+                        return Err(Error::Conflict(match blame {
                             Some(l) => format!(
                                 "Can't undo {} ({op}): {} was modified by a later {} ({}). Undo that change first so newer work isn't overwritten.",
                                 entry.action,
@@ -1084,7 +1101,7 @@ impl Vault {
                         }));
                     }
                     None => {
-                        return Err(Error::Conflict(match later {
+                        return Err(Error::Conflict(match blame {
                             Some(l) => format!(
                                 "Can't undo {} ({op}): {} was removed or moved by a later {} ({}). Undo that change first.",
                                 entry.action,

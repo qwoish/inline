@@ -11,7 +11,9 @@ use gpui::{
 };
 
 use crate::assets;
-use crate::components::{ClickHandler, IndexHandler, icon_button, motion, raised, tooltip_view};
+use crate::components::{
+    ClickHandler, IndexHandler, icon_button, live_tooltip_view, motion, raised, tooltip_view,
+};
 use crate::tabs::Kind;
 use crate::theme::{self, Palette, TextStyled};
 
@@ -19,6 +21,8 @@ use crate::theme::{self, Palette, TextStyled};
 #[derive(Default)]
 pub struct TitleBarAnchors {
     pub inbox: Cell<Option<Bounds<Pixels>>>,
+    /// The inbox's count as last drawn, which its tooltip reads while it shows.
+    pub inbox_count: Cell<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -365,11 +369,8 @@ impl RenderOnce for TitleBar {
         let inbox_open = self.inbox_open;
         let inbox = self.inbox.take().map(|(count, click)| {
             let anchors = self.anchors.clone();
-            let tip = if count == 0 {
-                "Inbox".to_string()
-            } else {
-                format!("Inbox, {count} waiting")
-            };
+            anchors.inbox_count.set(count);
+            let live = anchors.clone();
             icon_button("title-inbox", assets::INBOX, pal, window, cx)
                 .relative()
                 .when(inbox_open, |el| el.bg(pal.control))
@@ -379,7 +380,17 @@ impl RenderOnce for TitleBar {
                 .when(crate::components::keyboard_focus(), |el| {
                     el.focus(|style| style.border_color(pal.muted))
                 })
-                .tooltip(move |_, cx| tooltip_view(SharedString::from(tip.clone()), None, pal, cx))
+                .tooltip(move |_, cx| {
+                    let live = live.clone();
+                    live_tooltip_view(
+                        move || match live.inbox_count.get() {
+                            0 => "Inbox".into(),
+                            n => format!("Inbox, {n} waiting").into(),
+                        },
+                        pal,
+                        cx,
+                    )
+                })
                 .on_click(move |event, window, cx| click(event, window, cx))
                 .child(recorder(move |b| anchors.inbox.set(Some(b))))
                 .when(count > 0, |el| {

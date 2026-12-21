@@ -369,6 +369,23 @@ impl Vault {
         self.notes_by_meta(|_| true)
     }
 
+    /// The note files that couldn't be read, as vault paths (`notes/x.md`), so the app can
+    /// say a file was skipped instead of letting a damaged note look deleted.
+    pub fn unreadable_notes(&self) -> Vec<String> {
+        let (_, problems) = self.notes_by_meta(|_| false);
+        let mut files: Vec<String> = problems
+            .iter()
+            .map(|p| {
+                p.split_once(": ")
+                    .map_or(p.as_str(), |(rel, _)| rel)
+                    .to_string()
+            })
+            .collect();
+        files.sort();
+        files.dedup();
+        files
+    }
+
     /// Notes whose indexed metadata passes `keep_meta`.
     pub(crate) fn notes_by_meta(
         &self,

@@ -715,6 +715,18 @@ pub fn first_words(body: &str) -> String {
     out.trim().to_string()
 }
 
+/// The words under a card's title: [`first_words`] without a first line that only repeats
+/// the title, which a note's title is by default. A one-line note then shows its line once.
+pub fn words_under(title: &str, body: &str) -> String {
+    let words = first_words(body);
+    let (first, rest) = words.split_once('\n').unwrap_or((&words, ""));
+    if first.trim() == title.trim() {
+        rest.trim().to_string()
+    } else {
+        words
+    }
+}
+
 /// Notes about one rule, reference or memory, newest first.
 pub fn notes_about_item(vault: &Vault, id: &str) -> Vec<TitleRow> {
     let mut v = vault.summaries(&vault.notes_about(&Target::Id(id.to_string())));
