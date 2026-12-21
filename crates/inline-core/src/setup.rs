@@ -91,6 +91,22 @@ impl Plan {
     /// Applies every step, keeping a backup of each existing file first.
     /// Returns one line per step saying what was done.
     pub fn apply(&self) -> Result<Vec<String>> {
+        // Every program a step runs is looked for first, so a missing one changes nothing
+        // rather than half of it.
+        for step in &self.steps {
+            if let Step::Run { program, .. } = step
+                && find_program(program).is_none()
+            {
+                return Err(Error::NotFound(format!(
+                    "The {program} command isn't on PATH, so nothing was changed. Install {}'s command-line tool, check that `{program}` runs in a new terminal, then try again.",
+                    if program == "claude" {
+                        "Claude Code"
+                    } else {
+                        program.as_str()
+                    }
+                )));
+            }
+        }
         let stamp = now_rfc3339().replace([':', '-'], "");
         let mut done = Vec::new();
         for step in &self.steps {
@@ -113,7 +129,8 @@ impl Plan {
                         Some(f) => backup(f, &stamp)?,
                         None => None,
                     };
-                    let out = Command::new(program)
+                    let exe = find_program(program).unwrap_or_else(|| PathBuf::from(program));
+                    let out = Command::new(&exe)
                         .args(args)
                         .output()
                         .map_err(|e| Error::io(program, e))?;
@@ -136,6 +153,22 @@ impl Plan {
         }
         Ok(done)
     }
+}
+
+/// Where a command is on PATH, as a terminal would find it: with Windows' program endings
+/// (npm puts `claude.cmd` there, which `Command::new("claude")` alone doesn't find).
+pub fn find_program(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    let ends = ["exe", "cmd", "bat", "com"];
+    std::env::split_paths(&path).find_map(|dir| {
+        let bare = dir.join(name);
+        if Path::new(name).extension().is_some() && bare.is_file() {
+            return Some(bare);
+        }
+        ends.iter()
+            .map(|e| dir.join(format!("{name}.{e}")))
+            .find(|p| p.is_file())
+    })
 }
 
 fn indent(s: &str) -> String {
@@ -183,10 +216,32 @@ pub fn inl_command(exe: &Path) -> String {
             })
         })
         .unwrap_or(false);
-    if on_path {
+    // Setup puts its folder on the user's PATH, but a program it starts still has the old
+    // PATH: an inl in Setup's folder is `inl` in every terminal opened from now on.
+    let installed = crate::install::Target::for_this_user()
+        .ok()
+        .is_some_and(|t| exe.parent().is_some_and(|d| same_folder(d, &t.dir)));
+    if on_path || installed {
         "inl".into()
     } else {
         exe.to_string_lossy().replace('\\', "/")
+    }
+}
+
+fn same_folder(a: &Path, b: &Path) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+/// `inl` as a command in prose for agents: a path with a space is quoted (and PowerShell
+/// needs `&` before a quoted command, which the block says).
+fn spoken(inl: &str) -> String {
+    if inl.contains(' ') {
+        format!("\"{inl}\"")
+    } else {
+        inl.to_string()
     }
 }
 
@@ -412,22 +467,27 @@ pub fn remove_stopgap(text: &str) -> Option<String> {
 
 /// The block to paste into any MCP tool's settings.
 pub fn mcp_snippet(exe: &Path) -> String {
-    let cmd = match inl_command(exe).as_str() {
-        "inl" => "inl".to_string(),
-        _ => exe.to_string_lossy().into_owned(),
-    };
+    // The full path: a tool that's already open keeps its old PATH.
+    let cmd = exe.to_string_lossy().into_owned();
     let v = json!({ "mcpServers": { "inline": { "command": cmd, "args": ["mcp"] } } });
     serde_json::to_string_pretty(&v).unwrap_or_default()
 }
 
 /// The short "run inl start first" block for AGENTS.md.
 pub fn agents_block(inl: &str) -> String {
+    let quoted = inl.contains(' ');
+    let inl = spoken(inl);
+    let ps = if quoted {
+        "\nIn PowerShell, put `& ` before those commands, since the path is in quotes."
+    } else {
+        ""
+    };
     format!(
         "{BLOCK_START}
 ## Inline
 Before any task, run `{inl} start` and follow what it prints. When a profile it lists under Profiles fits the task, run `{inl} load <profile>` first.
 When the user says they like or dislike something and wants it remembered, run `{inl} rule add --profile <profile> --level avoid|prefer|never|always \"<a reusable rule>\" --user-said \"<their words>\"`. For a rule you came up with yourself, leave out --user-said: the user reviews it.
-Never save secrets, credentials or personal data.
+Never save secrets, credentials or personal data.{ps}
 {BLOCK_END}
 "
     )
@@ -511,28 +571,74 @@ pub fn codex(codex_dir: &Path, exe: &Path) -> Result<Plan> {
     let config = codex_dir.join("config.toml");
     let old = read_opt(&config)?;
     let text = old.clone().unwrap_or_default();
-    let has = text.lines().any(|l| {
-        l.trim()
-            .trim_start_matches('[')
-            .starts_with("mcp_servers.inline]")
+    let unreadable = || {
+        Error::Invalid(format!(
+            "{} isn't TOML Inline can read. Fix it, or add Inline's server by hand (inl setup mcp-snippet).",
+            config.display()
+        ))
+    };
+    let parsed: toml::Table = if text.trim().is_empty() {
+        toml::Table::new()
+    } else {
+        text.parse().map_err(|_| unreadable())?
+    };
+    // The full path: a tool that's already open keeps its old PATH.
+    let cmd = exe.to_string_lossy().into_owned();
+    let quoted = format!("\"{}\"", cmd.replace('\\', "\\\\").replace('"', "\\\""));
+    let block = format!("[mcp_servers.inline]\ncommand = {quoted}\nargs = [\"mcp\"]\n");
+    let current = parsed.get("mcp_servers").and_then(|m| m.get("inline"));
+    let right = current.is_some_and(|v| {
+        v.get("command").and_then(toml::Value::as_str) == Some(cmd.as_str())
+            && v.get("args")
+                .and_then(toml::Value::as_array)
+                .is_some_and(|a| a.len() == 1 && a[0].as_str() == Some("mcp"))
     });
-    if !has {
-        let cmd = match inl_command(exe).as_str() {
-            "inl" => "inl".to_string(),
-            _ => exe.to_string_lossy().into_owned(),
-        };
-        let quoted = format!("\"{}\"", cmd.replace('\\', "\\\\").replace('"', "\\\""));
-        let sep = if text.is_empty() || text.ends_with("\n\n") {
-            ""
-        } else if text.ends_with('\n') {
-            "\n"
-        } else {
-            "\n\n"
-        };
+    let new = match current {
+        _ if right => None,
+        None => {
+            let sep = if text.is_empty() || text.ends_with("\n\n") {
+                ""
+            } else if text.ends_with('\n') {
+                "\n"
+            } else {
+                "\n\n"
+            };
+            Some(format!("{text}{sep}{block}"))
+        }
+        // An older Inline's entry, such as a cargo build's path: its section is replaced
+        // and everything else in the file kept.
+        Some(_) => {
+            let lines: Vec<&str> = text.split_inclusive('\n').collect();
+            let start = lines
+                .iter()
+                .position(|l| l.trim() == "[mcp_servers.inline]")
+                .ok_or_else(|| {
+                    Error::Invalid(format!(
+                        "{} names Inline's server in a way Inline can't change. Set its command to {cmd} by hand.",
+                        config.display()
+                    ))
+                })?;
+            let end = lines[start + 1..]
+                .iter()
+                .position(|l| l.trim_start().starts_with('['))
+                .map_or(lines.len(), |i| start + 1 + i);
+            let mut out: String = lines[..start].concat();
+            out.push_str(&block);
+            if end < lines.len() {
+                out.push('\n');
+                out.push_str(&lines[end..].concat());
+            }
+            Some(out)
+        }
+    };
+    if let Some(new) = new {
+        if new.parse::<toml::Table>().is_err() {
+            return Err(unreadable());
+        }
         plan.steps.push(Step::File {
             path: config,
             old,
-            new: format!("{text}{sep}[mcp_servers.inline]\ncommand = {quoted}\nargs = [\"mcp\"]\n"),
+            new,
             why: "Give Codex Inline's tools.".into(),
         });
     }
@@ -563,10 +669,8 @@ pub fn cursor(cursor_dir: &Path, exe: &Path) -> Result<Plan> {
             ))
         })?,
     };
-    let cmd = match inl_command(exe).as_str() {
-        "inl" => "inl".to_string(),
-        _ => exe.to_string_lossy().into_owned(),
-    };
+    // The full path: a tool that's already open keeps its old PATH.
+    let cmd = exe.to_string_lossy().into_owned();
     let want = json!({ "command": cmd, "args": ["mcp"] });
     let Some(root) = v.as_object_mut() else {
         return Err(Error::Invalid(format!(
@@ -766,6 +870,69 @@ mod tests {
                 .to_string_lossy()
                 .starts_with("config.toml.inline-backup-")
         }));
+    }
+
+    #[test]
+    fn codex_with_an_old_inl_gets_this_one_and_keeps_the_rest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(".codex");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("config.toml"),
+            "model = \"x\"\n\n[mcp_servers.inline]\ncommand = \"C:\\\\old\\\\inl.exe\"\nargs = [\"mcp\"]\n\n[mcp_servers.other]\ncommand = \"y\"\n",
+        )
+        .unwrap();
+        let exe = tmp.path().join("Programs/Inline/inl.exe");
+        let plan = codex(&dir, &exe).unwrap();
+        plan.apply().unwrap();
+        let config = fs::read_to_string(dir.join("config.toml")).unwrap();
+        let parsed: toml::Value = toml::from_str(&config).unwrap();
+        assert_eq!(
+            parsed["mcp_servers"]["inline"]["command"].as_str(),
+            Some(&*exe.to_string_lossy())
+        );
+        assert_eq!(
+            parsed["mcp_servers"]["other"]["command"].as_str(),
+            Some("y")
+        );
+        assert_eq!(parsed["model"].as_str(), Some("x"));
+        assert!(codex(&dir, &exe).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_missing_command_changes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("settings.json");
+        let plan = Plan {
+            steps: vec![
+                Step::File {
+                    path: file.clone(),
+                    old: None,
+                    new: "{}".into(),
+                    why: "x".into(),
+                },
+                Step::Run {
+                    program: "no-such-program-inline-test".into(),
+                    args: Vec::new(),
+                    backup: None,
+                    why: "y".into(),
+                },
+            ],
+        };
+        let e = plan.apply().unwrap_err();
+        assert!(e.to_string().contains("nothing was changed"), "{e}");
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn a_path_with_a_space_is_quoted_for_agents() {
+        let block = agents_block("C:/My Programs/inl.exe");
+        assert!(
+            block.contains("`\"C:/My Programs/inl.exe\" start`"),
+            "{block}"
+        );
+        assert!(block.contains("PowerShell"));
+        assert!(!agents_block("inl").contains("PowerShell"));
     }
 
     #[test]

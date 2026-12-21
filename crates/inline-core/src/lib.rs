@@ -86,7 +86,7 @@ pub use ops::{
 };
 pub use places::{
     PORTABLE_MARKER, cache_dir, default_vault, home, portable_data, portable_root,
-    portable_root_for, portable_vault, settings_dir,
+    portable_root_for, portable_vault, settings_dir, settings_file,
 };
 pub use plancheck::{Flag, check_plan};
 pub use plugin_run::{PluginOutput, RunPlugin, cache_root, env_name, parse_range};

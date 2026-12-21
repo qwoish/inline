@@ -75,7 +75,7 @@ Unzip `Inline-<version>-portable.zip` anywhere, a USB stick included, and run `I
 `portable` beside `Inline.exe` keeps everything in that folder:
 
 - `data\` holds the settings, themes, cache and thumbnails;
-- `vault\` holds the vault, unless you pick another one in Settings;
+- `vault\` holds the vault, unless `settings.toml` names another (see *Where your files are*);
 - `vault copies\` holds the copies of the vault.
 
 `inl.exe` beside it follows the same rule, so agents started from there reach the same vault. A portable copy doesn't
@@ -95,6 +95,9 @@ places.
 
 The vault is plain files you can open, back up or sync like any other folder. **Settings › Your files** shows each place
 with a button to open it.
+
+To keep the vault somewhere else, quit Inline, move the folder, and add a line such as `vault = 'C:\Users\you\OneDrive\Inline'`
+at the top of `settings.toml`. Inline, `inl` and every connected AI tool then use that folder.
 
 ## Copies of the vault
 

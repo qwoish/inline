@@ -58,22 +58,42 @@ pub fn make_copy(vault: &Path, into: &Path, now_secs: u64, keep: usize) -> Resul
     }
     fs::create_dir_all(into).map_err(|e| Error::io(into.display(), e))?;
     let made = stamp(now_secs);
-    let mut name = format!("{PREFIX}{made}{SUFFIX}");
-    let mut n = 2;
-    while into.join(&name).exists() {
-        name = format!("{PREFIX}{made} ({n}){SUFFIX}");
-        n += 1;
-    }
-    let path = into.join(&name);
-    let part = into.join(format!("{name}.part"));
+    // The name is taken by making it, so copies started in the same second (the app's
+    // button and an agent's `inl snapshot`) each get their own; each writes its own
+    // temporary file.
+    let mut n = 1;
+    let (name, path) = loop {
+        let name = if n == 1 {
+            format!("{PREFIX}{made}{SUFFIX}")
+        } else {
+            format!("{PREFIX}{made} ({n}){SUFFIX}")
+        };
+        let path = into.join(&name);
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(_) => break (name, path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => n += 1,
+            Err(e) => return Err(Error::io(path.display(), e)),
+        }
+    };
+    let part = into.join(format!("{name}.{}.part", std::process::id()));
     if let Err(e) = write_zip(vault, &part) {
         let _ = fs::remove_file(&part);
+        let _ = fs::remove_file(&path);
         return Err(e);
     }
-    fs::rename(&part, &path).map_err(|e| Error::io(path.display(), e))?;
+    if let Err(e) = fs::rename(&part, &path) {
+        let _ = fs::remove_file(&part);
+        let _ = fs::remove_file(&path);
+        return Err(Error::io(path.display(), e));
+    }
     let bytes = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     prune(into, keep.max(1));
     let made = name
+        .as_str()
         .strip_prefix(PREFIX)
         .and_then(|n| n.strip_suffix(SUFFIX))
         .unwrap_or(&made)
@@ -300,6 +320,25 @@ mod tests {
                 .any(|e| e.file_name().to_string_lossy().ends_with(".part"))
         );
         assert!(into.join("not a copy.zip").exists());
+    }
+
+    #[test]
+    fn copies_made_at_once_each_land() {
+        let root = place("at once");
+        let vault = root.join("v");
+        fs::create_dir_all(&vault).expect("vault");
+        fs::write(vault.join("a.md"), "a".repeat(200_000)).expect("a");
+        let into = root.join("copies");
+        let made: Vec<_> = std::thread::scope(|s| {
+            let jobs: Vec<_> = (0..4)
+                .map(|_| s.spawn(|| make_copy(&vault, &into, 500, 10)))
+                .collect();
+            jobs.into_iter()
+                .map(|j| j.join().expect("thread"))
+                .collect()
+        });
+        assert!(made.iter().all(Result::is_ok), "{made:?}");
+        assert_eq!(list_copies(&into).len(), 4);
     }
 
     #[test]

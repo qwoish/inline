@@ -70,10 +70,14 @@ pub fn cache_dir() -> PathBuf {
     }
 }
 
-/// The vault when none was picked: `INLINE_VAULT`, else a portable copy's `vault`, else
-/// `%USERPROFILE%\Inline`.
+/// The vault: `INLINE_VAULT`, else the one picked in the app's `settings.toml` (`vault`),
+/// else a portable copy's `vault`, else `%USERPROFILE%\Inline`. `inl`, the MCP server and the
+/// app all ask here, so they never end up on different vaults.
 pub fn default_vault() -> PathBuf {
     if let Some(v) = var("INLINE_VAULT") {
+        return v;
+    }
+    if let Some(v) = picked_vault() {
         return v;
     }
     if let Some(root) = portable_root() {
@@ -82,9 +86,39 @@ pub fn default_vault() -> PathBuf {
     home().join("Inline")
 }
 
+/// The settings file: `INLINE_SETTINGS`, else `settings.toml` in [`settings_dir`].
+pub fn settings_file() -> PathBuf {
+    var("INLINE_SETTINGS").unwrap_or_else(|| settings_dir().join("settings.toml"))
+}
+
+/// The `vault` line in the settings file, if there is one.
+fn picked_vault() -> Option<PathBuf> {
+    picked_vault_in(&std::fs::read_to_string(settings_file()).ok()?)
+}
+
+fn picked_vault_in(text: &str) -> Option<PathBuf> {
+    let table: toml::Table = text.parse().ok()?;
+    table
+        .get("vault")?
+        .as_str()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_vault_picked_in_settings_is_the_vault_for_everyone() {
+        assert_eq!(
+            picked_vault_in("hotkey = \"F9\"\nvault = 'C:\\Notes vault'\n"),
+            Some(PathBuf::from(r"C:\Notes vault"))
+        );
+        assert_eq!(picked_vault_in("vault = \"  \""), None);
+        assert_eq!(picked_vault_in("not toml ["), None);
+    }
 
     #[test]
     fn a_copy_is_portable_only_with_the_file_beside_it() {

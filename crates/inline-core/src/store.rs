@@ -972,6 +972,30 @@ impl Vault {
             }
         }
         let want = target.map(|t| t.trim().to_ascii_uppercase());
+        // A short id that starts several items' ids is refused, as `get` refuses it, rather
+        // than undoing whichever changed last.
+        if let Some(w) = want.as_deref().filter(|w| w.len() >= 6) {
+            let exact = entries.iter().any(|e| {
+                e.op.as_deref().is_some_and(|op| op.eq_ignore_ascii_case(w))
+                    || e.items.iter().any(|i| i.eq_ignore_ascii_case(w))
+            });
+            if !exact {
+                let ids: std::collections::BTreeSet<String> = entries
+                    .iter()
+                    .filter(|e| e.action != "undo")
+                    .flat_map(|e| e.items.iter())
+                    .map(|i| i.to_ascii_uppercase())
+                    .filter(|i| i.starts_with(w))
+                    .collect();
+                if ids.len() > 1 {
+                    return Err(Error::Invalid(format!(
+                        "{} items start with {}. Give more of the id.",
+                        ids.len(),
+                        target.unwrap_or_default().trim()
+                    )));
+                }
+            }
+        }
         let pick_idx = entries.iter().enumerate().rev().find_map(|(idx, e)| {
             let op = e.op.as_deref()?;
             if e.files.is_empty() || undone.contains(&op) {

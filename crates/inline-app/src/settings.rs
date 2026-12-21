@@ -170,6 +170,7 @@ impl AppSettings {
         inline_core::settings_dir().join("settings.toml")
     }
 
+    #[cfg(test)]
     pub fn load(path: &Path) -> Self {
         Self::load_reporting(path).0
     }

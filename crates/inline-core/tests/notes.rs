@@ -1047,3 +1047,28 @@ fn a_copied_note_file_opens_and_then_gets_its_own_id() {
     );
     assert_eq!(v.give_copies_their_own_ids().unwrap(), 0);
 }
+
+#[test]
+fn a_short_id_that_fits_two_items_undoes_neither() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = Vault::open(tmp.path()).unwrap().with_agent("you");
+    let a = v
+        .add_note(NewNote {
+            body: "First".into(),
+            ..NewNote::default()
+        })
+        .unwrap();
+    let b = v
+        .add_note(NewNote {
+            body: "Second".into(),
+            ..NewNote::default()
+        })
+        .unwrap();
+    assert_eq!(a.id[..6], b.id[..6]);
+    let e = v.undo(Some(&a.id[..6])).unwrap_err();
+    assert!(e.to_string().contains("Give more of the id"), "{e}");
+    assert!(v.find_note(&a.id).is_ok() && v.find_note(&b.id).is_ok());
+    // The whole id still undoes the one named.
+    v.undo(Some(&a.id)).unwrap();
+    assert!(v.find_note(&a.id).is_err() && v.find_note(&b.id).is_ok());
+}
