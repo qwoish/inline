@@ -1,9 +1,11 @@
 //! Pictures and websites as a wall: each at its own shape, close together.
-//! Pointed at, a picture eases up and its words come in under it, inside the tile. Opening one shows it large over the page,
+//! Pointed at, a dark comes up from a picture's foot, rising a little at the left and right
+//! and fading off, and its words come in over it. Opening one shows it large over the page,
 //! so nothing on the wall moves.
 
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
 
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
@@ -42,8 +44,52 @@ pub struct WallTile {
     pub face: TileFace,
 }
 
-/// The room a picture's words take at the foot of its tile while it's pointed at.
-const WORDS_PX: f32 = 46.0;
+/// The fade under a pointed-at picture's words, drawn once:
+/// darkest along the foot, rising toward the bottom corners, then fading off. GPUI has no
+/// round gradients, so it's a small picture stretched over the tile.
+fn fade() -> Option<Arc<gpui::Image>> {
+    static FADE: OnceLock<Option<Arc<gpui::Image>>> = OnceLock::new();
+    FADE.get_or_init(|| {
+        let (w, h) = (240u32, 172u32);
+        let (wf, hf) = (w as f32, h as f32);
+        // One soft ellipse from a point on the foot: its strength at the middle and the edge.
+        let ellipse = |x: f32, y: f32, cx: f32, rx: f32, ry: f32, stops: &[(f32, f32)]| {
+            let d = (((x - cx) / rx).powi(2) + ((hf - y) / ry).powi(2)).sqrt();
+            let mut a = 0.0;
+            for pair in stops.windows(2) {
+                let ((d0, a0), (d1, a1)) = (pair[0], pair[1]);
+                if d >= d0 && d <= d1 {
+                    a = a0 + (a1 - a0) * (d - d0) / (d1 - d0);
+                }
+            }
+            a
+        };
+        let corner = [(0.0, 0.7), (1.0, 0.0)];
+        let foot = [(0.0, 0.85), (0.5, 0.5), (1.0, 0.0)];
+        let mut pic = image::RgbaImage::new(w, h);
+        for (x, y, px) in pic.enumerate_pixels_mut() {
+            let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+            let parts = [
+                ellipse(x, y, 0.0, 0.6 * wf, 0.75 * hf, &corner),
+                ellipse(x, y, wf, 0.6 * wf, 0.75 * hf, &corner),
+                ellipse(x, y, wf / 2.0, 1.3 * wf, 0.55 * hf, &foot),
+            ];
+            let clear: f32 = parts.iter().map(|a| 1.0 - a).product();
+            *px = image::Rgba([0, 0, 0, ((1.0 - clear) * 255.0).round() as u8]);
+        }
+        let mut bytes = Vec::new();
+        pic.write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .ok()?;
+        Some(Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            bytes,
+        )))
+    })
+    .clone()
+}
 
 #[derive(IntoElement)]
 pub struct Wall {
@@ -193,19 +239,16 @@ impl Wall {
                 } else {
                     words.clone()
                 };
-                // Pointed at, the picture eases up and its words come into the room it leaves
-                // at the foot of the tile, on the tile's own ground: the tile keeps its size and
-                // nothing covers the picture.
-                let cap = WORDS_PX.min(height * 0.45);
+                // Pointed at, the picture keeps its size; the fade comes up from its foot and
+                // the words sit over it with room on every side. They're light on any theme,
+                // since they're over the picture.
+                let light = gpui::Hsla::from(gpui::rgb(0xF2F2F2));
                 el.h(theme::r(height))
                     .bg(pal.surface)
                     .child(
                         div()
                             .absolute()
-                            .top_0()
-                            .left_0()
-                            .right_0()
-                            .h(theme::r(height - cap * h))
+                            .inset_0()
                             .overflow_hidden()
                             .rounded(theme::r(theme::WALL_CORNER_PX))
                             .child(
@@ -219,25 +262,32 @@ impl Wall {
                                     p,
                                     crate::components::markup_stage::Fit::Cover,
                                 )
-                            })),
+                            }))
+                            .when(h > 0.0, |el| {
+                                el.children(fade().map(|f| {
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .opacity(h)
+                                        .child(img(f).size_full().object_fit(ObjectFit::Fill))
+                                }))
+                            }),
                     )
                     .child(
                         div()
                             .absolute()
-                            .left_0()
-                            .right_0()
-                            .bottom_0()
-                            .h(theme::r(cap))
+                            .left(theme::s20())
+                            .right(theme::s20())
+                            .bottom(theme::r(18.0))
                             .opacity(h)
-                            .px(theme::s12())
                             .flex()
                             .flex_col()
-                            .justify_center()
+                            .gap(theme::r(2.0))
                             .child(
                                 div()
                                     .w_full()
-                                    .text_token(theme::SMALL_MEDIUM)
-                                    .text_color(pal.text)
+                                    .text_token(theme::BODY_MEDIUM)
+                                    .text_color(light)
                                     .truncate()
                                     .child(SharedString::from(words)),
                             )
@@ -246,7 +296,7 @@ impl Wall {
                                     div()
                                         .w_full()
                                         .text_token(theme::SMALL)
-                                        .text_color(pal.muted)
+                                        .text_color(light.opacity(0.72))
                                         .truncate()
                                         .child(SharedString::from(under.clone())),
                                 )
