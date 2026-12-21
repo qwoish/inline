@@ -255,16 +255,10 @@ pub fn check_profile_name(name: &str) -> Result<String> {
 }
 
 impl Vault {
-    /// `--vault`, else `INLINE_VAULT`, else `%USERPROFILE%\Inline`.
+    /// `--vault`, else `INLINE_VAULT`, else a portable copy's `vault`, else
+    /// `%USERPROFILE%\Inline` (`places.rs`).
     pub fn default_root() -> PathBuf {
-        if let Some(v) = std::env::var_os("INLINE_VAULT").filter(|v| !v.is_empty()) {
-            return PathBuf::from(v);
-        }
-        let home = std::env::var_os("USERPROFILE")
-            .or_else(|| std::env::var_os("HOME"))
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
-        home.join("Inline")
+        crate::places::default_vault()
     }
 
     /// Opens a vault, building it from SEED.md on first use.

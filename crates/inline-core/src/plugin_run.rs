@@ -278,13 +278,7 @@ fn secs_text(n: f64) -> String {
 
 /// `INLINE_CACHE`, else `%LOCALAPPDATA%\Inline`. Caches only: safe to delete.
 pub fn cache_root() -> PathBuf {
-    if let Some(v) = std::env::var_os("INLINE_CACHE").filter(|v| !v.is_empty()) {
-        return PathBuf::from(v);
-    }
-    match std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
-        Some(base) => PathBuf::from(base).join("Inline"),
-        None => std::env::temp_dir().join("Inline"),
-    }
+    crate::places::cache_dir()
 }
 
 #[derive(Debug, Clone, Default)]

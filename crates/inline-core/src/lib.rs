@@ -23,6 +23,7 @@ mod messages;
 mod notes;
 mod notes_index;
 mod ops;
+mod places;
 pub mod plancheck;
 mod plugin_run;
 mod plugin_tier2;
@@ -78,6 +79,10 @@ pub use notes::{
 };
 pub use ops::{
     AddRule, GetResult, ImageInput, ProfileSummary, Saved, StartResult, UndoResult, hook_text,
+};
+pub use places::{
+    PORTABLE_MARKER, cache_dir, default_vault, home, portable_data, portable_root,
+    portable_root_for, portable_vault, settings_dir,
 };
 pub use plancheck::{Flag, check_plan};
 pub use plugin_run::{PluginOutput, RunPlugin, cache_root, env_name, parse_range};

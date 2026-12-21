@@ -54,10 +54,14 @@ impl ThumbCache {
         }
     }
 
-    /// `INLINE_THUMBS`, else `%LOCALAPPDATA%\Inline\thumbs\`.
+    /// `INLINE_THUMBS`, else a portable copy's `data\thumbs\`, else
+    /// `%LOCALAPPDATA%\Inline\thumbs\`.
     pub fn default_dir() -> PathBuf {
         if let Some(v) = std::env::var_os("INLINE_THUMBS").filter(|v| !v.is_empty()) {
             return PathBuf::from(v);
+        }
+        if let Some(root) = inline_core::portable_root() {
+            return inline_core::portable_data(&root).join("thumbs");
         }
         let base = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)

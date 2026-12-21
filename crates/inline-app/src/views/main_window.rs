@@ -3158,6 +3158,16 @@ impl MainWindow {
         if next == self.settings.start_at_login {
             return;
         }
+        // A portable copy may be on a drive that isn't there next time Windows starts.
+        if next && inline_core::portable_root().is_some() {
+            self.push_toast(
+                "A portable copy can't start at login: its drive may not be there.".into(),
+                None,
+                None,
+                cx,
+            );
+            return;
+        }
         match platform::set_start_at_login(next) {
             Ok(()) => {
                 self.settings.start_at_login = next;

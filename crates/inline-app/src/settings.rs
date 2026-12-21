@@ -157,11 +157,7 @@ impl AppSettings {
         if let Some(p) = std::env::var_os("INLINE_SETTINGS").filter(|v| !v.is_empty()) {
             return PathBuf::from(p);
         }
-        let base = std::env::var_os("APPDATA")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
-        base.join("Inline").join("settings.toml")
+        inline_core::settings_dir().join("settings.toml")
     }
 
     pub fn load(path: &Path) -> Self {
