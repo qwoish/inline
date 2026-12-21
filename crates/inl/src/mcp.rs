@@ -23,6 +23,8 @@ use serde_json::{Value, json};
 
 pub struct Server {
     root: PathBuf,
+    /// The name this session took with the agent tool. Later calls are made as it.
+    named: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 fn schema(mut v: Value) -> Arc<JsonObject> {
@@ -212,6 +214,20 @@ fn tools() -> Vec<Tool> {
             })),
         ),
         Tool::new(
+            "agent",
+            "Your name for this session, so the user can tell you apart from other agents. start: give one word for what you're doing (fix gives FIX-3); later calls here are made as that name, and use it as --chat in Knock. doing: what you're working on now, in one line. done: what you did, and a report file if you wrote one.",
+            schema(json!({
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["start", "doing", "done"]},
+                    "word": {"type": "string", "description": "start: one word for what you're doing."},
+                    "text": {"type": "string", "description": "start, doing: what you're working on. done: what you did."},
+                    "report": {"type": "string", "description": "done: a report file's path."}
+                },
+                "required": ["action"]
+            })),
+        ),
+        Tool::new(
             "message",
             "Messages between you, the user and other agents, kept in Inline. send (to an agent's name, anyone or you), list (your conversations), show (a whole conversation), reply, ack (answered without words) or wait (seconds, at most 40: returns as soon as something for you arrives; with no wait it returns what's waiting now). A message stops showing for you once you reply or ack it.",
             schema(json!({
@@ -221,6 +237,7 @@ fn tools() -> Vec<Tool> {
                     "to": {"type": "string", "description": "send: an agent's name, anyone, or you for the user."},
                     "project": {"type": "string", "description": "send: the project it's about. Default: this folder's project."},
                     "text": {"type": "string", "description": "send, reply: the words."},
+                    "board": {"type": "string", "description": "send, reply: a board it points to, by name or id. The user opens it from the message."},
                     "id": {"type": "string", "description": "show, reply, ack: a message's id."},
                     "wait": {"type": "integer", "minimum": 0, "maximum": MAX_WAIT_SECS},
                     "after": {"type": "string", "description": "wait: skip messages up to and including this id."}
@@ -308,7 +325,10 @@ fn need(args: &JsonObject, key: &str) -> Result<String, inline_core::Error> {
 
 impl Server {
     pub fn new(root: PathBuf) -> Server {
-        Server { root }
+        Server {
+            root,
+            named: Arc::default(),
+        }
     }
 
     fn vault(&self, agent: &str, folder: Option<String>) -> inline_core::Result<Vault> {
@@ -597,6 +617,36 @@ impl Server {
                 }
                 text(out)
             }
+            "agent" => {
+                let v = vault()?;
+                match need(args, "action")?.as_str() {
+                    "start" => {
+                        let a = v.start_agent(
+                            &need(args, "word")?,
+                            arg(args, "text").as_deref().unwrap_or_default(),
+                        )?;
+                        if let Ok(mut n) = self.named.lock() {
+                            *n = Some(a.name.clone());
+                        }
+                        text(format!(
+                            "You are {0}. Inline's tools call you {0} from now on. Use --chat {0} in Knock.",
+                            a.name
+                        ))
+                    }
+                    "doing" => {
+                        let a = v.agent_doing(&need(args, "text")?)?;
+                        text(format!("{} is working on: {}", a.name, a.doing))
+                    }
+                    "done" => {
+                        let a =
+                            v.finish_agent(&need(args, "text")?, arg(args, "report").as_deref())?;
+                        text(format!("{} is done. The user sees your summary.", a.name))
+                    }
+                    other => Err(inline_core::Error::Invalid(format!(
+                        "No agent action called {other}. Use start, doing or done."
+                    ))),
+                }
+            }
             "message" => {
                 let v = vault()?;
                 let line = |m: &inline_core::Message| {
@@ -610,10 +660,11 @@ impl Server {
                 };
                 match need(args, "action")?.as_str() {
                     "send" => {
-                        let s = v.send_message(
+                        let s = v.send_message_with_board(
                             &need(args, "to")?,
                             arg(args, "project").as_deref(),
                             &need(args, "text")?,
+                            arg(args, "board").as_deref(),
                         )?;
                         text(
                             s.message
@@ -621,7 +672,11 @@ impl Server {
                         )
                     }
                     "reply" => {
-                        let s = v.reply_message(&need(args, "id")?, &need(args, "text")?)?;
+                        let s = v.reply_message_with_board(
+                            &need(args, "id")?,
+                            &need(args, "text")?,
+                            arg(args, "board").as_deref(),
+                        )?;
                         text(
                             s.message
                                 .replace("`inl msg wait`", "the message tool's wait"),
@@ -865,9 +920,11 @@ impl ServerHandler for Server {
         let args = request.arguments.unwrap_or_default();
         // Off the runtime's thread, so a get_review wait doesn't stall the connection.
         let root = self.root.clone();
+        let named = self.named.clone();
+        let agent = named.lock().ok().and_then(|n| n.clone()).unwrap_or(agent);
         let name = request.name.to_string();
         let outcome =
-            tokio::task::spawn_blocking(move || Server::new(root).run(&agent, &name, &args))
+            tokio::task::spawn_blocking(move || Server { root, named }.run(&agent, &name, &args))
                 .await
                 .map_err(|e| inline_core::Error::Io(format!("tool call stopped: {e}")))
                 .and_then(|r| r);

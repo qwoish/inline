@@ -140,6 +140,11 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         rest: Vec<String>,
     },
+    /// Your name for this session, what you're working on, and what you did when you're done.
+    Agent {
+        #[command(subcommand)]
+        cmd: AgentCmd,
+    },
     /// Messages between you and agents, kept in the vault: send, list, show, reply, ack, wait.
     Msg {
         #[command(subcommand)]
@@ -204,6 +209,9 @@ enum MsgCmd {
         /// The project it's about. Default: the project of this folder.
         #[arg(long)]
         project: Option<String>,
+        /// A board it points to, by name or id: the user opens it from the message.
+        #[arg(long)]
+        board: Option<String>,
         /// The words, or - to read them from stdin.
         text: String,
     },
@@ -214,6 +222,9 @@ enum MsgCmd {
     /// Answer a message in words. It stops showing for you.
     Reply {
         id: String,
+        /// A board it points to, by name or id.
+        #[arg(long)]
+        board: Option<String>,
         /// The words, or - to read them from stdin.
         text: String,
     },
@@ -229,6 +240,27 @@ enum MsgCmd {
         #[arg(long)]
         after: Option<String>,
     },
+}
+
+#[derive(Subcommand)]
+enum AgentCmd {
+    /// Take a name for this session from one word for what you're doing: fix gives FIX-3.
+    /// Then call inl with --agent and that name, and use it as --chat in Knock.
+    Start {
+        word: String,
+        /// What you're working on, in one line.
+        doing: Option<String>,
+    },
+    /// Say what you're working on now, in one line.
+    Doing { text: String },
+    /// You're done: what you did, in a few words, and a report file if you wrote one.
+    Done {
+        summary: String,
+        #[arg(long)]
+        report: Option<String>,
+    },
+    /// Agents that took a name, newest first.
+    List,
 }
 
 #[derive(Subcommand)]
@@ -1129,6 +1161,7 @@ fn run(cli: Cli) -> Result<i32, Error> {
         Cmd::Note { cmd } => return note(open()?, cmd, json),
         Cmd::Board { cmd } => return board(open()?, cmd, json),
         Cmd::Msg { cmd } => return msg(open()?, cmd, json),
+        Cmd::Agent { cmd } => return agent_cmd(open()?, cmd, json),
         Cmd::Preview {
             file,
             project,
@@ -1306,6 +1339,58 @@ fn words(text: String) -> Result<String, Error> {
     }
 }
 
+fn agent_cmd(v: Vault, cmd: AgentCmd, json: bool) -> Result<i32, Error> {
+    // As for messages: without `--agent` and without a terminal, it's `agent`.
+    let v = if v.agent() == "cli" && !std::io::stdin().is_terminal() {
+        v.with_agent("agent".to_string())
+    } else {
+        v
+    };
+    let show = |a: &inline_core::AgentSession, said: String| -> Result<(), Error> {
+        if json {
+            print_json(&serde_json::json!({"agent": a, "message": said}))
+        } else {
+            println!("{said}");
+            Ok(())
+        }
+    };
+    match cmd {
+        AgentCmd::Start { word, doing } => {
+            let a = v.start_agent(&word, doing.as_deref().unwrap_or_default())?;
+            let said = format!(
+                "You are {0}. Call inl with --agent {0} from now on, and use --chat {0} in Knock.",
+                a.name
+            );
+            show(&a, said)?;
+        }
+        AgentCmd::Doing { text } => {
+            let a = v.agent_doing(&text)?;
+            show(&a, format!("{} is working on: {}", a.name, a.doing))?;
+        }
+        AgentCmd::Done { summary, report } => {
+            let a = v.finish_agent(&summary, report.as_deref())?;
+            show(
+                &a,
+                format!("{} is done. The user sees your summary.", a.name),
+            )?;
+        }
+        AgentCmd::List => {
+            let all = v.agent_sessions();
+            if json {
+                print_json(&all)?;
+            } else if all.is_empty() {
+                println!("No agent has taken a name yet.");
+            } else {
+                for a in &all {
+                    let state = if a.finished() { "done" } else { "working" };
+                    println!("{:<14} {:<8} {:<12} {}", a.name, state, a.tool, a.doing);
+                }
+            }
+        }
+    }
+    Ok(0)
+}
+
 fn msg(v: Vault, cmd: MsgCmd, json: bool) -> Result<i32, Error> {
     // As for boards: without `--agent` and without a terminal, it's an agent called `agent`.
     let v = if v.agent() == "cli" && !std::io::stdin().is_terminal() {
@@ -1327,8 +1412,18 @@ fn msg(v: Vault, cmd: MsgCmd, json: bool) -> Result<i32, Error> {
         )
     };
     match cmd {
-        MsgCmd::Send { to, project, text } => {
-            let s = v.send_message(&to, project.as_deref(), &words(text)?)?;
+        MsgCmd::Send {
+            to,
+            project,
+            board,
+            text,
+        } => {
+            let s = v.send_message_with_board(
+                &to,
+                project.as_deref(),
+                &words(text)?,
+                board.as_deref(),
+            )?;
             if json {
                 print_json(&s)?;
             } else {
@@ -1336,8 +1431,8 @@ fn msg(v: Vault, cmd: MsgCmd, json: bool) -> Result<i32, Error> {
                 println!("{}", s.message);
             }
         }
-        MsgCmd::Reply { id, text } => {
-            let s = v.reply_message(&id, &words(text)?)?;
+        MsgCmd::Reply { id, board, text } => {
+            let s = v.reply_message_with_board(&id, &words(text)?, board.as_deref())?;
             if json {
                 print_json(&s)?;
             } else {

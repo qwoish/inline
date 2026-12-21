@@ -227,7 +227,12 @@ fn letters_keep_start_within_its_limits() {
         );
     }
     let text = v.start().unwrap().text;
-    assert!(text.starts_with(&main[..main.find("\n# Project").unwrap_or(main.len())]));
+    let main_end = ["\n# Project", "\n# Your name"]
+        .iter()
+        .filter_map(|h| main.find(h))
+        .min()
+        .unwrap_or(main.len());
+    assert!(text.starts_with(&main[..main_end]));
     assert!(text.chars().count() <= inline_core::START_CHARS);
     assert!(inline_core::hook_text(&v.start().unwrap()).chars().count() < 10_000);
     let more = &text[text.find("# More letters").expect("a More letters list")..];

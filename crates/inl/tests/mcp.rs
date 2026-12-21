@@ -262,6 +262,7 @@ fn start_load_profile_add_rule_over_stdio() {
             "load_plugin",
             "run_plugin",
             "board",
+            "agent",
             "message",
             "preview"
         ]
@@ -893,4 +894,32 @@ fn messages_over_stdio_go_by_the_clients_name_and_a_wait_hears_the_answer() {
     let list = text(&c.call("message", json!({"action": "list"})));
     assert!(list.contains("e2e-client, you · 2 messages"), "{list}");
     assert!(!list.contains("(waiting)"), "{list}");
+}
+
+#[test]
+fn a_session_takes_a_name_and_later_calls_are_made_as_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut c = Client::start(tmp.path());
+    c.request(
+        "initialize",
+        json!({
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "e2e-client", "version": "1.0"}
+        }),
+    );
+    c.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    // A name for the session: later calls are made as it.
+    let named = text(&c.call(
+        "agent",
+        json!({"action": "start", "word": "fix", "text": "Fixing"}),
+    ));
+    assert!(named.starts_with("You are FIX-1."), "{named}");
+    c.call(
+        "message",
+        json!({"action": "send", "to": "you", "text": "Done soon."}),
+    );
+    let v = inline_core::Vault::open(tmp.path()).unwrap();
+    assert_eq!(v.all_messages()[0].from, "FIX-1");
+    assert_eq!(v.agent_session("FIX-1").unwrap().tool, "e2e-client");
 }
