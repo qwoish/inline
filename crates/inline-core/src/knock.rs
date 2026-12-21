@@ -78,6 +78,22 @@ pub struct KnockQuiet {
     pub until: i64,
 }
 
+/// A job an agent finished, from `knock inbox`, newest first.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KnockDone {
+    pub id: String,
+    pub chat: String,
+    pub summary: String,
+    /// A report file's path, when the agent gave one.
+    pub report: String,
+    /// Unix milliseconds.
+    pub created_at: i64,
+    pub finished_at: i64,
+    /// Put away in Knock's bar.
+    pub archived: bool,
+}
+
 impl KnockStatus {
     /// The one line Inline's inbox shows, or `None` when nothing waits for the person.
     pub fn waiting_line(&self) -> Option<String> {
@@ -104,6 +120,37 @@ pub fn knock_status(exe: &Path) -> Result<Option<KnockStatus>> {
     }
     let out = run(exe, &["status"])?;
     parse_status(&out).map(Some)
+}
+
+/// The jobs agents finished, newest first, or `None` when Knock's tray isn't running.
+pub fn knock_finished(exe: &Path) -> Result<Option<Vec<KnockDone>>> {
+    if !tray_running() {
+        return Ok(None);
+    }
+    let out = run(exe, &["inbox", "--limit", "50"])?;
+    parse_inbox(&out).map(Some)
+}
+
+pub(crate) fn parse_inbox(json: &str) -> Result<Vec<KnockDone>> {
+    #[derive(Deserialize)]
+    struct Reply {
+        #[serde(default)]
+        ok: bool,
+        #[serde(default)]
+        error: Option<serde_json::Value>,
+        #[serde(default)]
+        inbox: Vec<KnockDone>,
+    }
+    let reply: Reply = serde_json::from_str(json.trim())
+        .map_err(|e| Error::Invalid(format!("Knock answered in a way Inline can't read: {e}")))?;
+    if !reply.ok {
+        let why = reply
+            .error
+            .map(|e| e.as_str().map_or_else(|| e.to_string(), str::to_string))
+            .unwrap_or_else(|| "no reason given".into());
+        return Err(Error::Invalid(format!("Knock said no: {why}")));
+    }
+    Ok(reply.inbox)
 }
 
 /// Opens Knock's tray so the person can answer there.
@@ -281,5 +328,21 @@ mod tests {
                 .contains("Knock said no: busy")
         );
         assert!(parse_status("not json").is_err());
+    }
+
+    #[test]
+    fn finished_jobs_read_with_their_summary() {
+        let done = parse_inbox(
+            r#"{"ok":true,"inbox":[{"id":"j1","chat":"FIX-3","status":"done","summary":"Tests pass.",
+                "report":"C:\\r.md","created_at":1,"finished_at":2,"updated_at":2,"tasks_completed":[]},
+                {"id":"j0","chat":"OLD-1","summary":"Put away.","archived":true}],"total":2,"next_offset":null}"#,
+        )
+        .unwrap();
+        assert_eq!(done.len(), 2);
+        assert_eq!(done[0].chat, "FIX-3");
+        assert_eq!(done[0].summary, "Tests pass.");
+        assert_eq!(done[0].report, "C:\\r.md");
+        assert!(done[1].archived);
+        assert!(parse_inbox(r#"{"ok":false,"error":"busy"}"#).is_err());
     }
 }

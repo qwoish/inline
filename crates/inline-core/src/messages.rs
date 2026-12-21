@@ -99,6 +99,9 @@ pub struct Message {
     /// Which version of the preview.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<u32>,
+    /// A board it points to, by its file name: the message takes you there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub board: Option<String>,
     /// Who answered it, by a reply or an acknowledgement, oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub answered: Vec<Answer>,
@@ -177,6 +180,8 @@ pub(crate) struct Outgoing<'a> {
     pub text: &'a str,
     pub preview: Option<&'a str>,
     pub version: Option<u32>,
+    /// A board it points to, by its file name.
+    pub board: Option<&'a str>,
     /// More files written with it, such as a preview's picture.
     pub changes: Vec<Change>,
     /// Nothing waits on it: it's answered for whoever it's for as it's written.
@@ -298,6 +303,7 @@ impl Vault {
                 text: doc.body.trim_end().to_string(),
                 preview: opt(&doc, "preview"),
                 version: doc.get_u64("version").map(|v| v as u32),
+                board: opt(&doc, "board"),
                 answered: Vec::new(),
                 rel: format!("{MESSAGES_DIR}/{fname}"),
                 id,
@@ -459,6 +465,27 @@ impl Vault {
 
     /// Sends a new message. `project` defaults to the project of the caller's folder.
     pub fn send_message(&self, to: &str, project: Option<&str>, text: &str) -> Result<Sent> {
+        self.send_message_with_board(to, project, text, None)
+    }
+
+    /// A board, by its name or id, as a message keeps it: its file name. Agents may point
+    /// only to boards they can see.
+    fn board_for_message(&self, board: Option<&str>) -> Result<Option<String>> {
+        match board.map(str::trim).filter(|b| !b.is_empty()) {
+            Some(b) => Ok(Some(self.find_board(b)?.slug)),
+            None => Ok(None),
+        }
+    }
+
+    /// Sends a new message that can point to a board, which the user opens from it.
+    pub fn send_message_with_board(
+        &self,
+        to: &str,
+        project: Option<&str>,
+        text: &str,
+        board: Option<&str>,
+    ) -> Result<Sent> {
+        let board = self.board_for_message(board)?;
         let to = who(to);
         if to.is_empty() {
             return Err(Error::Invalid(
@@ -483,6 +510,7 @@ impl Vault {
             to: &to,
             project: project.as_deref(),
             text,
+            board: board.as_deref(),
             ..Outgoing::default()
         })
     }
@@ -490,6 +518,17 @@ impl Vault {
     /// Answers a message in words. The answer goes to whoever wrote it, or, when the caller
     /// wrote it, to whoever it was for. It answers the message for the caller.
     pub fn reply_message(&self, id: &str, text: &str) -> Result<Sent> {
+        self.reply_message_with_board(id, text, None)
+    }
+
+    /// A reply that can point to a board.
+    pub fn reply_message_with_board(
+        &self,
+        id: &str,
+        text: &str,
+        board: Option<&str>,
+    ) -> Result<Sent> {
+        let board = self.board_for_message(board)?;
         let parent = self.message(id)?;
         let me = self.me();
         let to = if same(&parent.from, &me) {
@@ -520,6 +559,7 @@ impl Vault {
             preview: parent.preview.as_deref(),
             // An answer to a version is about that version.
             version: parent.version,
+            board: board.as_deref(),
             ..Outgoing::default()
         })
     }
@@ -535,6 +575,7 @@ impl Vault {
             text,
             preview,
             version,
+            board,
             changes: extra,
             answered_now,
             action,
@@ -561,6 +602,7 @@ impl Vault {
         if let Some(v) = version {
             doc.set("version", v as u64);
         }
+        doc.set_opt("board", board);
         doc.set("created", now_rfc3339());
         doc.body = format!("{text}\n");
         // Whom it's for is in the name, so a reader opens only what's for it.

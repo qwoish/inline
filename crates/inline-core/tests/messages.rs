@@ -434,3 +434,85 @@ fn answered_conversations_are_cleared_after_thirty_days_and_open_ones_stay() {
     );
     assert_eq!(w.user().clear_old_messages(now).unwrap(), 0);
 }
+
+#[test]
+fn an_agent_takes_a_name_says_what_it_does_and_finishes_with_a_summary() {
+    let w = World::new();
+    let first = w
+        .agent("codex")
+        .start_agent("fix the tests", "Fixing the tests")
+        .unwrap();
+    assert_eq!(first.name, "FIX-1");
+    assert_eq!(first.tool, "codex");
+    assert_eq!(first.project.as_deref(), Some("market"));
+    assert!(!first.finished());
+    // Another agent with the same word gets the next number; another word starts at 1.
+    let second = w
+        .agent("claude-code")
+        .start_agent("Fix", "Also fixing")
+        .unwrap();
+    assert_eq!(second.name, "FIX-2");
+    assert_eq!(
+        w.agent("codex").start_agent("textures", "").unwrap().name,
+        "TEXTURES-1"
+    );
+
+    // From now on it calls as its name.
+    let fix = w.agent("FIX-1");
+    assert_eq!(
+        fix.agent_doing("Moving the loader").unwrap().doing,
+        "Moving the loader"
+    );
+    // Starting again as a named agent keeps the name.
+    assert_eq!(fix.start_agent("other", "Still me").unwrap().name, "FIX-1");
+    let done = fix.finish_agent("All 48 tests pass.", None).unwrap();
+    assert!(done.finished());
+    let read = w.user().agent_session("fix-1").unwrap();
+    assert_eq!(read.summary, "All 48 tests pass.");
+    assert_eq!(read.doing, "Still me");
+
+    // Newest first.
+    let names: Vec<String> = w
+        .user()
+        .agent_sessions()
+        .into_iter()
+        .map(|a| a.name)
+        .collect();
+    assert_eq!(names.len(), 3);
+    assert!(names.contains(&"TEXTURES-1".to_string()));
+
+    // Without a name, there's nothing to say it for; the user can't take one.
+    assert!(matches!(
+        w.agent("codex").agent_doing("x"),
+        Err(Error::NotFound(_))
+    ));
+    assert!(w.user().start_agent("fix", "x").is_err());
+    assert!(w.agent("codex").start_agent("  ", "x").is_err());
+}
+
+#[test]
+fn a_message_can_point_to_a_board() {
+    let w = World::new();
+    let board = w
+        .agent("FIX-1")
+        .new_board("Lantern references", Some("project:market"), None)
+        .unwrap();
+    let sent = w
+        .agent("FIX-1")
+        .send_message_with_board(
+            "you",
+            None,
+            "Both shadows are on the board.",
+            Some("Lantern references"),
+        )
+        .unwrap();
+    let m = w.user().message(&sent.id).unwrap();
+    assert_eq!(m.board.as_deref(), Some(board.slug.as_str()));
+    // A board that isn't there is refused, and nothing is sent.
+    assert!(
+        w.agent("FIX-1")
+            .send_message_with_board("you", None, "Here.", Some("No such board"))
+            .is_err()
+    );
+    assert_eq!(w.user().all_messages().len(), 1);
+}

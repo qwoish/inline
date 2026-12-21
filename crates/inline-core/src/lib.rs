@@ -4,6 +4,7 @@
 //! `inl` and the app only call into this crate.
 
 pub mod account;
+mod agents;
 mod boards;
 mod changes;
 mod clips;
@@ -40,6 +41,7 @@ mod util;
 mod vault;
 
 pub use account::{AccountCheck, AccountFacts, CheckState, Expected, PushSignIn};
+pub use agents::{AGENTS_DIR, AgentSession};
 pub use boards::{
     Align, BOARDS_DIR, Board, BoardEdge, BoardEdit, BoardEdited, BoardNode, BoardSummary, Dash,
     End, Fill, Font, Ink, NewNode, NodeKind, PlacePicture, TextSize, Thing, TrayEntry, What, Width,
@@ -52,8 +54,8 @@ pub use frontmatter::Doc;
 pub use gallery::{Photo, PhotoKind};
 pub use gitconfig::GitEnv;
 pub use knock::{
-    KnockAgent, KnockLease, KnockPresence, KnockQueued, KnockQuiet, KnockStatus, knock_exe,
-    knock_open, knock_status,
+    KnockAgent, KnockDone, KnockLease, KnockPresence, KnockQueued, KnockQuiet, KnockStatus,
+    knock_exe, knock_finished, knock_open, knock_status,
 };
 pub use links::{Backlink, Holder, Link, LinkList, LinkView, Target};
 pub use markup::{
