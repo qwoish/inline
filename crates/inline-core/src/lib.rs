@@ -34,6 +34,7 @@ mod plugins;
 mod previews;
 mod profile_text;
 mod project;
+mod reach;
 mod render;
 mod review;
 mod search;
@@ -86,7 +87,7 @@ pub use ops::{
 };
 pub use places::{
     PORTABLE_MARKER, cache_dir, default_vault, home, portable_data, portable_root,
-    portable_root_for, portable_vault, settings_dir, settings_file,
+    portable_root_for, portable_vault, settings_dir, settings_file, unpacked_from_zip, vault_in,
 };
 pub use plancheck::{Flag, check_plan};
 pub use plugin_run::{PluginOutput, RunPlugin, cache_root, env_name, parse_range};
@@ -106,6 +107,7 @@ pub use project::{
     MatchedBy, Project, ProjectDraft, ProjectEdit, ProjectFolders, ProjectMatch, ProjectRepository,
     ProjectSummary,
 };
+pub use reach::set_share_patience;
 pub use render::estimate_tokens;
 pub use review::{Review, ReviewAnswer, ReviewKind, ReviewStatus, SubmitReview, Submitted};
 pub use search::{Hit, SearchSnapshot};

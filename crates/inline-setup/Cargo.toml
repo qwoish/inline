@@ -17,4 +17,4 @@ inline-ui.workspace = true
 gpui.workspace = true
 gpui-component.workspace = true
 raw-window-handle.workspace = true
-windows = { workspace = true, features = ["Win32_Security", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi"] }
+windows = { workspace = true, features = ["Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi"] }

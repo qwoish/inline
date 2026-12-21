@@ -9,6 +9,7 @@ use serde::Serialize;
 use crate::account::{self, AccountCheck, AccountFacts, Expected, RemoteUrl};
 use crate::frontmatter::Doc;
 use crate::gitconfig::{Config, GitEnv, Repo};
+use crate::reach::folder_there;
 use crate::store::Change;
 use crate::util::{absolute, folder_contains, norm_folder, now_rfc3339, one_line, slug};
 use crate::vault::default_title;
@@ -292,7 +293,7 @@ impl Vault {
         let mut first_uncertain: Option<AccountCheck> = None;
         for f in project.folders() {
             let path = Path::new(&f);
-            if !path.is_dir() {
+            if !folder_there(path) {
                 continue;
             }
             let Some(repo) = Repo::find(path) else {
@@ -388,7 +389,7 @@ impl Vault {
         let mut repositories = Vec::new();
         for folder in project.folders() {
             let path = PathBuf::from(folder);
-            if !path.is_dir() {
+            if !folder_there(&path) {
                 continue;
             }
             let Some(repo) = Repo::find(&path) else {
@@ -499,7 +500,7 @@ impl Vault {
         let mut need_account = doc.get_str("account").is_none();
         for folder in folders {
             let path = PathBuf::from(&folder);
-            if !path.is_dir() {
+            if !folder_there(&path) {
                 continue;
             }
             let Some(repo) = Repo::find(&path) else {

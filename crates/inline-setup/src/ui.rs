@@ -83,7 +83,7 @@ pub fn run(args: Args) {
                     crate::system::show_offscreen(window, wide, cx);
                 }
                 theme::apply_ui_scale(window, 1.0);
-                cx.new(|cx| {
+                let setup = cx.new(|cx| {
                     let mut s = Setup::new(job, args.clone(), cx);
                     // Test runs, off-screen: `--screen` draws a screen as it would look and
                     // does nothing; without it, the job starts as if its button were pressed.
@@ -113,7 +113,15 @@ pub fn run(args: Args) {
                         s.start(window, cx);
                     }
                     s
-                })
+                });
+                // Closed half way, some of Inline's files would be the old ones and some
+                // not there at all, so it finishes first.
+                let me = setup.downgrade();
+                window.on_window_should_close(cx, move |_, cx| {
+                    me.read_with(cx, |s, _| !matches!(s.screen, Screen::Working))
+                        .unwrap_or(true)
+                });
+                setup
             });
             if opened.is_err() {
                 // No window: do it quietly rather than not at all.

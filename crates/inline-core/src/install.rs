@@ -189,6 +189,18 @@ pub trait System {
     fn set_uninstall_entry(&mut self, entry: &UninstallEntry) -> Result<()>;
     fn remove_uninstall_entry(&mut self) -> Result<()>;
     fn make_shortcut(&mut self, lnk: &Path, target: &Path) -> Result<()>;
+    /// Takes away "start at login" (Inline writes it from Settings) if it starts this app.
+    fn forget_start_at_login(&mut self, app: &Path) -> Result<()>;
+}
+
+/// Whether a "start at login" command line starts this program.
+pub fn starts_app(command: &str, app: &Path) -> bool {
+    let command = command.trim();
+    let exe = match command.strip_prefix('"') {
+        Some(rest) => rest.split('"').next().unwrap_or(rest),
+        None => command.split(" --").next().unwrap_or(command),
+    };
+    exe.trim().to_lowercase() == app.to_string_lossy().to_lowercase()
 }
 
 fn same_dir(a: &str, b: &Path) -> bool {
@@ -218,6 +230,12 @@ pub fn path_without(path: &str, dir: &Path) -> Option<String> {
     let had = path.split(';').filter(|p| !p.is_empty()).count();
     (kept.len() != had).then(|| kept.join(";"))
 }
+
+/// The window message (`RegisterWindowMessageW`) that asks a running Inline to save what's open
+/// and quit. Setup sends it to the windows marked with [`MAIN_MARK`].
+pub const ASK_QUIT: &str = "InlineQuit";
+/// The window property that marks Inline's main window.
+pub const MAIN_MARK: &str = "InlineMainWindow";
 
 /// What installing did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -392,6 +410,7 @@ pub fn uninstall(target: &Target, sys: &mut dyn System) -> Result<Vec<PathBuf>> 
     if let Some(path) = path_without(&sys.user_path()?, &target.dir) {
         sys.set_user_path(&path)?;
     }
+    sys.forget_start_at_login(&target.app())?;
     sys.remove_uninstall_entry()?;
     if me.exists() {
         left.push(me);
@@ -414,6 +433,7 @@ mod tests {
         path: String,
         entry: Option<UninstallEntry>,
         shortcuts: Vec<(PathBuf, PathBuf)>,
+        login: Option<String>,
     }
 
     impl System for Fake {
@@ -436,6 +456,10 @@ mod tests {
             fs::write(lnk, b"lnk").unwrap();
             self.shortcuts
                 .push((lnk.to_path_buf(), target.to_path_buf()));
+            Ok(())
+        }
+        fn forget_start_at_login(&mut self, app: &Path) -> Result<()> {
+            self.login = self.login.take().filter(|c| !starts_app(c, app));
             Ok(())
         }
     }
@@ -481,6 +505,22 @@ mod tests {
         let mut exe = b"MZ".to_vec();
         exe.extend(bad.to_bytes());
         assert!(split_setup(&exe).is_err());
+    }
+
+    #[test]
+    fn start_at_login_goes_only_when_it_starts_this_copy() {
+        let app = Path::new(r"C:\Users\Ana María\AppData\Local\Programs\Inline\Inline.exe");
+        let ours = format!("\"{}\" --minimized", app.display());
+        assert!(starts_app(&ours, app));
+        assert!(starts_app(
+            &ours.to_uppercase().replace("--MINIMIZED", "--minimized"),
+            app
+        ));
+        assert!(starts_app(&format!("{} --minimized", app.display()), app));
+        assert!(!starts_app(
+            r#""D:\Portable\Inline\Inline.exe" --minimized"#,
+            app
+        ));
     }
 
     #[test]

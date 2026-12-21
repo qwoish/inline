@@ -121,6 +121,11 @@ pub(crate) fn install_now(
     allow_older: bool,
     keep_trying: bool,
 ) -> Result<Installed, String> {
+    // The Inline that's open would stay the old one: its program can be moved aside while it
+    // runs, and the new one hands over to it and ends.
+    if !system::quit_running(&target.app(), Duration::from_secs(10)) {
+        return Err("Inline is still open. Quit it from the tray, then try again.".into());
+    }
     let mut sys = system::WinSystem::new();
     let mut tries = 0;
     loop {
@@ -137,6 +142,8 @@ pub(crate) fn install_now(
 /// Takes Inline away. Says whether something still running keeps its last files until it
 /// closes; they go then.
 pub(crate) fn uninstall_now(target: &Target) -> Result<bool, String> {
+    // One that can't quit keeps its last files until it closes.
+    system::quit_running(&target.app(), Duration::from_secs(5));
     let mut sys = system::WinSystem::new();
     let left = install::uninstall(target, &mut sys).map_err(|e| e.to_string())?;
     system::delete_after_exit(&left);

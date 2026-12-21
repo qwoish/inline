@@ -4,27 +4,37 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use inline_core::install::{System, UninstallEntry};
+use inline_core::install::{ASK_QUIT, MAIN_MARK, System, UninstallEntry, starts_app};
 use inline_core::{Error, Result};
-use windows::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_FILE_NOT_FOUND, HWND, LPARAM, WIN32_ERROR, WPARAM,
+};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IPersistFile,
+};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_EXPAND_SZ,
     REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW,
-    RegQueryValueExW, RegSetValueExW,
+    RegDeleteValueW, RegQueryValueExW, RegSetValueExW,
 };
-use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+use windows::Win32::System::Threading::{
+    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    QueryFullProcessImageNameW, WaitForSingleObject,
+};
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows::Win32::UI::WindowsAndMessaging::{
-    HWND_BROADCAST, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MessageBoxW, SMTO_ABORTIFHUNG,
+    EnumWindows, GetPropW, GetWindowThreadProcessId, HWND_BROADCAST, MB_ICONERROR,
+    MB_ICONINFORMATION, MB_OK, MessageBoxW, PostMessageW, RegisterWindowMessageW, SMTO_ABORTIFHUNG,
     SendMessageTimeoutW, WM_SETTINGCHANGE,
 };
-use windows::core::{HSTRING, Interface, PCWSTR};
+use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR};
 
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Inline";
 const ENV_KEY: &str = "Environment";
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
 pub struct WinSystem {
     /// Tests: everything under this key instead, and no broadcast.
@@ -47,6 +57,13 @@ impl WinSystem {
         }
     }
 
+    fn run_key(&self) -> String {
+        match &self.root {
+            Some(r) => format!(r"{r}\Run"),
+            None => RUN_KEY.into(),
+        }
+    }
+
     fn uninstall_key(&self) -> String {
         match &self.root {
             Some(r) => format!(r"{r}\Uninstall\Inline"),
@@ -55,11 +72,44 @@ impl WinSystem {
     }
 }
 
+/// A text value of a key this program opened. `None` if it isn't there.
+fn read_string(key: HKEY, name: &str) -> std::result::Result<Option<String>, WIN32_ERROR> {
+    let name = wide(name);
+    let mut len = 0u32;
+    // SAFETY: asks only for the size first.
+    let rc =
+        unsafe { RegQueryValueExW(key, PCWSTR(name.as_ptr()), None, None, None, Some(&mut len)) };
+    if rc == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
+    }
+    if rc.is_err() {
+        return Err(rc);
+    }
+    let mut buf = vec![0u16; (len as usize).div_ceil(2) + 1];
+    let mut bytes = (buf.len() * 2) as u32;
+    // SAFETY: the buffer holds `bytes` bytes, as said.
+    let rc = unsafe {
+        RegQueryValueExW(
+            key,
+            PCWSTR(name.as_ptr()),
+            None,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut bytes),
+        )
+    };
+    if rc.is_err() {
+        return Err(rc);
+    }
+    let end = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+    Ok(Some(String::from_utf16_lossy(&buf[..end])))
+}
+
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
-fn reg_err(what: &str, code: windows::Win32::Foundation::WIN32_ERROR) -> Error {
+fn reg_err(what: &str, code: WIN32_ERROR) -> Error {
     Error::Io(format!("Windows wouldn't {what} (error {}).", code.0))
 }
 
@@ -132,43 +182,9 @@ fn set_dword(key: HKEY, name: &str, value: u32) -> Result<()> {
 impl System for WinSystem {
     fn user_path(&self) -> Result<String> {
         let key = Key(open_key(&self.env_key())?);
-        let name = wide("Path");
-        let mut len = 0u32;
-        // SAFETY: asks only for the size first.
-        let rc = unsafe {
-            RegQueryValueExW(
-                key.0,
-                PCWSTR(name.as_ptr()),
-                None,
-                None,
-                None,
-                Some(&mut len),
-            )
-        };
-        if rc == ERROR_FILE_NOT_FOUND {
-            return Ok(String::new());
-        }
-        if rc.is_err() {
-            return Err(reg_err("read your PATH", rc));
-        }
-        let mut buf = vec![0u16; (len as usize).div_ceil(2) + 1];
-        let mut bytes = (buf.len() * 2) as u32;
-        // SAFETY: the buffer holds `bytes` bytes, as said.
-        let rc = unsafe {
-            RegQueryValueExW(
-                key.0,
-                PCWSTR(name.as_ptr()),
-                None,
-                None,
-                Some(buf.as_mut_ptr().cast()),
-                Some(&mut bytes),
-            )
-        };
-        if rc.is_err() {
-            return Err(reg_err("read your PATH", rc));
-        }
-        let end = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
-        Ok(String::from_utf16_lossy(&buf[..end]))
+        read_string(key.0, "Path")
+            .map(Option::unwrap_or_default)
+            .map_err(|rc| reg_err("read your PATH", rc))
     }
 
     fn set_user_path(&mut self, path: &str) -> Result<()> {
@@ -218,6 +234,21 @@ impl System for WinSystem {
         let rc = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(name.as_ptr())) };
         if rc.is_err() && rc != ERROR_FILE_NOT_FOUND {
             return Err(reg_err("remove Inline from Installed apps", rc));
+        }
+        Ok(())
+    }
+
+    fn forget_start_at_login(&mut self, app: &Path) -> Result<()> {
+        let key = Key(open_key(&self.run_key())?);
+        let command =
+            read_string(key.0, "Inline").map_err(|rc| reg_err("read what starts at login", rc))?;
+        if command.is_some_and(|c| starts_app(&c, app)) {
+            let name = wide("Inline");
+            // SAFETY: an open key and a NUL-ended value name.
+            let rc = unsafe { RegDeleteValueW(key.0, PCWSTR(name.as_ptr())) };
+            if rc.is_err() && rc != ERROR_FILE_NOT_FOUND {
+                return Err(reg_err("stop Inline starting at login", rc));
+            }
         }
         Ok(())
     }
@@ -279,7 +310,6 @@ pub fn show_offscreen(window: &gpui::Window, size: gpui::Size<gpui::Pixels>, cx:
         GWL_EXSTYLE, GetWindowLongPtrW, HWND_BOTTOM, SWP_NOACTIVATE, SWP_SHOWWINDOW,
         SetWindowLongPtrW, SetWindowPos, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
     };
-    use windows::core::BOOL;
     let Ok(handle) = HasWindowHandle::window_handle(window) else {
         return;
     };
@@ -327,6 +357,88 @@ pub fn show_offscreen(window: &gpui::Window, size: gpui::Size<gpui::Pixels>, cx:
         }
     })
     .detach();
+}
+
+/// The programs running from this file, or from what an install moved it aside to.
+fn running(app: &Path) -> Vec<u32> {
+    let same = |p: &Path| {
+        p.parent() == app.parent()
+            && p.file_stem().map(|s| s.to_ascii_lowercase())
+                == app.file_stem().map(|s| s.to_ascii_lowercase())
+    };
+    let mut found = Vec::new();
+    // SAFETY: a process list with its size set, walked as Windows documents, and handles
+    // opened for reading a name only. Everything opened is closed.
+    unsafe {
+        let Ok(list) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return found;
+        };
+        let mut e = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut more = Process32FirstW(list, &mut e).is_ok();
+        while more {
+            if let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, e.th32ProcessID) {
+                let mut buf = vec![0u16; 1024];
+                let mut len = buf.len() as u32;
+                if QueryFullProcessImageNameW(
+                    h,
+                    PROCESS_NAME_WIN32,
+                    PWSTR(buf.as_mut_ptr()),
+                    &mut len,
+                )
+                .is_ok()
+                    && same(Path::new(&String::from_utf16_lossy(&buf[..len as usize])))
+                {
+                    found.push(e.th32ProcessID);
+                }
+                let _ = CloseHandle(h);
+            }
+            more = Process32NextW(list, &mut e).is_ok();
+        }
+        let _ = CloseHandle(list);
+    }
+    found
+}
+
+/// Asks the Inline that runs from this file to save what's open and quit, and waits for it.
+/// False if one is still open: a version from before 0.11.1 can't be asked, and one with
+/// writing it can't keep asks you first.
+pub fn quit_running(app: &Path, limit: Duration) -> bool {
+    unsafe extern "system" fn each(hwnd: HWND, pids: LPARAM) -> BOOL {
+        // SAFETY: `pids` points to a list that outlives the walk; the rest reads a window
+        // and leaves it a message.
+        unsafe {
+            let mark = wide(MAIN_MARK);
+            let ask = wide(ASK_QUIT);
+            let mut pid = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if (*(pids.0 as *const Vec<u32>)).contains(&pid)
+                && !GetPropW(hwnd, PCWSTR(mark.as_ptr())).is_invalid()
+            {
+                let msg = RegisterWindowMessageW(PCWSTR(ask.as_ptr()));
+                let _ = PostMessageW(Some(hwnd), msg, WPARAM(0), LPARAM(0));
+            }
+        }
+        BOOL(1)
+    }
+    let pids = running(app);
+    if pids.is_empty() {
+        return true;
+    }
+    // SAFETY: the list outlives the walk.
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&pids as *const Vec<u32> as isize));
+    }
+    let end = std::time::Instant::now() + limit;
+    while !running(app).is_empty() {
+        if std::time::Instant::now() > end {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
 }
 
 /// Waits up to `limit` for the program with id `pid` to quit.
