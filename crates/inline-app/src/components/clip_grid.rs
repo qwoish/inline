@@ -1,24 +1,39 @@
-//! The Clipboard view's grid: copied pictures newest first under day headings, and, for
-//! the one picked, a line of actions above the grid (no side panel: the design).
+//! The Clipboard page: copied pictures newest first under day headings. Click the ones you
+//! want, and a bar comes up with what to do with them.
 
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    App, ElementId, InteractiveElement, IntoElement, ObjectFit, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img,
-    prelude::FluentBuilder, px,
+    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, svg,
 };
 
-use crate::components::{Button, ButtonKind};
+use crate::assets;
+use crate::components::things::{filled_picture, grid};
+use crate::components::{
+    ActionMenu, Button, ButtonKind, IndexHandler, MenuItem, float_panel, keyboard_target, motion,
+};
 use crate::theme::{self, Palette, TextStyled};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClipAction {
-    MarkUp,
+    /// A click on a picture, with Shift for all of them up to it.
+    Pick(String, bool),
+    /// On the picture that's pointed at.
+    CopyOne(String),
+    DrawOn(String),
+    /// On what's picked.
+    Boards,
     Copy,
+    References,
     Remove,
-    Undo,
+    /// Lets go of what's picked.
+    Done,
+    /// Which one in the menu that's open.
+    Choose(usize),
+    CloseMenu,
+    ClearAll,
 }
 
 pub struct ClipTile {
@@ -26,184 +41,319 @@ pub struct ClipTile {
     pub thumb: PathBuf,
     pub when: String,
     pub day: SharedString,
-    pub selected: bool,
+    pub picked: bool,
 }
 
-type PickHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
-type ActionHandler = Rc<dyn Fn(&ClipAction, &mut Window, &mut App)>;
+pub type ClipHandler = Rc<dyn Fn(&ClipAction, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct ClipGrid {
     palette: Palette,
     tiles: Vec<ClipTile>,
-    selected: Option<String>,
-    said: Option<String>,
-    can_undo: bool,
-    on_pick: Option<PickHandler>,
-    on_action: Option<ActionHandler>,
+    on: ClipHandler,
 }
 
 impl ClipGrid {
-    pub fn new(palette: Palette, tiles: Vec<ClipTile>) -> Self {
-        Self {
-            palette,
-            tiles,
-            selected: None,
-            said: None,
-            can_undo: false,
-            on_pick: None,
-            on_action: None,
-        }
-    }
-    /// The picked picture's line, such as "Copied at 14:02".
-    pub fn selected(mut self, line: Option<String>) -> Self {
-        self.selected = line;
-        self
-    }
-    pub fn said(mut self, said: Option<String>) -> Self {
-        self.said = said;
-        self
-    }
-    pub fn can_undo(mut self, can: bool) -> Self {
-        self.can_undo = can;
-        self
-    }
-    pub fn on_pick(mut self, f: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
-        self.on_pick = Some(Rc::new(f));
-        self
-    }
-    pub fn on_action(mut self, f: impl Fn(&ClipAction, &mut Window, &mut App) + 'static) -> Self {
-        self.on_action = Some(Rc::new(f));
-        self
+    pub fn new(palette: Palette, tiles: Vec<ClipTile>, on: ClipHandler) -> Self {
+        Self { palette, tiles, on }
     }
 }
 
+/// A picture's height, how narrow it gets, and the room between two, in design px.
+const TILE_PX: f32 = 166.0;
+const TILE_MIN_W_PX: f32 = 250.0;
+const TILE_GAP_PX: f32 = 14.0;
+/// The ring round a picked one: how thick, and how far outside.
+const RING_PX: f32 = 2.0;
+const RING_OUT_PX: f32 = 4.0;
+
 impl RenderOnce for ClipGrid {
-    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pal = self.palette;
-        let act = self.on_action.clone();
-        let button = |id: &'static str, label: &'static str, kind: ButtonKind, a: ClipAction| {
-            let f = act.clone();
-            Button::new(id, label, pal)
-                .kind(kind)
-                .when_some(f, |b, f| b.on_click(move |_, w, cx| f(&a, w, cx)))
-        };
-
-        // The line above the grid: the picked picture's actions, or what just happened.
-        let mut bar = div()
-            .w_full()
-            .min_h(theme::r(36.0))
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap(theme::s8())
-            .text_token(theme::BODY)
-            .text_color(pal.muted);
-        if let Some(line) = &self.selected {
-            bar = bar
-                .child(
-                    div()
-                        .mr(theme::s8())
-                        .text_color(pal.text)
-                        .child(SharedString::from(line.clone())),
-                )
-                .child(button(
-                    "clip-markup",
-                    "Mark up",
-                    ButtonKind::Main,
-                    ClipAction::MarkUp,
-                ))
-                .child(button(
-                    "clip-copy",
-                    "Copy again",
-                    ButtonKind::Default,
-                    ClipAction::Copy,
-                ))
-                .child(button(
-                    "clip-remove",
-                    "Remove",
-                    ButtonKind::Quiet,
-                    ClipAction::Remove,
-                ));
-        } else if let Some(s) = &self.said {
-            bar = bar.child(SharedString::from(s.clone()));
-            if self.can_undo {
-                bar = bar.child(button(
-                    "clip-undo",
-                    "Undo",
-                    ButtonKind::Quiet,
-                    ClipAction::Undo,
-                ));
+        let width = theme::layout_width(window) - 2.0 * theme::PAGE_EDGE_PX;
+        let mut days: Vec<(SharedString, Vec<AnyElement>)> = Vec::new();
+        for t in self.tiles {
+            let day = t.day.clone();
+            let cell = tile(t, &self.on, pal, window, cx);
+            match days.last_mut() {
+                Some((d, cells)) if *d == day => cells.push(cell),
+                _ => days.push((day, vec![cell])),
             }
-        } else {
-            bar = bar.child("Pick a picture to mark it up, copy it again or remove it.");
         }
-
-        let mut col = div()
+        div()
             .w_full()
             .flex()
             .flex_col()
-            .gap(theme::s16())
-            .child(bar);
-        let mut day: Option<SharedString> = None;
-        let mut grid = div()
-            .w_full()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .gap(theme::s12());
-        for (i, t) in self.tiles.into_iter().enumerate() {
-            if day.as_ref() != Some(&t.day) {
-                if day.is_some() {
-                    col = col.child(grid);
-                    grid = div()
-                        .w_full()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .gap(theme::s12());
-                }
-                col = col.child(
-                    div()
-                        .text_token(theme::SMALL_MEDIUM)
-                        .text_color(pal.muted)
-                        .child(t.day.clone()),
-                );
-                day = Some(t.day.clone());
-            }
-            let f = self.on_pick.clone();
-            let name = t.name.clone();
-            grid = grid.child(
+            .gap(theme::r(26.0))
+            .children(days.into_iter().map(|(day, cells)| {
                 div()
-                    .id(ElementId::NamedInteger("clip".into(), i as u64))
-                    .w(px(232.))
-                    .h(px(146.))
-                    .rounded(theme::r_card())
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(theme::r(11.0))
+                    .child(
+                        div()
+                            .text_token(theme::BODY_MEDIUM)
+                            .text_color(pal.muted)
+                            .child(day),
+                    )
+                    .child(grid(cells, TILE_MIN_W_PX, width, TILE_GAP_PX, false))
+            }))
+            // Room for the bar over the last row.
+            .child(div().h(theme::r(64.0)))
+    }
+}
+
+fn tile(
+    t: ClipTile,
+    on: &ClipHandler,
+    pal: Palette,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let id = ElementId::Name(format!("clip-{}", t.name).into());
+    let (h, on_hover) = motion::hover(id.clone(), window, cx);
+    let light = theme::on_picture();
+    let line = theme::hairline(window);
+    let (pick, name) = (on.clone(), t.name.clone());
+    // What a click on these words does to this one picture; the picture isn't picked by it.
+    let word = |label: &'static str, does: ClipAction, window: &mut Window, cx: &mut App| {
+        let id = ElementId::Name(format!("clip-{label}-{}", t.name).into());
+        let (wh, on_hover) = motion::hover(id.clone(), window, cx);
+        let on = on.clone();
+        div()
+            .id(id)
+            .px(theme::r(9.0))
+            .py(theme::r(4.0))
+            .rounded(theme::r_ctl())
+            .bg(light.opacity(0.2 * wh))
+            .on_hover(on_hover)
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                on(&does, window, cx)
+            })
+            .child(label)
+    };
+    let foot = (h > 0.0).then(|| {
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .h(theme::r(74.0))
+            .opacity(h)
+            .bg(theme::foot_fade())
+            .pl(theme::s12())
+            .pr(theme::r(5.0))
+            .pb(theme::r(6.0))
+            .flex()
+            .items_end()
+            .text_token(theme::SMALL_MEDIUM)
+            .text_color(light)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .py(theme::r(4.0))
                     .overflow_hidden()
-                    .cursor_pointer()
-                    .border(if t.selected {
-                        px(2.)
-                    } else {
-                        theme::hairline(window)
-                    })
-                    .border_color(if t.selected {
-                        pal.accent
-                    } else {
-                        pal.line_strong
-                    })
-                    .bg(pal.surface_hi)
-                    .child(img(t.thumb).size_full().object_fit(ObjectFit::Cover))
-                    .tooltip({
-                        let when = t.when.clone();
-                        move |_, cx| crate::components::tooltip_view(&when, None, pal, cx)
-                    })
-                    .when_some(f, |el, f| el.on_click(move |_, w, cx| f(&name, w, cx))),
-            );
-        }
-        if day.is_some() {
-            col = col.child(grid);
-        }
-        col
+                    .whitespace_nowrap()
+                    .text_color(light.opacity(0.82))
+                    .child(SharedString::from(t.when.clone())),
+            )
+            .child(word(
+                "Copy",
+                ClipAction::CopyOne(t.name.clone()),
+                window,
+                cx,
+            ))
+            .child(word(
+                "Draw on it",
+                ClipAction::DrawOn(t.name.clone()),
+                window,
+                cx,
+            ))
+    });
+    // A tick when it's picked; a ring to tick while it's pointed at.
+    let tick = (t.picked || h > 0.0).then(|| {
+        div()
+            .absolute()
+            .top(theme::r(9.0))
+            .right(theme::r(9.0))
+            .size(theme::r(24.0))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .map(|el| {
+                if t.picked {
+                    el.bg(pal.accent).child(
+                        svg()
+                            .path(assets::CHECK)
+                            .size(theme::r(13.0))
+                            .text_color(pal.on_accent),
+                    )
+                } else {
+                    el.opacity(h)
+                        .bg(theme::over_photo())
+                        .border(theme::r(1.5))
+                        .border_color(light.opacity(0.85))
+                }
+            })
+    });
+    keyboard_target(div().id(id), pal, window)
+        .relative()
+        .w_full()
+        .h(theme::r(TILE_PX))
+        .cursor_pointer()
+        .on_hover(on_hover)
+        .on_click(move |ev, window, cx| {
+            let upto = ev.modifiers().shift;
+            pick(&ClipAction::Pick(name.clone(), upto), window, cx)
+        })
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(theme::r_card())
+                .bg(pal.surface_hi)
+                .overflow_hidden()
+                .child(filled_picture(t.thumb, pal.shell, theme::CARD_PX, false))
+                .children(foot)
+                .child(crate::components::things::corners(
+                    pal.shell,
+                    theme::CARD_PX,
+                )),
+        )
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(theme::r_card())
+                .border(line)
+                .border_color(theme::mix(pal.line, pal.line_strong, h)),
+        )
+        .children(tick)
+        .when(t.picked, |el| {
+            el.child(
+                div()
+                    .absolute()
+                    .inset(theme::r(-RING_OUT_PX))
+                    .rounded(theme::r(theme::CARD_PX + RING_OUT_PX))
+                    .border(theme::r(RING_PX))
+                    .border_color(pal.accent),
+            )
+        })
+        .into_any_element()
+}
+
+/// What's done with the pictures picked, floating over the foot of the page, with the menu
+/// one of its buttons opens.
+#[derive(IntoElement)]
+pub struct ClipBar {
+    pub palette: Palette,
+    pub picked: usize,
+    /// The boards or profiles to choose from, and which button it belongs to.
+    pub menu: Option<(ClipAction, Vec<MenuItem>)>,
+    pub on: ClipHandler,
+}
+
+impl RenderOnce for ClipBar {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let pal = self.palette;
+        let on = self.on;
+        let does = |a: ClipAction| {
+            let on = on.clone();
+            move |_: &gpui::ClickEvent, w: &mut Window, cx: &mut App| on(&a, w, cx)
+        };
+        let open = self.menu.as_ref().map(|(a, _)| a.clone());
+        let button = |id: &'static str, label: &'static str, kind: ButtonKind, a: ClipAction| {
+            Button::new(id, label, pal)
+                .kind(kind)
+                .selected(open.as_ref() == Some(&a))
+                .on_click(does(a))
+        };
+        let menu = self.menu.map(|(_, items)| {
+            let on = on.clone();
+            let choose: IndexHandler =
+                Rc::new(move |i: &usize, w, cx| on(&ClipAction::Choose(*i), w, cx));
+            div()
+                .id("clip-menu")
+                .mb(theme::s8())
+                .max_h(theme::r(430.0))
+                .overflow_y_scroll()
+                .occlude()
+                .rounded(theme::r_panel())
+                .shadow(pal.shadow_float(window))
+                .child(ActionMenu::new("clip-menu-items", pal, items).on_select(choose))
+        });
+        let has_menu = menu.is_some();
+        let bar = float_panel(pal, window)
+            .id("clip-bar")
+            .occlude()
+            .p(theme::r(6.0))
+            .pl(theme::s16())
+            .flex()
+            .items_center()
+            .gap(theme::r(6.0))
+            .text_token(theme::BODY_MEDIUM)
+            .text_color(pal.text)
+            .child(
+                div()
+                    .mr(theme::s12())
+                    .whitespace_nowrap()
+                    .child(SharedString::from(format!("{} picked", self.picked))),
+            )
+            .child(button(
+                "clip-board",
+                "Add to board",
+                ButtonKind::Main,
+                ClipAction::Boards,
+            ))
+            .child(button(
+                "clip-copy",
+                "Copy",
+                ButtonKind::Default,
+                ClipAction::Copy,
+            ))
+            .child(button(
+                "clip-reference",
+                "Keep as reference",
+                ButtonKind::Default,
+                ClipAction::References,
+            ))
+            .child(button(
+                "clip-remove",
+                "Delete",
+                ButtonKind::Quiet,
+                ClipAction::Remove,
+            ))
+            .child(button(
+                "clip-done",
+                "Cancel",
+                ButtonKind::Quiet,
+                ClipAction::Done,
+            ));
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_end()
+            .pb(theme::r(26.0))
+            // A press anywhere else closes the menu first.
+            .when(has_menu, |el| {
+                let on = on.clone();
+                el.child(
+                    div()
+                        .id("clip-menu-layer")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_click(move |_, w, cx| on(&ClipAction::CloseMenu, w, cx)),
+                )
+            })
+            .children(menu)
+            .child(bar)
     }
 }

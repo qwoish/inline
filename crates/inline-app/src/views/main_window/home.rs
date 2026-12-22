@@ -1,9 +1,8 @@
 //! Home, the Tools shelf, and every project or profile.
 
-use std::path::PathBuf;
 use std::rc::Rc;
 
-use gpui::{AnyElement, Context, IntoElement, Window, div, prelude::*};
+use gpui::{AnyElement, AppContext, Context, IntoElement, Window, div, prelude::*};
 use inline_core::{FieldKind, NewNote, NewSaved, Note, Target};
 
 use super::{ActivePage, MainWindow};
@@ -11,9 +10,30 @@ use crate::components::things::{Thing, ThingCard, ToolFace, at_the_edges, grid};
 use crate::components::{
     Button, ButtonKind, GoHandler, HomePage, How, PageHeader, PageTop, empty_state, guide_width,
 };
+use crate::first_party::clipboard_view::VaultGeneration;
+use crate::first_party::recorder::ClipsMade;
 use crate::notes_model::words_under;
+use crate::plugin_faces::Faces;
 use crate::tabs::{Address, Kind, ProfileView};
 use crate::theme;
+
+/// What the plugins' cards show, and when it was read.
+#[derive(Default)]
+pub(super) struct FacesUi {
+    shown: Faces,
+    /// The vault's and the recordings' counts it was read at.
+    at: Option<(u64, u64)>,
+    busy: bool,
+}
+
+/// One plugin on the shelf.
+struct ShelfCard {
+    address: Address,
+    name: String,
+    /// One line under its name.
+    about: String,
+    face: ToolFace,
+}
 
 /// What Home shows of the things touched last: the newest four, but no more than two of a
 /// kind while there's something else to show.
@@ -278,7 +298,7 @@ impl MainWindow {
             .shelf()
             .into_iter()
             .take(4)
-            .map(|(a, name, face)| self.tool_card("home", a, name, face, false, cx))
+            .map(|card| self.tool_card("home", card, false, cx))
             .collect();
         HomePage::new(
             self.theme_mode.palette(),
@@ -291,89 +311,149 @@ impl MainWindow {
 
     // ---- Tools ---------------------------------------------------------------------------
 
-    /// Every tool with what its tile shows, the pinned ones first.
-    fn shelf(&self) -> Vec<(Address, String, ToolFace)> {
-        let picture = || self.newest_saved_picture();
-        let mut out: Vec<(Address, String, ToolFace)> = self
+    /// Reads what the plugins' cards show again when the vault or the recordings changed,
+    /// while a page with the cards is showing.
+    pub(super) fn refresh_faces(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.active_page, ActivePage::Home | ActivePage::Tools) || self.faces.busy {
+            return;
+        }
+        let at = (
+            cx.try_global::<VaultGeneration>().map_or(0, |g| g.0),
+            cx.try_global::<ClipsMade>().map_or(0, |m| m.0),
+        );
+        if self.faces.at == Some(at) {
+            return;
+        }
+        self.faces.busy = true;
+        let (vault, thumbs) = (self.vault.clone(), self.thumbs.clone());
+        let task = cx.background_spawn(async move {
+            Faces::read(&vault, &thumbs, &crate::platform::recordings_folder())
+        });
+        cx.spawn(async move |this, cx| {
+            let shown = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.faces.busy = false;
+                this.faces.at = Some(at);
+                if this.faces.shown != shown {
+                    this.faces.shown = shown;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Every plugin with what its card shows, the pinned ones first.
+    fn shelf(&self) -> Vec<ShelfCard> {
+        let mut out: Vec<ShelfCard> = self
             .tool_places()
             .into_iter()
-            .map(|(a, name)| {
-                let face = match &a {
-                    Address::Tool(id) => self.tool_face(id, picture()),
-                    Address::Plugin(id) => self.plugin_face(id, picture()),
-                    _ => ToolFace::Words(String::new()),
+            .map(|(address, name)| {
+                let (face, about) = match &address {
+                    Address::Tool(id) => self.tool_face(id),
+                    Address::Plugin(id) => self.plugin_face(id),
+                    _ => (ToolFace::Words(String::new()), String::new()),
                 };
-                (a, name, face)
+                ShelfCard {
+                    address,
+                    name,
+                    about,
+                    face,
+                }
             })
             .collect();
-        out.sort_by_key(|(a, _, _)| !self.settings.bookmarked(&a.to_string()));
+        out.sort_by_key(|c| !self.settings.bookmarked(&c.address.to_string()));
         out
     }
 
-    /// What a kept tool's tile shows, from what it takes in.
-    fn tool_face(&self, id: &str, picture: Option<PathBuf>) -> ToolFace {
+    /// What a kept tool's card shows, from what it takes in, and its line.
+    fn tool_face(&self, id: &str) -> (ToolFace, String) {
         let Some(p) = self.tools.plugins.iter().find(|p| p.id == id) else {
-            return ToolFace::Words(String::new());
+            return (ToolFace::Words(String::new()), String::new());
         };
-        if let Some((from, to)) = &p.example {
-            return ToolFace::Example(from.clone(), to.clone());
-        }
         let fields = || p.actions.iter().flat_map(|a| &a.fields);
-        if let Some(f) = fields().find(|f| f.kind == FieldKind::Colour)
-            && let Some(hex) = &f.default
-            && let Some(colour) = crate::components::read_colour(hex)
-        {
-            return ToolFace::Colour(colour, hex.to_uppercase());
-        }
-        if fields().any(|f| f.kind == FieldKind::Range) {
-            return ToolFace::Film;
-        }
-        if fields().any(|f| f.kind == FieldKind::File) {
-            return ToolFace::Sizes(picture);
-        }
-        ToolFace::Words(p.about.clone())
+        let colour = fields()
+            .find(|f| f.kind == FieldKind::Colour)
+            .and_then(|f| {
+                let hex = f.default.as_ref()?;
+                Some((crate::components::read_colour(hex)?, hex.to_uppercase()))
+            });
+        let face = if let Some((from, to)) = &p.example {
+            ToolFace::Example(from.clone(), to.clone())
+        } else if let Some((colour, hex)) = colour {
+            ToolFace::Colour(colour, hex)
+        } else if fields().any(|f| f.kind == FieldKind::Range) {
+            ToolFace::Film
+        } else if fields().any(|f| f.kind == FieldKind::File) {
+            ToolFace::Sizes(self.newest_saved_picture())
+        } else {
+            return (ToolFace::Words(p.about.clone()), String::new());
+        };
+        (face, p.about.clone())
     }
 
-    fn plugin_face(&self, id: &str, picture: Option<PathBuf>) -> ToolFace {
-        if id == crate::first_party::markup::ID
-            && let Some(path) = picture
-        {
-            return ToolFace::Picture(path);
+    fn plugin_face(&self, id: &str) -> (ToolFace, String) {
+        use crate::first_party::{accounts, clipboard_view, markup, recorder, unmade};
+        let with = |face, about: &str| (face, about.to_string());
+        let shown = &self.faces.shown;
+        match id {
+            accounts::ID if !shown.accounts.is_empty() => with(
+                ToolFace::Keys(
+                    shown
+                        .accounts
+                        .iter()
+                        .map(|a| (a.name.clone(), a.site.clone(), a.email.clone()))
+                        .collect(),
+                ),
+                "Which account you have where",
+            ),
+            markup::ID => with(
+                ToolFace::Snip(self.newest_saved_picture().or(shown.dunes.clone())),
+                "Cut a piece of the screen, draw on it",
+            ),
+            clipboard_view::ID => with(
+                ToolFace::Fan(shown.copies.clone()),
+                "Every picture you copied",
+            ),
+            recorder::ID => with(
+                ToolFace::Recording(shown.recording.clone(), shown.length.clone()),
+                "Your screen, without the apps you hide",
+            ),
+            unmade::ID => with(
+                ToolFace::Struck(shown.arch.clone(), "made with AI"),
+                "Takes the hidden AI label out of a picture",
+            ),
+            _ => {
+                let about = self
+                    .tier2
+                    .iter()
+                    .map(|r| r.info())
+                    .find(|i| i.id == id)
+                    .map_or("", |i| i.about);
+                with(ToolFace::Words(about.into()), "")
+            }
         }
-        if id == crate::first_party::clipboard_view::ID {
-            return ToolFace::Stack;
-        }
-        if id == crate::first_party::knock_tab::ID {
-            return match &self.tools.knock_waiting {
-                Some(_) => ToolFace::Example("Knock".into(), "An agent wants the mouse".into()),
-                None => ToolFace::Words("No agent wants the mouse.".into()),
-            };
-        }
-        let about = self
-            .tier2
-            .iter()
-            .map(|r| r.info())
-            .find(|i| i.id == id)
-            .map_or("", |i| i.about);
-        ToolFace::Words(about.into())
     }
 
     fn tool_card(
         &self,
         key: &str,
-        address: Address,
-        name: String,
-        face: ToolFace,
+        card: ShelfCard,
         tall: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let pinned = self.settings.bookmarked(&address.to_string());
+        let pinned = self.settings.bookmarked(&card.address.to_string());
         let view = cx.entity().downgrade();
         ThingCard::new(
             self.theme_mode.palette(),
-            format!("{key}-{address}"),
-            address,
-            Thing::Tool { name, face, pinned },
+            format!("{key}-{}", card.address),
+            card.address,
+            Thing::Tool {
+                name: card.name,
+                about: card.about,
+                face: card.face,
+                pinned,
+            },
         )
         .when(tall, |c| c.tall())
         .on_go(self.go_handler(cx))
@@ -389,12 +469,26 @@ impl MainWindow {
 
     pub(super) fn render_shelf(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let pal = self.theme_mode.palette();
-        let tools: Vec<AnyElement> = self
+        let mut tools: Vec<AnyElement> = self
             .shelf()
             .into_iter()
-            .map(|(a, name, face)| self.tool_card("shelf", a, name, face, true, cx))
+            .map(|card| self.tool_card("shelf", card, true, cx))
             .collect();
         let empty = tools.is_empty();
+        let view = cx.entity().downgrade();
+        tools.push(
+            ThingCard::new(
+                pal,
+                "shelf-new",
+                Address::Tools,
+                Thing::Empty("Make a new one"),
+            )
+            .tall()
+            .on_go(Rc::new(move |_, _, _, cx| {
+                let _ = view.update(cx, |this, cx| this.copy_tool_brief(cx));
+            }))
+            .into_any_element(),
+        );
         let width = theme::layout_width(window) - theme::PAGE_EDGE_PX * 2.0;
         div()
             .w_full()
@@ -421,7 +515,13 @@ impl MainWindow {
                 )
                 .into_any_element()
             } else {
-                grid(tools, 250.0, width, 20.0, false)
+                grid(
+                    tools,
+                    theme::TOOL_CARD_MIN_W_PX,
+                    width,
+                    theme::INSIDE_GAP_PX,
+                    false,
+                )
             }))
             .into_any_element()
     }

@@ -18,6 +18,9 @@ const MONO_500: &[u8] = include_bytes!("../assets/fonts/GeistMono-Medium.ttf");
 // A board's hand fonts, from Excalidraw 0.18.1's package:
 // Excalifont, its hand-drawn default; Nunito (OFL); Comic Shanns (MIT), for code.
 const HAND: &[u8] = include_bytes!("../assets/fonts/Excalifont-Regular.ttf");
+/// Pictures a plugin's card shows until there's one of yours: our own renders, made in Blender.
+pub const PICTURE_DUNES: &[u8] = include_bytes!("../assets/pictures/dunes.webp");
+pub const PICTURE_ARCH: &[u8] = include_bytes!("../assets/pictures/arch.webp");
 const NUNITO: &[u8] = include_bytes!("../assets/fonts/Nunito-Regular.ttf");
 const COMIC_SHANNS: &[u8] = include_bytes!("../assets/fonts/ComicShanns-Regular.ttf");
 
@@ -47,6 +50,8 @@ const ICON_PROFILES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBo
 const ICON_PROJECTS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6a1.75 1.75 0 0 1 1.75-1.75h2.9l1.85 1.9h5.75A1.75 1.75 0 0 1 17 7.9v6.35A1.75 1.75 0 0 1 15.25 16H4.75A1.75 1.75 0 0 1 3 14.25z"/><circle fill="black" cx="13.25" cy="12.25" r="1.5"/></svg>"##;
 const ICON_TOOLS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="5.5" height="5.5" rx="1.5"/><rect x="11" y="3.5" width="5.5" height="5.5" rx="1.5"/><rect x="3.5" y="11" width="5.5" height="5.5" rx="1.5"/><rect fill="black" x="11" y="11" width="5.5" height="5.5" rx="1.5"/></svg>"##;
 const ICON_SETTINGS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8.52 4.49 L8.94 2.47 A7.6 7.6 0 0 1 11.06 2.47 L11.48 4.49 A5.7 5.7 0 0 1 12.85 5.06 L12.85 5.06 L14.57 3.93 A7.6 7.6 0 0 1 16.07 5.43 L14.94 7.15 A5.7 5.7 0 0 1 15.51 8.52 L15.51 8.52 L17.53 8.94 A7.6 7.6 0 0 1 17.53 11.06 L15.51 11.48 A5.7 5.7 0 0 1 14.94 12.85 L14.94 12.85 L16.07 14.57 A7.6 7.6 0 0 1 14.57 16.07 L12.85 14.94 A5.7 5.7 0 0 1 11.48 15.51 L11.48 15.51 L11.06 17.53 A7.6 7.6 0 0 1 8.94 17.53 L8.52 15.51 A5.7 5.7 0 0 1 7.15 14.94 L7.15 14.94 L5.43 16.07 A7.6 7.6 0 0 1 3.93 14.57 L5.06 12.85 A5.7 5.7 0 0 1 4.49 11.48 L4.49 11.48 L2.47 11.06 A7.6 7.6 0 0 1 2.47 8.94 L4.49 8.52 A5.7 5.7 0 0 1 5.06 7.15 L5.06 7.15 L3.93 5.43 A7.6 7.6 0 0 1 5.43 3.93 L7.15 5.06 A5.7 5.7 0 0 1 8.52 4.49Z"/><circle cx="10" cy="10" r="2.4"/></svg>"##;
+/// A quick ring round something, drawn over a picture.
+const ICON_RINGED: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 54" fill="none" stroke="black" stroke-width="3" stroke-linecap="round"><ellipse cx="40" cy="27" rx="35" ry="22.5" transform="rotate(-6 40 27)"/></svg>"##;
 const ICON_PLUS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4.5v11M4.5 10h11"/></svg>"##;
 const ICON_SIDE_LIST: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="14" height="12" rx="2.5"/><path fill="black" d="M5.5 4H8v12H5.5A2.5 2.5 0 0 1 3 13.5v-7A2.5 2.5 0 0 1 5.5 4z"/></svg>"##;
 const ICON_BACK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5 7 10l5 5"/></svg>"##;
@@ -140,6 +145,7 @@ pub const PROJECTS: &str = "icons/projects.svg";
 pub const TOOLS: &str = "icons/tools.svg";
 pub const SETTINGS: &str = "icons/settings.svg";
 pub const PLUS: &str = "icons/plus.svg";
+pub const RINGED: &str = "icons/ringed.svg";
 pub const SIDE_LIST: &str = "icons/side-list.svg";
 pub const BACK: &str = "icons/back.svg";
 pub const COPY: &str = "icons/copy.svg";
@@ -223,6 +229,7 @@ impl AssetSource for InlineAssets {
             TOOLS => Some(ICON_TOOLS),
             SETTINGS => Some(ICON_SETTINGS),
             PLUS => Some(ICON_PLUS),
+            RINGED => Some(ICON_RINGED),
             SIDE_LIST => Some(ICON_SIDE_LIST),
             BACK => Some(ICON_BACK),
             COPY => Some(ICON_COPY),

@@ -564,6 +564,7 @@ impl MainWindow {
     /// Boards that aren't in front let their pictures go; ones no tab shows are closed.
     pub(super) fn tidy_boards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_home_boards(cx);
+        self.refresh_faces(cx);
         self.seen_front_board();
         let front = self.front_slug();
         let in_tabs: HashSet<String> = self

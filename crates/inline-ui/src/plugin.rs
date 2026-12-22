@@ -66,6 +66,15 @@ pub trait Plugin: Sized + 'static {
     }
     /// Takes away what [`Plugin::over`] shows.
     fn close_over(&mut self, _cx: &mut Context<Self>) {}
+    /// What floats over the foot of its page, such as what to do with the things picked on it.
+    fn float(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<AnyElement> {
+        None
+    }
+    /// A key pressed on its page while nothing else has it, by its name: `escape`, `delete`.
+    /// `false` when it has no use for it.
+    fn key(&mut self, _key: &str, _cx: &mut Context<Self>) -> bool {
+        false
+    }
     /// Files dropped on its page. `false` when it has no use for them.
     fn dropped(&mut self, _files: &[PathBuf], _cx: &mut Context<Self>) -> bool {
         false
@@ -116,6 +125,8 @@ pub trait Running {
     fn top(&self, window: &mut Window, cx: &mut App) -> Top;
     fn over(&self, window: &mut Window, cx: &mut App) -> Option<AnyElement>;
     fn close_over(&self, cx: &mut App);
+    fn float(&self, window: &mut Window, cx: &mut App) -> Option<AnyElement>;
+    fn key(&self, key: &str, cx: &mut App) -> bool;
     fn wide(&self) -> bool;
     fn dropped(&self, files: &[PathBuf], cx: &mut App) -> bool;
     fn unsaved(&self, cx: &App) -> Option<String>;
@@ -170,6 +181,27 @@ impl<P: Plugin> Running for Started<P> {
             .update(cx, |p, cx| contain(id, || p.over(window, cx)))
             .ok()
             .flatten()
+    }
+
+    fn float(&self, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        let id = P::info().id;
+        if stopped(id).is_some() {
+            return None;
+        }
+        self.entity
+            .update(cx, |p, cx| contain(id, || p.float(window, cx)))
+            .ok()
+            .flatten()
+    }
+
+    fn key(&self, key: &str, cx: &mut App) -> bool {
+        let id = P::info().id;
+        if stopped(id).is_some() {
+            return false;
+        }
+        self.entity
+            .update(cx, |p, cx| contain(id, || p.key(key, cx)))
+            .unwrap_or_default()
     }
 
     fn close_over(&self, cx: &mut App) {

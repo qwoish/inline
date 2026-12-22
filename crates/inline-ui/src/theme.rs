@@ -297,9 +297,11 @@ pub struct TextStyleToken {
 }
 
 impl TextStyleToken {
-    /// The size in design px, raised so it never draws under `MIN_TEXT_PX`.
+    /// The size in design px, raised so it never draws under `MIN_TEXT_PX`. Only a style that
+    /// is smaller by itself ([`KEY_NAME`]) may, down to its own size.
     pub fn size_design(self) -> f32 {
-        self.size_px.max(MIN_TEXT_PX / current_drawn_scale())
+        let least = self.size_px.min(MIN_TEXT_PX);
+        self.size_px.max(least / current_drawn_scale())
     }
 
     #[inline]
@@ -379,6 +381,14 @@ pub const TINY: TextStyleToken = TextStyleToken {
     font: SANS,
     size_px: 12.0,
     line_px: 16.0,
+    weight: FontWeight::MEDIUM,
+};
+
+/// The name under an icon in the sidebar's library: the one text under 12, as the user asked.
+pub const KEY_NAME: TextStyleToken = TextStyleToken {
+    font: SANS,
+    size_px: 11.0,
+    line_px: 15.0,
     weight: FontWeight::MEDIUM,
 };
 
@@ -700,6 +710,9 @@ pub const INSIDE_PX: f32 = 168.0;
 pub const INSIDE_MIN_W_PX: f32 = 230.0;
 pub const INSIDE_GAP_PX: f32 = 14.0;
 pub const INSIDE_LETTER_PX: f32 = 72.0;
+/// A plugin's card on the Plugins page: its height, how narrow it gets, the room between.
+pub const TOOL_CARD_PX: f32 = 250.0;
+pub const TOOL_CARD_MIN_W_PX: f32 = 320.0;
 /// The narrowest a place's tile gets on Home.
 pub const PLACE_MIN_W_PX: f32 = 280.0;
 /// A sheet of paper's one round corner.
@@ -843,6 +856,19 @@ pub const VIEWER_PANEL_PX: f32 = 360.0;
 /// Words over a picture, and the dark they sit on.
 pub fn on_picture() -> Hsla {
     rgb(0xFFFFFF).into()
+}
+/// What's left out of a picture being cut.
+pub fn over_photo() -> Hsla {
+    Hsla::from(rgb(0x000000)).opacity(0.44)
+}
+/// Under the words at the foot of a picture that's pointed at.
+pub fn foot_fade() -> gpui::Background {
+    let black = Hsla::from(rgb(0x000000));
+    gpui::linear_gradient(
+        180.0,
+        gpui::linear_color_stop(black.opacity(0.0), 0.0),
+        gpui::linear_color_stop(black.opacity(0.85), 1.0),
+    )
 }
 pub fn under_words() -> gpui::Background {
     let black = Hsla::from(rgb(0x000000));

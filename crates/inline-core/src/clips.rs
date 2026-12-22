@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 
 use crate::store::Change;
-use crate::{Error, Result, Vault};
+use crate::{BoardEdit, BoardEdited, Error, ImageInput, NewNode, NewSaved, Result, Vault, What};
 
 const CLIPS_REL: &str = "plugins/clipboard/data";
 /// The biggest image kept: a screenshot of several 4K screens fits.
@@ -83,21 +83,82 @@ impl Vault {
 
     /// Removes a kept image. Its bytes stay in Inline's history, so it can be undone.
     pub fn remove_clip(&self, name: &str) -> Result<()> {
-        if clip(self, name).is_none() {
+        self.remove_clips(&[name]).map(|_| ())
+    }
+
+    /// Removes several at once, as one change: its id, which one Undo takes back.
+    pub fn remove_clips(&self, names: &[&str]) -> Result<String> {
+        if let Some(gone) = names.iter().find(|n| clip(self, n).is_none()) {
             return Err(Error::NotFound(format!(
-                "There's no kept image called {name}."
+                "There's no kept image called {gone}."
             )));
+        }
+        if names.is_empty() {
+            return Err(Error::Invalid("Pick a picture first.".into()));
         }
         let lock = self.write_lock()?;
         self.commit_locked(
             &lock,
             "remove_clip",
             vec![],
-            vec![format!("clip:{name}")],
-            vec![Change::delete(format!("{CLIPS_REL}/{name}"))],
+            names.iter().map(|n| format!("clip:{n}")).collect(),
+            names
+                .iter()
+                .map(|n| Change::delete(format!("{CLIPS_REL}/{n}")))
+                .collect(),
             None,
-        )?;
-        Ok(())
+        )
+    }
+
+    /// Puts copied pictures on a board: each is kept in Saved, so it stays there when the
+    /// copy goes, and they stand in rows under what's on the board already. The board's own
+    /// change can be undone at once.
+    pub fn clips_to_board(&self, names: &[&str], board: &str) -> Result<BoardEdited> {
+        const HIGH: f64 = 240.0;
+        const ROW: f64 = 1200.0;
+        const GAP: f64 = 24.0;
+        let on = self.find_board(board)?;
+        let left = on.nodes.iter().map(|n| n.x).min().unwrap_or(0) as f64;
+        let under = on.nodes.iter().map(|n| n.bottom()).max();
+        let (mut x, mut y) = (left, under.map_or(0.0, |b| b as f64 + 50.0));
+        let mut adds = Vec::new();
+        for name in names {
+            let c = clip(self, name)
+                .ok_or_else(|| Error::NotFound(format!("There's no kept image called {name}.")))?;
+            let (w, h) = crate::markup::image_size(&c.path).unwrap_or((4, 3));
+            let wide = (HIGH * w.max(1) as f64 / h.max(1) as f64).clamp(80.0, 640.0);
+            let saved = self.save_clip(&c)?;
+            if x > left && x + wide > left + ROW {
+                (x, y) = (left, y + HIGH + GAP);
+            }
+            adds.push(BoardEdit::Add(
+                NewNode::new(What::Item(saved.id))
+                    .at(x, y)
+                    .size(wide, wide * h.max(1) as f64 / w.max(1) as f64),
+            ));
+            x += wide + GAP;
+        }
+        self.edit_board(&on.slug, adds)
+    }
+
+    /// Keeps a copied picture in Saved, named by when it was copied.
+    pub fn save_clip(&self, clip: &Clip) -> Result<crate::Saved> {
+        self.save_item(NewSaved {
+            title: Some(clip.title()),
+            image: Some(ImageInput::Path(clip.path.clone())),
+            ..Default::default()
+        })
+    }
+}
+
+impl Clip {
+    /// What it's called once it's kept somewhere: `Copied 2026-12-17 09.42`, in UTC.
+    pub fn title(&self) -> String {
+        format!(
+            "Copied {} {}",
+            &self.at[..10],
+            self.at[11..16].replace(':', ".")
+        )
     }
 }
 

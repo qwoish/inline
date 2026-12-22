@@ -16,7 +16,7 @@ use crate::components::{GoHandler, GoMenuHandler, goes_to, keyboard_target, moti
 use crate::tabs::Address;
 use crate::theme::{self, Palette, TextStyled, ThemeMode};
 
-/// What a tool's tile shows, so you pick it by what it does rather than by its name.
+/// What a plugin's card shows above its name, so you pick it by what it does.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ToolFace {
     /// What goes in, large, and what comes out under it: `5 ft`, `152.4 cm`.
@@ -26,9 +26,16 @@ pub enum ToolFace {
     Sizes(Option<PathBuf>),
     /// A strip of film.
     Film,
-    /// Copies on top of each other.
-    Stack,
-    Picture(PathBuf),
+    /// Pictures fanned out like photos, drawn as one; without it, empty sheets.
+    Fan(Option<PathBuf>),
+    /// Your accounts as keys, each with its name, site and email.
+    Keys(Vec<(String, String, String)>),
+    /// A piece of a picture being cut out, with something ringed on it.
+    Snip(Option<PathBuf>),
+    /// A recording, and how long it is.
+    Recording(Option<PathBuf>, String),
+    /// A picture with a label that's struck out.
+    Struck(Option<PathBuf>, &'static str),
     /// What it does, in words.
     Words(String),
 }
@@ -77,11 +84,15 @@ pub enum Thing {
         picture: Option<PathBuf>,
         site: Option<String>,
     },
+    /// A plugin: what it does shown edge to edge, going dark towards its name.
     Tool {
         name: String,
+        about: String,
         face: ToolFace,
         pinned: bool,
     },
+    /// The place of one that isn't there yet.
+    Empty(&'static str),
 }
 
 type StarHandler = Rc<dyn Fn(&Address, &mut Window, &mut App) + 'static>;
@@ -364,9 +375,6 @@ impl RenderOnce for ThingCard {
                 when,
                 picture,
             } => {
-                // By day a card without a picture stays light, and its words dark.
-                let faded = picture.is_some() || pal.mode == ThemeMode::Night;
-                let words = if faded { theme::on_picture() } else { pal.text };
                 let letter = picture.is_none().then(|| {
                     let first: String = title.chars().take(1).collect();
                     div()
@@ -380,71 +388,19 @@ impl RenderOnce for ThingCard {
                         .text_size(theme::r(theme::INSIDE_LETTER_PX))
                         .text_color(pal.muted.opacity(0.45))
                         .child(SharedString::from(first.to_uppercase()))
+                        .into_any_element()
                 });
-                shell
-                    .relative()
-                    .h(theme::r(theme::INSIDE_PX))
-                    .overflow_hidden()
-                    .rounded(theme::r_card())
-                    .bg(pal.surface_hi)
-                    .children(letter)
-                    .when_some(picture, |el, path| {
-                        el.child(
-                            img(path)
-                                .absolute()
-                                .inset_0()
-                                .size_full()
-                                .object_fit(ObjectFit::Cover),
-                        )
-                    })
-                    .when(faded, |el| {
-                        el.child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .bg(theme::under_words())
-                                .opacity(1.0 - h * 0.18),
-                        )
-                    })
-                    .child(corners(pal.shell, theme::CARD_PX))
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .rounded(theme::r_card())
-                            .border(line)
-                            .border_color(theme::mix(words.opacity(0.1), words.opacity(0.28), h)),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(theme::s16())
-                            .right(theme::s16())
-                            .bottom(theme::s12())
-                            .flex()
-                            .flex_col()
-                            .gap(theme::r(2.0))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .overflow_hidden()
-                                    .line_clamp(1)
-                                    .text_ellipsis()
-                                    .text_token(theme::LEAD_STRONG)
-                                    .text_color(words)
-                                    .child(SharedString::from(title)),
-                            )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .overflow_hidden()
-                                    .line_clamp(2)
-                                    .text_ellipsis()
-                                    .text_token(theme::SMALL)
-                                    .text_color(words.opacity(0.82))
-                                    .child(SharedString::from(when)),
-                            ),
-                    )
+                let card = Faded {
+                    height: theme::INSIDE_PX,
+                    picture,
+                    over: letter,
+                    lit: false,
+                    title,
+                    words: when,
+                    lines: 2,
+                    end: None,
+                };
+                card.on(shell, h, pal, window)
             }
             Thing::Saved {
                 title,
@@ -515,10 +471,17 @@ impl RenderOnce for ThingCard {
                         )
                     })
             }
-            Thing::Tool { name, face, pinned } => {
+            Thing::Tool {
+                name,
+                about,
+                face,
+                pinned,
+            } => {
                 let star_id = ElementId::Name(format!("star-{}", self.key).into());
                 let (sh, on_star_hover) = motion::hover(star_id.clone(), window, cx);
                 let at = self.address.clone();
+                let picture = face.picture();
+                let ink = Faded::ink(picture.is_some(), pal);
                 let star = self.star.map(|f| {
                     div()
                         .id(star_id)
@@ -542,62 +505,199 @@ impl RenderOnce for ThingCard {
                                     assets::BOOKMARK
                                 })
                                 .size(theme::icon_small())
-                                .text_color(theme::mix(pal.muted, pal.text, sh)),
+                                .text_color(ink.opacity(0.7 + 0.3 * sh)),
                         )
                 });
-                shell
-                    .flex()
-                    .flex_col()
-                    .child(tool_face(face, self.tall, edge, pal, window))
-                    .child(
-                        div()
-                            .px(theme::s4())
-                            .pt(theme::s8())
-                            .flex()
-                            .items_center()
-                            .text_token(theme::BODY_MEDIUM)
-                            .text_color(pal.text)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(SharedString::from(name)),
-                            )
-                            .children(star),
-                    )
+                let height = if self.tall {
+                    theme::TOOL_CARD_PX
+                } else {
+                    theme::INSIDE_PX
+                };
+                let card = Faded {
+                    height,
+                    lit: !matches!(face, ToolFace::Snip(_) | ToolFace::Colour(..)),
+                    over: Some(tool_face(face, height, pal, window)),
+                    picture,
+                    title: name,
+                    words: about,
+                    lines: if self.tall { 2 } else { 1 },
+                    end: star.map(IntoElement::into_any_element),
+                };
+                card.on(shell, h, pal, window)
             }
+            Thing::Empty(says) => shell
+                .h(theme::r(if self.tall {
+                    theme::TOOL_CARD_PX
+                } else {
+                    theme::INSIDE_PX
+                }))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(theme::r_card())
+                .border(line)
+                .border_color(edge)
+                .text_token(theme::BODY_MEDIUM)
+                .text_color(theme::mix(pal.muted, pal.text, h))
+                .child(says),
         };
         goes_to(el, self.address, self.open, self.menu)
     }
 }
 
-fn tool_face(
-    face: ToolFace,
-    tall: bool,
-    edge: Hsla,
-    pal: Palette,
-    window: &Window,
-) -> impl IntoElement {
+/// A card that's all picture, going dark towards its name at the bottom.
+struct Faded {
+    height: f32,
+    picture: Option<PathBuf>,
+    /// Drawn on the picture, under the dark, or over it when it's lit.
+    over: Option<AnyElement>,
+    lit: bool,
+    title: String,
+    words: String,
+    /// The most lines the words take.
+    lines: usize,
+    /// At the end of the name's line.
+    end: Option<AnyElement>,
+}
+
+impl Faded {
+    /// By day a card without a picture stays light, and its words dark.
+    fn dark(pictured: bool, pal: Palette) -> bool {
+        pictured || pal.mode == ThemeMode::Night
+    }
+
+    fn ink(pictured: bool, pal: Palette) -> Hsla {
+        if Self::dark(pictured, pal) {
+            theme::on_picture()
+        } else {
+            pal.text
+        }
+    }
+
+    fn on(
+        self,
+        shell: gpui::Stateful<gpui::Div>,
+        h: f32,
+        pal: Palette,
+        window: &Window,
+    ) -> gpui::Stateful<gpui::Div> {
+        let pictured = self.picture.is_some();
+        let words = Self::ink(pictured, pal);
+        let (under, over) = if self.lit {
+            (None, self.over)
+        } else {
+            (self.over, None)
+        };
+        shell
+            .relative()
+            .h(theme::r(self.height))
+            .overflow_hidden()
+            .rounded(theme::r_card())
+            .bg(pal.surface_hi)
+            .when_some(self.picture, |el, path| {
+                el.child(
+                    img(path)
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Cover),
+                )
+            })
+            .children(under)
+            .when(Self::dark(pictured, pal), |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bg(theme::under_words())
+                        .opacity(1.0 - h * 0.18),
+                )
+            })
+            .children(over)
+            .child(corners(pal.shell, theme::CARD_PX))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(theme::r_card())
+                    .border(theme::hairline(window))
+                    .border_color(theme::mix(words.opacity(0.1), words.opacity(0.28), h)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(theme::s16())
+                    .right(theme::s16())
+                    .bottom(theme::s12())
+                    .flex()
+                    .flex_col()
+                    .gap(theme::r(2.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .line_clamp(1)
+                                    .text_ellipsis()
+                                    .text_token(theme::LEAD_STRONG)
+                                    .text_color(words)
+                                    .child(SharedString::from(self.title)),
+                            )
+                            .children(self.end),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .overflow_hidden()
+                            .line_clamp(self.lines)
+                            .text_ellipsis()
+                            .text_token(theme::SMALL)
+                            .text_color(words.opacity(0.82))
+                            .child(SharedString::from(self.words)),
+                    ),
+            )
+    }
+}
+
+impl ToolFace {
+    /// The picture that fills the card, if it's one of those.
+    fn picture(&self) -> Option<PathBuf> {
+        match self {
+            Self::Snip(p) | Self::Recording(p, _) | Self::Struck(p, _) => p.clone(),
+            _ => None,
+        }
+    }
+}
+
+/// What's drawn on a plugin's card, above its name. `height` is the card's.
+fn tool_face(face: ToolFace, height: f32, pal: Palette, window: &Window) -> AnyElement {
     let line = theme::hairline(window);
-    let height = if tall {
-        theme::face_height()
-    } else {
-        theme::face_height_small()
+    // The words' part of the card is left free.
+    let room = height - if height < 200.0 { 66.0 } else { 58.0 };
+    let area = div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .h(theme::r(room));
+    let middle = || {
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(theme::r(room))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .px(theme::s16())
     };
-    let tile = div()
-        .relative()
-        .w_full()
-        .h(height)
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .overflow_hidden()
-        .rounded(theme::r_card())
-        .border(line)
-        .border_color(edge)
-        .bg(pal.well);
     // A sheet with a hairline, for the faces drawn from plain shapes.
     let sheet = |on: bool| {
         div()
@@ -608,9 +708,148 @@ fn tool_face(
             .bg(if on { pal.control } else { pal.surface })
     };
     let at = |share: f32| gpui::relative(share);
+    // A small raised key lying on the picture.
+    let tag = || {
+        div()
+            .absolute()
+            .top(theme::r(14.0))
+            .px(theme::r(11.0))
+            .py(theme::r(5.0))
+            .flex()
+            .items_center()
+            .gap(theme::s8())
+            .rounded(theme::r_ctl())
+            .bg(pal.raised_big())
+            .shadow(pal.shadow_raised(window))
+            .text_token(theme::BODY_MEDIUM)
+            .text_color(pal.text)
+            .whitespace_nowrap()
+    };
     match face {
-        ToolFace::Example(from, to) => tile
-            .px(theme::s16())
+        ToolFace::Keys(accounts) => {
+            let small = height < 200.0;
+            let (key_h, step, first) = if small {
+                (38.0, 33.0, 14.0)
+            } else {
+                (47.0, 39.0, 28.0)
+            };
+            let most = if small { 2 } else { 3 };
+            area.children(accounts.into_iter().take(most).enumerate().map(
+                |(i, (name, site, email))| {
+                    let i = i as f32;
+                    div()
+                        .absolute()
+                        .left(at(0.08 + 0.145 * i))
+                        .w(at(0.6))
+                        .top(theme::r(first + step * i))
+                        .h(theme::r(key_h))
+                        .px(theme::s12())
+                        .flex()
+                        .items_center()
+                        .gap(theme::r(11.0))
+                        .rounded(theme::r(10.0))
+                        .bg(pal.raised_big())
+                        .shadow(pal.shadow_raised(window))
+                        .overflow_hidden()
+                        .child(crate::components::account_keys::account_logo(
+                            &name, &site, 18.0, pal,
+                        ))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .max_w_full()
+                                .text_token(theme::BODY_MEDIUM)
+                                .text_color(pal.text)
+                                .whitespace_nowrap()
+                                .child(SharedString::from(name)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .line_clamp(1)
+                                .text_ellipsis()
+                                .text_token(theme::SMALL)
+                                .text_color(pal.muted)
+                                .child(SharedString::from(email)),
+                        )
+                },
+            ))
+        }
+        ToolFace::Snip(_) => {
+            // The piece being cut out stays bright; the rest goes a little dark.
+            let (l, w) = (0.28, 0.46);
+            let (t, tall) = (height * 0.14, height * 0.39);
+            let shade = || div().absolute().bg(theme::over_photo());
+            // Over the whole card, so it ends nowhere on the picture.
+            area.h_full()
+                .child(shade().left_0().w(at(l)).top_0().bottom_0())
+                .child(shade().left(at(l + w)).right_0().top_0().bottom_0())
+                .child(
+                    shade()
+                        .left(at(l))
+                        .right(at(1.0 - l - w))
+                        .top_0()
+                        .h(theme::r(t)),
+                )
+                .child(
+                    shade()
+                        .left(at(l))
+                        .right(at(1.0 - l - w))
+                        .top(theme::r(t + tall))
+                        .bottom_0(),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(at(l))
+                        .right(at(1.0 - l - w))
+                        .top(theme::r(t))
+                        .h(theme::r(tall))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .border(theme::r(2.0))
+                        .border_dashed()
+                        .border_color(theme::on_picture())
+                        .child(
+                            svg()
+                                .path(assets::RINGED)
+                                .w(theme::r(tall * 0.92))
+                                .h(theme::r(tall * 0.62))
+                                .text_color(pal.badge),
+                        ),
+                )
+        }
+        ToolFace::Recording(_, length) => area.when(!length.is_empty(), |el| {
+            el.child(
+                tag()
+                    .left(theme::r(14.0))
+                    .child(div().size(theme::r(9.0)).rounded_full().bg(pal.badge))
+                    .child(SharedString::from(length)),
+            )
+        }),
+        ToolFace::Struck(_, label) => area.child(
+            tag()
+                .right(theme::r(14.0))
+                .child(div().line_through().child(label)),
+        ),
+        // Small, it stays clear of the name.
+        ToolFace::Fan(Some(path)) => area
+            .pt(theme::s8())
+            .when(height < 200.0, |el| el.h(theme::r(room - 12.0)))
+            .child(img(path).size_full().object_fit(ObjectFit::Contain)),
+        ToolFace::Fan(None) => {
+            area.children([(0.2, 0.2), (0.27, 0.31), (0.34, 0.42)].map(|(left, top)| {
+                sheet(left > 0.3)
+                    .left(at(left))
+                    .top(at(top))
+                    .w(at(0.44))
+                    .h(at(0.46))
+            }))
+        }
+        ToolFace::Example(from, to) => middle()
             .child(
                 div()
                     .max_w_full()
@@ -627,90 +866,87 @@ fn tool_face(
                     .truncate()
                     .child(SharedString::from(to)),
             ),
-        ToolFace::Colour(colour, name) => tile.bg(colour).child(
-            div()
-                .text_token(theme::TITLE)
-                .text_color(pal.ink_on(colour))
-                .child(SharedString::from(name)),
-        ),
-        ToolFace::Sizes(Some(path)) => tile
+        ToolFace::Colour(colour, name) => div()
+            .absolute()
+            .inset_0()
+            .bg(colour)
+            .flex()
+            .flex_col()
+            .items_center()
+            .pt(theme::r(room * 0.42))
+            .child(
+                div()
+                    .text_token(theme::TITLE)
+                    .text_color(pal.ink_on(colour))
+                    .child(SharedString::from(name)),
+            ),
+        ToolFace::Sizes(Some(path)) => area
             .child(
                 div()
                     .absolute()
-                    .left(at(0.16))
-                    .bottom(at(0.16))
-                    .w(at(0.66))
-                    .h(at(0.68))
+                    .left(at(0.2))
+                    .top(at(0.14))
+                    .w(at(0.6))
+                    .h(at(0.76))
                     .opacity(0.45)
-                    .child(filled_picture(path.clone(), pal.well, theme::SEG_PX, false)),
+                    .child(filled_picture(
+                        path.clone(),
+                        pal.surface_hi,
+                        theme::SEG_PX,
+                        false,
+                    )),
             )
             .child(
                 div()
                     .absolute()
-                    .left(at(0.16))
-                    .bottom(at(0.16))
-                    .w(at(0.3))
-                    .h(at(0.31))
+                    .left(at(0.2))
+                    .bottom(at(0.1))
+                    .w(at(0.27))
+                    .h(at(0.34))
                     .rounded(theme::r_seg())
                     .border(theme::seg_gap())
                     .border_color(pal.text)
                     .overflow_hidden()
                     .child(img(path).size_full().object_fit(ObjectFit::Cover)),
             ),
-        ToolFace::Sizes(None) => tile
+        ToolFace::Sizes(None) => area
             .child(
                 sheet(false)
-                    .left(at(0.16))
-                    .bottom(at(0.16))
-                    .w(at(0.66))
-                    .h(at(0.68)),
+                    .left(at(0.2))
+                    .top(at(0.14))
+                    .w(at(0.6))
+                    .h(at(0.76)),
             )
             .child(
                 sheet(true)
-                    .left(at(0.16))
-                    .bottom(at(0.16))
-                    .w(at(0.3))
-                    .h(at(0.31)),
+                    .left(at(0.2))
+                    .bottom(at(0.1))
+                    .w(at(0.27))
+                    .h(at(0.34)),
             ),
-        ToolFace::Film => tile.child(
-            div()
-                .w_full()
-                .flex()
-                .gap(theme::s4())
-                .justify_center()
-                .children((0..5).map(|i| {
-                    div()
-                        .w(theme::film_frame().0)
-                        .h(theme::film_frame().1)
-                        .flex_shrink_0()
-                        .rounded(theme::dab_radius())
-                        .border(line)
-                        .border_color(pal.line_strong)
-                        .bg(theme::mix(pal.surface, pal.control_hi, i as f32 / 4.0))
-                })),
-        ),
-        ToolFace::Stack => tile.children([(0.14, 0.16), (0.23, 0.27), (0.32, 0.38)].map(
-            |(left, top)| {
-                sheet(left > 0.3)
-                    .left(at(left))
-                    .top(at(top))
-                    .w(at(0.54))
-                    .h(at(0.46))
-            },
+        ToolFace::Film => middle().child(div().flex().gap(theme::s4()).justify_center().children(
+            (0..5).map(|i| {
+                div()
+                    .w(theme::film_frame().0)
+                    .h(theme::film_frame().1)
+                    .flex_shrink_0()
+                    .rounded(theme::dab_radius())
+                    .border(line)
+                    .border_color(pal.line_strong)
+                    .bg(theme::mix(pal.surface, pal.control_hi, i as f32 / 4.0))
+            }),
         )),
-        ToolFace::Picture(path) => {
-            tile.child(filled_picture(path, pal.shell, theme::CARD_PX, false))
-        }
-        ToolFace::Words(words) => tile.px(theme::s20()).child(
+        ToolFace::Words(words) => middle().child(
             div()
                 .text_token(theme::BODY)
                 .text_color(pal.muted)
                 .text_center()
-                .line_clamp(4)
+                .line_clamp(3)
                 .text_ellipsis()
                 .child(SharedString::from(words)),
         ),
     }
+    .into_any_element()
 }
 
 /// A picture that fills its box, with rounded corners. GPUI rounds the whole picture, not the
@@ -730,7 +966,7 @@ pub fn filled_picture(path: PathBuf, behind: Hsla, radius_px: f32, grey: bool) -
 }
 
 /// Rounds what's under it, in the colour behind it.
-fn corners(behind: Hsla, radius_px: f32) -> impl IntoElement {
+pub fn corners(behind: Hsla, radius_px: f32) -> impl IntoElement {
     let ring = theme::CORNER_RING_PX;
     div()
         .absolute()

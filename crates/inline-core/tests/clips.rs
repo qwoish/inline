@@ -48,3 +48,56 @@ fn copied_images_are_kept_once_and_can_be_removed() {
             .contains("no kept image")
     );
 }
+
+#[test]
+fn several_go_at_once_and_come_back_with_one_undo() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = Vault::open(tmp.path()).unwrap().with_agent("app");
+    let names: Vec<String> = (0..3u8)
+        .map(|i| {
+            let mut one = PNG.to_vec();
+            one.push(i);
+            v.keep_clip(&one).unwrap().name
+        })
+        .collect();
+    let two = [names[0].as_str(), names[2].as_str()];
+    let op = v.remove_clips(&two).unwrap();
+    assert_eq!(v.clips().len(), 1);
+    // One that isn't there stops all of it.
+    assert!(v.remove_clips(&[names[1].as_str(), "nope.png"]).is_err());
+    assert_eq!(v.clips().len(), 1);
+    assert!(v.remove_clips(&[]).is_err());
+    v.undo(Some(&op)).unwrap();
+    assert_eq!(v.clips().len(), 3);
+}
+
+#[test]
+fn copied_pictures_stand_beside_each_other_on_a_board() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = Vault::open(tmp.path()).unwrap().with_agent("app");
+    let names: Vec<String> = (0..6u8)
+        .map(|i| {
+            let mut one = PNG.to_vec();
+            one.push(i);
+            v.keep_clip(&one).unwrap().name
+        })
+        .collect();
+    let board = v.new_board("Mech", None, None).unwrap();
+    let some = |r: std::ops::Range<usize>| names[r].iter().map(String::as_str).collect::<Vec<_>>();
+    let on = v.clips_to_board(&some(0..1), &board.slug).unwrap();
+    assert_eq!(on.board.nodes.len(), 1);
+    let on = v.clips_to_board(&some(1..6), &board.slug).unwrap();
+    let nodes = &on.board.nodes;
+    assert_eq!(nodes.len(), 6);
+    for (i, a) in nodes.iter().enumerate() {
+        assert!(a.item.is_some());
+        for b in &nodes[i + 1..] {
+            assert!(!a.overlaps(b.x, b.y, b.w, b.h), "{a:?} {b:?}");
+        }
+    }
+    // They're in Saved too, so clearing the copies leaves the board whole.
+    assert_eq!(v.saved_items().len(), 6);
+    let op = on.op.unwrap();
+    v.undo(Some(&op)).unwrap();
+    assert_eq!(v.find_board(&board.slug).unwrap().nodes.len(), 1);
+}

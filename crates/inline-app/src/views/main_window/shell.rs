@@ -977,11 +977,12 @@ impl MainWindow {
         let base = self.side_groups_in(order.clone(), places.clone());
         let names = self.sidebar_names(window);
         let folded = &self.settings.sidebar_folded;
+        let tile_w = crate::components::sidebar::tile_px(self.sidebar_px(window));
         let landing = self
             .shell
             .side
             .borrow_mut()
-            .land(&base, folded, names, window, cx);
+            .land(&base, folded, names, tile_w, window, cx);
         match landing {
             Some(l) => self.side_groups_in(side::moved(&order, &held, &l.target, l.after), places),
             None => base,

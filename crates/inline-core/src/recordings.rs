@@ -186,6 +186,61 @@ pub fn new_recording(folder: &Path, when: &str) -> Result<PathBuf> {
         .ok_or_else(|| Error::Invalid("There are too many recordings from this minute.".into()))
 }
 
+/// How long an MP4 is, in seconds, from its own header. None when it can't be told.
+pub fn mp4_seconds(path: &Path) -> Option<f64> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut end = file.metadata().ok()?.len();
+    let mut at = 0u64;
+    // Boxes, one after another: a size, a name, what's in it. `moov` holds `mvhd`.
+    for _ in 0..256 {
+        if at + 8 > end {
+            return None;
+        }
+        file.seek(SeekFrom::Start(at)).ok()?;
+        let mut head = [0u8; 16];
+        file.read_exact(&mut head[..8]).ok()?;
+        let name = [head[4], head[5], head[6], head[7]];
+        let short = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as u64;
+        let (start, size) = match short {
+            1 => {
+                file.read_exact(&mut head[8..]).ok()?;
+                (at + 16, u64::from_be_bytes(head[8..].try_into().ok()?))
+            }
+            0 => (at + 8, end - at),
+            n => (at + 8, n),
+        };
+        if size < 8 || at.checked_add(size)? > end {
+            return None;
+        }
+        match &name {
+            b"moov" => (at, end) = (start, at + size),
+            b"mvhd" => {
+                file.seek(SeekFrom::Start(start)).ok()?;
+                let mut b = [0u8; 32];
+                file.read_exact(&mut b).ok()?;
+                let four = |i: usize| u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+                let (steps, long) = match b[0] {
+                    1 => (four(20), (four(24) as u64) << 32 | four(28) as u64),
+                    _ => (four(12), four(16) as u64),
+                };
+                return (steps > 0).then(|| long as f64 / steps as f64);
+            }
+            _ => at += size,
+        }
+    }
+    None
+}
+
+/// Seconds as a player shows them: `0:16`, `1:02:05`.
+pub fn clock_words(seconds: f64) -> String {
+    let s = seconds.max(0.0) as u64;
+    match s / 3600 {
+        0 => format!("{}:{:02}", s / 60, s % 60),
+        h => format!("{h}:{:02}:{:02}", s / 60 % 60, s % 60),
+    }
+}
+
 /// How big a file is, as people say it: `12 MB`.
 pub fn size_words(bytes: u64) -> String {
     let mb = bytes as f64 / 1_000_000.0;
@@ -241,6 +296,34 @@ mod tests {
         c.flip_everything();
         assert!(c.everything && c.sound_from.is_empty());
         assert_eq!(c.hidden_words(), "Nothing");
+    }
+
+    #[test]
+    fn a_video_s_length_comes_from_its_header() {
+        let boxed = |name: &[u8; 4], inside: &[u8]| {
+            let mut b = (inside.len() as u32 + 8).to_be_bytes().to_vec();
+            b.extend(name);
+            b.extend(inside);
+            b
+        };
+        let mut head = vec![0u8; 12];
+        head.extend(1000u32.to_be_bytes());
+        head.extend(16_500u32.to_be_bytes());
+        head.extend([0; 80]);
+        let mut file = boxed(b"ftyp", b"isom0000");
+        file.extend(boxed(b"mdat", &[7; 300]));
+        file.extend(boxed(b"moov", &boxed(b"mvhd", &head)));
+        let tmp = tempfile::tempdir().unwrap();
+        let at = tmp.path().join("a.mp4");
+        std::fs::write(&at, &file).unwrap();
+        assert_eq!(mp4_seconds(&at), Some(16.5));
+        // One that stops halfway, and one that isn't a video.
+        std::fs::write(&at, &file[..200]).unwrap();
+        assert_eq!(mp4_seconds(&at), None);
+        std::fs::write(&at, b"hello there, no boxes").unwrap();
+        assert_eq!(mp4_seconds(&at), None);
+        assert_eq!(clock_words(16.9), "0:16");
+        assert_eq!(clock_words(3725.0), "1:02:05");
     }
 
     #[test]

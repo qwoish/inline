@@ -340,6 +340,7 @@ pub struct MainWindow {
     active_page: ActivePage,
     saved: saved::SavedUi,
     clips: clips::ClipsUi,
+    faces: home::FacesUi,
     clipboard_allowed: bool,
     file_picker_allowed: bool,
     project_editor: Option<projects::ProjectEditor>,
@@ -700,6 +701,7 @@ impl MainWindow {
             active_page,
             saved: saved::SavedUi::default(),
             clips: clips::ClipsUi::default(),
+            faces: home::FacesUi::default(),
             clipboard_allowed: init.clipboard_allowed,
             file_picker_allowed: init.file_picker_allowed,
             project_editor: None,
@@ -3687,6 +3689,15 @@ impl MainWindow {
             cx.notify();
             return;
         }
+        if !mods.control
+            && !mods.alt
+            && !self.search_open
+            && !self.inbox_open
+            && self.shown_plugin().is_some_and(|r| r.key(key, cx))
+        {
+            cx.stop_propagation();
+            return;
+        }
         if key == "escape" && self.active_page == ActivePage::Saved {
             if !self.dismiss_saved(cx) {
                 self.go_back(window, cx);
@@ -5125,6 +5136,8 @@ impl Render for MainWindow {
             .border_t(theme::hairline(window))
             .border_l(theme::hairline(window))
             .border_color(pal.line);
+        let float = self.shown_plugin().and_then(|r| r.float(window, cx));
+        let body = body.children(float);
         let under_the_bar = div()
             .relative()
             .flex_1()

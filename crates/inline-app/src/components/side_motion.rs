@@ -7,11 +7,11 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use gpui::{App, Pixels, ScrollHandle, Window};
+use gpui::{App, Pixels, Point, ScrollHandle, Window};
 
 use crate::components::motion::{self, Spring};
 use crate::components::side_cover::Turning;
-use crate::components::sidebar::{Lead, SideDrag, SideGroup, SideRow};
+use crate::components::sidebar::{Head, Lead, SideDrag, SideGroup, SideRow};
 use crate::side::{is_heading, is_inside};
 use crate::theme;
 
@@ -32,6 +32,11 @@ pub const BARE_PX: f32 = 38.0;
 pub const BARE_GAP_PX: f32 = 4.0;
 /// The line between groups when the names are hidden, with the space round it.
 pub const DIVIDER_PX: f32 = 13.0;
+/// The library's keys, an icon over its name: how many beside each other, how tall, and the
+/// room between them.
+pub const TILES_ACROSS: usize = 3;
+pub const TILE_PX: f32 = 62.0;
+pub const TILE_GAP_PX: f32 = 6.0;
 /// How far past the sidebar the mouse may go before what it holds goes back.
 const LEEWAY_PX: f32 = 80.0;
 /// This close to the end of the list it scrolls, up to this fast (design px a second).
@@ -92,48 +97,127 @@ pub fn tall(row: &SideRow, names: bool, wide: f32) -> f32 {
     }
 }
 
+/// Whether a row is one of the library's keys, side by side, instead of a row of its own.
+pub fn is_tile(group: &SideGroup, row: &SideRow, names: bool) -> bool {
+    names && in_tiles(group.head) && takes_a_tile(row)
+}
+
+fn in_tiles(head: Option<Head>) -> bool {
+    head == Some(Head::Library)
+}
+
+fn takes_a_tile(row: &SideRow) -> bool {
+    row.depth == 0 && matches!(row.lead, Lead::Icon(_))
+}
+
+/// How wide one of the library's keys is in a sidebar with this much room.
+pub fn tile_width(room: f32) -> f32 {
+    let n = TILES_ACROSS as f32;
+    ((room - TILE_GAP_PX * (n - 1.0)) / n).max(0.0)
+}
+
+/// Where the nth key stands in its block, in keys and lines.
+pub fn tile_at(n: usize) -> (usize, usize) {
+    (n % TILES_ACROSS, n / TILES_ACROSS)
+}
+
+/// How tall a block of `n` keys is, with the space after it.
+pub fn tiles_tall(n: usize) -> f32 {
+    n.div_ceil(TILES_ACROSS) as f32 * (TILE_PX + TILE_GAP_PX)
+}
+
+/// Something in the list before it has a place.
+#[derive(Debug, Clone, PartialEq)]
+struct Item {
+    key: String,
+    /// How tall its room is, when it isn't one of the library's keys.
+    tall: f32,
+    tile: bool,
+    /// It could be one of them, if it were in the library.
+    icon: bool,
+    /// It's in a group whose icons are keys.
+    tiles: bool,
+}
+
 /// Where one row or heading stands in the list, in design px.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Spot {
     pub key: String,
-    /// The top of its room, and how tall that room is.
+    /// The top of its room, and how far from the left it starts.
     pub top: f32,
-    pub tall: f32,
+    pub left: f32,
+}
+
+/// Gives everything its place, from the top. `tile_w` is a key's width.
+fn lay(items: &[Item], tile_w: f32) -> Vec<Spot> {
+    let (mut top, mut n) = (0.0, 0);
+    items
+        .iter()
+        .map(|i| {
+            if !i.tile {
+                top += tiles_tall(std::mem::take(&mut n));
+                top += i.tall;
+                return Spot {
+                    key: i.key.clone(),
+                    top: top - i.tall,
+                    left: 0.0,
+                };
+            }
+            let (col, line) = tile_at(n);
+            n += 1;
+            Spot {
+                key: i.key.clone(),
+                top: top + line as f32 * (TILE_PX + TILE_GAP_PX),
+                left: col as f32 * (tile_w + TILE_GAP_PX),
+            }
+        })
+        .collect()
 }
 
 /// Every row and heading that shows, from the top.
+fn items(groups: &[SideGroup], folded: &[String], names: bool, held: Option<&str>) -> Vec<Item> {
+    let wide = wide_px(groups);
+    let mut out = Vec::new();
+    for (i, group) in groups.iter().enumerate() {
+        let tiles = names && in_tiles(group.head);
+        if let Some(h) = group.head
+            && (names || i > 0)
+        {
+            out.push(Item {
+                key: h.key().to_string(),
+                tall: if names {
+                    HEAD_OVER_PX + HEAD_PX + GAP_PX
+                } else {
+                    DIVIDER_PX
+                },
+                tile: false,
+                icon: false,
+                tiles,
+            });
+        }
+        let shows = showing(group, folded, names, held);
+        for (row, _) in group.rows.iter().zip(shows).filter(|(_, s)| *s) {
+            let gap = if names { GAP_PX } else { BARE_GAP_PX };
+            out.push(Item {
+                key: row.key.clone(),
+                tall: tall(row, names, wide) + gap,
+                tile: is_tile(group, row, names),
+                icon: takes_a_tile(row),
+                tiles,
+            });
+        }
+    }
+    out
+}
+
 pub fn spots(
     groups: &[SideGroup],
     folded: &[String],
     names: bool,
     held: Option<&str>,
+    tile_w: f32,
 ) -> Vec<Spot> {
-    let wide = wide_px(groups);
-    let mut out = Vec::new();
-    let mut top = 0.0;
-    let mut put = |key: &str, tall: f32| {
-        out.push(Spot {
-            key: key.to_string(),
-            top,
-            tall,
-        });
-        top += tall;
-    };
-    for (i, group) in groups.iter().enumerate() {
-        if let Some(h) = group.head {
-            if names {
-                put(h.key(), HEAD_OVER_PX + HEAD_PX + GAP_PX);
-            } else if i > 0 {
-                put(h.key(), DIVIDER_PX);
-            }
-        }
-        let shows = showing(group, folded, names, held);
-        for (row, _) in group.rows.iter().zip(shows).filter(|(_, s)| *s) {
-            let gap = if names { GAP_PX } else { BARE_GAP_PX };
-            put(&row.key, tall(row, names, wide) + gap);
-        }
-    }
-    out
+    lay(&items(groups, folded, names, held), tile_w)
 }
 
 /// Whether `key` goes along when `held` is moved: a heading's rows, or the profiles inside one.
@@ -154,37 +238,58 @@ pub struct Landing {
     pub after: bool,
 }
 
-/// The place whose top is nearest to `top`, the held one's, with everything that moves along
-/// taken out of the list. Worked out from places at rest, so it can't flicker.
-fn nearest(all: &[Spot], held: &str, along: impl Fn(&str) -> bool, top: f32) -> Option<Landing> {
-    let mut at = 0.0;
+/// The place nearest to where the held one is, `at` its left and its top: it's tried in every
+/// place, with everything that moves along taken out of the list. Worked out from places at
+/// rest, so it can't flicker.
+fn nearest(
+    all: &[Item],
+    held: &str,
+    along: impl Fn(&str) -> bool,
+    at: (f32, f32),
+    tile_w: f32,
+) -> Option<Landing> {
+    let mut held_item = all.iter().find(|i| i.key == held)?.clone();
+    let rest: Vec<Item> = all
+        .iter()
+        .filter(|i| i.key != held && !along(&i.key))
+        .cloned()
+        .collect();
     let mut best: Option<(f32, Landing)> = None;
-    let mut offer = |y: f32, target: &str, after: bool| {
-        let far = (y - top).abs();
-        if best.as_ref().is_none_or(|(b, _)| far < *b) {
-            let target = target.to_string();
-            best = Some((far, Landing { target, after }));
-        }
-    };
-    let mut last = None;
-    for s in all.iter().filter(|s| s.key != held && !along(&s.key)) {
+    for n in 0..=rest.len() {
+        let before = rest.get(n);
         // A group goes between groups, a row anywhere.
-        if !is_heading(held) || is_heading(&s.key) {
-            offer(at, &s.key, false);
+        if is_heading(held) && before.is_some_and(|b| !is_heading(&b.key)) {
+            continue;
         }
-        at += s.tall;
-        last = Some(&s.key);
-    }
-    if let Some(key) = last {
-        offer(at, key, true);
+        held_item.tile = held_item.icon && n > 0 && rest[n - 1].tiles;
+        let mut with = rest.clone();
+        with.insert(n, held_item.clone());
+        let there = lay(&with, tile_w).swap_remove(n);
+        // Rows fill the width, so only a key's place has a left and a right.
+        let aside = if held_item.tile {
+            there.left - at.0
+        } else {
+            0.0
+        };
+        let far = aside.hypot(there.top - at.1);
+        if best.as_ref().is_some_and(|(b, _)| far >= *b) {
+            continue;
+        }
+        let (target, after) = match (before, rest.last()) {
+            (Some(b), _) => (&b.key, false),
+            (None, Some(l)) => (&l.key, true),
+            _ => return None,
+        };
+        let target = target.clone();
+        best = Some((far, Landing { target, after }));
     }
     best.map(|(_, l)| l)
 }
 
 struct Held {
     key: String,
-    /// From the top of its room to the mouse, in design px.
-    grab: f32,
+    /// From the left and the top of its room to the mouse, in design px.
+    grab: (f32, f32),
 }
 
 /// What's moving in the sidebar, kept between frames.
@@ -192,7 +297,8 @@ struct Held {
 pub struct SideMotion {
     held: Option<Held>,
     landing: Option<Landing>,
-    springs: HashMap<String, Spring>,
+    /// Down and across.
+    springs: HashMap<String, (Spring, Spring)>,
     /// Let go, and still on its way into its place.
     settling: Option<String>,
     moving: bool,
@@ -203,8 +309,8 @@ pub struct SideMotion {
 }
 
 impl SideMotion {
-    /// Picked up, with the mouse this far under its top.
-    pub fn pick(&mut self, drag: &SideDrag, under_top: Pixels, window: &Window) {
+    /// Picked up, with the mouse this far from its left and its top.
+    pub fn pick(&mut self, drag: &SideDrag, from: Point<Pixels>, window: &Window) {
         let over = if is_heading(&drag.key) {
             HEAD_OVER_PX
         } else {
@@ -212,7 +318,10 @@ impl SideMotion {
         };
         self.held = Some(Held {
             key: drag.key.clone(),
-            grab: under_top / theme::to_pixels(window, 1.0) + over,
+            grab: (
+                from.x / theme::to_pixels(window, 1.0),
+                from.y / theme::to_pixels(window, 1.0) + over,
+            ),
         });
         self.settling = None;
         self.landing = None;
@@ -232,23 +341,27 @@ impl SideMotion {
             .springs
             .iter()
             .filter(|(k, _)| Some(k.as_str()) != self.held())
-            .map(|(_, s)| s.left())
+            .map(|(_, (y, x))| y.left().max(x.left()))
             .fold(0.0, f32::max);
         (1.0 - far / ROW_PX).clamp(0.0, 1.0)
     }
 
-    /// The top of the held one's room now, in the list's own px.
-    fn held_top(&self, window: &Window) -> Option<f32> {
+    /// The left and the top of the held one's room now, in the list's own px.
+    fn held_at(&self, window: &Window) -> Option<(f32, f32)> {
         let unit = theme::to_pixels(window, 1.0);
-        let y = window.mouse_position().y - self.scroll.bounds().top() - self.scroll.offset().y;
-        self.held.as_ref().map(|h| y / unit - h.grab)
+        let from = self.scroll.bounds().origin + self.scroll.offset();
+        let at = window.mouse_position() - from;
+        self.held
+            .as_ref()
+            .map(|h| (at.x / unit - h.grab.0, at.y / unit - h.grab.1))
     }
 
     /// Lets go: it glides from under the mouse into its place. Gives where that is.
     pub fn let_go(&mut self, window: &Window) -> Option<Landing> {
-        let top = self.held_top(window)?;
+        let (left, top) = self.held_at(window)?;
         let held = self.held.take()?;
-        self.springs.insert(held.key.clone(), Spring::at(top));
+        let from = (Spring::at(top), Spring::at(left));
+        self.springs.insert(held.key.clone(), from);
         self.settling = Some(held.key);
         self.moving = true;
         self.landing.take()
@@ -261,6 +374,7 @@ impl SideMotion {
         base: &[SideGroup],
         folded: &[String],
         names: bool,
+        tile_w: f32,
         window: &mut Window,
         cx: &App,
     ) -> Option<Landing> {
@@ -283,9 +397,9 @@ impl SideMotion {
             return None;
         }
         self.scroll_at_the_ends(window);
-        let top = self.held_top(window)?;
-        let all = spots(base, folded, names, Some(&key));
-        self.landing = nearest(&all, &key, |k| goes_along(base, &key, k), top);
+        let at = self.held_at(window)?;
+        let all = items(base, folded, names, Some(&key));
+        self.landing = nearest(&all, &key, |k| goes_along(base, &key, k), at, tile_w);
         self.landing.clone()
     }
 
@@ -317,25 +431,32 @@ impl SideMotion {
     }
 
     /// Moves everything one frame on, and gives how far each is from its place in `now`, the
-    /// sidebar as it's drawn.
-    pub fn step(&mut self, now: &[Spot], window: &mut Window, cx: &App) -> HashMap<String, f32> {
+    /// sidebar as it's drawn: down and across.
+    pub fn step(
+        &mut self,
+        now: &[Spot],
+        window: &mut Window,
+        cx: &App,
+    ) -> HashMap<String, (f32, f32)> {
         let was_moving = self.moving;
         let dt = self.frame();
         self.last = Some(Instant::now());
         let still = motion::reduce_motion(cx) || !(self.held.is_some() || was_moving);
         self.springs.retain(|k, _| now.iter().any(|s| s.key == *k));
         for s in now {
-            let spring = self
-                .springs
-                .entry(s.key.clone())
-                .or_insert_with(|| Spring::at(s.top));
+            let there = (Spring::at(s.top), Spring::at(s.left));
+            let spring = self.springs.entry(s.key.clone()).or_insert(there);
             if still || self.held.as_ref().is_some_and(|h| h.key == s.key) {
-                *spring = Spring::at(s.top);
+                *spring = there;
             } else {
-                spring.toward(s.top, dt);
+                spring.0.toward(s.top, dt);
+                spring.1.toward(s.left, dt);
             }
         }
-        self.moving = self.springs.values().any(|s| !s.at_rest());
+        self.moving = self
+            .springs
+            .values()
+            .any(|(y, x)| !y.at_rest() || !x.at_rest());
         if self.moving {
             window.request_animation_frame();
         } else {
@@ -343,8 +464,9 @@ impl SideMotion {
         }
         now.iter()
             .filter_map(|s| {
-                let off = self.springs.get(&s.key)?.value() - s.top;
-                (off != 0.0).then(|| (s.key.clone(), off))
+                let (y, x) = self.springs.get(&s.key)?;
+                let off = (y.value() - s.top, x.value() - s.left);
+                (off != (0.0, 0.0)).then(|| (s.key.clone(), off))
             })
             .collect()
     }
@@ -354,24 +476,33 @@ impl SideMotion {
 mod tests {
     use super::*;
 
-    fn list(keys: &str) -> Vec<Spot> {
-        let mut top = 0.0;
+    /// Rows 34 tall and headings 44; what's after `#library` is keys, 50 wide.
+    fn list(keys: &str) -> Vec<Item> {
+        let mut tiles = false;
         keys.split_whitespace()
             .map(|k| {
-                let tall = if is_heading(k) { 44.0 } else { 34.0 };
-                top += tall;
-                Spot {
+                if is_heading(k) {
+                    tiles = k == "#library";
+                }
+                let icon = !is_heading(k) && !k.starts_with("profile:");
+                Item {
                     key: k.into(),
-                    top: top - tall,
-                    tall,
+                    tall: if is_heading(k) { 44.0 } else { 34.0 },
+                    tile: tiles && icon,
+                    icon,
+                    tiles,
                 }
             })
             .collect()
     }
 
-    fn lands(all: &[Spot], held: &str, top: f32) -> (String, bool) {
-        let l = nearest(all, held, |k| is_inside(k, held), top).unwrap();
+    fn lands_at(all: &[Item], held: &str, at: (f32, f32)) -> (String, bool) {
+        let l = nearest(all, held, |k| is_inside(k, held), at, 50.0).unwrap();
         (l.target, l.after)
+    }
+
+    fn lands(all: &[Item], held: &str, top: f32) -> (String, bool) {
+        lands_at(all, held, (0.0, top))
     }
 
     #[test]
@@ -387,10 +518,32 @@ mod tests {
     }
 
     #[test]
+    fn a_held_key_lands_beside_the_others() {
+        let all = list("home #library knock notes saved boards plugins");
+        let line = TILE_PX + TILE_GAP_PX;
+        let at = |held: &str, col: f32, row: f32| {
+            lands_at(&all, held, (col * (50.0 + TILE_GAP_PX), 78.0 + row * line))
+        };
+        // Not moved, then one to the right, one line down, and past the last one.
+        assert_eq!(at("notes", 1.0, 0.0), ("saved".into(), false));
+        assert_eq!(at("notes", 2.0, 0.0), ("boards".into(), false));
+        assert_eq!(at("notes", 0.2, 0.9), ("plugins".into(), false));
+        assert_eq!(at("notes", 2.0, 1.0), ("plugins".into(), true));
+        // Up among the rows it's a row, wherever the mouse is across.
+        assert_eq!(lands_at(&all, "notes", (90.0, 0.0)), ("home".into(), false));
+        // Keys start a new line after three, and a row ends their block.
+        let spots = lay(&list("#library a b c d profile:x"), 50.0);
+        assert_eq!((spots[4].left, spots[4].top), (0.0, 44.0 + line));
+        assert_eq!(spots[5].top, 44.0 + 2.0 * line);
+        assert_eq!(tiles_tall(0), 0.0);
+        assert_eq!(tiles_tall(4), 2.0 * line);
+    }
+
+    #[test]
     fn a_held_group_lands_between_groups() {
         let all = list("home #projects project:x #profiles profile:a #library notes");
         let along = |k: &str| k == "notes";
-        let at = |y| nearest(&all, "#library", along, y).unwrap();
+        let at = |y| nearest(&all, "#library", along, (0.0, y), 50.0).unwrap();
         assert_eq!(at(0.0).target, "#projects");
         assert_eq!(at(110.0).target, "#profiles");
         let end = at(400.0);
@@ -433,7 +586,7 @@ mod tests {
                 .collect(),
         };
         let heights = |marks| -> Vec<f32> {
-            let all = spots(&[group(marks)], &[], true, None);
+            let all = items(&[group(marks)], &[], true, None);
             all.iter().map(|s| s.tall - GAP_PX).collect()
         };
         assert_eq!(
@@ -443,7 +596,7 @@ mod tests {
         assert_eq!(heights(3)[2], WIDE_PX);
         assert_eq!(heights(4)[..4], [WIDE_LOW_PX; 4]);
         // Without names every cover is a key of one size.
-        let bare = spots(&[group(4)], &[], false, None);
+        let bare = items(&[group(4)], &[], false, None);
         assert!(bare.iter().all(|s| s.tall == BARE_COVER_PX + BARE_GAP_PX));
     }
 }
