@@ -6,9 +6,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ObjectFit,
-    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, StyledImage,
-    Window, div, img, prelude::FluentBuilder, svg,
+    AnyElement, App, BorderStyle, Corners, Edges, ElementId, Hsla, InteractiveElement, IntoElement,
+    MouseButton, ObjectFit, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement,
+    Styled, StyledImage, Window, canvas, div, img, prelude::FluentBuilder, quad, svg,
 };
 
 use crate::assets;
@@ -395,6 +395,7 @@ impl RenderOnce for ThingCard {
                     picture,
                     over: letter,
                     lit: false,
+                    filled: false,
                     title,
                     words: when,
                     lines: 2,
@@ -481,7 +482,9 @@ impl RenderOnce for ThingCard {
                 let (sh, on_star_hover) = motion::hover(star_id.clone(), window, cx);
                 let at = self.address.clone();
                 let picture = face.picture();
-                let ink = Faded::ink(picture.is_some(), pal);
+                // A card that's all one colour is a picture too.
+                let filled = picture.is_some() || matches!(face, ToolFace::Colour(..));
+                let ink = Faded::ink(filled, pal);
                 let star = self.star.map(|f| {
                     div()
                         .id(star_id)
@@ -517,6 +520,7 @@ impl RenderOnce for ThingCard {
                     height,
                     lit: !matches!(face, ToolFace::Snip(_) | ToolFace::Colour(..)),
                     over: Some(tool_face(face, height, pal, window)),
+                    filled,
                     picture,
                     title: name,
                     words: about,
@@ -552,6 +556,8 @@ struct Faded {
     /// Drawn on the picture, under the dark, or over it when it's lit.
     over: Option<AnyElement>,
     lit: bool,
+    /// What's drawn fills the card, so by day it goes dark like a picture.
+    filled: bool,
     title: String,
     words: String,
     /// The most lines the words take.
@@ -581,7 +587,7 @@ impl Faded {
         pal: Palette,
         window: &Window,
     ) -> gpui::Stateful<gpui::Div> {
-        let pictured = self.picture.is_some();
+        let pictured = self.filled || self.picture.is_some();
         let words = Self::ink(pictured, pal);
         let (under, over) = if self.lit {
             (None, self.over)
@@ -677,8 +683,8 @@ impl ToolFace {
 /// What's drawn on a plugin's card, above its name. `height` is the card's.
 fn tool_face(face: ToolFace, height: f32, pal: Palette, window: &Window) -> AnyElement {
     let line = theme::hairline(window);
-    // The words' part of the card is left free.
-    let room = height - if height < 200.0 { 66.0 } else { 58.0 };
+    // The words' part of the card is left free, two lines of them on a big one.
+    let room = height - if height < 200.0 { 66.0 } else { 80.0 };
     let area = div()
         .absolute()
         .top_0()
@@ -781,24 +787,35 @@ fn tool_face(face: ToolFace, height: f32, pal: Palette, window: &Window) -> AnyE
             // The piece being cut out stays bright; the rest goes a little dark.
             let (l, w) = (0.28, 0.46);
             let (t, tall) = (height * 0.14, height * 0.39);
-            let shade = || div().absolute().bg(theme::over_photo());
             // Over the whole card, so it ends nowhere on the picture.
+            // One frame with thick sides: four pieces beside each other left a
+            // light line between them.
+            let (above, piece) = (theme::r(t), theme::r(tall));
             area.h_full()
-                .child(shade().left_0().w(at(l)).top_0().bottom_0())
-                .child(shade().left(at(l + w)).right_0().top_0().bottom_0())
                 .child(
-                    shade()
-                        .left(at(l))
-                        .right(at(1.0 - l - w))
-                        .top_0()
-                        .h(theme::r(t)),
-                )
-                .child(
-                    shade()
-                        .left(at(l))
-                        .right(at(1.0 - l - w))
-                        .top(theme::r(t + tall))
-                        .bottom_0(),
+                    canvas(
+                        |_, _, _| (),
+                        move |b, (), window, _| {
+                            let rem = window.rem_size();
+                            let (above, piece) = (above.to_pixels(rem), piece.to_pixels(rem));
+                            window.paint_quad(quad(
+                                b,
+                                Corners::default(),
+                                gpui::transparent_black(),
+                                Edges {
+                                    top: above,
+                                    bottom: b.size.height - above - piece,
+                                    left: b.size.width * l,
+                                    right: b.size.width * (1.0 - l - w),
+                                },
+                                theme::over_photo(),
+                                BorderStyle::Solid,
+                            ));
+                        },
+                    )
+                    .absolute()
+                    .inset_0()
+                    .size_full(),
                 )
                 .child(
                     div()
@@ -836,13 +853,14 @@ fn tool_face(face: ToolFace, height: f32, pal: Palette, window: &Window) -> AnyE
                 .child(div().line_through().child(label)),
         ),
         // Small, it stays clear of the name.
-        ToolFace::Fan(Some(path)) => area
-            .pt(theme::s8())
-            // Clear of the name on Home's small card.
-            .when(height < 200.0, |el| {
-                el.pt(theme::s4()).h(theme::r(room - 32.0))
-            })
-            .child(img(path).size_full().object_fit(ObjectFit::Contain)),
+        // Clear of the name under it, on Home's small card too.
+        ToolFace::Fan(Some(path)) => area.top(theme::s8()).h(theme::r(room - 16.0)).child(
+            img(path)
+                .absolute()
+                .inset_0()
+                .size_full()
+                .object_fit(ObjectFit::Contain),
+        ),
         ToolFace::Fan(None) => {
             area.children([(0.2, 0.2), (0.27, 0.31), (0.34, 0.42)].map(|(left, top)| {
                 sheet(left > 0.3)
@@ -855,18 +873,24 @@ fn tool_face(face: ToolFace, height: f32, pal: Palette, window: &Window) -> AnyE
         ToolFace::Example(from, to) => middle()
             .child(
                 div()
-                    .max_w_full()
+                    .w_full()
+                    .text_center()
+                    .overflow_hidden()
+                    .line_clamp(1)
+                    .text_ellipsis()
                     .text_token(theme::DISPLAY)
                     .text_color(pal.text)
-                    .truncate()
                     .child(SharedString::from(from)),
             )
             .child(
                 div()
-                    .max_w_full()
+                    .w_full()
+                    .text_center()
+                    .overflow_hidden()
+                    .line_clamp(1)
+                    .text_ellipsis()
                     .text_token(theme::BODY)
                     .text_color(pal.muted)
-                    .truncate()
                     .child(SharedString::from(to)),
             ),
         ToolFace::Colour(colour, name) => div()
