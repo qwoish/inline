@@ -24,7 +24,9 @@ use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     QueryFullProcessImageNameW, WaitForSingleObject,
 };
-use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+use windows::Win32::UI::Shell::{
+    IShellLinkW, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, ShellLink,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetPropW, GetWindowThreadProcessId, HWND_BROADCAST, MB_ICONERROR,
     MB_ICONINFORMATION, MB_OK, MessageBoxW, PostMessageW, RegisterWindowMessageW, SMTO_ABORTIFHUNG,
@@ -276,6 +278,10 @@ impl System for WinSystem {
             let file: IPersistFile = link.cast().map_err(fail)?;
             file.Save(&HSTRING::from(lnk.as_os_str()), true)
                 .map_err(fail)?;
+            if self.root.is_none() {
+                // Explorer keeps the icon of the Inline that was here before until it's told.
+                SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
+            }
         }
         Ok(())
     }

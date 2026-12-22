@@ -18,9 +18,10 @@ use windows::Win32::System::DataExchange::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, HWND_MESSAGE,
-    MSG, PostMessageW, PostThreadMessageW, RegisterClassW, TranslateMessage, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_APP, WM_CLIPBOARDUPDATE, WM_QUIT, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+    GetSystemMetrics, HWND_MESSAGE, MSG, PostMessageW, PostThreadMessageW, RegisterClassW,
+    SM_CXSMICON, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLIPBOARDUPDATE,
+    WM_QUIT, WNDCLASSW,
 };
 use windows::core::{PCWSTR, w};
 
@@ -573,26 +574,11 @@ unsafe extern "system" fn listener_proc(
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
+/// Inline's own icon, at the size the tray shows.
 fn make_tray_icon() -> Option<Icon> {
-    // 16×16 minimal geometric icon: cool blue rounded square with an inline white bar.
-    let size = 16usize;
-    let mut rgba = vec![0u8; size * size * 4];
-    for y in 0..size {
-        for x in 0..size {
-            let i = (y * size + x) * 4;
-            let corner = (x == 0 || x == 15) && (y == 0 || y == 15);
-            if corner {
-                continue;
-            }
-            let in_bar = (x == 7 || x == 8) && (3..=12).contains(&y);
-            if in_bar {
-                rgba[i..i + 4].copy_from_slice(&[246, 247, 249, 255]);
-            } else {
-                rgba[i..i + 4].copy_from_slice(&[47, 91, 255, 255]);
-            }
-        }
-    }
-    Icon::from_rgba(rgba, size as u32, size as u32).ok()
+    // SAFETY: Reads a size.
+    let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16) as u32;
+    Icon::from_resource(1, Some((size, size))).ok()
 }
 
 #[cfg(test)]
