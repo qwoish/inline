@@ -68,6 +68,26 @@ impl MyAccount {
     }
 }
 
+/// What to call one more account at a service: "Claude", then "Claude 2" and on.
+pub fn next_account_name(service: &str, have: &[MyAccount]) -> String {
+    let taken = |n: &str| have.iter().any(|a| a.name.trim().eq_ignore_ascii_case(n));
+    let at_it = have
+        .iter()
+        .filter(|a| {
+            a.service()
+                .is_some_and(|s| s.name.eq_ignore_ascii_case(service))
+                || a.name.trim().eq_ignore_ascii_case(service)
+        })
+        .count();
+    if at_it == 0 && !taken(service) {
+        return service.to_string();
+    }
+    (at_it + 1..)
+        .map(|n| format!("{service} {n}"))
+        .find(|n| !taken(n))
+        .unwrap_or_default()
+}
+
 /// Words that are plainly a password, such as `password: hunter2`.
 fn holds_a_password(text: &str) -> bool {
     static SAID: LazyLock<Option<Regex>> = LazyLock::new(|| {
@@ -276,6 +296,22 @@ mod tests {
             email: email.into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn one_more_at_a_service_gets_the_next_number() {
+        let a = |n: &str| MyAccount {
+            name: n.into(),
+            ..Default::default()
+        };
+        assert_eq!(next_account_name("Claude", &[]), "Claude");
+        assert_eq!(next_account_name("Claude", &[a("Claude")]), "Claude 2");
+        let three = [a("Claude 1"), a("Claude 2"), a("Work Claude"), a("Discord")];
+        assert_eq!(next_account_name("Claude", &three), "Claude 4");
+        // A number that's taken is left out.
+        let gap = [a("Claude 1"), a("Claude 3")];
+        assert_eq!(next_account_name("Claude", &gap), "Claude 4");
+        assert_eq!(next_account_name("My bank", &[a("My bank")]), "My bank 2");
     }
 
     #[test]

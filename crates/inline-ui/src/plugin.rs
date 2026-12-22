@@ -59,6 +59,13 @@ pub trait Plugin: Sized + 'static {
     fn wide() -> bool {
         false
     }
+    /// What stands over the whole window, such as a box to fill in. While it does, the window's
+    /// own keys rest and Esc calls [`Plugin::close_over`].
+    fn over(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<AnyElement> {
+        None
+    }
+    /// Takes away what [`Plugin::over`] shows.
+    fn close_over(&mut self, _cx: &mut Context<Self>) {}
     /// Files dropped on its page. `false` when it has no use for them.
     fn dropped(&mut self, _files: &[PathBuf], _cx: &mut Context<Self>) -> bool {
         false
@@ -107,6 +114,8 @@ pub trait Running {
     fn live(&self, window: &mut Window, cx: &mut App) -> Result<Option<AnyElement>, String>;
     /// What stands on the line with its name: nothing once it was stopped.
     fn top(&self, window: &mut Window, cx: &mut App) -> Top;
+    fn over(&self, window: &mut Window, cx: &mut App) -> Option<AnyElement>;
+    fn close_over(&self, cx: &mut App);
     fn wide(&self) -> bool;
     fn dropped(&self, files: &[PathBuf], cx: &mut App) -> bool;
     fn unsaved(&self, cx: &App) -> Option<String>;
@@ -150,6 +159,26 @@ impl<P: Plugin> Running for Started<P> {
         self.entity
             .update(cx, |p, cx| contain(id, || p.top(window, cx)))
             .unwrap_or_default()
+    }
+
+    fn over(&self, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        let id = P::info().id;
+        if stopped(id).is_some() {
+            return None;
+        }
+        self.entity
+            .update(cx, |p, cx| contain(id, || p.over(window, cx)))
+            .ok()
+            .flatten()
+    }
+
+    fn close_over(&self, cx: &mut App) {
+        let id = P::info().id;
+        if stopped(id).is_none() {
+            let _ = self
+                .entity
+                .update(cx, |p, cx| contain(id, || p.close_over(cx)));
+        }
     }
 
     fn wide(&self) -> bool {

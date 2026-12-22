@@ -323,6 +323,42 @@ pub fn service_of(name: &str, site: &str) -> Option<&'static Service> {
         })
 }
 
+/// The services someone typing this may mean, the likeliest first: names that begin with it, then
+/// names with a word that does. A web address finds the service it belongs to.
+pub fn services_like(text: &str, most: usize) -> Vec<&'static Service> {
+    let words = plain(text);
+    if words.is_empty() {
+        return Vec::new();
+    }
+    if text.contains('.') {
+        let h = host(text).to_lowercase();
+        let at: Vec<_> = SERVICES.iter().filter(|s| host(s.site) == h).collect();
+        if !at.is_empty() {
+            return at.into_iter().take(most).collect();
+        }
+    }
+    let mut found: Vec<(usize, &Service)> = SERVICES
+        .iter()
+        .filter_map(|s| {
+            let names = || std::iter::once(plain(s.name)).chain(s.also.iter().map(|a| plain(a)));
+            let rank = if names().any(|n| n == words) {
+                0
+            } else if plain(s.name).starts_with(&words) {
+                1
+            } else if names().any(|n| n.starts_with(&words)) {
+                2
+            } else if names().any(|n| format!(" {n}").contains(&format!(" {words}"))) {
+                3
+            } else {
+                return None;
+            };
+            Some((rank, s))
+        })
+        .collect();
+    found.sort_by_key(|(rank, _)| *rank);
+    found.into_iter().take(most).map(|(_, s)| s).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -361,6 +397,22 @@ mod tests {
         assert_eq!(id("Audits", "example.com"), None);
         // The name is what you see, so it wins.
         assert_eq!(id("Discord", "claude.ai"), Some("discord"));
+    }
+
+    #[test]
+    fn typing_finds_what_you_may_mean() {
+        let ids = |t: &str| -> Vec<&str> { services_like(t, 5).iter().map(|s| s.id).collect() };
+        assert_eq!(ids("disc"), ["discord"]);
+        assert_eq!(ids("Clau")[0], "claude");
+        assert_eq!(ids("twit")[0], "x");
+        assert_eq!(ids("x")[0], "x");
+        assert_eq!(ids("google").first(), Some(&"google"));
+        assert!(ids("drive").contains(&"googledrive"));
+        assert_eq!(ids("https://claude.ai/new"), ["claude"]);
+        assert!(ids("mybank.com").is_empty());
+        assert!(ids("My bank").is_empty());
+        assert!(ids(" ").is_empty());
+        assert_eq!(services_like("s", 5).len(), 5);
     }
 
     #[test]

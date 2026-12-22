@@ -4,14 +4,13 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Entity, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, svg,
+    AnyElement, App, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, svg,
 };
-use gpui_component::input::{Input, InputState};
 use inline_core::MyAccount;
 use inline_ui::brands;
 
-use crate::components::{Button, ButtonKind, Toggle, motion, plain_input};
+use crate::components::{Button, ButtonKind, Toggle, motion};
 use crate::theme::{self, Palette, TextStyled};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,24 +22,9 @@ pub enum AccountEvent {
     Edit(String),
     /// Whether agents hear about it.
     Agents(String, bool),
-    Save,
-    Cancel,
-    Remove(String),
 }
 
 pub type AccountHandler = Rc<dyn Fn(&AccountEvent, &mut Window, &mut App)>;
-
-/// What you type an account into.
-#[derive(Clone)]
-pub struct AccountFields {
-    pub name: Entity<InputState>,
-    pub email: Entity<InputState>,
-    pub site: Entity<InputState>,
-    pub note: Entity<InputState>,
-    pub error: Option<String>,
-    /// Not in the list yet.
-    pub new: bool,
-}
 
 /// The least a key is wide, for how many fit beside each other: Copy, Open and Edit fit in one
 /// row inside it.
@@ -83,11 +67,13 @@ pub fn account_logo(name: &str, site: &str, size: f32, pal: Palette) -> AnyEleme
     }
 }
 
-/// The site by its address, or by its name when the address is a long one.
+/// The site by its address or its name, when that's short enough to stand in one row with Copy
+/// and Edit.
 fn open_says(a: &MyAccount, url: &str) -> String {
-    let host = inline_core::host(url);
-    let name = a.service().map(|s| s.name).filter(|_| host.len() > 12);
-    name.unwrap_or(host).to_string()
+    let short = |s: &&str| s.len() <= 9;
+    let host = Some(inline_core::host(url)).filter(short);
+    let name = || a.service().map(|s| s.name).filter(short);
+    host.or_else(name).unwrap_or("site").to_string()
 }
 
 /// One account.
@@ -96,7 +82,6 @@ pub struct AccountKey {
     palette: Palette,
     account: MyAccount,
     open: bool,
-    fields: Option<AccountFields>,
     on: Option<AccountHandler>,
 }
 
@@ -106,17 +91,11 @@ impl AccountKey {
             palette,
             account,
             open: false,
-            fields: None,
             on: None,
         }
     }
     pub fn open(mut self, open: bool) -> Self {
         self.open = open;
-        self
-    }
-    /// Being typed into.
-    pub fn fields(mut self, fields: Option<AccountFields>) -> Self {
-        self.fields = fields;
         self
     }
     pub fn on_event(mut self, f: AccountHandler) -> Self {
@@ -127,49 +106,6 @@ impl AccountKey {
 
 const LOGO: f32 = 26.0;
 const LOGO_GAP: f32 = 16.0;
-
-fn field(
-    label: &'static str,
-    input: &Entity<InputState>,
-    lines: bool,
-    wrong: bool,
-    pal: Palette,
-    window: &Window,
-) -> AnyElement {
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(theme::s4())
-        .child(
-            div()
-                .text_token(theme::SMALL)
-                .text_color(pal.muted)
-                .child(label),
-        )
-        .child(
-            div()
-                .w_full()
-                .px(theme::ctl_pad_x())
-                .py(theme::input_pad_y())
-                .rounded(theme::r_ctl())
-                .bg(pal.shell)
-                .border(theme::hairline(window))
-                .border_color(if wrong { pal.danger } else { pal.line_strong })
-                .when(!lines, |el| el.child(plain_input(input, theme::BODY)))
-                .when(lines, |el| {
-                    el.child(
-                        Input::new(input)
-                            .appearance(false)
-                            .bordered(false)
-                            .focus_bordered(false)
-                            .p_0()
-                            .text_token(theme::BODY),
-                    )
-                }),
-        )
-        .into_any_element()
-}
 
 impl RenderOnce for AccountKey {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -187,18 +123,11 @@ impl RenderOnce for AccountKey {
         };
         let id = |part: &str| SharedString::from(format!("account-{part}-{}", a.id));
 
-        let typed = self.fields.as_ref().map(|f| {
-            (
-                f.name.read(cx).value().to_string(),
-                f.site.read(cx).value().to_string(),
-            )
-        });
-        let (name, site) = typed.unwrap_or_else(|| (a.name.clone(), a.site.clone()));
-        let pressed = self.open || self.fields.is_some();
+        let pressed = self.open;
         let (h, on_hover) = motion::hover(key.clone(), window, cx);
         let logo = div()
             .flex_none()
-            .child(account_logo(&name, &site, LOGO, pal));
+            .child(account_logo(&a.name, &a.site, LOGO, pal));
 
         let base = div()
             .id(key)
@@ -219,71 +148,6 @@ impl RenderOnce for AccountKey {
                     .on_hover(on_hover)
                     .on_click(does(AccountEvent::Press(a.id.clone())))
             });
-
-        if let Some(f) = self.fields {
-            let wrong = f.error.is_some();
-            let buttons = div()
-                .pt(theme::s4())
-                .w_full()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(theme::s8())
-                .child(
-                    Button::new(id("save"), if f.new { "Add" } else { "Save" }, pal)
-                        .kind(ButtonKind::Main)
-                        .on_click(does(AccountEvent::Save)),
-                )
-                .child(
-                    Button::new(id("cancel"), "Cancel", pal)
-                        .kind(ButtonKind::Quiet)
-                        .on_click(does(AccountEvent::Cancel)),
-                )
-                .when(!f.new, |el| {
-                    el.child(div().flex_1()).child(
-                        Button::new(id("remove"), "Remove", pal)
-                            .kind(ButtonKind::Quiet)
-                            .on_click(does(AccountEvent::Remove(a.id.clone()))),
-                    )
-                });
-            return base.child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_start()
-                    .gap(theme::r(LOGO_GAP))
-                    // Beside the name's field, under its label.
-                    .child(logo.mt(theme::r(30.0)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(theme::s12())
-                            .child(field("Name", &f.name, false, wrong, pal, window))
-                            .child(field(
-                                "Email or user name",
-                                &f.email,
-                                false,
-                                false,
-                                pal,
-                                window,
-                            ))
-                            .child(field("Notes", &f.note, true, false, pal, window))
-                            .child(field("Site", &f.site, false, false, pal, window))
-                            .when_some(f.error, |el, e| {
-                                el.child(
-                                    div()
-                                        .text_token(theme::SMALL)
-                                        .text_color(pal.danger)
-                                        .child(SharedString::from(e)),
-                                )
-                            })
-                            .child(buttons),
-                    ),
-            );
-        }
 
         let head = div()
             .w_full()
@@ -524,6 +388,22 @@ mod tests {
         assert_eq!(keys_across(800.0), 1);
         assert_eq!(keys_across(300.0), 1);
         assert_eq!(keys_across(4000.0), 4);
+    }
+
+    #[test]
+    fn the_open_button_stays_short() {
+        let says = |name: &str, site: &str| {
+            let a = MyAccount {
+                name: name.into(),
+                site: site.into(),
+                ..Default::default()
+            };
+            a.opens().map(|u| open_says(&a, &u)).unwrap_or_default()
+        };
+        assert_eq!(says("Claude 1", ""), "claude.ai");
+        assert_eq!(says("Discord", ""), "Discord");
+        assert_eq!(says("OpenRouter", ""), "site");
+        assert_eq!(says("Bank", "https://www.mybank.example/in"), "site");
     }
 
     #[test]

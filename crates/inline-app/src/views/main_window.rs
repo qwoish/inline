@@ -357,6 +357,8 @@ pub struct MainWindow {
     inbox_rules: std::collections::HashMap<String, Vec<InboxRuleRow>>,
     profiles_cache: Vec<inline_core::Profile>,
     plugin_view: usize,
+    /// A plugin has something over the window (`Plugin::over`): it has the keys.
+    plugin_over: bool,
     anchors: Rc<TitleBarAnchors>,
     open_item_id: Option<String>,
     closing_item_id: Option<String>,
@@ -709,6 +711,7 @@ impl MainWindow {
             inbox_rules: inbox_rules(&loaded_profiles),
             profiles_cache: loaded_profiles,
             plugin_view: 0,
+            plugin_over: false,
             anchors: Rc::new(TitleBarAnchors::default()),
             open_item_id,
             closing_item_id: None,
@@ -2600,6 +2603,17 @@ impl MainWindow {
         }
     }
 
+    /// The plugin whose page is open.
+    fn shown_plugin(&self) -> Option<&dyn inline_ui::plugin::Running> {
+        let ActivePage::Plugin(id) = &self.active_page else {
+            return None;
+        };
+        self.tier2
+            .iter()
+            .find(|r| r.info().id == id.as_str())
+            .map(|r| r.as_ref())
+    }
+
     pub(super) fn open_plugin(&mut self, plugin_id: &str, cx: &mut Context<Self>) {
         if self.active_page != ActivePage::Plugin(plugin_id.to_string()) {
             self.plugin_view = 0;
@@ -3486,6 +3500,14 @@ impl MainWindow {
         if self.renaming_board() {
             if key == "escape" {
                 self.finish_board_rename(false, window, cx);
+            }
+            return;
+        }
+        if self.plugin_over {
+            if key == "escape"
+                && let Some(r) = self.shown_plugin()
+            {
+                r.close_over(cx);
             }
             return;
         }
@@ -5052,6 +5074,12 @@ impl Render for MainWindow {
         let note_float = self.render_note_floats(window, cx);
         let shell_menu = self.render_shell_menu(window, cx);
         let rename = self.render_board_rename(window, cx);
+        let plugin_over = self.shown_plugin().and_then(|r| r.over(window, cx));
+        if self.plugin_over && plugin_over.is_none() {
+            // Its fields are gone, so the window has the keys again.
+            self.focus_handle.focus(window);
+        }
+        self.plugin_over = plugin_over.is_some();
 
         div()
             .relative()
@@ -5092,6 +5120,7 @@ impl Render for MainWindow {
             .when_some(shell_menu, |el, m| el.child(m))
             .when(self.search_open, |el| el.child(self.render_go(cx)))
             .when_some(rename, |el, m| el.child(m))
+            .when_some(plugin_over, |el, m| el.child(m))
             .when_some(self.render_make_menu(window, cx), |el, m| el.child(m))
             .when_some(self.render_profile_naming(window, cx), |el, m| el.child(m))
             .when_some(self.render_settings_float(window, cx), |el, m| el.child(m))

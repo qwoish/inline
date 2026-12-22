@@ -83,7 +83,7 @@ pub use messages::{
     ACTIVITY_DIR, ANYONE, Answer, Conversation, KEEP_DAYS, Listener, MESSAGE_CHARS, Message,
     PREVIEWS_DIR, Sent, YOU, messages_text, who,
 };
-pub use my_accounts::MyAccount;
+pub use my_accounts::{MyAccount, next_account_name};
 pub use notes::{
     BodyHow, BodyWrite, HomeNotes, LETTER_CHARS, NewNote, NewSaved, Note, NoteFilter, NotePart,
     NotePartEdit, NotePartKey, NoteSound, NoteSummary, NoteView, ReadBatchGuard, START_CHARS,
@@ -124,7 +124,7 @@ pub use render::estimate_tokens;
 pub use review::{Review, ReviewAnswer, ReviewKind, ReviewStatus, SubmitReview, Submitted};
 pub use search::{Hit, SearchSnapshot};
 pub use seed::SeedAddition;
-pub use services::{SERVICES, Service, host, service_of};
+pub use services::{SERVICES, Service, host, service_of, services_like};
 pub use setup_file::{SetupFile, SetupFileOptions, SetupFilePlan};
 pub use store::{BOARD_HISTORY_KEEP, FileChange, LogEntry, RecoveryReport};
 pub use themes::{

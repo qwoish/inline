@@ -2,6 +2,7 @@
 //!
 //! Views compose only these components and never style raw elements.
 
+pub mod account_form;
 pub mod account_keys;
 pub mod action_menu;
 pub mod agent_view;

@@ -4,17 +4,18 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext, ClipboardItem, Context, IntoElement, ParentElement, Styled,
-    Window, div,
+    AnyElement, App, AppContext, ClipboardItem, Context, IntoElement, ParentElement, SharedString,
+    Styled, Window, div,
 };
 use gpui_component::input::{InputEvent, InputState};
-use inline_core::{MyAccount, Vault};
+use inline_core::{MyAccount, Vault, next_account_name, service_of};
 use inline_ui::plugin::{Plugin, PluginContext, PluginInfo, Top, listener};
 
 use super::clipboard_view::VaultGeneration;
 use super::{allowed, say};
+use crate::components::account_form::{AccountFields, AccountForm, FormEvent, FormHandler};
 use crate::components::account_keys::{
-    AccountEvent, AccountFields, AccountHandler, AccountKey, MailRow, account_columns, keys_across,
+    AccountEvent, AccountHandler, AccountKey, MailRow, account_columns, keys_across,
 };
 use crate::components::{Button, ButtonKind, Segmented, empty_state};
 use crate::theme;
@@ -77,16 +78,14 @@ impl Plugin for AccountsPlugin {
                 .into_any_element(),
             );
         }
-        if !self.adding() {
-            top.end = Some(
-                Button::new("accounts-add", "Add", pal)
-                    .kind(ButtonKind::Main)
-                    .on_click(listener(cx, |this, _, w, cx| {
-                        this.edit(MyAccount::default(), w, cx)
-                    }))
-                    .into_any_element(),
-            );
-        }
+        top.end = Some(
+            Button::new("accounts-add", "Add", pal)
+                .kind(ButtonKind::Main)
+                .on_click(listener(cx, |this, _, w, cx| {
+                    this.edit(MyAccount::default(), w, cx)
+                }))
+                .into_any_element(),
+        );
         top
     }
 
@@ -96,7 +95,7 @@ impl Plugin for AccountsPlugin {
         if let Some(t) = &self.trouble {
             return empty_state(t.clone(), pal);
         }
-        if self.accounts.is_empty() && !self.adding() {
+        if self.accounts.is_empty() {
             return empty_state(
                 "Add the accounts you have: Claude 1, Claude 2, Discord. Each shows its logo and its email, and keeps your notes. Passwords don't belong here.",
                 pal,
@@ -105,39 +104,17 @@ impl Plugin for AccountsPlugin {
         let on: AccountHandler = Rc::new(listener(cx, |this, e: &AccountEvent, w, cx| {
             this.does(e, w, cx)
         }));
-        let new = self
-            .editing
-            .as_ref()
-            .filter(|(a, _)| a.id.is_empty())
-            .map(|(a, f)| {
-                AccountKey::new(pal, a.clone())
-                    .fields(Some(f.clone()))
-                    .on_event(on.clone())
-                    .into_any_element()
-            });
         let key = |a: &MyAccount| {
-            let fields = self
-                .editing
-                .as_ref()
-                .filter(|(e, _)| e.id == a.id)
-                .map(|(_, f)| f.clone());
             AccountKey::new(pal, a.clone())
                 .open(self.open.as_deref() == Some(a.id.as_str()))
-                .fields(fields)
                 .on_event(on.clone())
                 .into_any_element()
         };
         if !self.by_email {
-            let keys = new
-                .into_iter()
-                .chain(self.accounts.iter().map(key))
-                .collect();
+            let keys = self.accounts.iter().map(key).collect();
             return account_columns(keys, keys_across(theme::layout_width(window)));
         }
         let mut page = div().w_full().flex().flex_col().gap(theme::s32());
-        if let Some(new) = new {
-            page = page.child(div().w_full().max_w(theme::r(460.0)).child(new));
-        }
         for (mail, accounts) in by_email(&self.accounts) {
             let opened = accounts
                 .iter()
@@ -152,9 +129,29 @@ impl Plugin for AccountsPlugin {
         page.into_any_element()
     }
 
+    fn over(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (a, f) = self.editing.as_ref()?;
+        let on: FormHandler = Rc::new(listener(cx, |this, e: &FormEvent, w, cx| {
+            this.fill_in(e, w, cx)
+        }));
+        let form = AccountForm::new(
+            theme::palette(cx),
+            a.clone(),
+            f.clone(),
+            emails(&self.accounts),
+            on,
+        );
+        Some(form.into_any_element())
+    }
+
+    fn close_over(&mut self, cx: &mut Context<Self>) {
+        self.editing = None;
+        cx.notify();
+    }
+
     fn unsaved(&self, cx: &App) -> Option<String> {
         let (a, f) = self.editing.as_ref()?;
-        (typed(a, f, cx) != *a).then(|| {
+        (f.typed(a, cx) != *a).then(|| {
             if a.id.is_empty() {
                 "There's an account you haven't added yet.".into()
             } else {
@@ -183,22 +180,17 @@ fn by_email(all: &[MyAccount]) -> Vec<(String, Vec<MyAccount>)> {
     out
 }
 
-/// The account with what's in its fields now.
-fn typed(a: &MyAccount, f: &AccountFields, cx: &App) -> MyAccount {
-    let text = |i: &gpui::Entity<InputState>| i.read(cx).value().to_string();
-    let mut a = a.clone();
-    a.name = text(&f.name);
-    a.email = text(&f.email);
-    a.site = text(&f.site);
-    a.note = text(&f.note);
-    a
+/// The emails in use, the one used most first.
+fn emails(all: &[MyAccount]) -> Vec<String> {
+    by_email(all)
+        .into_iter()
+        .filter(|(m, v)| v.iter().any(|a| a.email.trim() == m))
+        .map(|(m, _)| m)
+        .take(6)
+        .collect()
 }
 
 impl AccountsPlugin {
-    fn adding(&self) -> bool {
-        self.editing.as_ref().is_some_and(|(a, _)| a.id.is_empty())
-    }
-
     /// Reads them again when the vault changed on disk.
     fn read_again(&mut self, cx: &mut Context<Self>) {
         let generation = cx
@@ -262,55 +254,163 @@ impl AccountsPlugin {
                     self.read();
                 }
             }
-            AccountEvent::Save => self.save(cx),
-            AccountEvent::Cancel => self.editing = None,
-            AccountEvent::Remove(id) => {
-                let (Some(v), Some(a)) = (self.vault.clone(), of(id)) else {
+        }
+        cx.notify();
+    }
+
+    /// What was done in the box.
+    fn fill_in(&mut self, e: &FormEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((a, f)) = &mut self.editing else {
+            return;
+        };
+        match e {
+            FormEvent::Pick(id) => {
+                let Some(s) = inline_core::SERVICES.iter().find(|s| s.id == *id) else {
                     return;
                 };
-                match v.remove_my_account(id) {
-                    Ok(op) => {
-                        self.editing = None;
-                        self.open = None;
-                        say(format!("Removed {}.", a.name), Some(op), cx);
-                        self.read();
-                    }
-                    Err(e) => say(e.to_string(), None, cx),
+                let now = f.name.read(cx).value().trim().to_string();
+                let elsewhere = service_of(&now, "").is_some_and(|o| o.id != s.id);
+                if now.is_empty() || now == f.auto_name || elsewhere {
+                    let others: Vec<MyAccount> = self
+                        .accounts
+                        .iter()
+                        .filter(|o| o.id != a.id)
+                        .cloned()
+                        .collect();
+                    f.name_it(next_account_name(s.name, &others), window, cx);
                 }
+                f.from_find = false;
+                f.site.update(cx, |i, cx| i.set_value(s.site, window, cx));
+                f.find.update(cx, |i, cx| i.set_value("", window, cx));
+                f.email.update(cx, |i, cx| i.focus(window, cx));
+            }
+            FormEvent::Email(m) => {
+                f.email.update(cx, |i, cx| i.set_value(m, window, cx));
+                f.note.update(cx, |i, cx| i.focus(window, cx));
+            }
+            FormEvent::Save => self.save(cx),
+            FormEvent::Cancel => self.editing = None,
+            FormEvent::Beside => {
+                // A press beside it doesn't throw away what you typed.
+                if f.typed(a, cx) == *a {
+                    self.editing = None;
+                }
+            }
+            FormEvent::Remove => {
+                let a = a.clone();
+                self.remove(&a, cx);
             }
         }
         cx.notify();
     }
 
+    /// The name and site follow what's typed as another service.
+    fn found(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, f)) = &mut self.editing else {
+            return;
+        };
+        let text = f.find.read(cx).value().trim().to_string();
+        let known = !f.found(cx).is_empty();
+        let (name, site) = if text.contains('.') {
+            let host = inline_core::host(&text);
+            let called = service_of("", &text)
+                .map(|s| s.name.to_string())
+                .unwrap_or_else(|| {
+                    let word = host.split('.').next().unwrap_or_default();
+                    let mut c = word.chars();
+                    c.next()
+                        .map(|l| l.to_uppercase().chain(c).collect())
+                        .unwrap_or_default()
+                });
+            (called, text)
+        } else if !text.is_empty() && !known {
+            (text, String::new())
+        } else if f.from_find {
+            (String::new(), String::new())
+        } else {
+            return;
+        };
+        f.from_find = !name.is_empty();
+        let now = f.name.read(cx).value().trim().to_string();
+        if now.is_empty() || now == f.auto_name {
+            let name = if name.is_empty() {
+                name
+            } else {
+                next_account_name(&name, &self.accounts)
+            };
+            f.name_it(name, window, cx);
+        }
+        f.site.update(cx, |i, cx| i.set_value(site, window, cx));
+        cx.notify();
+    }
+
+    fn remove(&mut self, a: &MyAccount, cx: &mut Context<Self>) {
+        let Some(v) = self.vault.clone() else {
+            return;
+        };
+        match v.remove_my_account(&a.id) {
+            Ok(op) => {
+                self.editing = None;
+                self.open = None;
+                say(format!("Removed {}.", a.name), Some(op), cx);
+                self.read();
+            }
+            Err(e) => say(e.to_string(), None, cx),
+        }
+    }
+
     fn edit(&mut self, a: MyAccount, window: &mut Window, cx: &mut Context<Self>) {
-        let site = a.service().map_or("claude.ai", |s| s.site);
-        let mut input = |value: &str, hint: &str, lines: bool| {
-            let (value, hint) = (value.to_string(), hint.to_string());
+        let new = a.id.is_empty();
+        let find = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(SharedString::from("Another service, or its site"))
+        });
+        cx.subscribe_in(&find, window, |this, _, ev, window, cx| match ev {
+            InputEvent::Change => this.found(window, cx),
+            InputEvent::PressEnter { .. } => {
+                let Some((_, f)) = &this.editing else {
+                    return;
+                };
+                match f.found(cx).first() {
+                    Some(s) => this.fill_in(&FormEvent::Pick(s.id), window, cx),
+                    None => {
+                        let email = f.email.clone();
+                        email.update(cx, |i, cx| i.focus(window, cx));
+                    }
+                }
+            }
+            InputEvent::Focus | InputEvent::Blur => cx.notify(),
+        })
+        .detach();
+        let mut input = |value: &str, hint: &'static str, lines: bool| {
+            let value = value.to_string();
             let made = cx.new(|cx| {
-                let mut i = InputState::new(window, cx).placeholder(hint);
+                let mut i = InputState::new(window, cx).placeholder(SharedString::from(hint));
                 if lines {
-                    i = i.multi_line(true).auto_grow(2, 8);
+                    i = i.multi_line(true).auto_grow(2, 6);
                 }
                 i.default_value(value)
             });
             cx.subscribe_in(&made, window, move |this, _, ev, _, cx| match ev {
                 InputEvent::PressEnter { secondary } if *secondary || !lines => this.save(cx),
-                // The logo follows the name as it's typed.
-                InputEvent::Change => cx.notify(),
-                _ => {}
+                // The keys and what it opens follow what's typed, and the ring the field.
+                _ => cx.notify(),
             })
             .detach();
             made
         };
         let fields = AccountFields {
-            name: input(&a.name, "Claude 1", false),
             email: input(&a.email, "", false),
-            site: input(&a.site, site, false),
-            note: input(&a.note, "Use this one for audits.", true),
+            name: input(&a.name, "", false),
+            site: input(&a.site, "example.com", false),
+            note: input(&a.note, "What this one is for", true),
+            find,
+            auto_name: String::new(),
+            from_find: false,
             error: None,
-            new: a.id.is_empty(),
         };
-        fields.name.update(cx, |i, cx| i.focus(window, cx));
+        let first = if new { &fields.find } else { &fields.email };
+        first.update(cx, |i, cx| i.focus(window, cx));
         self.editing = Some((a, fields));
         cx.notify();
     }
@@ -319,7 +419,7 @@ impl AccountsPlugin {
         let (Some(vault), Some((a, f))) = (self.vault.clone(), &self.editing) else {
             return;
         };
-        let mut a = typed(a, f, cx);
+        let mut a = f.typed(a, cx);
         // What agents may see can have been changed since the fields were opened.
         if let Some(now) = self.accounts.iter().find(|o| o.id == a.id) {
             a.agents = now.agents;
@@ -362,6 +462,7 @@ mod tests {
             .into_iter()
             .map(|(m, v)| (m, v.len()))
             .collect();
+        assert_eq!(emails(&all), ["mara@example.com", "zoe@example.com"]);
         assert_eq!(
             got,
             [
