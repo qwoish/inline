@@ -14,7 +14,9 @@ use gpui::{
     ParentElement, Pixels, Render, RenderImage, Styled, Subscription, TitlebarOptions, WeakEntity,
     Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div,
 };
-use inline_core::{PickedApp, Recording, RecordingChoices, new_recording, recordings, size_words};
+use inline_core::{
+    PickedApp, Recording, RecordingChoices, clock_words, new_recording, recordings, size_words,
+};
 use inline_record::{Display, Picture, Recorder, Settings, Sound};
 use inline_ui::plugin::{Plugin, PluginContext, PluginInfo, background, contain, listener};
 
@@ -262,7 +264,7 @@ impl RecorderPlugin {
                     None => self.started.elapsed(),
                 };
                 RecorderNow::Recording {
-                    time: time_words(length),
+                    time: clock_words(length.as_secs_f64()),
                     paused: engine.is_some_and(|e| e.paused()),
                 }
             }
@@ -845,15 +847,6 @@ fn together(picked: &[PickedApp], found: &[PickedApp]) -> Vec<PickedApp> {
     all
 }
 
-/// `0:42`, `1:02:09`.
-fn time_words(length: Duration) -> String {
-    let s = length.as_secs();
-    match s / 3600 {
-        0 => format!("{}:{:02}", s / 60, s % 60),
-        h => format!("{h}:{:02}:{:02}", s / 60 % 60, s % 60),
-    }
-}
-
 /// Now, for a file's name: `2026-12-22 14.05`.
 fn file_time() -> String {
     let now = std::time::SystemTime::now()
@@ -970,12 +963,6 @@ pub fn copy_clip(file: PathBuf, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_length_reads_like_a_clock() {
-        assert_eq!(time_words(Duration::from_secs(42)), "0:42");
-        assert_eq!(time_words(Duration::from_secs(3729)), "1:02:09");
-    }
 
     #[test]
     fn picked_programs_come_first_and_once() {

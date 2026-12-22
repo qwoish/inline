@@ -384,9 +384,9 @@ impl PlayerView {
         let (path, at) = (self.path.clone(), self.look.at);
         let made = cx.background_spawn(async move {
             let mut p = picture_at(&path, at).map_err(|e| e.to_string())?;
-            for px in p.bgra.chunks_exact_mut(4) {
-                px.swap(0, 2);
-                px[3] = 255;
+            for [b, _, r, a] in p.bgra.as_chunks_mut::<4>().0 {
+                std::mem::swap(b, r);
+                *a = 255;
             }
             let image = image::RgbaImage::from_raw(p.width, p.height, p.bgra)
                 .ok_or("The picture came back broken.")?;

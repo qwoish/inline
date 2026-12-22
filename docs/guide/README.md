@@ -124,6 +124,10 @@ They're under Plugins; Settings › Plugins turns each off.
   stops it from anywhere (Settings › Hotkeys changes that). Pick the frame rate, a countdown, whose sound it takes and
   which apps it leaves out. While it records, a small timer stands in the screen's corner that the video doesn't show:
   point at it to pause, stop or change any of that.
+  - **Playing and cutting:** click a clip in Saved › Recordings. Space plays. Drag the red line, press `B` to cut there, point at
+    a piece and click **Drop**, then **Save as new video**. The first video stays as it is.
+- **Clipboard:** the pictures you copied. Click the ones you want, then copy them together, put them on a board or keep them as
+  references from the bar at the foot.
 
 ## Updates
 

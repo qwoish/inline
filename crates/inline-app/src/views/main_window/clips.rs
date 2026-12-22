@@ -204,7 +204,7 @@ impl MainWindow {
                     PlayerAsks::Open(name) => {
                         this.go_to(&Address::Recording(name.clone()), How::Here, window, cx)
                     }
-                    PlayerAsks::Back => this.to_recordings(window, cx),
+                    PlayerAsks::Back => this.go_to_recordings(window, cx),
                     PlayerAsks::Removed => {
                         if let Some(here) = this.address() {
                             this.shell.tabs.forget(&here);
@@ -221,7 +221,7 @@ impl MainWindow {
         true
     }
 
-    fn to_recordings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn go_to_recordings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.saved.index = 3;
         self.go_to(&Address::Saved, How::Here, window, cx);
     }

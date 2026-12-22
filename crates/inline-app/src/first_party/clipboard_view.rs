@@ -276,7 +276,7 @@ impl ClipboardPlugin {
                     open_in_markup(&rel, cx);
                 }
             }
-            ClipAction::CopyOne(name) => self.copy(&[name.clone()], cx),
+            ClipAction::CopyOne(name) => self.copy(std::slice::from_ref(name), cx),
             ClipAction::Copy => {
                 self.copy(&self.picked.clone(), cx);
                 self.picked.clear();

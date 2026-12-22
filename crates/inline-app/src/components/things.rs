@@ -838,7 +838,10 @@ fn tool_face(face: ToolFace, height: f32, pal: Palette, window: &Window) -> AnyE
         // Small, it stays clear of the name.
         ToolFace::Fan(Some(path)) => area
             .pt(theme::s8())
-            .when(height < 200.0, |el| el.h(theme::r(room - 12.0)))
+            // Clear of the name on Home's small card.
+            .when(height < 200.0, |el| {
+                el.pt(theme::s4()).h(theme::r(room - 32.0))
+            })
             .child(img(path).size_full().object_fit(ObjectFit::Contain)),
         ToolFace::Fan(None) => {
             area.children([(0.2, 0.2), (0.27, 0.31), (0.34, 0.42)].map(|(left, top)| {
