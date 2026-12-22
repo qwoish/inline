@@ -614,7 +614,9 @@ impl Faded {
                 el.child(
                     div()
                         .absolute()
-                        .inset_0()
+                        // Past the edges, which cut it: the picture can land a pixel lower
+                        // than this, and showed there as a light line.
+                        .inset(theme::r(-2.0))
                         .bg(theme::under_words())
                         .opacity(1.0 - h * 0.18),
                 )
