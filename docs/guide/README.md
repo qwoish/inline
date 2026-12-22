@@ -62,6 +62,20 @@ it, named `<file>.inline-backup-<time>`.
 
 Restart the tool afterwards so it reads its settings again.
 
+## The tools that come with it
+
+They're under Tools; Settings › Plugins turns each off.
+
+- **Accounts:** which account is where. Type "Claude" and its email, and the logo comes by itself. Notes go with each,
+  such as "use this one for audits". An agent sees an account only when you turn that on for it. Don't put passwords in
+  it: Inline refuses what looks like one.
+- **Unmade with AI:** drop pictures on it to take the hidden "made with AI" label out. The clean copy is saved beside the
+  original as `name clean.png`, and a click on the picture copies it.
+- **Recorder:** records a display into `Videos\Inline`, and Saved › Recordings shows the clips. `Ctrl+Alt+R` starts and
+  stops it from anywhere (Settings › Capture changes that). Pick the frame rate, a countdown, whose sound it takes and
+  which apps it leaves out. While it records, a small timer stands in the screen's corner that the video doesn't show:
+  point at it to pause, stop or change any of that.
+
 ## Updates
 
 Inline updates from a folder you pick, such as a shared folder or one OneDrive syncs. Nothing is downloaded from the

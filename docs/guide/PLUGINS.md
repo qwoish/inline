@@ -511,6 +511,10 @@ impl Plugin for Ruler {
   `cx.notify()` after changing your state so Inline draws it again.
 - `live` (optional) returns a small control for while something runs, such as
   "Recording 0:42 · Stop". Return `None` the rest of the time.
+- Also optional: `wide()` gives the page the window's whole width instead of a column;
+  `top` puts things on the line with its name (`beside`: which part is showing, `end`: what
+  you can do); `dropped` gets files dropped on the page, and says whether it took them;
+  `unsaved` says in a sentence what quitting now would lose, and Inline asks first.
 - `ctx.data` is `<vault>/plugins/<id>/data/` for durable files (it may not exist yet:
   create it before the first write, and write to a temporary file then rename it, so a
   crash never leaves half a file); `ctx.cache` is
