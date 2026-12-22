@@ -22,6 +22,7 @@ pub mod needs_you;
 pub mod notes;
 pub mod opened_rule;
 pub mod page_list;
+pub mod picture_page;
 pub mod player;
 pub mod plugin_page;
 pub mod preview_view;

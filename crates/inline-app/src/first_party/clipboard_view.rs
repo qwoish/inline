@@ -1,24 +1,29 @@
 //! The Clipboard view: every picture you copy is kept, newest first, so an
-//! earlier one is never lost. Click the ones you want, then put them on a board, copy them,
-//! keep them as references or delete them.
+//! earlier one is never lost. A click opens one, big and to zoom in on. With Select on, clicks
+//! pick, to put them on a board, copy them, keep them as references or delete them.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::{
-    AnyElement, AppContext, ClipboardItem, Context, Image, ImageFormat, IntoElement, SharedString,
-    Window,
+    AnyElement, AppContext, ClipboardItem, Context, Image, ImageFormat, InteractiveElement,
+    IntoElement, ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, prelude::FluentBuilder,
 };
-use inline_core::{Clip, ImageInput, Vault};
+use inline_core::{Clip, ImageInput, Vault, size_words};
 use inline_ui::plugin::{Plugin, PluginContext, PluginInfo, Top, listener};
 
 use super::{allowed, open_in_markup, say, vault_rel};
 use crate::assets;
-use crate::components::clip_grid::{ClipAction, ClipBar, ClipGrid, ClipHandler, ClipTile};
-use crate::components::{Button, ButtonKind, MenuItem, empty_state};
-use crate::theme;
+use crate::components::clip_grid::{
+    ClipAction, ClipBar, ClipGrid, ClipHandler, ClipTile, clip_menu,
+};
+use crate::components::picture_page::{PictureEvent, PicturePage, STEP, Zoom};
+use crate::components::{Button, ButtonKind, MenuItem, PageTop, empty_state};
+use crate::theme::{self, TextStyled};
 use crate::thumbs::ThumbCache;
 
 pub const ID: &str = "clipboard";
@@ -52,6 +57,17 @@ enum Offer {
     References(Vec<(String, String)>),
 }
 
+/// The one picture that's shown big.
+struct Big {
+    name: String,
+    /// Its own size, and its file's.
+    size: (u32, u32),
+    bytes: u64,
+    zoom: Zoom,
+    /// Where the mouse was when it was last seen holding it.
+    held: Option<Point<Pixels>>,
+}
+
 pub struct ClipboardPlugin {
     vault: Option<Vault>,
     clips: Vec<Clip>,
@@ -59,6 +75,10 @@ pub struct ClipboardPlugin {
     read_at: Option<u64>,
     /// By name, in the order they were picked.
     picked: Vec<String>,
+    /// Select is on: a click picks.
+    selecting: bool,
+    big: Option<Big>,
+    room: Rc<Cell<(f32, f32)>>,
     menu: Option<Offer>,
 }
 
@@ -78,6 +98,9 @@ impl Plugin for ClipboardPlugin {
             thumbs: HashMap::new(),
             read_at: None,
             picked: Vec::new(),
+            selecting: false,
+            big: None,
+            room: Rc::default(),
             menu: None,
         }
     }
@@ -88,16 +111,36 @@ impl Plugin for ClipboardPlugin {
 
     fn top(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Top {
         self.read_again(cx);
-        let clear = (!self.clips.is_empty()).then(|| {
-            Button::new("clip-clear", "Clear all", theme::palette(cx))
-                .kind(ButtonKind::Quiet)
-                .on_click(listener(cx, |this, _, _, cx| {
-                    this.act(&ClipAction::ClearAll, cx)
-                }))
+        let pal = theme::palette(cx);
+        let end = (!self.clips.is_empty()).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap(theme::s12())
+                .child(
+                    Button::new("clip-clear", "Clear all", pal)
+                        .kind(ButtonKind::Quiet)
+                        .on_click(listener(cx, |this, _, _, cx| {
+                            this.act(&ClipAction::ClearAll, cx)
+                        })),
+                )
+                .child(
+                    Button::new(
+                        "clip-select",
+                        if self.selecting { "Done" } else { "Select" },
+                        pal,
+                    )
+                    .icon(assets::CHECK)
+                    .selected(self.selecting)
+                    .keyboard()
+                    .on_click(listener(cx, |this, _, _, cx| {
+                        this.act(&ClipAction::Select, cx)
+                    })),
+                )
                 .into_any_element()
         });
         Top {
-            end: clear,
+            end,
             ..Top::default()
         }
     }
@@ -132,11 +175,11 @@ impl Plugin for ClipboardPlugin {
                 picked: self.picked.contains(&c.name),
             })
             .collect();
-        ClipGrid::new(pal, tiles, self.handler(cx)).into_any_element()
+        ClipGrid::new(pal, tiles, self.selecting, self.handler(cx)).into_any_element()
     }
 
-    fn float(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.picked.is_empty() {
+    fn float(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.big.is_none() && !self.selecting {
             return None;
         }
         let menu = self.menu.as_ref().map(|m| match m {
@@ -157,6 +200,9 @@ impl Plugin for ClipboardPlugin {
                 (ClipAction::References, items)
             }
         });
+        if self.big.is_some() {
+            return self.big_page(menu.map(|(_, items)| items), window, cx);
+        }
         Some(
             ClipBar {
                 palette: theme::palette(cx),
@@ -171,8 +217,21 @@ impl Plugin for ClipboardPlugin {
     fn key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         match key {
             "escape" if self.menu.is_some() => self.act(&ClipAction::CloseMenu, cx),
-            "escape" if !self.picked.is_empty() => self.act(&ClipAction::Done, cx),
-            "delete" if !self.picked.is_empty() => self.act(&ClipAction::Remove, cx),
+            "escape" if self.big.is_some() => self.act(&ClipAction::Back, cx),
+            "escape" if self.selecting => self.act(&ClipAction::Done, cx),
+            "delete" if !self.wanted().is_empty() => self.act(&ClipAction::Remove, cx),
+            "ctrl-c" if !self.wanted().is_empty() => self.act(&ClipAction::Copy, cx),
+            _ if self.big.is_some() => {
+                let look = match key {
+                    "left" => PictureEvent::Turn(false),
+                    "right" => PictureEvent::Turn(true),
+                    "0" => PictureEvent::Whole,
+                    "+" | "=" => PictureEvent::Zoom(STEP, (0.0, 0.0)),
+                    "-" => PictureEvent::Zoom(1.0 / STEP, (0.0, 0.0)),
+                    _ => return false,
+                };
+                self.look(&look, cx);
+            }
             _ => return false,
         }
         true
@@ -216,6 +275,182 @@ impl ClipboardPlugin {
         Rc::new(listener(cx, |this, a: &ClipAction, _, cx| this.act(a, cx)))
     }
 
+    /// What an action is for: the big picture, or the ones picked.
+    fn wanted(&self) -> Vec<String> {
+        match &self.big {
+            Some(b) => vec![b.name.clone()],
+            None => self.picked.clone(),
+        }
+    }
+
+    fn open(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(path) = self.clip(name).map(|c| c.path.clone()) else {
+            return;
+        };
+        match image::image_dimensions(&path) {
+            Ok(size) => {
+                self.menu = None;
+                self.big = Some(Big {
+                    name: name.to_string(),
+                    size,
+                    bytes: path.metadata().map_or(0, |m| m.len()),
+                    zoom: Zoom::default(),
+                    held: None,
+                });
+            }
+            Err(e) => say(format!("Couldn't read it: {e}"), None, cx),
+        }
+    }
+
+    /// Where the big one is among those shown.
+    fn place(&self) -> Option<usize> {
+        let name = &self.big.as_ref()?.name;
+        self.clips.iter().take(SHOWN).position(|c| c.name == *name)
+    }
+
+    fn look(&mut self, e: &PictureEvent, cx: &mut Context<Self>) {
+        cx.notify();
+        let room = self.room.get();
+        let Some(big) = &mut self.big else {
+            return;
+        };
+        let size = (big.size.0 as f32, big.size.1 as f32);
+        match e {
+            PictureEvent::Zoom(by, at) => big.zoom.go(*by, *at, size, room),
+            PictureEvent::Flip(at) => {
+                big.held = None;
+                big.zoom.flip(*at, size, room);
+            }
+            PictureEvent::Whole => big.zoom = Zoom::default(),
+            PictureEvent::Hold(at) => big.held = big.zoom.is_in().then_some(*at),
+            PictureEvent::Drag(to) => {
+                if let Some(from) = big.held.replace(*to) {
+                    let by = *to - from;
+                    big.zoom
+                        .slide((f32::from(by.x), f32::from(by.y)), size, room);
+                }
+            }
+            PictureEvent::LetGo => big.held = None,
+            PictureEvent::Turn(on) => {
+                let to = self
+                    .place()
+                    .and_then(|i| if *on { Some(i + 1) } else { i.checked_sub(1) })
+                    .filter(|i| *i < SHOWN)
+                    .and_then(|i| self.clips.get(i))
+                    .map(|c| c.name.clone());
+                if let Some(name) = to {
+                    self.open(&name, cx);
+                }
+            }
+            PictureEvent::DrawOn => {
+                let name = big.name.clone();
+                self.act(&ClipAction::DrawOn(name), cx);
+            }
+            PictureEvent::Boards => self.act(&ClipAction::Boards, cx),
+            PictureEvent::References => self.act(&ClipAction::References, cx),
+        }
+    }
+
+    /// The big picture over the page, as a page of its own.
+    fn big_page(
+        &self,
+        menu: Option<Vec<MenuItem>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let big = self.big.as_ref()?;
+        let clip = self.clip(&big.name)?;
+        let at = self.place()?;
+        let pal = theme::palette(cx);
+        let on = self.handler(cx);
+        let does = |a: ClipAction| {
+            let on = on.clone();
+            move |_: &gpui::ClickEvent, w: &mut Window, cx: &mut gpui::App| on(&a, w, cx)
+        };
+        let quiet = |id: &'static str, label: &'static str| {
+            Button::new(id, label, pal)
+                .kind(ButtonKind::Quiet)
+                .keyboard()
+        };
+        let day = day_label(&clip.at, &chrono_today());
+        let about = format!(
+            "{} \u{d7} {} \u{b7} {}",
+            big.size.0,
+            big.size.1,
+            size_words(big.bytes)
+        );
+        let shown = clip.path.clone();
+        let top = PageTop::new(pal, format!("{day}, {}", when_label(&clip.at)))
+            .before(quiet("clip-back", "\u{2190} Clipboard").on_click(does(ClipAction::Back)))
+            .beside(
+                div()
+                    .text_token(theme::BODY)
+                    .text_color(pal.muted)
+                    .child(about),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(theme::s12())
+                    .child(quiet("clip-big-remove", "Delete").on_click(does(ClipAction::Remove)))
+                    .child(
+                        quiet("clip-big-show", "Show in folder").on_click(move |_, _, cx| {
+                            if allowed(cx).file_picker
+                                && let Err(e) = crate::platform::select_in_explorer(&shown)
+                            {
+                                say(e, None, cx);
+                            }
+                        }),
+                    )
+                    .child(quiet("clip-big-copy", "Copy").on_click(does(ClipAction::Copy))),
+            );
+        let look = on.clone();
+        let page = PicturePage {
+            palette: pal,
+            path: clip.path.clone(),
+            thumb: self.thumbs.get(&clip.path).cloned(),
+            size: big.size,
+            zoom: big.zoom,
+            held: big.held.is_some(),
+            around: (at > 0, at + 1 < self.clips.len().min(SHOWN)),
+            room: self.room.clone(),
+            on: Rc::new(move |e: &PictureEvent, w, cx| look(&ClipAction::Look(e.clone()), w, cx)),
+        };
+        let close = does(ClipAction::CloseMenu);
+        Some(
+            div()
+                .id("clip-big")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(pal.shell)
+                .rounded_tl(theme::r_page())
+                .flex()
+                .flex_col()
+                .child(top)
+                .child(page)
+                .when_some(menu, |el, items| {
+                    el.child(
+                        div()
+                            .id("clip-menu-layer")
+                            .absolute()
+                            .inset_0()
+                            .occlude()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_end()
+                            .pb(theme::r(70.0))
+                            .on_click(close)
+                            .child(clip_menu(items, &on, pal, window)),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
     fn read_again(&mut self, cx: &mut Context<Self>) {
         let generation = cx
             .try_global::<VaultGeneration>()
@@ -235,6 +470,9 @@ impl ClipboardPlugin {
         self.clips = vault.clips();
         self.picked
             .retain(|p| self.clips.iter().any(|c| c.name == *p));
+        if self.place().is_none() {
+            self.big = None;
+        }
         let sources: Vec<PathBuf> = self
             .clips
             .iter()
@@ -261,12 +499,18 @@ impl ClipboardPlugin {
             ClipAction::Pick(name, upto) => {
                 let all: Vec<String> = self.clips.iter().map(|c| c.name.clone()).collect();
                 pick(&all, &mut self.picked, name, *upto);
+                self.selecting = true;
                 self.menu = None;
             }
-            ClipAction::Done => {
-                self.picked.clear();
+            ClipAction::Done => self.done(),
+            ClipAction::Select if self.selecting => self.done(),
+            ClipAction::Select => self.selecting = true,
+            ClipAction::Open(name) => self.open(name, cx),
+            ClipAction::Back => {
+                self.big = None;
                 self.menu = None;
             }
+            ClipAction::Look(e) => self.look(e, cx),
             ClipAction::CloseMenu => self.menu = None,
             ClipAction::DrawOn(name) => {
                 if let Some(rel) = self
@@ -278,9 +522,8 @@ impl ClipboardPlugin {
             }
             ClipAction::CopyOne(name) => self.copy(std::slice::from_ref(name), cx),
             ClipAction::Copy => {
-                self.copy(&self.picked.clone(), cx);
-                self.picked.clear();
-                self.menu = None;
+                self.copy(&self.wanted(), cx);
+                self.done();
             }
             ClipAction::Boards => {
                 self.menu = match self.menu {
@@ -302,9 +545,20 @@ impl ClipboardPlugin {
                 }
             }
             ClipAction::Remove => {
-                let gone: Vec<String> = std::mem::take(&mut self.picked);
-                self.menu = None;
+                let gone = self.wanted();
+                // The big one makes way for the next, or the one before it.
+                let next = self.place().and_then(|i| {
+                    let near = self
+                        .clips
+                        .get(i + 1)
+                        .or_else(|| self.clips.get(i.checked_sub(1)?));
+                    near.map(|c| c.name.clone())
+                });
+                self.done();
                 self.remove(&vault, gone, cx);
+                if let Some(name) = next {
+                    self.open(&name, cx);
+                }
             }
             ClipAction::ClearAll => {
                 let gone = self.clips.iter().map(|c| c.name.clone()).collect();
@@ -318,7 +572,7 @@ impl ClipboardPlugin {
                     };
                     match done {
                         Ok((words, undo)) => {
-                            self.picked.clear();
+                            self.done();
                             say(words, undo, cx);
                         }
                         Err(e) => say(e.to_string(), None, cx),
@@ -326,6 +580,13 @@ impl ClipboardPlugin {
                 }
             }
         }
+    }
+
+    /// Lets go of what's picked, and Select with it.
+    fn done(&mut self) {
+        self.picked.clear();
+        self.selecting = false;
+        self.menu = None;
     }
 
     fn clip(&self, name: &str) -> Option<&Clip> {
@@ -383,7 +644,8 @@ impl ClipboardPlugin {
                 (new.slug, new.title)
             }
         };
-        let names: Vec<&str> = self.picked.iter().map(String::as_str).collect();
+        let wanted = self.wanted();
+        let names: Vec<&str> = wanted.iter().map(String::as_str).collect();
         let done = vault.clips_to_board(&names, &slug)?;
         let words = format!("Added {} to {title}.", pictures(names.len()));
         Ok((words, done.op))
@@ -396,7 +658,8 @@ impl ClipboardPlugin {
         profile: Option<&(String, String)>,
     ) -> inline_core::Result<(String, Option<String>)> {
         let mut last = None;
-        for c in self.picked.iter().filter_map(|n| self.clip(n)) {
+        let wanted = self.wanted();
+        for c in wanted.iter().filter_map(|n| self.clip(n)) {
             last = Some(match profile {
                 Some((p, _)) => vault.save_reference(
                     p,
@@ -409,7 +672,7 @@ impl ClipboardPlugin {
                 None => vault.save_clip(c)?,
             });
         }
-        let n = self.picked.len();
+        let n = wanted.len();
         let place = profile.map_or("Saved", |(_, title)| title);
         // Each is a change of its own, so only one can be taken back here.
         let undo = last.filter(|_| n == 1).and_then(|s| s.op);

@@ -3696,6 +3696,17 @@ impl MainWindow {
             cx.stop_propagation();
             return;
         }
+        if mods.control
+            && !mods.alt
+            && !mods.shift
+            && key == "c"
+            && !self.search_open
+            && !self.inbox_open
+            && self.shown_plugin().is_some_and(|r| r.key("ctrl-c", cx))
+        {
+            cx.stop_propagation();
+            return;
+        }
         if let (ActivePage::Recording(_), Some(player), false, false) = (
             &self.active_page,
             self.player.clone(),

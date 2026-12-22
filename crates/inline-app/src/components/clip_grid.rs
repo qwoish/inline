@@ -1,5 +1,5 @@
-//! The Clipboard page: copied pictures newest first under day headings. Click the ones you
-//! want, and a bar comes up with what to do with them.
+//! The Clipboard page: copied pictures newest first under day headings. A click opens one;
+//! with Select on, clicks pick, and a bar has what to do with them.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -10,14 +10,22 @@ use gpui::{
 };
 
 use crate::assets;
+use crate::components::picture_page::PictureEvent;
 use crate::components::things::{filled_picture, grid};
 use crate::components::{
     ActionMenu, Button, ButtonKind, IndexHandler, MenuItem, float_panel, keyboard_target, motion,
 };
 use crate::theme::{self, Palette, TextStyled};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ClipAction {
+    /// Shows it big, on a page of its own.
+    Open(String),
+    /// Clicks pick from here on, or open again.
+    Select,
+    /// Back from the big one to all of them.
+    Back,
+    Look(PictureEvent),
     /// A click on a picture, with Shift for all of them up to it.
     Pick(String, bool),
     /// On the picture that's pointed at.
@@ -50,12 +58,19 @@ pub type ClipHandler = Rc<dyn Fn(&ClipAction, &mut Window, &mut App)>;
 pub struct ClipGrid {
     palette: Palette,
     tiles: Vec<ClipTile>,
+    /// Select is on: a click picks.
+    selecting: bool,
     on: ClipHandler,
 }
 
 impl ClipGrid {
-    pub fn new(palette: Palette, tiles: Vec<ClipTile>, on: ClipHandler) -> Self {
-        Self { palette, tiles, on }
+    pub fn new(palette: Palette, tiles: Vec<ClipTile>, selecting: bool, on: ClipHandler) -> Self {
+        Self {
+            palette,
+            tiles,
+            selecting,
+            on,
+        }
     }
 }
 
@@ -74,7 +89,7 @@ impl RenderOnce for ClipGrid {
         let mut days: Vec<(SharedString, Vec<AnyElement>)> = Vec::new();
         for t in self.tiles {
             let day = t.day.clone();
-            let cell = tile(t, &self.on, pal, window, cx);
+            let cell = tile(t, self.selecting, &self.on, pal, window, cx);
             match days.last_mut() {
                 Some((d, cells)) if *d == day => cells.push(cell),
                 _ => days.push((day, vec![cell])),
@@ -106,6 +121,7 @@ impl RenderOnce for ClipGrid {
 
 fn tile(
     t: ClipTile,
+    selecting: bool,
     on: &ClipHandler,
     pal: Palette,
     window: &mut Window,
@@ -134,7 +150,7 @@ fn tile(
             })
             .child(label)
     };
-    let foot = (h > 0.0).then(|| {
+    let foot = (h > 0.0 && !selecting).then(|| {
         div()
             .absolute()
             .left_0()
@@ -173,8 +189,8 @@ fn tile(
                 cx,
             ))
     });
-    // A tick when it's picked; a ring to tick while it's pointed at.
-    let tick = (t.picked || h > 0.0).then(|| {
+    // A tick when it's picked, and with Select on a ring to tick on the others.
+    let tick = selecting.then(|| {
         div()
             .absolute()
             .top(theme::r(9.0))
@@ -193,7 +209,7 @@ fn tile(
                             .text_color(pal.on_accent),
                     )
                 } else {
-                    el.opacity(h)
+                    el.opacity(0.6 + 0.4 * h)
                         .bg(theme::over_photo())
                         .border(theme::r(1.5))
                         .border_color(light.opacity(0.85))
@@ -207,8 +223,14 @@ fn tile(
         .cursor_pointer()
         .on_hover(on_hover)
         .on_click(move |ev, window, cx| {
-            let upto = ev.modifiers().shift;
-            pick(&ClipAction::Pick(name.clone(), upto), window, cx)
+            let m = ev.modifiers();
+            // Shift or Ctrl starts picking without Select, as in Explorer.
+            let does = if selecting || m.shift || m.control {
+                ClipAction::Pick(name.clone(), m.shift)
+            } else {
+                ClipAction::Open(name.clone())
+            };
+            pick(&does, window, cx)
         })
         .child(
             div()
@@ -246,6 +268,27 @@ fn tile(
         .into_any_element()
 }
 
+/// The boards or profiles to choose from, over the button that asked.
+pub fn clip_menu(
+    items: Vec<MenuItem>,
+    on: &ClipHandler,
+    pal: Palette,
+    window: &Window,
+) -> AnyElement {
+    let on = on.clone();
+    let choose: IndexHandler = Rc::new(move |i: &usize, w, cx| on(&ClipAction::Choose(*i), w, cx));
+    div()
+        .id("clip-menu")
+        .mb(theme::s8())
+        .max_h(theme::r(430.0))
+        .overflow_y_scroll()
+        .occlude()
+        .rounded(theme::r_panel())
+        .shadow(pal.shadow_float(window))
+        .child(ActionMenu::new("clip-menu-items", pal, items).on_select(choose))
+        .into_any_element()
+}
+
 /// What's done with the pictures picked, floating over the foot of the page, with the menu
 /// one of its buttons opens.
 #[derive(IntoElement)]
@@ -272,20 +315,9 @@ impl RenderOnce for ClipBar {
                 .selected(open.as_ref() == Some(&a))
                 .on_click(does(a))
         };
-        let menu = self.menu.map(|(_, items)| {
-            let on = on.clone();
-            let choose: IndexHandler =
-                Rc::new(move |i: &usize, w, cx| on(&ClipAction::Choose(*i), w, cx));
-            div()
-                .id("clip-menu")
-                .mb(theme::s8())
-                .max_h(theme::r(430.0))
-                .overflow_y_scroll()
-                .occlude()
-                .rounded(theme::r_panel())
-                .shadow(pal.shadow_float(window))
-                .child(ActionMenu::new("clip-menu-items", pal, items).on_select(choose))
-        });
+        let menu = self
+            .menu
+            .map(|(_, items)| clip_menu(items, &on, pal, window));
         let has_menu = menu.is_some();
         let bar = float_panel(pal, window)
             .id("clip-bar")
@@ -301,32 +333,37 @@ impl RenderOnce for ClipBar {
                 div()
                     .mr(theme::s12())
                     .whitespace_nowrap()
-                    .child(SharedString::from(format!("{} picked", self.picked))),
+                    .child(SharedString::from(match self.picked {
+                        0 => "Click the pictures you want".to_string(),
+                        n => format!("{n} picked"),
+                    })),
             )
-            .child(button(
-                "clip-board",
-                "Add to board",
-                ButtonKind::Main,
-                ClipAction::Boards,
-            ))
-            .child(button(
-                "clip-copy",
-                "Copy",
-                ButtonKind::Default,
-                ClipAction::Copy,
-            ))
-            .child(button(
-                "clip-reference",
-                "Keep as reference",
-                ButtonKind::Default,
-                ClipAction::References,
-            ))
-            .child(button(
-                "clip-remove",
-                "Delete",
-                ButtonKind::Quiet,
-                ClipAction::Remove,
-            ))
+            .when(self.picked > 0, |el| {
+                el.child(button(
+                    "clip-board",
+                    "Add to board",
+                    ButtonKind::Main,
+                    ClipAction::Boards,
+                ))
+                .child(button(
+                    "clip-copy",
+                    "Copy",
+                    ButtonKind::Default,
+                    ClipAction::Copy,
+                ))
+                .child(button(
+                    "clip-reference",
+                    "Keep as reference",
+                    ButtonKind::Default,
+                    ClipAction::References,
+                ))
+                .child(button(
+                    "clip-remove",
+                    "Delete",
+                    ButtonKind::Quiet,
+                    ClipAction::Remove,
+                ))
+            })
             .child(button(
                 "clip-done",
                 "Cancel",

@@ -70,7 +70,8 @@ pub trait Plugin: Sized + 'static {
     fn float(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<AnyElement> {
         None
     }
-    /// A key pressed on its page while nothing else has it, by its name: `escape`, `delete`.
+    /// A key pressed on its page while nothing else has it, by its name: `escape`, `delete`. Of the ones with
+    /// Ctrl it gets only `ctrl-c`.
     /// `false` when it has no use for it.
     fn key(&mut self, _key: &str, _cx: &mut Context<Self>) -> bool {
         false

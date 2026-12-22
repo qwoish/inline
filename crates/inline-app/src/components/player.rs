@@ -511,7 +511,7 @@ type Press = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// A raised key: an icon or not, its word, and the letter on the keyboard that does the same.
 #[derive(IntoElement)]
-struct Key {
+pub(crate) struct Key {
     id: &'static str,
     label: &'static str,
     icon: Option<&'static str>,
@@ -523,7 +523,7 @@ struct Key {
 }
 
 impl Key {
-    fn new(id: &'static str, label: &'static str, palette: Palette) -> Self {
+    pub(crate) fn new(id: &'static str, label: &'static str, palette: Palette) -> Self {
         Self {
             id,
             label,
@@ -536,28 +536,28 @@ impl Key {
         }
     }
 
-    fn icon(mut self, icon: &'static str) -> Self {
+    pub(crate) fn icon(mut self, icon: &'static str) -> Self {
         self.icon = Some(icon);
         self
     }
 
-    fn letter(mut self, letter: &'static str) -> Self {
+    pub(crate) fn letter(mut self, letter: &'static str) -> Self {
         self.letter = Some(letter);
         self
     }
 
     /// Wide enough for its longest word, so what's beside it stays put.
-    fn least(mut self, px: f32) -> Self {
+    pub(crate) fn least(mut self, px: f32) -> Self {
         self.least = px;
         self
     }
 
-    fn off(mut self, off: bool) -> Self {
+    pub(crate) fn off(mut self, off: bool) -> Self {
         self.off = off;
         self
     }
 
-    fn on(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+    pub(crate) fn on(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on = Some(Rc::new(f));
         self
     }
@@ -602,7 +602,7 @@ impl RenderOnce for Key {
                         .text_color(words),
                 )
             })
-            .child(self.label)
+            .when(!self.label.is_empty(), |el| el.child(self.label))
             .when_some(self.letter, |el, letter| {
                 el.child(
                     div()
