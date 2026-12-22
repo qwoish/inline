@@ -16,7 +16,7 @@ mod screens;
 mod sound;
 mod windows_on_screen;
 
-pub use film::{Film, save_pieces, stills};
+pub use film::{Film, picture_at, save_pieces, stills};
 pub use player::{Now, Player};
 pub use recorder::{Picture, Recorder, Settings, Sound};
 pub use screens::{Display, displays};

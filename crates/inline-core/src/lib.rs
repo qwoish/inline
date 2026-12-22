@@ -11,8 +11,8 @@ mod clips;
 mod content_mark;
 pub mod copies;
 mod covers;
-mod cuts;
 pub mod crash;
+mod cuts;
 mod declined;
 mod error;
 mod folder_links;
@@ -72,6 +72,7 @@ pub use boards::{
 pub use clips::Clip;
 pub use content_mark::{ContentChange, ContentMark};
 pub use covers::Cover;
+pub use cuts::{Cuts, Piece};
 pub use error::{Error, Result};
 pub use frontmatter::Doc;
 pub use gallery::{Photo, PhotoKind};
@@ -126,7 +127,6 @@ pub use project::{
 pub use project_board::PROJECT_FRAMES;
 pub use quick_note::{QuickText, picture_words};
 pub use reach::set_share_patience;
-pub use cuts::{Cuts, Piece};
 pub use recordings::{
     COUNTDOWNS, FRAME_RATES, PickedApp, Recording, RecordingChoices, clock_words, cut_recording,
     mp4_seconds, new_recording, recordings, size_words,

@@ -38,6 +38,8 @@ pub fn allowed(cx: &App) -> Allowed {
 pub struct OpenRequest {
     pub page: Option<String>,
     pub picture: Option<String>,
+    /// Any place in Inline, written as an address.
+    pub place: Option<String>,
 }
 
 impl Global for OpenRequest {}
@@ -48,8 +50,21 @@ pub fn open_in_markup(picture: &str, cx: &mut App) {
     cx.set_global(OpenRequest {
         page: Some(markup::ID.to_string()),
         picture: Some(picture.to_string()),
+        place: None,
     });
     cx.refresh_windows();
+}
+
+/// Asks the window to go to an address.
+pub fn open_place(address: String, cx: &mut App) {
+    cx.default_global::<OpenRequest>().place = Some(address);
+    cx.refresh_windows();
+}
+
+/// The address asked for, once.
+pub fn take_place(cx: &mut App) -> Option<String> {
+    cx.try_global::<OpenRequest>()?;
+    cx.global_mut::<OpenRequest>().place.take()
 }
 
 /// The page asked for, once.

@@ -10,6 +10,7 @@ use gpui::{
 use gpui_component::input::InputState;
 use inline_core::{ImageInput, NewSaved, Note, NotePart, Profile, Saved, SavedKind, Target, Vault};
 
+use super::clips::{clip_address, clip_file};
 use super::{ActivePage, MainWindow};
 use crate::components::saved::{
     SavedDetails, saved_actions, saved_button, saved_button_kind, saved_compact,
@@ -18,7 +19,7 @@ use crate::components::saved::{
 };
 use crate::components::side_cover::Cover;
 use crate::components::{
-    Button, ButtonKind, Hero, PageTop, Segmented, StrHandler, TileFace, Wall, WallTile,
+    Button, ButtonKind, Hero, How, PageTop, Segmented, StrHandler, TileFace, Wall, WallTile,
     at_the_edges, empty_state, page_stack,
 };
 use crate::model::display_author;
@@ -1221,10 +1222,14 @@ impl MainWindow {
                 .into_any_element(),
             );
         }
-        let select: StrHandler = Rc::new(cx.listener(|this, id: &str, _, cx| {
+        let select: StrHandler = Rc::new(cx.listener(|this, id: &str, window, cx| {
+            if let Some(clip) = clip_file(id) {
+                let at = clip_address(&clip);
+                this.go_to(&at, How::Here, window, cx);
+                return;
+            }
             this.saved.selected = Some(id.to_string());
             this.saved.confirm_remove = None;
-            this.look_at_clip(cx);
             cx.notify();
         }));
         out.push(

@@ -17,6 +17,7 @@ mod note_editor;
 mod notes_model;
 mod notices;
 mod platform;
+mod player;
 mod plugin_faces;
 mod plugin_ui;
 mod settings;

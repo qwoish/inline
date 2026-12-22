@@ -205,14 +205,8 @@ impl Film {
             let (mut from, mut row) = (std::ptr::null_mut(), 0i32);
             two.Lock2D(&mut from, &mut row).doing("read the video")?;
             if row > 0 {
-                gpu.context.UpdateSubresource(
-                    &to.raw,
-                    0,
-                    Some(&part),
-                    from.cast(),
-                    row as u32,
-                    0,
-                );
+                gpu.context
+                    .UpdateSubresource(&to.raw, 0, Some(&part), from.cast(), row as u32, 0);
             }
             two.Unlock2D().doing("read the video")
         }
@@ -220,15 +214,43 @@ impl Film {
 }
 
 /// `count` small pictures from all along the video, `high` pixels tall, given one by one with
-/// their number. Slow: for a thread of its own. `go_on` is asked in between.
+/// their number, until `each` says no. Slow: for a thread of its own.
 pub fn stills(
     path: &Path,
     count: usize,
     high: u32,
-    mut each: impl FnMut(usize, Picture) -> bool,
+    each: impl FnMut(usize, Picture) -> bool,
 ) -> Result<()> {
     let gpu = Gpu::new()?;
     let film = Film::open(&gpu, path)?;
+    let moments: Vec<f64> = (0..count)
+        .map(|i| film.length * (i as f64 + 0.5) / count as f64)
+        .collect();
+    pictures_at(&gpu, &film, &moments, high, each)
+}
+
+/// Closer together than this, in seconds, pictures are read one after another.
+const READ_ON: f64 = 3.0;
+
+/// The picture at this moment, as big as the video is. Slow too.
+pub fn picture_at(path: &Path, at: f64) -> Result<Picture> {
+    let gpu = Gpu::new()?;
+    let film = Film::open(&gpu, path)?;
+    let mut found = None;
+    pictures_at(&gpu, &film, &[at], film.height, |_, p| {
+        found = Some(p);
+        false
+    })?;
+    found.ok_or_else(|| Error("There's no picture there.".into()))
+}
+
+fn pictures_at(
+    gpu: &Gpu,
+    film: &Film,
+    moments: &[f64],
+    high: u32,
+    mut each: impl FnMut(usize, Picture) -> bool,
+) -> Result<()> {
     let canvas = gpu.texture(film.width, film.height)?;
     let wide = (film.width * high / film.height.max(1)).max(2);
     let small = gpu.texture(wide, high)?;
@@ -236,9 +258,14 @@ pub fn stills(
         Area::sized(film.width as i32, film.height as i32),
         Area::sized(wide as i32, high as i32),
     );
-    for i in 0..count {
-        let at = ticks(film.length * (i as f64 + 0.5) / count as f64);
-        film.seek(at)?;
+    let mut before: Option<f64> = None;
+    for (i, &moment) in moments.iter().enumerate() {
+        let at = ticks(moment);
+        // Going on is quicker than starting again from the last whole picture.
+        if before.is_none_or(|b| !(0.0..READ_ON).contains(&(moment - b))) {
+            film.seek(at)?;
+        }
+        before = Some(moment);
         // It starts at a whole picture before `at`; the last one up to `at` is what shows then.
         let mut shown = None;
         for _ in 0..600 {
@@ -256,7 +283,7 @@ pub fn stills(
             }
         }
         let Some(s) = shown else { continue };
-        film.lay(&gpu, &s, &canvas)?;
+        film.lay(gpu, &s, &canvas)?;
         gpu.draw(&canvas, all, &small, whole, whole);
         let picture = Picture {
             width: wide,
@@ -311,9 +338,12 @@ pub fn save_pieces(
     if from == to || to.exists() {
         return Err(Error("There's a file with that name already.".into()));
     }
-    let done = write_pieces(from, to, pieces, said, stop);
+    // Under another name until it's whole, so nothing lists half a video.
+    let part = to.with_extension("part");
+    let done = write_pieces(from, &part, pieces, said, stop)
+        .and_then(|()| std::fs::rename(&part, to).map_err(|e| Error(e.to_string())));
     if done.is_err() {
-        let _ = std::fs::remove_file(to);
+        let _ = std::fs::remove_file(&part);
     }
     done
 }

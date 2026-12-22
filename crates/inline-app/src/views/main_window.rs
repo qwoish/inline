@@ -243,6 +243,8 @@ enum ActivePage {
     /// Messages, with a conversation open by its id.
     Messages(Option<String>),
     Saved,
+    /// A recording that plays (`self.player`), by its file's name.
+    Recording(String),
     /// A note or letter, by id.
     Note(String),
     /// The open Tier 1 tool (`tools.open`).
@@ -340,6 +342,8 @@ pub struct MainWindow {
     active_page: ActivePage,
     saved: saved::SavedUi,
     clips: clips::ClipsUi,
+    /// The recording that's open, while its page is.
+    player: Option<Entity<crate::player::PlayerView>>,
     faces: home::FacesUi,
     clipboard_allowed: bool,
     file_picker_allowed: bool,
@@ -701,6 +705,7 @@ impl MainWindow {
             active_page,
             saved: saved::SavedUi::default(),
             clips: clips::ClipsUi::default(),
+            player: None,
             faces: home::FacesUi::default(),
             clipboard_allowed: init.clipboard_allowed,
             file_picker_allowed: init.file_picker_allowed,
@@ -3698,6 +3703,21 @@ impl MainWindow {
             cx.stop_propagation();
             return;
         }
+        if let (ActivePage::Recording(_), Some(player), false, false) = (
+            &self.active_page,
+            self.player.clone(),
+            self.search_open,
+            self.inbox_open,
+        ) {
+            if player.update(cx, |p, cx| p.key(&ev.keystroke, cx)) {
+                cx.stop_propagation();
+                return;
+            }
+            if key == "escape" {
+                self.go_back(window, cx);
+                return;
+            }
+        }
         if key == "escape" && self.active_page == ActivePage::Saved {
             if !self.dismiss_saved(cx) {
                 self.go_back(window, cx);
@@ -4870,6 +4890,17 @@ impl Render for MainWindow {
         if self.active_page == ActivePage::Saved {
             self.read_new_clips(cx);
         }
+        // Left, it's closed: nothing plays that you can't see.
+        if !matches!(self.active_page, ActivePage::Recording(_)) {
+            self.player = None;
+        }
+        if let Some(place) = crate::first_party::take_place(cx)
+            && let Some(place) = crate::tabs::Address::parse(&place)
+        {
+            cx.defer_in(window, move |this, window, cx| {
+                this.go_to(&place, crate::components::How::Here, window, cx)
+            });
+        }
         let pal = self.theme_mode.palette();
         self.sync_tabs();
         self.tidy_boards(window, cx);
@@ -5016,7 +5047,7 @@ impl Render for MainWindow {
             ActivePage::Note(_) if self.notes.page.as_ref().is_some_and(|p| !p.letter) => frame,
             ActivePage::Note(_) => frame.wide().child(self.render_note_page(window, cx)),
             // A conversation is a chat: it scrolls inside, with the box at its foot.
-            ActivePage::Messages(_) => frame,
+            ActivePage::Messages(_) | ActivePage::Recording(_) => frame,
         };
         // It stays in reach while the note scrolls under it.
         let page_bar = match &self.active_page {
@@ -5057,6 +5088,14 @@ impl Render for MainWindow {
                 .w_full()
                 .flex()
                 .child(self.render_note_page(window, cx))
+                .into_any_element()
+        } else if matches!(self.active_page, ActivePage::Recording(_)) {
+            // As big as the window lets it: nothing here scrolls.
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .children(self.player.clone())
                 .into_any_element()
         } else if let ActivePage::Messages(thread) = &self.active_page {
             let thread = thread.clone();

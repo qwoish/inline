@@ -191,7 +191,7 @@ impl MainWindow {
 
     /// The page showing, as an address. None for one that's not a place, such as a project
     /// being added.
-    fn address(&self) -> Option<Address> {
+    pub(super) fn address(&self) -> Option<Address> {
         let profile = |v| Address::Profile(self.page.profile_name.clone(), v);
         Some(match &self.active_page {
             ActivePage::Home => Address::Home,
@@ -212,6 +212,7 @@ impl MainWindow {
             ActivePage::Messages(None) => Address::Messages,
             ActivePage::Note(id) => Address::Note(id.clone()),
             ActivePage::Saved => Address::Saved,
+            ActivePage::Recording(name) => Address::Recording(name.clone()),
             ActivePage::Boards => Address::Boards,
             ActivePage::Board(slug) => Address::Board(slug.clone()),
             ActivePage::NewProject => return None,
@@ -274,6 +275,7 @@ impl MainWindow {
                 .map(|b| b.title.clone()),
             Address::Conversation(t) => Some(self.conversation_title(t)),
             Address::Agent(a) => Some(a.clone()),
+            Address::Recording(name) => Some(name.clone()),
             _ => None,
         };
         found
@@ -506,6 +508,7 @@ impl MainWindow {
                 self.open_saved_tab(None, cx);
                 self.scroll_handle.set_offset(Point::default());
             }
+            Address::Recording(name) => return self.open_recording(name, window, cx),
             Address::Boards => {
                 self.leave_page_state();
                 self.refresh_board_list();

@@ -386,8 +386,11 @@ impl RecorderPlugin {
         let may = allowed(cx);
         match e {
             RecorderEvent::CopyLast => copy_clip(path, cx),
+            RecorderEvent::PlayLast => {
+                let name = path.file_stem().unwrap_or_default().to_string_lossy();
+                super::open_place(format!("recording:{name}"), cx);
+            }
             _ if !may.file_picker => {}
-            RecorderEvent::PlayLast => tell(platform::open_file(&path), cx),
             _ => tell(platform::select_in_explorer(&path), cx),
         }
     }

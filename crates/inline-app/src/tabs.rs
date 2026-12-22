@@ -34,6 +34,8 @@ pub enum Address {
     /// One agent's page, by its name.
     Agent(String),
     Saved,
+    /// A recording to play and cut, by its file's name without `.mp4`.
+    Recording(String),
     /// Every board, and one board by its file name.
     Boards,
     Board(String),
@@ -87,7 +89,7 @@ impl Address {
             Address::Home | Address::Request(_) => Kind::Home,
             Address::Notes | Address::Note(_) => Kind::Notes,
             Address::Messages | Address::Conversation(_) | Address::Agent(_) => Kind::Messages,
-            Address::Saved => Kind::Saved,
+            Address::Saved | Address::Recording(_) => Kind::Saved,
             Address::Boards | Address::Board(_) => Kind::Boards,
             Address::Profiles | Address::Profile(..) => Kind::Profiles,
             Address::Projects | Address::Project(..) => Kind::Projects,
@@ -139,6 +141,7 @@ impl Address {
             "conversation" => Address::Conversation(named()?),
             "agent" => Address::Agent(named()?),
             "saved" => Address::Saved,
+            "recording" => Address::Recording(named()?),
             "boards" => Address::Boards,
             "board" => Address::Board(named()?),
             "profile" => Address::Profile(
@@ -173,6 +176,7 @@ impl fmt::Display for Address {
             Address::Conversation(id) => write!(f, "conversation:{id}"),
             Address::Agent(name) => write!(f, "agent:{name}"),
             Address::Saved => write!(f, "saved"),
+            Address::Recording(name) => write!(f, "recording:{name}"),
             Address::Boards => write!(f, "boards"),
             Address::Board(slug) => write!(f, "board:{slug}"),
             Address::Profile(p, v) => {

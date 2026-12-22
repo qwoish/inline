@@ -5,16 +5,18 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use gpui::{AnyElement, AppContext, Context, IntoElement};
+use gpui::{AnyElement, AppContext, Context, IntoElement, Window};
 use inline_core::{Recording, recordings, size_words};
 
-use super::MainWindow;
+use super::{ActivePage, MainWindow};
 use crate::components::saved::{
     SavedDetails, saved_actions, saved_button, saved_button_kind, saved_detail_title, saved_muted,
 };
-use crate::components::{ButtonKind, ClickHandler, TileFace, WallTile};
+use crate::components::{ButtonKind, ClickHandler, How, TileFace, WallTile};
 use crate::first_party::recorder::{self, ClipsMade};
 use crate::platform;
+use crate::player::{PlayerAsks, PlayerView};
+use crate::tabs::Address;
 
 /// Before a clip's path in the ids Saved uses for its things.
 const CLIP: &str = "clip:";
@@ -36,6 +38,12 @@ pub(super) fn is_clip_id(id: &str) -> bool {
 /// The file a recording's id stands for.
 pub(super) fn clip_file(id: &str) -> Option<PathBuf> {
     id.strip_prefix(CLIP).map(PathBuf::from)
+}
+
+/// Where a recording plays.
+pub(super) fn clip_address(file: &Path) -> Address {
+    let name = file.file_stem().unwrap_or_default();
+    Address::Recording(name.to_string_lossy().into_owned())
 }
 
 fn id(clip: &Recording) -> String {
@@ -163,6 +171,61 @@ impl MainWindow {
         .detach();
     }
 
+    /// Opens a recording to play and cut. False when its file isn't there.
+    pub(super) fn open_recording(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let file = platform::recordings_folder().join(format!("{name}.mp4"));
+        let Some(clip) = Recording::of(&file) else {
+            self.push_toast(
+                "That recording isn't there any more.".into(),
+                None,
+                None,
+                cx,
+            );
+            return false;
+        };
+        self.leave_page_state();
+        let there = self
+            .player
+            .as_ref()
+            .is_some_and(|p| p.read(cx).path() == file);
+        if !there {
+            let player = cx.new(|cx| PlayerView::new(clip, cx));
+            cx.subscribe_in(&player, window, |this, player, asks, window, cx| {
+                // One that finished saving after you left its page says so, and no more.
+                if this.player.as_ref() != Some(player) {
+                    return;
+                }
+                match asks {
+                    PlayerAsks::Open(name) => {
+                        this.go_to(&Address::Recording(name.clone()), How::Here, window, cx)
+                    }
+                    PlayerAsks::Back => this.to_recordings(window, cx),
+                    PlayerAsks::Removed => {
+                        if let Some(here) = this.address() {
+                            this.shell.tabs.forget(&here);
+                        }
+                        this.show_tab(window, cx);
+                    }
+                }
+            })
+            .detach();
+            self.player = Some(player);
+        }
+        self.active_page = ActivePage::Recording(name.to_string());
+        cx.notify();
+        true
+    }
+
+    fn to_recordings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.saved.index = 3;
+        self.go_to(&Address::Saved, How::Here, window, cx);
+    }
+
     /// The second click on Remove: the file goes to the Recycle Bin.
     pub(super) fn remove_clip(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
         let Some(path) = clip_file(id) else {
@@ -194,7 +257,8 @@ impl MainWindow {
         let pal = self.theme_mode.palette();
         let id = id(clip);
         let confirming = self.saved.confirms(&id);
-        let (play, copy, show) = (clip.path.clone(), clip.path.clone(), clip.path.clone());
+        let play = clip_address(&clip.path);
+        let (copy, show) = (clip.path.clone(), clip.path.clone());
         let step = |by: isize, cx: &mut Context<Self>| {
             Box::new(cx.listener(move |this, _, _, cx| {
                 this.keyboard_focus = false;
@@ -206,20 +270,13 @@ impl MainWindow {
             saved_detail_title(clip.name.clone(), pal),
             saved_muted(size_words(clip.bytes), pal),
         ];
-        let mut actions = Vec::new();
-        if self.file_picker_allowed {
-            actions.push(saved_button_kind(
-                "play-clip",
-                "Play",
-                ButtonKind::Main,
-                pal,
-                cx.listener(move |this, _, _, cx| {
-                    if let Err(e) = platform::open_file(&play) {
-                        this.push_toast(e, None, None, cx);
-                    }
-                }),
-            ));
-        }
+        let mut actions = vec![saved_button_kind(
+            "play-clip",
+            "Play",
+            ButtonKind::Main,
+            pal,
+            cx.listener(move |this, _, window, cx| this.go_to(&play, How::Here, window, cx)),
+        )];
         actions.push(saved_button(
             "copy-clip",
             "Copy",
