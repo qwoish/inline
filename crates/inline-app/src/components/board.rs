@@ -209,6 +209,8 @@ pub enum BoardEvent {
     Say(String),
     /// Copy this thing's short id.
     CopyId(String),
+    /// Copy these pictures and videos themselves.
+    Copy(Vec<PathBuf>),
     /// Writing on the board ended: the window takes the keys back.
     Refocus,
 }
@@ -1899,6 +1901,14 @@ impl BoardView {
             self.undo(cx);
             return true;
         }
+        if m.control && !m.alt && !m.shift && key == "c" {
+            let files = self.selected_files();
+            if files.is_empty() {
+                return false;
+            }
+            cx.emit(BoardEvent::Copy(files));
+            return true;
+        }
         if m.control || m.alt {
             return false;
         }
@@ -1938,6 +1948,23 @@ impl BoardView {
             _ => return false,
         }
         true
+    }
+
+    /// The files of the pictures and videos selected, each once, in the order picked.
+    fn selected_files(&self) -> Vec<PathBuf> {
+        let Some(b) = &self.board else {
+            return vec![];
+        };
+        let mut out: Vec<PathBuf> = Vec::new();
+        for n in self.sel.iter().filter_map(|id| b.node(id)) {
+            if n.kind.is_media()
+                && let Some(p) = self.media_path(n)
+                && !out.contains(&p)
+            {
+                out.push(p);
+            }
+        }
+        out
     }
 
     fn pick_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {

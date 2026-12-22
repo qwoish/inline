@@ -105,6 +105,7 @@ From then on:
   project is for; say no, or nothing, and it isn't asked again. `inl project draft <folder>` makes it one later.
 - **A new project comes with a board**, with frames for references, designs, work in progress and documents. Agents put what
   they want you to see there, and can open a tab for you behind the one you're on (`inl show board:<name>`).
+- **Copying from a board:** click a picture and press `Ctrl+C`, then paste it anywhere. Select several and they all come along.
 - **Anything has a short id**, such as `#7k2m`. A picture's **Copy #7k2m** button, on a board or opened, copies it; tell an
   agent "use #7k2m for the loading screen" and it opens that one. Copying a private picture's id shares it, and **Keep
   private** takes that back.

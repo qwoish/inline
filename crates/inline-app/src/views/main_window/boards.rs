@@ -415,9 +415,51 @@ impl MainWindow {
                 }
             }
             BoardEvent::CopyId(id) => self.copy_id(&id, cx),
+            BoardEvent::Copy(files) => self.copy_from_board(files, cx),
             BoardEvent::Say(s) => self.push_toast(s, None, None, cx),
             BoardEvent::Refocus => self.focus_handle.focus(window),
         }
+    }
+
+    /// One picture is copied as you see it, with its marks; several, and videos, as files.
+    fn copy_from_board(&mut self, files: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if !self.clipboard_allowed {
+            return;
+        }
+        if let [one] = &files[..]
+            && let Some(marks) = crate::marks::of(one).map(|m| m.marks.clone())
+            && !marks.is_empty()
+            && let Some(rel) = crate::marks::rel_of(one)
+        {
+            let vault = self.vault.clone();
+            let png = cx.background_spawn(async move { vault.markup_png(&rel, &marks) });
+            cx.spawn(async move |this, cx| {
+                let png = png.await;
+                let _ = this.update(cx, |this, cx| {
+                    let said = match png {
+                        Ok(bytes) => {
+                            let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes);
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_image(&image));
+                            "Copied, with its marks.".into()
+                        }
+                        Err(e) => e.to_string(),
+                    };
+                    this.push_toast(said, None, None, cx);
+                });
+            })
+            .detach();
+            return;
+        }
+        let said = match files.len() {
+            1 => "Copied.".to_string(),
+            n => format!("Copied {n}."),
+        };
+        let done = cx.background_spawn(async move { crate::clipboard::copy_files(&files) });
+        cx.spawn(async move |this, cx| {
+            let said = done.await.err().unwrap_or(said);
+            let _ = this.update(cx, |this, cx| this.push_toast(said, None, None, cx));
+        })
+        .detach();
     }
 
     /// The list: your own boards, then the ones that belong to a profile or project.
@@ -649,6 +691,18 @@ impl MainWindow {
             if ev.keystroke.key == "escape" {
                 self.boards.viewer = None;
                 cx.notify();
+                return true;
+            }
+            let m = ev.keystroke.modifiers;
+            if ev.keystroke.key == "c"
+                && m.control
+                && !m.alt
+                && !m.shift
+                && let Some((path, _)) = &self.boards.viewer
+            {
+                let path = path.clone();
+                self.copy_from_board(vec![path], cx);
+                cx.stop_propagation();
                 return true;
             }
             return false;
