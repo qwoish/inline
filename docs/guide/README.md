@@ -50,6 +50,7 @@ you wrote can't be saved, Inline shows it to you first.
 - **Move** anything: hold it with the left button and drag. A heading takes what's under it along.
 - **Bookmark** a project, a profile or a plugin from its right-click menu. It goes to the top of its group and stays there
   when you fold the group.
+- **Fold** a group, or a profile with others inside it, with the arrow at its name.
 - **Hide** anything from its right-click menu. To get it back, right-click empty space in the sidebar, pick **Show
   hidden** and click it.
 
@@ -59,9 +60,10 @@ you wrote can't be saved, Inline shows it to you first.
 things, and it stays on top. It's kept in Notes as you type. The same key, Esc or × puts it away; **Start a new one** begins
 another and leaves this one in Notes.
 
-Take a snip with Inline's Snip hotkey while the box is up, and it lands where you're writing:
+Press Inline's Snip hotkey and the screen stops: drag over a part, click a window, or press Enter for the whole screen. Esc
+leaves it. The snip goes to your clipboard, and while the Quick note is up it also lands where you're writing:
 `I don't like this text "image.png"`. **Copy all** gives the text with each picture's place on your PC, ready to paste to an
-agent that runs here. The snip is on the clipboard too, as always. The Snip hotkey is off until you pick a key in
+agent that runs here. With the note away the snip goes to Quick capture instead. The Snip hotkey is off until you pick a key in
 Settings › Capture.
 
 ## Connect your AI tools
