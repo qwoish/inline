@@ -3238,6 +3238,7 @@ name = "inline-core"
 version = "0.11.1"
 dependencies = [
  "base64 0.23.1",
+ "flate2",
  "insta",
  "regex",
  "serde",
@@ -3249,6 +3250,14 @@ dependencies = [
  "windows-sys 0.61.2",
  "yaml_serde",
  "zip",
+]
+
+[[package]]
+name = "inline-record"
+version = "0.11.1"
+dependencies = [
+ "windows 0.61.3",
+ "windows-core 0.61.2",
 ]
 
 [[package]]
