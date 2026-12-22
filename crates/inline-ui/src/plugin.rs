@@ -35,6 +35,15 @@ pub struct PluginContext {
     pub cache: PathBuf,
 }
 
+/// What a plugin puts on the line with its name.
+#[derive(Default)]
+pub struct Top {
+    /// Next to the name: which part of the page is showing.
+    pub beside: Option<AnyElement>,
+    /// At the right end: what you can do there.
+    pub end: Option<AnyElement>,
+}
+
 /// A Tier 2 plugin. Keep `new` quick and free of work that can fail: load files later, in
 /// [`background`].
 pub trait Plugin: Sized + 'static {
@@ -42,6 +51,22 @@ pub trait Plugin: Sized + 'static {
     fn new(ctx: PluginContext, cx: &mut Context<Self>) -> Self;
     /// Its page, opened from the Plugins menu or its tab.
     fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement;
+    /// What stands on the line with its name.
+    fn top(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> Top {
+        Top::default()
+    }
+    /// Whether its page uses the window's whole width instead of a column.
+    fn wide() -> bool {
+        false
+    }
+    /// Files dropped on its page. `false` when it has no use for them.
+    fn dropped(&mut self, _files: &[PathBuf], _cx: &mut Context<Self>) -> bool {
+        false
+    }
+    /// What would be lost if Inline quit now, as a sentence. Inline asks before it quits.
+    fn unsaved(&self, _cx: &App) -> Option<String> {
+        None
+    }
     /// One small control right of the tabs while something runs, such as "Recording 0:42 ·
     /// Stop". `None` the rest of the time.
     fn live(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -80,6 +105,11 @@ pub trait Running {
     /// Its page, or the one sentence that replaced it after a panic.
     fn page(&self, window: &mut Window, cx: &mut App) -> Result<AnyElement, String>;
     fn live(&self, window: &mut Window, cx: &mut App) -> Result<Option<AnyElement>, String>;
+    /// What stands on the line with its name: nothing once it was stopped.
+    fn top(&self, window: &mut Window, cx: &mut App) -> Top;
+    fn wide(&self) -> bool;
+    fn dropped(&self, files: &[PathBuf], cx: &mut App) -> bool;
+    fn unsaved(&self, cx: &App) -> Option<String>;
     /// Calls `f` whenever the plugin redraws (`cx.notify()`), so the host redraws with it.
     fn on_change(&self, cx: &mut App, f: Box<dyn Fn(&mut App)>) -> Subscription;
 }
@@ -110,6 +140,40 @@ impl<P: Plugin> Running for Started<P> {
         }
         self.entity
             .update(cx, |p, cx| contain(id, || p.live(window, cx)))
+    }
+
+    fn top(&self, window: &mut Window, cx: &mut App) -> Top {
+        let id = P::info().id;
+        if stopped(id).is_some() {
+            return Top::default();
+        }
+        self.entity
+            .update(cx, |p, cx| contain(id, || p.top(window, cx)))
+            .unwrap_or_default()
+    }
+
+    fn wide(&self) -> bool {
+        P::wide()
+    }
+
+    fn dropped(&self, files: &[PathBuf], cx: &mut App) -> bool {
+        let id = P::info().id;
+        if stopped(id).is_some() {
+            return false;
+        }
+        self.entity
+            .update(cx, |p, cx| contain(id, || p.dropped(files, cx)))
+            .unwrap_or_default()
+    }
+
+    fn unsaved(&self, cx: &App) -> Option<String> {
+        let id = P::info().id;
+        if stopped(id).is_some() {
+            return None;
+        }
+        contain(id, || self.entity.read(cx).unsaved(cx))
+            .ok()
+            .flatten()
     }
 
     fn on_change(&self, cx: &mut App, f: Box<dyn Fn(&mut App)>) -> Subscription {

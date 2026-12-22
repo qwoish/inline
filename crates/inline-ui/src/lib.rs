@@ -4,6 +4,7 @@
 //! `inl` never depends on this crate.
 
 pub mod assets;
+pub mod brands;
 pub mod components;
 pub mod plugin;
 pub mod theme;

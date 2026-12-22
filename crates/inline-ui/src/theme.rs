@@ -235,6 +235,12 @@ pub fn window_width(window: &Window) -> f32 {
     f32::from(window.viewport_size().width) / rem * BASE_REM_PX
 }
 
+/// The window's height in design px.
+pub fn window_height(window: &Window) -> f32 {
+    let rem = f32::from(window.rem_size()).max(1.0);
+    f32::from(window.viewport_size().height) / rem * BASE_REM_PX
+}
+
 thread_local! {
     static BESIDE_THE_PAGE: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
 }
@@ -1489,6 +1495,32 @@ impl Palette {
                 spread_radius: px(0.0),
             },
         ]
+    }
+
+    /// The face of a big raised key: an account, a setting of the recorder.
+    pub fn raised_big(&self) -> Hsla {
+        match self.mode {
+            ThemeMode::Night => mix(self.surface_hi, self.control, 0.2),
+            ThemeMode::Day => self.control,
+        }
+    }
+
+    /// Under a big raised key: like a small one's, and a softer one further out.
+    pub fn shadow_raised(&self, window: &Window) -> Vec<BoxShadow> {
+        let mut v = self.shadow_key(window);
+        v.insert(
+            0,
+            BoxShadow {
+                color: Hsla::from(rgb(0x000000)).opacity(match self.mode {
+                    ThemeMode::Night => 0.5,
+                    ThemeMode::Day => 0.12,
+                }),
+                offset: point(px(0.0), to_pixels(window, 4.0)),
+                blur_radius: to_pixels(window, 10.0),
+                spread_radius: px(0.0),
+            },
+        );
+        v
     }
 
     /// A key lifted off the rail while it's dragged.

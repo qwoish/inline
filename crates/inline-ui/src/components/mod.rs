@@ -455,6 +455,51 @@ impl RenderOnce for Segmented {
     }
 }
 
+/// A small switch that slides, for one thing that's on or off inside something else. The line
+/// around it takes the click.
+#[derive(IntoElement)]
+pub struct Toggle {
+    id: SharedString,
+    on: bool,
+    palette: Palette,
+}
+
+impl Toggle {
+    pub fn new(id: impl Into<SharedString>, on: bool, palette: Palette) -> Self {
+        Self {
+            id: id.into(),
+            on,
+            palette,
+        }
+    }
+}
+
+impl RenderOnce for Toggle {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let pal = self.palette;
+        let t = motion::follow(self.id, self.on, theme::T_HOVER_MS, window, cx);
+        const WIDE: f32 = 32.0;
+        const KNOB: f32 = 14.0;
+        const IN: f32 = 2.0;
+        div()
+            .flex_none()
+            .relative()
+            .w(theme::r(WIDE))
+            .h(theme::r(KNOB + 2.0 * IN))
+            .rounded(theme::r(KNOB))
+            .bg(theme::mix(pal.control, pal.accent, t))
+            .child(
+                div()
+                    .absolute()
+                    .top(theme::r(IN))
+                    .left(theme::r(theme::lerp(IN, WIDE - KNOB - IN, t)))
+                    .size(theme::r(KNOB))
+                    .rounded(theme::r(KNOB))
+                    .bg(theme::mix(pal.muted, pal.on_accent, t)),
+            )
+    }
+}
+
 /// A raised key: `control` fill, a hairline edge, a light along the top and
 /// a small shadow. The open place in the sidebar, the open tab, the open row in the list and
 /// the chosen part of a switch all look like this.

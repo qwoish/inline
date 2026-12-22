@@ -224,7 +224,7 @@ impl AssetSource for InlineAssets {
             CAPTION_MAX => Some(ICON_CAPTION_MAX),
             CAPTION_RESTORE => Some(ICON_CAPTION_RESTORE),
             CAPTION_CLOSE => Some(ICON_CAPTION_CLOSE),
-            _ => None,
+            _ => crate::brands::drawing(path),
         };
         Ok(bytes.map(Cow::Borrowed))
     }
