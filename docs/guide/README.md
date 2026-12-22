@@ -47,6 +47,9 @@ you wrote can't be saved, Inline shows it to you first.
 
 ## The sidebar
 
+A profile with references shows one of them as its cover, and a project shows what's on its board. Point at it and it turns through
+the others. Bookmark it and it becomes a wide cover at the top of its group: fold the group, and only those stay.
+
 - **Move** anything: hold it with the left button and drag. A heading takes what's under it along.
 - **Bookmark** a project, a profile or a plugin from its right-click menu. It goes to the top of its group and stays there
   when you fold the group.
