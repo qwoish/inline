@@ -56,6 +56,16 @@ const ICON_CHOICES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox
 const ICON_PLAY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l10 6-10 6z"/></svg>"##;
 // A bookmark: an outline tab with a notch, in the family's line.
 const ICON_BOOKMARK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.25 3.5h7.5a1 1 0 0 1 1 1v12l-4.75-3.25-4.75 3.25v-12a1 1 0 0 1 1-1z"/></svg>"##;
+const ICON_PERSON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="6.75" r="3"/><path fill="black" d="M4.25 16.25a5.75 4.75 0 0 1 11.5 0z"/></svg>"##;
+const ICON_EYE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.75 10S5.5 4.9 10 4.9 17.25 10 17.25 10 14.5 15.1 10 15.1 2.75 10 2.75 10z"/><circle fill="black" cx="10" cy="10" r="1.9"/></svg>"##;
+const ICON_HIDE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.75 10S5.5 4.9 10 4.9 17.25 10 17.25 10 14.5 15.1 10 15.1 2.75 10 2.75 10z"/><path d="M4 16 16 4"/></svg>"##;
+const ICON_NEW_TAB: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4H5.5A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16h9a1.5 1.5 0 0 0 1.5-1.5V12"/><path d="M11.5 4H16v4.5M16 4l-6.5 6.5"/></svg>"##;
+const ICON_PIN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7.25 3.5h5.5l-.75 5 2.5 2.75h-9L8 8.5z"/><path d="M10 11.25v5.25"/></svg>"##;
+const ICON_RENAME: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16l.75-3.25L13.25 4.25a1.4 1.4 0 0 1 2 0l.5.5a1.4 1.4 0 0 1 0 2L7.25 15.25z"/><path d="M11.75 5.75l2.5 2.5"/></svg>"##;
+const ICON_LOCK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="9" width="11" height="7.5" rx="1.75"/><path d="M7 9V6.5a3 3 0 0 1 6 0V9"/></svg>"##;
+const ICON_AGENTS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="7" r="2.5"/><path fill="black" d="M2.75 15.5a4.75 4.25 0 0 1 9.5 0z"/><path d="M12.5 4.75a2.5 2.5 0 0 1 0 4.5M14.25 12a4.5 4.25 0 0 1 3 3.5"/></svg>"##;
+const ICON_TRASH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.75h12M8 5.75V4a.75.75 0 0 1 .75-.75h2.5A.75.75 0 0 1 12 4v1.75M5.5 5.75l.65 9.5a1.5 1.5 0 0 0 1.5 1.4h4.7a1.5 1.5 0 0 0 1.5-1.4l.65-9.5"/></svg>"##;
+const ICON_RESET: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.25 9a6 6 0 1 1 .5 4"/><path d="M3.5 5.25 4.25 9l3.75-.75"/></svg>"##;
 const ICON_BOOKMARK_FULL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="black" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.25 3.5h7.5a1 1 0 0 1 1 1v12l-4.75-3.25-4.75 3.25v-12a1 1 0 0 1 1-1z"/></svg>"##;
 // A board's own, from the agreed mock.
 const ICON_BOARDS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3.5" width="14" height="13" rx="2.75"/><rect x="5.75" y="6.25" width="4.25" height="3.25" rx=".75"/><path d="M7.875 9.5v3.25h3.375"/><circle fill="black" cx="13.25" cy="12.75" r="1.6"/></svg>"##;
@@ -109,6 +119,16 @@ pub const HOME: &str = "icons/home.svg";
 pub const NOTES: &str = "icons/notes.svg";
 pub const SAVED: &str = "icons/saved.svg";
 pub const BOOKMARK: &str = "icons/bookmark.svg";
+pub const PERSON: &str = "icons/person.svg";
+pub const EYE: &str = "icons/eye.svg";
+pub const HIDE: &str = "icons/hide.svg";
+pub const NEW_TAB: &str = "icons/new-tab.svg";
+pub const PIN: &str = "icons/pin.svg";
+pub const RENAME: &str = "icons/rename.svg";
+pub const LOCK: &str = "icons/lock.svg";
+pub const AGENTS: &str = "icons/agents.svg";
+pub const TRASH: &str = "icons/trash.svg";
+pub const RESET: &str = "icons/reset.svg";
 pub const BOOKMARK_FULL: &str = "icons/bookmark-full.svg";
 pub const PROFILES: &str = "icons/profiles.svg";
 pub const PROJECTS: &str = "icons/projects.svg";
@@ -181,6 +201,16 @@ impl AssetSource for InlineAssets {
             HOME => Some(ICON_HOME),
             NOTES => Some(ICON_NOTES),
             SAVED => Some(ICON_SAVED),
+            PERSON => Some(ICON_PERSON),
+            EYE => Some(ICON_EYE),
+            HIDE => Some(ICON_HIDE),
+            NEW_TAB => Some(ICON_NEW_TAB),
+            PIN => Some(ICON_PIN),
+            RENAME => Some(ICON_RENAME),
+            LOCK => Some(ICON_LOCK),
+            AGENTS => Some(ICON_AGENTS),
+            TRASH => Some(ICON_TRASH),
+            RESET => Some(ICON_RESET),
             BOOKMARK => Some(ICON_BOOKMARK),
             BOOKMARK_FULL => Some(ICON_BOOKMARK_FULL),
             PROFILES => Some(ICON_PROFILES),

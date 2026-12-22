@@ -33,6 +33,11 @@ pub(super) fn is_clip_id(id: &str) -> bool {
     id.starts_with(CLIP)
 }
 
+/// The file a recording's id stands for.
+pub(super) fn clip_file(id: &str) -> Option<PathBuf> {
+    id.strip_prefix(CLIP).map(PathBuf::from)
+}
+
 fn id(clip: &Recording) -> String {
     format!("{CLIP}{}", clip.path.display())
 }
@@ -113,6 +118,13 @@ impl MainWindow {
             .collect()
     }
 
+    /// A recording's still and name, for its menu.
+    pub(super) fn clip_face(&self, id: &str) -> Option<(Option<PathBuf>, String)> {
+        let path = clip_file(id)?;
+        let clip = self.clips.all.iter().find(|c| c.path == path)?;
+        Some((self.clips.stills.get(&path).cloned(), clip.name.clone()))
+    }
+
     pub(super) fn selected_clip(&self) -> Option<&Recording> {
         let path = self.saved.selected_id()?.strip_prefix(CLIP)?;
         self.clips.all.iter().find(|c| c.path == Path::new(path))
@@ -153,7 +165,7 @@ impl MainWindow {
 
     /// The second click on Remove: the file goes to the Recycle Bin.
     pub(super) fn remove_clip(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
-        let Some(path) = id.strip_prefix(CLIP).map(PathBuf::from) else {
+        let Some(path) = clip_file(id) else {
             return false;
         };
         let task = cx.background_spawn(async move { platform::recycle(&path) });

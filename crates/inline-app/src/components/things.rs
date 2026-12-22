@@ -444,9 +444,9 @@ impl RenderOnce for ThingCard {
                         .child(
                             svg()
                                 .path(if pinned {
-                                    assets::STAR_FULL
+                                    assets::BOOKMARK_FULL
                                 } else {
-                                    assets::STAR
+                                    assets::BOOKMARK
                                 })
                                 .size(theme::icon_small())
                                 .text_color(theme::mix(pal.muted, pal.text, sh)),

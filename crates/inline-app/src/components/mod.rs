@@ -3,6 +3,7 @@
 //! Views compose only these components and never style raw elements.
 
 pub mod account_keys;
+pub mod action_menu;
 pub mod agent_view;
 pub mod agents;
 pub mod board;
@@ -45,6 +46,7 @@ pub(crate) mod saved;
 pub use inline_ui::components::motion;
 pub use inline_ui::components::*;
 
+pub use action_menu::{ActionMenu, MenuItem, MenuTitle};
 pub use agent_view::{AgentLine, AgentSheet};
 pub use board::{BoardEvent, BoardView, picture_panel};
 pub use capture_panel::{CaptureKind, CaptureMenu, CapturePanelView, MenuRow};
@@ -58,9 +60,7 @@ pub use home_page::HomePage;
 pub use inline_editor::InlineEditor;
 pub use make_menu::{Make, MakeMenu};
 pub use needs_you::FixBox;
-pub use notes::{
-    ActionMenu, Anchor, DatedParts, PartLook, TitleList, TitleListRow, anchored, back_link,
-};
+pub use notes::{Anchor, DatedParts, PartLook, TitleList, TitleListRow, anchored, back_link};
 pub use opened_rule::{OpenedRule, ReviewActions};
 pub use plugin_page::PluginPage;
 pub use profile_menu::SwitcherEntry;
@@ -69,7 +69,9 @@ pub use request_page::{LineAnchors, NOTES_PLACEHOLDER, RequestPage};
 pub use rule_row::{RuleLead, RuleRow};
 pub use search_panel::{SearchPanel, SearchRow};
 pub use settings_page::{HotkeyNote, SettingsPage, SettingsViewData};
-pub use sidebar::{GoHandler, GoMenuHandler, How, PlaceRow, Sidebar, goes_to};
+pub use sidebar::{
+    GoHandler, GoMenuHandler, Head, How, Lead, SideGroup, SideRow, Sidebar, goes_to,
+};
 pub use things::{Mini, at_the_edges, grid, page_stack};
 pub use title_bar::{TitleBar, TitleBarAnchors, TitleBarTab};
 pub use tool_page::read_colour;

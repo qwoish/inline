@@ -43,6 +43,7 @@ mod clips;
 mod drive;
 mod gallery;
 mod home;
+mod items;
 mod knock;
 mod leaving;
 mod make;
@@ -3088,7 +3089,7 @@ impl MainWindow {
 
     fn handle_toast_undo(&mut self, toast_id: u64, op: &str, cx: &mut Context<Self>) {
         self.toasts.retain(|t| t.id != toast_id);
-        if self.quit_anyway_picked(op) {
+        if self.quit_anyway_picked(op) || self.unhide_picked(op, cx) {
             return;
         }
         match self.vault.undo(Some(op)) {

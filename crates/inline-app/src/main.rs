@@ -18,6 +18,7 @@ mod notes_model;
 mod platform;
 mod plugin_ui;
 mod settings;
+mod side;
 mod start;
 mod tabs;
 mod thumbs;

@@ -1111,14 +1111,17 @@ pub fn add_thumb_height() -> Rems {
     r(72.0)
 }
 
+/// Design px. How wide a menu is, and one row of it.
+pub const MENU_PX: f32 = 260.0;
+pub const MENU_ROW_PX: f32 = 34.0;
 pub fn menu_width() -> Rems {
-    r(260.0)
+    r(MENU_PX)
 }
 pub fn menu_pad() -> Rems {
     r(6.0)
 }
 pub fn menu_row_height() -> Rems {
-    r(34.0)
+    r(MENU_ROW_PX)
 }
 pub fn menu_child_indent() -> Rems {
     r(16.0)

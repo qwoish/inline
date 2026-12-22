@@ -99,14 +99,19 @@ pub struct AppSettings {
     pub plugins_off: Vec<String>,
     /// Where knock.exe is, for the Knock tab. Unset: `knock` on PATH.
     pub knock_exe: Option<String>,
-    /// Tools kept at the front of the shelf, by address (tabs.rs).
+    /// Plugins starred before 0.13; they're bookmarks now.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tools_pinned: Vec<String>,
     /// The sidebar shows its places' names; hidden, it's pictures and icons alone.
     pub sidebar_names: bool,
     /// The sidebar's groups folded away: `projects`, `profiles`, `library`.
     pub sidebar_folded: Vec<String>,
-    /// Bookmarked profiles and projects, by identity (`profile:ui`, `project:lantern`): they
-    /// stay in the sidebar when their group is folded.
+    /// The sidebar's order once you've moved something, headings among the rest (side.rs).
+    pub sidebar_order: Vec<String>,
+    /// What you've hidden from the sidebar, by key.
+    pub sidebar_hidden: Vec<String>,
+    /// Bookmarked places, by key (`profile:ui`, `messages`, `plugin:recorder`): they lead
+    /// their group in the sidebar and stay when it's folded.
     pub bookmarks: Vec<String>,
     /// How wide the sidebar is with its names, in px at 100%, as you dragged it.
     pub list_px: f32,
@@ -161,6 +166,8 @@ impl Default for AppSettings {
             tools_pinned: Vec::new(),
             sidebar_names: true,
             sidebar_folded: Vec::new(),
+            sidebar_order: Vec::new(),
+            sidebar_hidden: Vec::new(),
             bookmarks: Vec::new(),
             list_px: crate::theme::LIST_PX,
             note_size: crate::theme::READ_PX,
@@ -309,6 +316,9 @@ impl AppSettings {
         if s.hotkey.trim().is_empty() {
             s.hotkey = DEFAULT_HOTKEY.to_string();
         }
+        for key in std::mem::take(&mut s.tools_pinned) {
+            s.set_bookmark(&key, true);
+        }
         s.snip_hotkey = s.snip_hotkey.filter(|h| !h.trim().is_empty());
         s.theme_night = s.theme_night.filter(|t| !t.trim().is_empty());
         s.theme_day = s.theme_day.filter(|t| !t.trim().is_empty());
@@ -337,7 +347,10 @@ impl AppSettings {
         kept.tab = self.tab;
         kept.sidebar_names = self.sidebar_names;
         kept.sidebar_folded = self.sidebar_folded.clone();
+        kept.sidebar_order = self.sidebar_order.clone();
+        kept.sidebar_hidden = self.sidebar_hidden.clone();
         kept.bookmarks = self.bookmarks.clone();
+        kept.tools_pinned = self.tools_pinned.clone();
         kept.list_px = self.list_px;
         kept.note_size = self.note_size;
         kept.boards_for = self.boards_for.clone();
@@ -349,6 +362,18 @@ impl AppSettings {
 
     pub fn bookmarked(&self, key: &str) -> bool {
         self.bookmarks.iter().any(|b| b == key)
+    }
+
+    pub fn hidden(&self, key: &str) -> bool {
+        self.sidebar_hidden.iter().any(|k| k == key)
+    }
+
+    /// Takes a place out of the sidebar, or puts it back.
+    pub fn set_hidden(&mut self, key: &str, on: bool) {
+        self.sidebar_hidden.retain(|k| k != key);
+        if on {
+            self.sidebar_hidden.push(key.to_string());
+        }
     }
 
     /// Bookmarks a place or takes its bookmark off. Each place is kept once, however often
@@ -678,7 +703,9 @@ mod tests {
             vault: Some(r"C:\vault".into()),
             plugins_off: vec!["snip".into()],
             knock_exe: None,
-            tools_pinned: vec!["tool:units".into()],
+            tools_pinned: Vec::new(),
+            sidebar_order: vec!["notes".into(), "#library".into()],
+            sidebar_hidden: vec!["boards".into()],
             sidebar_names: false,
             sidebar_folded: vec!["library".into()],
             bookmarks: vec!["profile:ui".into()],
@@ -715,6 +742,8 @@ mod tests {
         assert_eq!(loaded.motion, Motion::Less);
         assert!(!loaded.sidebar_names);
         assert_eq!(loaded.sidebar_folded, ["library"]);
+        assert_eq!(loaded.sidebar_order, ["notes", "#library"]);
+        assert_eq!(loaded.sidebar_hidden, ["boards"]);
         assert_eq!(loaded.bookmarks, ["profile:ui"]);
         assert!((loaded.list_px - 300.0).abs() < 0.001);
         assert_eq!(loaded.boards_for, ["profile:ui"]);
@@ -986,6 +1015,15 @@ mod old_files {
             .map(|s| Group::ALL.iter().position(|g| *g == s.group).unwrap())
             .collect();
         assert!(order.is_sorted());
+    }
+
+    #[test]
+    fn a_starred_tool_becomes_a_bookmark() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        std::fs::write(&path, "tools_pinned = [\"tool:units\"]\n").unwrap();
+        let s = AppSettings::load(&path);
+        assert!(s.bookmarked("tool:units") && s.tools_pinned.is_empty());
     }
 
     #[test]

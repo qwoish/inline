@@ -120,7 +120,7 @@ impl RenderOnce for HomePage {
                 )))
             })
             .when(!self.tools.is_empty(), |el| {
-                el.child(heading("Your tools"))
+                el.child(heading("Your plugins"))
                     .child(grid(self.tools, 200.0, width, gap, true))
             })
     }

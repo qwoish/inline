@@ -361,6 +361,17 @@ impl MainWindow {
         entry.thumb_path.clone()
     }
 
+    /// A saved picture's own file, or a website's screenshot.
+    pub(super) fn saved_file(&self, id: &str) -> Option<PathBuf> {
+        let entry = self.saved.entries.iter().find(|e| e.note.id == id)?;
+        entry.first_image.clone()
+    }
+
+    pub(super) fn saved_name(&self, id: &str) -> Option<String> {
+        let entry = self.saved.entries.iter().find(|e| e.note.id == id)?;
+        Some(entry.note.title())
+    }
+
     pub(super) fn newest_saved_picture(&self) -> Option<PathBuf> {
         let newest = self
             .saved
@@ -909,7 +920,11 @@ impl MainWindow {
         self.saved_write(result, cx);
     }
 
-    fn saved_write(&mut self, result: inline_core::Result<Saved>, cx: &mut Context<Self>) {
+    pub(super) fn saved_write(
+        &mut self,
+        result: inline_core::Result<Saved>,
+        cx: &mut Context<Self>,
+    ) {
         match result {
             Ok(saved) => {
                 if saved.op.is_some() {

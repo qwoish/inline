@@ -12,10 +12,9 @@ use gpui::{
 };
 
 use crate::components::needs_you::block_heading;
-use crate::components::profile_menu::float_panel;
 use crate::components::{
-    Button, ClickHandler, GoHandler, GoMenuHandler, IndexHandler, Link, LinkTone, SpotHandler,
-    StrHandler, Written, motion, tooltip_view,
+    Button, ClickHandler, GoHandler, GoMenuHandler, Link, LinkTone, SpotHandler, StrHandler,
+    Written, motion, tooltip_view,
 };
 use crate::tabs::Address;
 use crate::theme::{self, Palette, TextStyled};
@@ -477,81 +476,5 @@ impl RenderOnce for DatedParts {
             );
         }
         sheet
-    }
-}
-
-/// A `float` menu of actions (the note page's `…`), rows as in the profile menu.
-#[derive(IntoElement)]
-pub struct ActionMenu {
-    id: SharedString,
-    palette: Palette,
-    items: Vec<String>,
-    on_select: Option<IndexHandler>,
-    keyboard: bool,
-}
-
-impl ActionMenu {
-    pub fn new(id: impl Into<SharedString>, palette: Palette, items: Vec<String>) -> Self {
-        Self {
-            id: id.into(),
-            palette,
-            items,
-            on_select: None,
-            keyboard: false,
-        }
-    }
-
-    pub fn keyboard(mut self) -> Self {
-        self.keyboard = true;
-        self
-    }
-
-    pub fn on_select(mut self, f: IndexHandler) -> Self {
-        self.on_select = Some(f);
-        self
-    }
-}
-
-impl RenderOnce for ActionMenu {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let pal = self.palette;
-        let mut list = float_panel(pal, window)
-            .id(ElementId::Name(self.id.clone()))
-            .w(theme::menu_width())
-            .p(theme::menu_pad())
-            .flex()
-            .flex_col()
-            .on_click(|_, _, cx| cx.stop_propagation());
-        for (i, label) in self.items.into_iter().enumerate() {
-            let rid = ElementId::Name(format!("{}-{i}", self.id).into());
-            let (h, on_hover) = motion::hover(rid.clone(), window, cx);
-            let cb = self.on_select.clone();
-            list = list.child(
-                div()
-                    .id(rid)
-                    .h(theme::menu_row_height())
-                    .flex_shrink_0()
-                    .px(theme::s12())
-                    .rounded(theme::r_ctl())
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .bg(theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, h))
-                    .text_token(theme::SMALL)
-                    .text_color(theme::mix(pal.muted, pal.text, h.max(0.6)))
-                    .when(self.keyboard && cb.is_some(), |el| {
-                        super::keyboard_target(el, pal, window)
-                    })
-                    .on_hover(on_hover)
-                    .when_some(cb, |el, cb| {
-                        el.on_click(move |_, w, cx| {
-                            cx.stop_propagation();
-                            cb(&i, w, cx)
-                        })
-                    })
-                    .child(SharedString::from(label)),
-            );
-        }
-        list
     }
 }

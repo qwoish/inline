@@ -505,7 +505,7 @@ impl MainWindow {
                 .right(back)
                 .right(next("Next")),
             5 => numbered(TourCard::new(pal, "Your library"))
-                .line("Notes to write in, Saved for links and pictures you kept, Boards to lay things out side by side, and Tools for small jobs like colour codes and image sizes.")
+                .line("Notes to write in, Saved for links and pictures you kept, Boards to lay things out side by side, and Plugins for small jobs like colour codes and image sizes.")
                 .note("Plugins add more tools. Turn them on or off in Settings › Plugins.")
                 .left(skip)
                 .right(back)

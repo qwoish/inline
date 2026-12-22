@@ -618,7 +618,7 @@ impl MainWindow {
     pub(super) fn render_tool(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let pal = self.theme_mode.palette();
         let Some(a) = self.tools.current() else {
-            return empty_state("This tool isn't there any more.", pal);
+            return empty_state("This plugin isn't there any more.", pal);
         };
         let t = &self.tools;
         let media_id = ToolsUi::media_field(&a).map(|f| f.id.clone());

@@ -6,7 +6,6 @@
 //! right without knowing about them.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
@@ -16,13 +15,15 @@ use gpui::{
 use inline_core::{NoteFilter, Target};
 
 use super::{ActivePage, MainWindow};
+use crate::assets;
 use crate::components::page_list::{ListGroup, ListRow, PageList};
 use crate::components::sidebar;
 use crate::components::{
-    ActionMenu, GoHandler, GoMenuHandler, GoPanel, GoPanelRow, How, Make, PlaceRow, Sidebar,
-    TitleBar, TitleBarTab, dismiss_layer, menu_at,
+    ActionMenu, GoHandler, GoMenuHandler, GoPanel, GoPanelRow, Head, How, Lead, Make, MenuItem,
+    MenuTitle, SideGroup, SideRow, Sidebar, TitleBar, TitleBarTab, dismiss_layer, menu_at,
 };
 use crate::settings::AppSettings;
+use crate::side;
 use crate::tabs::{Address, Kind, ProfileView, Tabs};
 use crate::theme;
 
@@ -42,7 +43,23 @@ pub(super) struct ShellUi {
     new_tab: bool,
     found: Vec<Found>,
     found_scroll: ScrollHandle,
+    /// Where the sidebar row being dragged would land: beside this key, after it or before.
+    landing: Option<(String, bool)>,
+    /// The sidebar shows what's hidden, faint, until Done.
+    finding_hidden: bool,
 }
+
+/// What a toast's Undo brings back when it was a sidebar row that was hidden.
+const UNHIDE: &str = "sidebar-show:";
+
+/// The library: what belongs to no one place.
+const LIBRARY: [Address; 5] = [
+    Address::Messages,
+    Address::Notes,
+    Address::Saved,
+    Address::Boards,
+    Address::Tools,
+];
 
 impl ShellUi {
     pub fn new(settings: &AppSettings) -> Self {
@@ -54,6 +71,8 @@ impl ShellUi {
             new_tab: false,
             found: Vec::new(),
             found_scroll: ScrollHandle::new(),
+            landing: None,
+            finding_hidden: false,
         }
     }
 
@@ -72,6 +91,8 @@ impl ShellUi {
 pub(super) enum MenuFor {
     Tab(usize),
     Place(Address),
+    /// A row or a heading of the sidebar, by its key, or the sidebar's empty part.
+    Side(Option<String>),
     /// A saved thing or a reference, by its id.
     Item(String),
     /// Which board to put this item on.
@@ -94,8 +115,17 @@ pub(super) enum MenuPick {
     Share(bool),
     Remove,
     Delete,
-    /// Bookmark a profile or project (true) or take its bookmark off.
+    /// Bookmark a place (true) or take its bookmark off.
     Bookmark(bool),
+    /// Take a row or a group out of the sidebar.
+    Hide,
+    ShowHidden,
+    /// Show the sidebar's names (true) or hide them.
+    Names(bool),
+    /// Put the sidebar back in the order it came in.
+    FirstOrder,
+    CopyPicture,
+    ShowInFolder,
 }
 
 /// How many boards "Put on a board" lists, most recently changed first.
@@ -269,6 +299,8 @@ impl MainWindow {
                 .filter(|i| {
                     !self.settings.plugins_off.iter().any(|o| o == i.id)
                         && !crate::tier2::NO_PAGE.contains(&i.id)
+                        // Knock has a place of its own.
+                        && i.id != crate::first_party::knock_tab::ID
                 })
                 .map(|i| (Address::Plugin(i.id.into()), i.name.to_string())),
         );
@@ -604,6 +636,24 @@ impl MainWindow {
         sidebar::width_px(self.sidebar_names(window), self.settings.list_px)
     }
 
+    /// Whether this toast's Undo brings a sidebar row back.
+    pub(super) fn unhide_picked(&mut self, op: &str, cx: &mut Context<Self>) -> bool {
+        let Some(key) = op.strip_prefix(UNHIDE) else {
+            return false;
+        };
+        self.set_side_hidden(key, false, cx);
+        true
+    }
+
+    fn set_side_hidden(&mut self, key: &str, on: bool, cx: &mut Context<Self>) {
+        self.settings.set_hidden(key, on);
+        if self.settings.sidebar_hidden.is_empty() {
+            self.shell.finding_hidden = false;
+        }
+        self.keep_tabs();
+        cx.notify();
+    }
+
     /// Hides the sidebar's names, or shows them again.
     pub(super) fn toggle_names(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let was = self.sidebar_px(window);
@@ -810,38 +860,141 @@ impl MainWindow {
 
     // ---- The sidebar's places --------------------------------------------------------------
 
-    /// Projects by name, and profiles in their tree, each with its newest picture.
-    fn place_rows(&self) -> (Vec<PlaceRow>, Vec<PlaceRow>) {
-        let picture = |t: Target| -> Option<PathBuf> { self.place_pictures(&t).into_iter().next() };
-        let mut projects: Vec<PlaceRow> = self
-            .projects_cache
-            .iter()
-            .map(|p| PlaceRow {
-                address: Address::Project(p.name.clone(), false),
-                title: p.title(),
-                depth: 0,
-                picture: picture(Target::Project(p.name.clone())),
-                bookmarked: self.settings.bookmarked(&format!("project:{}", p.name)),
-            })
+    /// Every place the sidebar can hold, in the order it starts in, headings among them.
+    fn side_places(&self) -> Vec<(String, Option<(Address, String, Lead)>)> {
+        let picture = |t: Target| Lead::Picture(self.place_pictures(&t).into_iter().next());
+        let place = |a: Address, title: String, lead: Lead| {
+            a.place_key().map(|k| (k, Some((a, title, lead))))
+        };
+        let heading = |h: Head| (h.key().to_string(), None);
+        let mut out: Vec<_> = place(Address::Home, "Home".into(), Lead::Icon(assets::HOME))
+            .into_iter()
             .collect();
-        projects.sort_by_key(|r| r.title.to_lowercase());
-        let profiles = self
-            .page
-            .switcher
+
+        out.push(heading(Head::Projects));
+        let mut projects: Vec<_> = self.projects_cache.iter().collect();
+        projects.sort_by_key(|p| p.title().to_lowercase());
+        out.extend(projects.into_iter().filter_map(|p| {
+            place(
+                Address::Project(p.name.clone(), false),
+                p.title(),
+                picture(Target::Project(p.name.clone())),
+            )
+        }));
+
+        out.push(heading(Head::Profiles));
+        out.extend(self.page.switcher.iter().filter_map(|e| {
+            place(
+                Address::Profile(e.name.clone(), ProfileView::Guide),
+                e.title.clone(),
+                picture(Target::Profile(e.name.clone())),
+            )
+        }));
+
+        out.push(heading(Head::Library));
+        out.extend(LIBRARY.into_iter().filter_map(|a| {
+            let kind = a.kind();
+            place(
+                a,
+                kind.label().into(),
+                Lead::Icon(crate::components::title_bar::kind_icon(kind)),
+            )
+        }));
+        // A plugin or a board joins once it's bookmarked.
+        let boards = self
+            .boards
+            .list
             .iter()
-            .map(|e| PlaceRow {
-                address: Address::Profile(e.name.clone(), ProfileView::Guide),
-                title: e.title.clone(),
-                depth: e.depth,
-                picture: picture(Target::Profile(e.name.clone())),
-                bookmarked: self.settings.bookmarked(&format!("profile:{}", e.name)),
-            })
-            .collect();
-        (projects, profiles)
+            .map(|b| (Address::Board(b.slug.clone()), b.title.clone()));
+        out.extend(
+            self.tool_places()
+                .into_iter()
+                .chain(boards)
+                .filter(|(a, _)| self.settings.bookmarked(&a.to_string()))
+                .filter_map(|(a, title)| {
+                    let icon = place_icon(&a);
+                    place(a, title, Lead::Icon(icon))
+                }),
+        );
+        out
     }
 
-    /// Bookmarks a profile or project, or takes its bookmark off, and keeps that.
-    fn set_bookmark(&mut self, a: &Address, on: bool, cx: &mut Context<Self>) {
+    /// The sidebar's order: as you left it, with what's new since then.
+    fn side_order(&self, places: &[(String, Option<(Address, String, Lead)>)]) -> Vec<String> {
+        let natural: Vec<String> = places.iter().map(|(k, _)| k.clone()).collect();
+        side::arrange(&natural, &self.settings.sidebar_order)
+    }
+
+    fn side_groups(&self) -> Vec<SideGroup> {
+        let places = self.side_places();
+        let order = self.side_order(&places);
+        let mut found: HashMap<String, (Address, String, Lead)> = places
+            .into_iter()
+            .filter_map(|(k, p)| p.map(|p| (k, p)))
+            .collect();
+        let here = self.shell.tabs.here();
+        // A bookmarked plugin you're in lights its own row, not Plugins as well.
+        let own_row = here.place_key().filter(|k| found.contains_key(k));
+        let finding = self.shell.finding_hidden;
+        side::groups(&order, |k| self.settings.bookmarked(k))
+            .into_iter()
+            .filter_map(|(head, rows)| {
+                let hidden = head.as_deref().is_some_and(|k| self.settings.hidden(k));
+                if hidden && !finding {
+                    return None;
+                }
+                let rows = rows
+                    .into_iter()
+                    .filter_map(|row| {
+                        let hidden = self.settings.hidden(&row.key);
+                        if hidden && !finding {
+                            return None;
+                        }
+                        let (address, title, lead) = found.remove(&row.key)?;
+                        let on = match &own_row {
+                            Some(k) => *k == row.key,
+                            None => match &address {
+                                Address::Profile(..) | Address::Project(..) => false,
+                                a => a.kind() == here.kind(),
+                            },
+                        };
+                        Some(SideRow {
+                            bookmarked: self.settings.bookmarked(&row.key),
+                            key: row.key,
+                            address,
+                            title,
+                            lead,
+                            depth: row.depth,
+                            on,
+                            hidden,
+                        })
+                    })
+                    .collect();
+                Some(SideGroup {
+                    head: head.as_deref().and_then(Head::parse),
+                    hidden,
+                    rows,
+                })
+            })
+            .collect()
+    }
+
+    /// Lets go of a dragged row: it lands where the line was.
+    fn side_drop(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some((target, after)) = self.shell.landing.take() else {
+            return;
+        };
+        let order = self.side_order(&self.side_places());
+        let new = side::moved(&order, key, &target, after);
+        if new != order {
+            self.settings.sidebar_order = new;
+            self.keep_tabs();
+        }
+        cx.notify();
+    }
+
+    /// Bookmarks a place, or takes its bookmark off, and keeps that.
+    pub(super) fn set_bookmark(&mut self, a: &Address, on: bool, cx: &mut Context<Self>) {
         if let Some(key) = a.place_key() {
             self.settings.set_bookmark(&key, on);
             self.keep_tabs();
@@ -865,10 +1018,6 @@ impl MainWindow {
     ) -> crate::components::TileMenuHandler {
         let view = cx.entity().downgrade();
         Rc::new(move |id, ev, _, cx| {
-            // A recording is a file, with nothing here to put on a board or share.
-            if super::clips::is_clip_id(id) {
-                return;
-            }
             let _ = view.update(cx, |this, cx| {
                 this.shell.menu = Some((MenuFor::Item(id.to_string()), ev.position));
                 cx.notify();
@@ -876,27 +1025,74 @@ impl MainWindow {
         })
     }
 
-    fn menu_label(&self, pick: MenuPick) -> String {
+    fn menu_item(&self, pick: MenuPick) -> MenuItem {
+        let item = MenuItem::new;
         match pick {
-            MenuPick::OpenInTab => "Open in a new tab".into(),
-            MenuPick::Pin(true) => "Pin".into(),
-            MenuPick::Pin(false) => "Unpin".into(),
-            MenuPick::Close => "Close".into(),
-            MenuPick::CloseOthers => "Close the others".into(),
-            MenuPick::OnBoard => "Put on a board".into(),
-            MenuPick::Board(i) => self
-                .boards
-                .list
-                .get(i)
-                .map_or_else(String::new, |b| b.title.clone()),
-            MenuPick::NewBoard => "New board".into(),
-            MenuPick::Rename => "Rename".into(),
-            MenuPick::Share(true) => "Share with agents".into(),
-            MenuPick::Share(false) => "Make private".into(),
-            MenuPick::Remove => "Remove".into(),
-            MenuPick::Delete => "Delete".into(),
-            MenuPick::Bookmark(true) => "Bookmark".into(),
-            MenuPick::Bookmark(false) => "Remove bookmark".into(),
+            MenuPick::OpenInTab => item(assets::NEW_TAB, "Open in a new tab").hint("Ctrl+click"),
+            MenuPick::Pin(true) => item(assets::PIN, "Pin"),
+            MenuPick::Pin(false) => item(assets::PIN, "Unpin"),
+            MenuPick::Close => item(assets::CLOSE, "Close").hint("Ctrl+W"),
+            MenuPick::CloseOthers => item(assets::CLOSE, "Close the others"),
+            MenuPick::OnBoard => item(assets::BOARDS, "Put on a board"),
+            MenuPick::Board(i) => {
+                let board = self.boards.list.get(i);
+                item(assets::BOARDS, board.map_or("", |b| b.title.as_str()))
+            }
+            MenuPick::NewBoard => item(assets::PLUS, "New board").apart(),
+            MenuPick::Rename => item(assets::RENAME, "Rename"),
+            MenuPick::Share(true) => item(assets::AGENTS, "Share with agents"),
+            MenuPick::Share(false) => item(assets::LOCK, "Make private"),
+            MenuPick::Remove => item(assets::TRASH, "Remove").danger().apart(),
+            MenuPick::Delete => item(assets::TRASH, "Delete").danger().apart(),
+            MenuPick::Bookmark(true) => item(assets::BOOKMARK, "Bookmark"),
+            MenuPick::Bookmark(false) => item(assets::BOOKMARK_FULL, "Remove bookmark"),
+            MenuPick::Hide => item(assets::HIDE, "Hide from the sidebar").apart(),
+            MenuPick::ShowHidden => item(assets::EYE, "Show hidden")
+                .hint(self.settings.sidebar_hidden.len().to_string()),
+            MenuPick::Names(on) => item(
+                assets::SIDE_LIST,
+                if on { "Show names" } else { "Hide names" },
+            )
+            .hint("Ctrl+\\"),
+            MenuPick::FirstOrder => item(assets::RESET, "Put back in the first order"),
+            MenuPick::CopyPicture => item(assets::COPY, "Copy"),
+            MenuPick::ShowInFolder => item(assets::PROJECTS, "Show in folder"),
+        }
+    }
+
+    /// What the menu says it's about.
+    fn menu_title(&self, of: &MenuFor) -> Option<MenuTitle> {
+        let place = |a: &Address| MenuTitle {
+            picture: match a {
+                Address::Profile(n, _) => self.place_pictures(&Target::Profile(n.clone())),
+                Address::Project(n, _) => self.place_pictures(&Target::Project(n.clone())),
+                _ => Vec::new(),
+            }
+            .into_iter()
+            .next(),
+            icon: Some(place_icon(a)),
+            name: self.title_of(a),
+        };
+        match of {
+            MenuFor::Tab(i) => self.shell.tabs.all().get(*i).map(|t| place(t.here())),
+            MenuFor::Place(a) => Some(place(a)),
+            MenuFor::Side(key) => {
+                let key = key.as_deref()?;
+                match Head::parse(key) {
+                    Some(h) => Some(MenuTitle {
+                        picture: None,
+                        icon: None,
+                        name: h.label().into(),
+                    }),
+                    None => Address::parse(key).as_ref().map(place),
+                }
+            }
+            MenuFor::Item(id) => self.item_title(id),
+            MenuFor::Boards(_) => Some(MenuTitle {
+                picture: None,
+                icon: None,
+                name: "Put on a board".into(),
+            }),
         }
     }
 
@@ -1329,11 +1525,13 @@ impl MainWindow {
     }
 
     pub(super) fn render_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> Sidebar {
-        let (projects, profiles) = self.place_rows();
-        Sidebar::new(self.theme_mode.palette(), self.shell.tabs.here().clone())
+        let view = cx.entity().downgrade();
+        let (over_view, drop_view, back_view, menu_view) =
+            (view.clone(), view.clone(), view.clone(), view);
+        let sidebar = Sidebar::new(self.theme_mode.palette(), self.shell.tabs.here().clone())
             .names(self.sidebar_names(window), self.settings.list_px)
             .settings_open(self.settings_open)
-            .places(projects, profiles)
+            .groups(self.side_groups())
             .folded(self.settings.sidebar_folded.clone())
             .on_fold({
                 let view = cx.entity().downgrade();
@@ -1353,7 +1551,28 @@ impl MainWindow {
                 })
             })
             .on_go(self.go_handler(cx))
-            .on_menu(self.go_menu_handler(cx))
+            .on_menu(Rc::new(move |key, ev, _, cx| {
+                let key = key.map(str::to_string);
+                let _ = menu_view.update(cx, |this, cx| {
+                    this.shell.menu = Some((MenuFor::Side(key), ev.position));
+                    cx.notify();
+                });
+            }))
+            .moves(
+                self.shell.landing.clone(),
+                Rc::new(move |at, _, cx| {
+                    let at = at.map(|(k, after)| (k.to_string(), after));
+                    let _ = over_view.update(cx, |this, cx| {
+                        if this.shell.landing != at {
+                            this.shell.landing = at;
+                            cx.notify();
+                        }
+                    });
+                }),
+                Rc::new(move |key, _, cx| {
+                    let _ = drop_view.update(cx, |this, cx| this.side_drop(key, cx));
+                }),
+            )
             .on_settings(Box::new(cx.listener(|this, _, _, cx| {
                 this.keyboard_focus = false;
                 this.pick_settings(cx);
@@ -1376,7 +1595,20 @@ impl MainWindow {
                         cx.notify();
                     });
                 })
-            })
+            });
+        if self.shell.finding_hidden {
+            sidebar.finding_hidden(
+                Rc::new(move |key, _, cx| {
+                    let _ = back_view.update(cx, |this, cx| this.set_side_hidden(key, false, cx));
+                }),
+                Box::new(cx.listener(|this, _, _, cx| {
+                    this.shell.finding_hidden = false;
+                    cx.notify();
+                })),
+            )
+        } else {
+            sidebar
+        }
     }
 
     /// The right-click menu, where the mouse was.
@@ -1400,9 +1632,10 @@ impl MainWindow {
                 ]
             })
         };
-        // A profile or project offers its bookmark, from the sidebar and from its tab.
+        // A place offers its bookmark, from the sidebar and from its tab. Home always leads.
         let bookmark_pick = |a: &Address| {
             a.place_key()
+                .filter(|_| *a != Address::Home)
                 .map(|k| MenuPick::Bookmark(!self.settings.bookmarked(&k)))
         };
         let picks = match &of {
@@ -1418,7 +1651,28 @@ impl MainWindow {
             }
             MenuFor::Place(a @ Address::Board(_)) => {
                 let mut picks = vec![MenuPick::OpenInTab];
+                picks.extend(bookmark_pick(a));
                 picks.extend(board_picks(a));
+                picks
+            }
+            MenuFor::Side(Some(key)) => match Address::parse(key) {
+                Some(a) => {
+                    let mut picks = vec![MenuPick::OpenInTab];
+                    picks.extend(bookmark_pick(&a));
+                    picks.push(MenuPick::Hide);
+                    picks
+                }
+                None => vec![MenuPick::Hide],
+            },
+            MenuFor::Side(None) => {
+                let mut picks = Vec::new();
+                if !self.settings.sidebar_hidden.is_empty() && !self.shell.finding_hidden {
+                    picks.push(MenuPick::ShowHidden);
+                }
+                picks.push(MenuPick::Names(!self.settings.sidebar_names));
+                if !self.settings.sidebar_order.is_empty() {
+                    picks.push(MenuPick::FirstOrder);
+                }
                 picks
             }
             MenuFor::Place(Address::Note(id)) => {
@@ -1439,7 +1693,7 @@ impl MainWindow {
                 picks.extend(bookmark_pick(a));
                 picks
             }
-            MenuFor::Item(_) => vec![MenuPick::OnBoard],
+            MenuFor::Item(id) => self.item_picks(id),
             MenuFor::Boards(_) => {
                 let n = self.boards.list.len().min(MENU_BOARDS);
                 let mut picks: Vec<MenuPick> = (0..n).map(MenuPick::Board).collect();
@@ -1447,16 +1701,47 @@ impl MainWindow {
                 picks
             }
         };
-        let labels: Vec<String> = picks.iter().map(|p| self.menu_label(*p)).collect();
-        let count = labels.len();
-        let menu = ActionMenu::new("shell-menu", self.theme_mode.palette(), labels)
+        let items: Vec<MenuItem> = picks.iter().map(|p| self.menu_item(*p)).collect();
+        let menu = ActionMenu::new("shell-menu", self.theme_mode.palette(), items)
+            .title(self.menu_title(&of));
+        let count = menu.rows();
+        let menu = menu
             .on_select(Rc::new(cx.listener(move |this, i: &usize, window, cx| {
                 this.shell.menu = None;
                 cx.notify();
                 let Some(pick) = picks.get(*i).copied() else {
                     return;
                 };
+                // A sidebar row offers what its place does, and hiding.
+                let of = match &of {
+                    MenuFor::Side(Some(k)) if pick != MenuPick::Hide => {
+                        Address::parse(k).map_or_else(|| of.clone(), MenuFor::Place)
+                    }
+                    _ => of.clone(),
+                };
                 match (&of, pick) {
+                    (MenuFor::Side(Some(key)), MenuPick::Hide) => {
+                        let name = Head::parse(key)
+                            .map(|h| h.label().to_string())
+                            .or_else(|| Address::parse(key).map(|a| this.title_of(&a)))
+                            .unwrap_or_default();
+                        this.set_side_hidden(key, true, cx);
+                        this.push_toast(
+                            format!("{name} is hidden from the sidebar."),
+                            Some("Undo".into()),
+                            Some(format!("{UNHIDE}{key}")),
+                            cx,
+                        );
+                    }
+                    (MenuFor::Side(_), MenuPick::ShowHidden) => this.shell.finding_hidden = true,
+                    (MenuFor::Side(_), MenuPick::Names(_)) => this.toggle_names(window, cx),
+                    (MenuFor::Side(_), MenuPick::FirstOrder) => {
+                        this.settings.sidebar_order.clear();
+                        this.keep_tabs();
+                    }
+                    (MenuFor::Item(id), MenuPick::CopyPicture) => this.copy_item(id, cx),
+                    (MenuFor::Item(id), MenuPick::ShowInFolder) => this.show_item(id, cx),
+                    (MenuFor::Item(id), MenuPick::Remove) => this.remove_item(id, cx),
                     (MenuFor::Place(a), MenuPick::OpenInTab) => {
                         this.go_to(a, How::NewTab, window, cx)
                     }
@@ -1521,6 +1806,18 @@ impl MainWindow {
                 cx.notify();
             }),
         ))
+    }
+}
+
+/// The icon a place goes by where it has no picture.
+fn place_icon(a: &Address) -> &'static str {
+    use crate::first_party::{accounts, clipboard_view, markup, recorder};
+    match a {
+        Address::Plugin(id) if id == accounts::ID => assets::PERSON,
+        Address::Plugin(id) if id == recorder::ID => assets::PLAY,
+        Address::Plugin(id) if id == markup::ID => assets::TOOL_PEN,
+        Address::Plugin(id) if id == clipboard_view::ID => assets::COPY,
+        a => crate::components::title_bar::kind_icon(a.kind()),
     }
 }
 

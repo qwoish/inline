@@ -259,7 +259,7 @@ impl MainWindow {
                 (a, name, face)
             })
             .collect();
-        out.sort_by_key(|(a, _, _)| !self.settings.tools_pinned.contains(&a.to_string()));
+        out.sort_by_key(|(a, _, _)| !self.settings.bookmarked(&a.to_string()));
         out
     }
 
@@ -320,7 +320,7 @@ impl MainWindow {
         tall: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let pinned = self.settings.tools_pinned.contains(&address.to_string());
+        let pinned = self.settings.bookmarked(&address.to_string());
         let view = cx.entity().downgrade();
         ThingCard::new(
             self.theme_mode.palette(),
@@ -332,17 +332,9 @@ impl MainWindow {
         .on_go(self.go_handler(cx))
         .on_menu(self.go_menu_handler(cx))
         .on_star(Rc::new(move |address, _, cx| {
-            let key = address.to_string();
             let _ = view.update(cx, |this, cx| {
-                let pinned = &mut this.settings.tools_pinned;
-                match pinned.iter().position(|p| *p == key) {
-                    Some(i) => {
-                        pinned.remove(i);
-                    }
-                    None => pinned.push(key),
-                }
-                this.persist_settings();
-                cx.notify();
+                let on = !this.settings.bookmarked(&address.to_string());
+                this.set_bookmark(address, on, cx);
             });
         }))
         .into_any_element()
@@ -362,7 +354,7 @@ impl MainWindow {
             .flex()
             .flex_col()
             .child(
-                PageTop::new(pal, "Tools")
+                PageTop::new(pal, "Plugins")
                     .child(
                         Button::new("tools-manage", "Turn on or off", pal)
                             .kind(ButtonKind::Quiet)
@@ -377,7 +369,7 @@ impl MainWindow {
             )
             .child(at_the_edges(if empty {
                 crate::components::empty_state(
-                    "No tools are on. Make one with an agent, or turn one on in Settings.",
+                    "No plugins are on. Make one with an agent, or turn one on in Settings.",
                     pal,
                 )
                 .into_any_element()
@@ -406,10 +398,10 @@ impl MainWindow {
         let pal = self.theme_mode.palette();
         PageTop::new(pal, name)
             .before(
-                Button::new("tool-shelf", "\u{2190} Tools", pal)
+                Button::new("tool-shelf", "\u{2190} Plugins", pal)
                     .kind(ButtonKind::Quiet)
                     .keyboard()
-                    .tooltip("Back to all tools", None)
+                    .tooltip("Back to all plugins", None)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.go_to(&Address::Tools, How::Here, window, cx);
                     })),
@@ -422,10 +414,10 @@ impl MainWindow {
     /// Copies what to tell an agent so it can build a tool for Inline.
     fn copy_tool_brief(&mut self, cx: &mut Context<Self>) {
         self.copy_words(
-            "Build me a tool for Inline. Run `inl plugin guide` first and follow it. \
-             The tool should: "
+            "Build me a plugin for Inline. Run `inl plugin guide` first and follow it. \
+             The plugin should: "
                 .into(),
-            "Copied. Paste it to an agent and say what the tool should do.",
+            "Copied. Paste it to an agent and say what the plugin should do.",
             cx,
         );
     }

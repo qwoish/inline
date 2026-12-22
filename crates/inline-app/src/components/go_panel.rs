@@ -22,7 +22,7 @@ pub const SHORTCUTS: [(&str, &str); 5] = [
     ("!p", "Profiles and projects"),
     ("!n", "Notes"),
     ("!s", "Saved"),
-    ("!t", "Tools"),
+    ("!t", "Plugins"),
 ];
 
 #[derive(Debug, Clone)]

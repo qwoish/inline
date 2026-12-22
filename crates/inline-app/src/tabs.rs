@@ -75,7 +75,7 @@ impl Kind {
             Kind::Boards => "Boards",
             Kind::Profiles => "Profiles",
             Kind::Projects => "Projects",
-            Kind::Tools => "Tools",
+            Kind::Tools => "Plugins",
             Kind::Settings => "Settings",
         }
     }
@@ -96,11 +96,21 @@ impl Address {
         }
     }
 
-    /// A profile's or project's identity, whichever view it's on: what a bookmark keeps.
+    /// What the sidebar and a bookmark know a place by, whichever part of it is showing.
+    /// None for what the sidebar can't hold.
     pub fn place_key(&self) -> Option<String> {
         match self {
             Address::Profile(name, _) => Some(format!("profile:{name}")),
             Address::Project(name, _) => Some(format!("project:{name}")),
+            Address::Home
+            | Address::Messages
+            | Address::Notes
+            | Address::Saved
+            | Address::Boards
+            | Address::Board(_)
+            | Address::Tools
+            | Address::Tool(_)
+            | Address::Plugin(_) => Some(self.to_string()),
             _ => None,
         }
     }
