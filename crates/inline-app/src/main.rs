@@ -19,6 +19,7 @@ mod platform;
 mod plugin_ui;
 mod settings;
 mod side;
+mod snip;
 mod start;
 mod tabs;
 mod thumbs;
@@ -596,6 +597,7 @@ fn main() {
 
         let hk_for_capture = hotkey_handle.clone();
         let launch_screenclip = cli.capture_init.launch_screenclip;
+        let no_clipboard = cli.no_clipboard;
         let capture_window = cx
             .open_window(cap_opts, {
                 let vault = vault.clone();
@@ -623,6 +625,7 @@ fn main() {
                                 ui_scale: init_scale,
                                 hotkeys: hk_for_capture,
                                 launch_screenclip,
+                                clipboard_allowed: !no_clipboard,
                                 ..Default::default()
                             },
                             Some(on_saved),

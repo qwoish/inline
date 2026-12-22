@@ -20,6 +20,7 @@ use crate::hotkey_tray::HotkeyTrayHandle;
 use crate::model::{PageModel, suggest_profile};
 use crate::notes_model::{self, Place, TitleRow};
 use crate::platform;
+use crate::snip::{self, Snip};
 use crate::theme::{self, ThemeMode};
 
 pub type SavedCallback = Rc<dyn Fn(Saved, &mut App) + 'static>;
@@ -72,6 +73,8 @@ pub struct CaptureInit {
     pub launch_screenclip: bool,
     /// Starts a snip as soon as the window opens (`--snip`, standalone test runs).
     pub start_snip: bool,
+    /// Off in tests that mustn't touch the clipboard.
+    pub clipboard_allowed: bool,
     /// What it starts as (`--capture-kind`).
     pub start: CaptureStart,
     /// Opens a menu at once (`--capture-menu`: Save as; `--capture-menu2`: the second).
@@ -94,6 +97,7 @@ impl Default for CaptureInit {
             hotkeys: None,
             launch_screenclip: true,
             start_snip: false,
+            clipboard_allowed: true,
             start: CaptureStart::default(),
             start_menu: None,
             start_save: false,
@@ -167,6 +171,7 @@ pub struct CaptureWindow {
     offscreen: bool,
     hotkeys: Option<Rc<HotkeyTrayHandle>>,
     launch_screenclip: bool,
+    clipboard_allowed: bool,
     snip: Option<SnipWait>,
     snip_gen: u64,
     on_saved: Option<SavedCallback>,
@@ -331,6 +336,7 @@ impl CaptureWindow {
             offscreen: init.offscreen,
             hotkeys: init.hotkeys,
             launch_screenclip: init.launch_screenclip,
+            clipboard_allowed: init.clipboard_allowed,
             snip: None,
             snip_gen: 0,
             on_saved,
@@ -777,11 +783,70 @@ impl CaptureWindow {
         cx.notify();
     }
 
-    /// Snip first: hides the panel, opens Windows' snip overlay and waits for the snip to
-    /// reach the clipboard (on the hotkey thread). Quick capture then opens with it attached.
-    /// Gives up after 30 s, or when you come back to Inline without snipping. Snipping again
-    /// while one waits starts afresh, so an abandoned snip never blocks the next.
+    /// Snip first: hides the panel and puts Inline's own snip over the screen (snip.rs). What
+    /// you take goes to the clipboard, and then to the Quick note or Quick capture.
     pub fn start_snip(&mut self, from_panel: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.launch_screenclip && !snip::has_test_screen() {
+            return self.start_windows_snip(from_panel, window, cx);
+        }
+        let mut wait_a_frame = false;
+        if !self.offscreen
+            && let Some(hwnd) = self.hwnd
+        {
+            wait_a_frame = platform::corner_of(hwnd).is_some();
+            platform::hide_window(hwnd);
+        }
+        self.error = None;
+        let options = snip::Options {
+            wait_a_frame,
+            to_clipboard: self.clipboard_allowed,
+        };
+        let (tx, rx) = async_channel::bounded(1);
+        let opened = snip::open(options, move |end| {
+            let _ = tx.try_send(end);
+        });
+        if !opened {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let end = rx.recv().await.unwrap_or(Snip::CannotSee);
+            let _ = this.update_in(cx, |this, window, cx| match end {
+                Snip::Taken(image) => this.take_snip(image, from_panel, window, cx),
+                Snip::Left if from_panel => this.reveal(window, cx),
+                Snip::Left => {}
+                Snip::CannotSee => this.start_windows_snip(from_panel, window, cx),
+            });
+        })
+        .detach();
+    }
+
+    /// A snip came through: to the Quick note when it's up, else to Quick capture.
+    fn take_snip(
+        &mut self,
+        image: CapturedImage,
+        from_panel: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let take = self.on_snip.clone().filter(|_| !from_panel);
+        if take.is_some_and(|take| take(&image, cx)) {
+            return;
+        }
+        self.screenshot = Some(image);
+        self.sync_memory_image_notice();
+        self.reveal(window, cx);
+    }
+
+    /// Windows' own snip, for when Inline can't read the screen: opens it and waits for the
+    /// snip to reach the clipboard (on the hotkey thread). Gives up after 30 s, or when you
+    /// come back to Inline without snipping. Snipping again while one waits starts afresh, so
+    /// an abandoned snip never blocks the next.
+    fn start_windows_snip(
+        &mut self,
+        from_panel: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.snip.is_some() {
             self.stop_snip();
         }
@@ -901,19 +966,12 @@ impl CaptureWindow {
                     return;
                 }
                 match image.filter(|_| platform::clipboard_sequence() == seq) {
-                    Some(img) => {
-                        let take = this.on_snip.clone().filter(|_| !from_panel);
-                        if take.is_some_and(|take| take(&img, cx)) {
-                            return;
-                        }
-                        this.screenshot = Some(img);
-                        this.sync_memory_image_notice();
-                    }
+                    Some(img) => this.take_snip(img, from_panel, window, cx),
                     None => {
                         this.error = Some("The snip didn't come through. Try Snip again.".into());
+                        this.reveal(window, cx);
                     }
                 }
-                this.reveal(window, cx);
             });
         })
         .detach();

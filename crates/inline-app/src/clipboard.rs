@@ -290,6 +290,32 @@ fn encode_rgba_to_png(width: u32, height: u32, rgba: Vec<u8>) -> Option<Vec<u8>>
     Some(png_bytes)
 }
 
+/// A snip's pixels (three bytes each, red first) as a PNG, packed quickly rather than tightly.
+pub fn rgb_to_png(width: u32, height: u32, rgb: &[u8]) -> Option<Vec<u8>> {
+    use image::ImageEncoder;
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    let mut png = Vec::with_capacity(rgb.len() / 4);
+    PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Adaptive)
+        .write_image(rgb, width, height, image::ExtendedColorType::Rgb8)
+        .ok()?;
+    Some(png)
+}
+
+/// Puts a snip on the clipboard the two ways other apps ask for one: as a PNG and as a bitmap.
+pub fn copy_picture(png: &[u8], width: u32, height: u32, rgb: &[u8]) -> Result<(), String> {
+    use windows::Win32::System::Ole::CF_DIB;
+    let mut bmp = Vec::with_capacity(rgb.len() + 54);
+    image::codecs::bmp::BmpEncoder::new(&mut bmp)
+        .encode(rgb, width, height, image::ExtendedColorType::Rgb8)
+        .map_err(|e| e.to_string())?;
+    // A bitmap file without its file header.
+    let dib = bmp.split_off(14.min(bmp.len()));
+    platform::set_clipboard(&[
+        (platform::clipboard_format("PNG"), png.to_vec()),
+        (u32::from(CF_DIB.0), dib),
+    ])
+}
+
 fn detect_gpui_format(bytes: &[u8], path: &Path) -> Option<GpuiImageFormat> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Some(GpuiImageFormat::Png);
