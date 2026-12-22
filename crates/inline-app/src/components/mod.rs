@@ -32,6 +32,7 @@ pub mod request_page;
 pub mod rule_row;
 pub mod search_panel;
 pub mod settings_page;
+pub mod side_cover;
 pub mod side_motion;
 pub mod sidebar;
 pub mod things;

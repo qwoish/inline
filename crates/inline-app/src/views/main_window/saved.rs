@@ -16,6 +16,7 @@ use crate::components::saved::{
     saved_detail_title, saved_error, saved_muted, saved_pasted_preview, saved_picture, saved_row,
     saved_surface, saved_text, saved_url_link,
 };
+use crate::components::side_cover::Cover;
 use crate::components::{
     Button, ButtonKind, Hero, PageTop, Segmented, StrHandler, TileFace, Wall, WallTile,
     at_the_edges, empty_state, page_stack,
@@ -38,15 +39,56 @@ pub(super) struct SavedUi {
     confirm_remove: Option<String>,
     thumb_gen: u64,
     /// What stands for each profile and project with pictures (`profile:ui`), best first.
-    covers: HashMap<String, Vec<PlaceCover>>,
+    covers: PlaceCovers,
+    /// The same, as the sidebar draws them.
+    side_covers: HashMap<String, Rc<Cover>>,
     covers_gen: u64,
 }
 
-/// A picture standing for a place: a copy for a card, and a smaller one for the sidebar.
-#[derive(Clone)]
+type PlaceCovers = HashMap<String, PlaceCover>;
+
+/// What stands for a place.
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct PlaceCover {
-    card: PathBuf,
-    small: PathBuf,
+    /// How many pictures the place has.
+    count: usize,
+    /// The best few: a copy for a card, and a smaller one for the sidebar.
+    pictures: Vec<(PathBuf, PathBuf)>,
+}
+
+/// The covers of the last time, in the small copies' folder: the sidebar opens with them
+/// instead of growing a moment later. `vault` says whose they are.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct LastCovers {
+    vault: PathBuf,
+    covers: PlaceCovers,
+}
+
+const LAST_COVERS: &str = "covers.json";
+
+fn last_covers(vault: &Vault, thumbs: &ThumbCache) -> PlaceCovers {
+    let last = std::fs::read(thumbs.dir().join(LAST_COVERS))
+        .ok()
+        .and_then(|t| serde_json::from_slice::<LastCovers>(&t).ok())
+        .filter(|l| l.vault == vault.root());
+    let mut covers = last.map(|l| l.covers).unwrap_or_default();
+    for c in covers.values_mut() {
+        c.pictures
+            .retain(|(card, small)| card.is_file() && small.is_file());
+    }
+    covers.retain(|_, c| !c.pictures.is_empty());
+    covers
+}
+
+/// A failure only means the next start finds them itself.
+fn keep_covers(vault: &Vault, thumbs: &ThumbCache, covers: &PlaceCovers) {
+    let last = LastCovers {
+        vault: vault.root().to_path_buf(),
+        covers: covers.clone(),
+    };
+    if let Ok(text) = serde_json::to_vec(&last) {
+        let _ = std::fs::write(thumbs.dir().join(LAST_COVERS), text);
+    }
 }
 
 #[derive(Clone)]
@@ -160,7 +202,7 @@ impl SavedUi {
 
 /// How many of a place's newest pictures are looked at for its cover, and how many are kept.
 const COVER_FROM: usize = 24;
-const COVER_KEEP: usize = 6;
+const COVER_KEEP: usize = 5;
 
 /// The liveliest pictures first: at the size of a row a grey one says nothing.
 fn covers_now(
@@ -168,13 +210,17 @@ fn covers_now(
     thumbs: &ThumbCache,
     profiles: &[Profile],
     saved: &[Note],
-) -> HashMap<String, Vec<PlaceCover>> {
+) -> PlaceCovers {
     let mut found = vault.covers(profiles, saved);
+    let counts: HashMap<String, usize> = found
+        .iter()
+        .map(|(place, c)| (place.clone(), c.pictures.len()))
+        .collect();
     for c in found.values_mut() {
         c.pictures.truncate(COVER_FROM);
     }
     let all: Vec<PathBuf> = found.values().flat_map(|c| c.pictures.clone()).collect();
-    let small = thumbs.smaller().ensure_all(&all);
+    let small = thumbs.squares().ensure_all(&all);
     let picked: HashMap<String, Vec<PathBuf>> = found
         .into_iter()
         .map(|(place, c)| {
@@ -192,22 +238,18 @@ fn covers_now(
         })
         .filter(|(_, p)| !p.is_empty())
         .collect();
-    let cards: Vec<PathBuf> = picked
-        .values()
-        .flat_map(|p| p.iter().take(3).cloned())
-        .collect();
+    let cards: Vec<PathBuf> = picked.values().flat_map(|p| p.iter().cloned()).collect();
     let cards = thumbs.ensure_all(&cards);
     picked
         .into_iter()
         .map(|(place, p)| {
-            let covers = p
-                .into_iter()
-                .map(|p| PlaceCover {
-                    card: cards.get(&p).unwrap_or(&p).clone(),
-                    small: small.get(&p).unwrap_or(&p).clone(),
-                })
-                .collect();
-            (place, covers)
+            let copies = |p: PathBuf| {
+                let of = |made: &HashMap<PathBuf, PathBuf>| made.get(&p).unwrap_or(&p).clone();
+                (of(&cards), of(&small))
+            };
+            let count = counts.get(&place).copied().unwrap_or(p.len());
+            let pictures = p.into_iter().map(copies).collect();
+            (place, PlaceCover { count, pictures })
         })
         .collect()
 }
@@ -611,14 +653,21 @@ impl MainWindow {
         let generation = self.saved.covers_gen;
         let (vault, thumbs) = (self.vault.clone(), self.thumbs.clone());
         let (profiles, saved) = (self.profiles_cache.clone(), self.home.saved.clone());
+        let before = self.saved.covers.clone();
         cx.spawn(async move |this, cx| {
             let covers = cx
                 .background_executor()
-                .spawn(async move { covers_now(&vault, &thumbs, &profiles, &saved) })
+                .spawn(async move {
+                    let covers = covers_now(&vault, &thumbs, &profiles, &saved);
+                    if covers != before {
+                        keep_covers(&vault, &thumbs, &covers);
+                    }
+                    covers
+                })
                 .await;
             let _ = this.update(cx, |view, cx| {
-                if view.saved.covers_gen == generation {
-                    view.saved.covers = covers;
+                if view.saved.covers_gen == generation && view.saved.covers != covers {
+                    view.set_covers(covers);
                     cx.notify();
                 }
             });
@@ -626,19 +675,41 @@ impl MainWindow {
         .detach();
     }
 
-    /// The small picture beside a place's name.
-    pub(super) fn place_lead(&self, target: &Target) -> Option<PathBuf> {
-        match self.saved.covers.get(&target.to_string()) {
-            Some(c) => c.first().map(|c| c.small.clone()),
-            None => self.place_pictures(target).into_iter().next(),
-        }
+    /// The covers there were the last time, until the ones of now are found.
+    pub(super) fn remember_covers(&mut self) {
+        self.set_covers(last_covers(&self.vault, &self.thumbs));
+    }
+
+    fn set_covers(&mut self, covers: PlaceCovers) {
+        self.saved.side_covers = covers
+            .iter()
+            .map(|(place, c)| {
+                let cover = Cover {
+                    pictures: c.pictures.iter().map(|(_, small)| small.clone()).collect(),
+                    count: c.count,
+                    word: if place.starts_with("profile:") {
+                        "reference"
+                    } else {
+                        "picture"
+                    },
+                };
+                (place.clone(), Rc::new(cover))
+            })
+            .collect();
+        self.saved.covers = covers;
+    }
+
+    /// What stands for a place in the sidebar.
+    pub(super) fn place_cover(&self, target: &Target) -> Option<Rc<Cover>> {
+        self.saved.side_covers.get(&target.to_string()).cloned()
     }
 
     /// Small copies of the pictures that stand for a place, up to three, for its tile: its
     /// references first. Until those are found, the newest kept about it.
     pub(super) fn place_pictures(&self, target: &Target) -> Vec<PathBuf> {
         if let Some(c) = self.saved.covers.get(&target.to_string()) {
-            return c.iter().take(3).map(|c| c.card.clone()).collect();
+            let cards = c.pictures.iter().take(3);
+            return cards.map(|(card, _)| card.clone()).collect();
         }
         let mut about: Vec<&SavedEntryView> = self
             .saved

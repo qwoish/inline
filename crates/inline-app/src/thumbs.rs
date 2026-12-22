@@ -22,6 +22,9 @@ const JPEG_QUALITY: u8 = 85;
 pub const SMALL_MAX_W: u32 = 256;
 pub const SMALL_MAX_H: u32 = 192;
 
+/// A square copy's side (`ThumbCache::squares`): a sidebar cover at 200 % scaling, and more.
+const SQUARE: u32 = 160;
+
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone)]
@@ -29,6 +32,8 @@ pub struct ThumbCache {
     dir: PathBuf,
     /// The largest a copy may be, fitted whole.
     max: (u32, u32),
+    /// Cut to a square instead: the part of the picture with the most colour.
+    square: bool,
 }
 
 impl Default for ThumbCache {
@@ -42,6 +47,7 @@ impl ThumbCache {
         Self {
             dir,
             max: (THUMB_MAX_W, THUMB_MAX_H),
+            square: false,
         }
     }
 
@@ -51,6 +57,16 @@ impl ThumbCache {
         Self {
             dir: self.dir.join("256"),
             max: (SMALL_MAX_W, SMALL_MAX_H),
+            square: false,
+        }
+    }
+
+    /// Square copies for the covers in the sidebar, filled to the edges.
+    pub fn squares(&self) -> Self {
+        Self {
+            dir: self.dir.join("squares"),
+            max: (SQUARE, SQUARE),
+            square: true,
         }
     }
 
@@ -59,6 +75,7 @@ impl ThumbCache {
         Self {
             dir: self.dir.join("1600"),
             max: (1600, 1200),
+            square: false,
         }
     }
 
@@ -81,7 +98,6 @@ impl ThumbCache {
         base.join("Inline").join("thumbs")
     }
 
-    #[cfg(test)]
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -131,7 +147,7 @@ impl ThumbCache {
             .min(misses.len());
         if workers <= 1 {
             for (src, key) in misses {
-                if let Some(built) = build_thumb(&self.dir, &src, &key, self.max) {
+                if let Some(built) = build_thumb(&self.dir, &src, &key, self.max, self.square) {
                     out.insert(src, built);
                 }
             }
@@ -139,7 +155,7 @@ impl ThumbCache {
         }
         let chunk_size = misses.len().div_ceil(workers);
         let dir = &self.dir;
-        let max = self.max;
+        let (max, square) = (self.max, self.square);
         let built: Vec<(PathBuf, PathBuf)> = std::thread::scope(|s| {
             let handles: Vec<_> = misses
                 .chunks(chunk_size)
@@ -147,7 +163,7 @@ impl ThumbCache {
                     s.spawn(move || {
                         let mut local = Vec::with_capacity(chunk.len());
                         for (src, key) in chunk {
-                            if let Some(path) = build_thumb(dir, src, key, max) {
+                            if let Some(path) = build_thumb(dir, src, key, max, square) {
                                 local.push((src.clone(), path));
                             }
                         }
@@ -251,7 +267,13 @@ fn colour_of(i: &image::RgbImage) -> u32 {
 /// Videos get a still of their first frame instead of a scaled copy.
 const VIDEOS: [&str; 6] = ["mp4", "webm", "mov", "mkv", "avi", "m4v"];
 
-fn build_thumb(dir: &Path, src: &Path, key: &str, max: (u32, u32)) -> Option<PathBuf> {
+fn build_thumb(
+    dir: &Path,
+    src: &Path,
+    key: &str,
+    max: (u32, u32),
+    square: bool,
+) -> Option<PathBuf> {
     let _ = fs::create_dir_all(dir);
     let video = src
         .extension()
@@ -263,7 +285,9 @@ fn build_thumb(dir: &Path, src: &Path, key: &str, max: (u32, u32)) -> Option<Pat
         image::open(src).ok()?
     };
     let (w, h) = img.dimensions();
-    let thumb = if w > max.0 || h > max.1 {
+    let thumb = if square {
+        liveliest_square(&img, max.0)
+    } else if w > max.0 || h > max.1 {
         img.resize(max.0, max.1, FilterType::Triangle)
     } else {
         img
@@ -299,6 +323,36 @@ fn build_thumb(dir: &Path, src: &Path, key: &str, max: (u32, u32)) -> Option<Pat
         }
     }
     Some(dest)
+}
+
+/// The square with the most colour, out of five along the picture's longer side. Its middle
+/// wins when they're alike, since that's where most pictures have their subject.
+fn liveliest_square(img: &DynamicImage, side: u32) -> DynamicImage {
+    let (w, h) = img.dimensions();
+    let short = w.min(h).max(1);
+    let (w, h) = (
+        (w as f32 / short as f32 * side as f32).round() as u32,
+        (h as f32 / short as f32 * side as f32).round() as u32,
+    );
+    let small = img.resize_exact(w.max(side), h.max(side), FilterType::Triangle);
+    let over = w.max(h).saturating_sub(side);
+    let cut = |step: u32| {
+        let at = over * step / 4;
+        let (x, y) = if w > h { (at, 0) } else { (0, at) };
+        small.crop_imm(x, y, side, side)
+    };
+    [2, 1, 3, 0, 4]
+        .into_iter()
+        .map(|step| {
+            let piece = cut(step);
+            let far = step.abs_diff(2) as f32;
+            (
+                colour_of(&piece.to_rgb8()) as f32 * (1.0 - 0.1 * far),
+                piece,
+            )
+        })
+        .reduce(|best, next| if next.0 > best.0 { next } else { best })
+        .map_or_else(|| cut(2), |(_, piece)| piece)
 }
 
 fn has_transparency(img: &DynamicImage) -> bool {
@@ -398,5 +452,27 @@ mod tests {
         assert_eq!(second.extension().and_then(|e| e.to_str()), Some("png"));
         let thumb2 = image::open(&second).unwrap();
         assert_eq!(thumb2.dimensions(), (640, 480));
+    }
+
+    #[test]
+    fn a_square_copy_takes_the_liveliest_part() {
+        let mut wide = image::RgbImage::from_pixel(1000, 200, image::Rgb([90, 90, 90]));
+        for x in 780..1000 {
+            for y in 0..200 {
+                let c = if (x + y) % 40 < 20 {
+                    [240, 60, 20]
+                } else {
+                    [20, 90, 240]
+                };
+                wide.put_pixel(x, y, image::Rgb(c));
+            }
+        }
+        let got = liveliest_square(&DynamicImage::ImageRgb8(wide), 40);
+        assert_eq!(got.dimensions(), (40, 40));
+        assert!(colour_of(&got.to_rgb8()) > 60);
+        // All alike: the middle.
+        let grey = image::RgbImage::from_fn(300, 100, |x, _| image::Rgb([(x / 2) as u8; 3]));
+        let got = liveliest_square(&DynamicImage::ImageRgb8(grey), 100).to_rgb8();
+        assert_eq!(got.get_pixel(0, 0).0, [50; 3]);
     }
 }

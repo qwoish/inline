@@ -10,13 +10,17 @@ use std::time::Instant;
 use gpui::{App, Pixels, ScrollHandle, Window};
 
 use crate::components::motion::{self, Spring};
-use crate::components::sidebar::{SideDrag, SideGroup};
+use crate::components::side_cover::Turning;
+use crate::components::sidebar::{Lead, SideDrag, SideGroup, SideRow};
 use crate::side::{is_heading, is_inside};
 use crate::theme;
 
 /// Design px: a row with its name and the space after it, a heading with the space over it,
 /// and a key without a name.
 pub const ROW_PX: f32 = 32.0;
+/// A row with a cover, and a key with one.
+pub const COVER_PX: f32 = 50.0;
+pub const BARE_COVER_PX: f32 = 46.0;
 pub const GAP_PX: f32 = 2.0;
 pub const HEAD_PX: f32 = 30.0;
 pub const HEAD_OVER_PX: f32 = 12.0;
@@ -57,6 +61,16 @@ pub fn showing(group: &SideGroup, folded: &[String], names: bool, held: Option<&
         .collect()
 }
 
+/// How tall a row or a key is, in design px, without the space after it.
+pub fn tall(row: &SideRow, names: bool) -> f32 {
+    match (&row.lead, names) {
+        (Lead::Cover(_), true) => COVER_PX,
+        (Lead::Cover(_), false) => BARE_COVER_PX,
+        (_, true) => ROW_PX,
+        (_, false) => BARE_PX,
+    }
+}
+
 /// Where one row or heading stands in the list, in design px.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Spot {
@@ -93,14 +107,8 @@ pub fn spots(
         }
         let shows = showing(group, folded, names, held);
         for (row, _) in group.rows.iter().zip(shows).filter(|(_, s)| *s) {
-            put(
-                &row.key,
-                if names {
-                    ROW_PX + GAP_PX
-                } else {
-                    BARE_PX + BARE_GAP_PX
-                },
-            );
+            let gap = if names { GAP_PX } else { BARE_GAP_PX };
+            put(&row.key, tall(row, names) + gap);
         }
     }
     out
@@ -168,6 +176,8 @@ pub struct SideMotion {
     moving: bool,
     last: Option<Instant>,
     pub scroll: ScrollHandle,
+    /// The cover that's turning under the mouse.
+    pub turning: Option<Turning>,
 }
 
 impl SideMotion {

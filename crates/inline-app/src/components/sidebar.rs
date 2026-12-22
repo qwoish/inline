@@ -13,17 +13,17 @@
 //! there is no second list beside the page.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext, Context, ElementId, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ObjectFit, ParentElement, Pixels, Render, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Transformation, Window, deferred, div, img,
-    percentage, prelude::FluentBuilder, svg,
+    MouseDownEvent, ParentElement, Pixels, Render, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Transformation, Window, deferred, div, percentage,
+    prelude::FluentBuilder, svg,
 };
 
 use crate::assets;
+use crate::components::side_cover::{self as cover, Cover};
 use crate::components::side_motion::{self as moves, Landing, SideMotion};
 use crate::components::{
     Button, ClickHandler, icon_button, keyboard_target, motion, raised, sunk, tooltip_view,
@@ -88,9 +88,8 @@ where
 
 /// Design px. The sidebar with its names hidden.
 const BARE_PX: f32 = 60.0;
-/// A place's picture, or its initials, in a row and when the names are hidden.
-const THUMB_PX: f32 = 22.0;
-const BARE_THUMB_PX: f32 = 30.0;
+/// What stands before a name is this wide, whatever it is, so names line up. A cover fills it.
+const LEAD_PX: f32 = 38.0;
 /// The key a place sits in when the names are hidden.
 const BARE_KEY_W: f32 = 42.0;
 /// A row: its left padding, the gap after its picture, its right padding.
@@ -120,8 +119,10 @@ pub fn width_px(names: bool, width: f32) -> f32 {
 /// What stands before a name.
 #[derive(Debug, Clone)]
 pub enum Lead {
-    /// A small copy of its newest picture, or its initials when it has none.
-    Picture(Option<PathBuf>),
+    /// Its pictures, on a raised piece.
+    Cover(Rc<Cover>),
+    /// It has none: its first letter, or its initials when it stands alone.
+    Letter,
     Icon(&'static str),
 }
 
@@ -207,6 +208,8 @@ pub struct SideDrag {
     /// As it's drawn: cut to its room.
     title: SharedString,
     lead: Option<Lead>,
+    /// How tall it is, in design px.
+    tall: f32,
     indent: f32,
     bookmarked: bool,
     names: bool,
@@ -223,15 +226,24 @@ struct SideGhost {
 }
 
 impl Render for SideGhost {
-    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let d = &self.drag;
         let pal = d.palette;
         // It stays over its column, so it's clear where it goes.
         let back = (window.mouse_position().x - self.from) * (1.0 - SIDEWAYS);
-        let lead = d
-            .lead
-            .as_ref()
-            .map(|l| lead_of(l, &d.title, d.names, true, pal));
+        let still = SideMoves::default();
+        let lead = d.lead.as_ref().map(|l| {
+            lead_of(
+                l,
+                (&still, &d.key),
+                &d.title,
+                d.names,
+                true,
+                pal,
+                window,
+                cx,
+            )
+        });
         // The root of what's held can't be moved itself, so it's held by one that can.
         let shifted = |el: gpui::Div| div().child(div().relative().left(-back).child(el));
         let el = div()
@@ -244,20 +256,15 @@ impl Render for SideGhost {
         if !d.names {
             return shifted(
                 el.w(theme::r(BARE_KEY_W))
-                    .h(theme::r(moves::BARE_PX))
+                    .h(theme::r(d.tall))
                     .justify_center()
                     .rounded(theme::r_row())
                     .children(lead),
             );
         }
-        let h = if d.lead.is_some() {
-            moves::ROW_PX
-        } else {
-            moves::HEAD_PX
-        };
         let el = el
             .w(theme::r(d.width))
-            .h(theme::r(h))
+            .h(theme::r(d.tall))
             .pl(theme::r(ROW_PAD_L + d.indent))
             .pr(theme::r(ROW_PAD_R))
             .gap(theme::r(ROW_GAP))
@@ -287,70 +294,51 @@ fn small_mark(path: &'static str, colour: gpui::Hsla) -> gpui::Svg {
         .text_color(colour)
 }
 
-/// A place's picture, or its initials on a plain key.
-fn thumb(picture: &Option<PathBuf>, title: &str, size: f32, pal: Palette) -> AnyElement {
-    let base = div()
-        .flex_shrink_0()
-        .size(theme::r(size))
-        .rounded(theme::r(size * 0.27))
-        .overflow_hidden()
-        .border(theme::r(1.0))
-        .border_color(pal.line);
-    match picture {
-        Some(p) => base
-            .relative()
-            .child(
-                img(p.clone())
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .object_fit(ObjectFit::Cover),
-            )
+/// What stands before a name, or alone in a key.
+#[allow(clippy::too_many_arguments)]
+fn lead_of(
+    lead: &Lead,
+    at: (&SideMoves, &str),
+    title: &str,
+    names: bool,
+    on: bool,
+    pal: Palette,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
+    let colour = if on { pal.text } else { pal.muted };
+    let inner = match lead {
+        Lead::Cover(c) => {
+            return cover::square(at.0, at.1, c, LEAD_PX, pal, window, cx);
+        }
+        Lead::Icon(path) => svg()
+            .path(*path)
+            .size(theme::icon_small())
+            .text_color(colour)
             .into_any_element(),
-        None => base
-            .bg(pal.surface_hi)
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_token(if size > 26.0 {
-                theme::SMALL_MEDIUM
+        // Beside its name one letter is enough; alone it gets two.
+        Lead::Letter => {
+            let short = initials(title);
+            let short = if names {
+                short.chars().take(1).collect()
             } else {
-                theme::TINY
-            })
-            .text_color(pal.ink)
-            // Beside its name one letter is enough; a key alone gets two.
-            .child(SharedString::from(if size > 26.0 {
-                initials(title)
-            } else {
-                initials(title).chars().take(1).collect()
-            }))
-            .into_any_element(),
-    }
-}
-
-fn icon(path: &'static str, on: bool, pal: Palette) -> AnyElement {
+                short
+            };
+            div()
+                .text_token(theme::SMALL_MEDIUM)
+                .text_color(colour)
+                .child(SharedString::from(short))
+                .into_any_element()
+        }
+    };
     div()
         .flex_shrink_0()
-        .size(theme::r(THUMB_PX))
+        .w(theme::r(LEAD_PX))
         .flex()
         .items_center()
         .justify_center()
-        .child(
-            svg()
-                .path(path)
-                .size(theme::icon_small())
-                .text_color(if on { pal.text } else { pal.muted }),
-        )
+        .child(inner)
         .into_any_element()
-}
-
-/// What stands before a name, or alone in a key.
-fn lead_of(lead: &Lead, title: &str, names: bool, on: bool, pal: Palette) -> AnyElement {
-    let size = if names { THUMB_PX } else { BARE_THUMB_PX };
-    match lead {
-        Lead::Picture(p) => thumb(p, title, size, pal),
-        Lead::Icon(path) => icon(path, on, pal),
-    }
 }
 
 /// One or two letters standing for a place with no picture: `Me`, `UI`, `S` for Sound.
@@ -520,12 +508,7 @@ impl Sidebar {
     }
 
     /// The gap the held one lands in.
-    fn gap(&self, key: &str, window: &Window) -> AnyElement {
-        let h = match (self.names, crate::side::is_heading(key)) {
-            (true, true) => moves::HEAD_PX,
-            (true, false) => moves::ROW_PX,
-            (false, _) => moves::BARE_PX,
-        };
+    fn gap(&self, h: f32, window: &Window) -> AnyElement {
         div()
             .flex_shrink_0()
             .h(theme::r(h))
@@ -600,6 +583,7 @@ impl Sidebar {
             lead,
             title,
             depth,
+            tall,
             on,
             bookmarked,
             faint,
@@ -623,12 +607,29 @@ impl Sidebar {
             - SIDE_PAD_R
             - ROW_PAD_L
             - indent
-            - THUMB_PX
+            - LEAD_PX
             - ROW_GAP
             - ROW_PAD_R
             - mark_room
             - 2.0;
         let title = theme::cut_to(&title, theme::SMALL_MEDIUM, room, window);
+        // Under the name of a place with a cover: how many pictures, or which one this is.
+        let under = match &lead {
+            Lead::Cover(c) => {
+                let of = c.pictures.len();
+                Some(match cover::turning_at(&self.moving, &key, of) {
+                    Some(at) => cover::marks(at, of, pal.text),
+                    None => div()
+                        .text_token(theme::SMALL_NOTE)
+                        .text_color(pal.muted)
+                        .whitespace_nowrap()
+                        .child(theme::cut_to(&c.says(), theme::SMALL_NOTE, room, window))
+                        .into_any_element(),
+                })
+            }
+            _ => None,
+        };
+        let on_hover = self.pointed(&key, &lead, on_hover);
         let mark = (bookmarked || faint).then(|| {
             small_mark(
                 if faint {
@@ -649,17 +650,19 @@ impl Sidebar {
             key,
             title: title.clone().into(),
             lead: Some(lead.clone()),
+            tall,
             indent,
             bookmarked,
             names: true,
             width: self.width - SIDE_PAD_L - SIDE_PAD_R,
             palette: pal,
         };
-        let lead = lead_of(&lead, &title, true, on, pal);
+        let at = (&self.moving, drag.key.as_str());
+        let lead = lead_of(&lead, at, &title, true, on, pal, window, cx);
         let el = keyboard_target(div().id(id), pal, window)
             .w_full()
             .flex_shrink_0()
-            .h(theme::r(moves::ROW_PX))
+            .h(theme::r(tall))
             .pl(theme::r(ROW_PAD_L + indent))
             .pr(theme::r(ROW_PAD_R))
             .flex()
@@ -683,14 +686,43 @@ impl Sidebar {
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
-                    .whitespace_nowrap()
-                    .child(SharedString::from(title)),
+                    .child(
+                        div()
+                            .whitespace_nowrap()
+                            .when(under.is_some(), |el| el.line_height(theme::r(18.0)))
+                            .child(SharedString::from(title)),
+                    )
+                    // One height for both, so the name stands still while the cover turns.
+                    .when_some(under, |el, under| {
+                        el.child(div().h(theme::r(16.0)).flex().items_center().child(under))
+                    }),
             )
             .children(mark)
             .children(arrow)
             .when(faint, |el| el.opacity(FAINT + (1.0 - FAINT) * h));
         let el = if faint { el } else { self.movable(el, drag) };
         if on { raised(el, pal, window) } else { el }
+    }
+
+    /// What the mouse coming and going does to a row: it lights up, and its cover turns.
+    fn pointed(
+        &self,
+        key: &str,
+        lead: &Lead,
+        lights: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    ) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+        let (moving, key) = (self.moving.clone(), key.to_string());
+        let turns = match lead {
+            Lead::Cover(c) => Some(c.clone()),
+            _ => None,
+        };
+        move |on, window, cx| {
+            lights(on, window, cx);
+            if let Some(c) = &turns {
+                let on = *on && moving.borrow().held().is_none();
+                cover::point_at(&moving, &key, c, on, window, cx);
+            }
+        }
     }
 
     fn holding(&self) -> bool {
@@ -796,6 +828,7 @@ impl Sidebar {
                 key: head.key().into(),
                 title: label.into(),
                 lead: None,
+                tall: moves::HEAD_PX,
                 indent: 0.0,
                 bookmarked: false,
                 names: true,
@@ -815,30 +848,35 @@ impl Sidebar {
             key,
             lead,
             title,
+            tall,
             on,
             bookmarked,
             faint,
             ..
         } = e;
-        let picture = matches!(lead, Lead::Picture(_));
+        let picture = matches!(lead, Lead::Cover(_));
         let drag = SideDrag {
             key,
             title: title.clone().into(),
             lead: Some(lead.clone()),
+            tall,
             indent: 0.0,
             bookmarked,
             names: false,
             width: BARE_KEY_W,
             palette: pal,
         };
-        let lead = lead_of(&lead, &title, false, on, pal);
+        let turns = lead.clone();
+        let at = (&self.moving, drag.key.as_str());
+        let lead = lead_of(&lead, at, &title, false, on, pal, window, cx);
         let quiet = self.menu_open || self.holding();
         let id = ElementId::Name(id.into());
         let (h, on_hover) = motion::hover(id.clone(), window, cx);
+        let on_hover = self.pointed(&drag.key, &turns, on_hover);
         let el = keyboard_target(div().id(id), pal, window)
             .flex_shrink_0()
             .w(theme::r(BARE_KEY_W))
-            .h(theme::r(moves::BARE_PX))
+            .h(theme::r(tall))
             .flex()
             .items_center()
             .justify_center()
@@ -879,6 +917,7 @@ impl Sidebar {
                 lead: row.lead.clone(),
                 title: row.title.clone(),
                 depth: row.depth,
+                tall: moves::tall(row, self.names),
                 on: row.on,
                 bookmarked: row.bookmarked,
                 inside,
@@ -929,6 +968,8 @@ struct Entry {
     lead: Lead,
     title: String,
     depth: usize,
+    /// Design px.
+    tall: f32,
     on: bool,
     bookmarked: bool,
     /// Others are inside it, so it folds.
@@ -952,6 +993,10 @@ impl RenderOnce for Sidebar {
         let now = moves::spots(&groups, &self.folded, names, held);
         let off = self.moving.borrow_mut().step(&now, window, cx);
         let settling = self.moving.borrow().settling().map(str::to_string);
+        let tall_of = |key: &str| {
+            let row = groups.iter().flat_map(|g| &g.rows).find(|r| r.key == key);
+            row.map_or(moves::ROW_PX, |r| moves::tall(r, names))
+        };
         let place = |row: AnyElement, key: &str| {
             let Some(y) = off.get(key) else {
                 return row;
@@ -967,7 +1012,7 @@ impl RenderOnce for Sidebar {
                 .top_0()
                 .left_0()
                 .right_0()
-                .h(theme::r(moves::ROW_PX))
+                .h(theme::r(tall_of(key)))
                 .rounded(theme::r_ctl())
                 .bg(pal.control.opacity(lifted));
             let el = el.when(names && !crate::side::is_heading(key), |el| el.child(face));
@@ -992,7 +1037,7 @@ impl RenderOnce for Sidebar {
                     let cap = if held == Some(h.key()) {
                         div()
                             .pt(theme::r(moves::HEAD_OVER_PX))
-                            .child(self.gap(h.key(), window))
+                            .child(self.gap(moves::HEAD_PX, window))
                             .into_any_element()
                     } else {
                         self.caption(h, group.hidden, add, window, cx)
@@ -1018,13 +1063,14 @@ impl RenderOnce for Sidebar {
                 if !shown && (open < 0.01 || held.is_some()) {
                     continue;
                 }
-                let (tall, gap) = if names {
-                    (moves::ROW_PX, moves::GAP_PX)
+                let tall = moves::tall(row, names);
+                let gap = if names {
+                    moves::GAP_PX
                 } else {
-                    (moves::BARE_PX, moves::BARE_GAP_PX)
+                    moves::BARE_GAP_PX
                 };
                 let el = if held == Some(row.key.as_str()) {
-                    self.gap(&row.key, window)
+                    self.gap(tall, window)
                 } else {
                     let inside = group.rows.get(i + 1).is_some_and(|r| r.depth > row.depth);
                     self.place_row(group, row, inside, window, cx)
@@ -1060,6 +1106,7 @@ impl RenderOnce for Sidebar {
                     lead: Lead::Icon(assets::SETTINGS),
                     title: "Settings".into(),
                     depth: 0,
+                    tall: if names { moves::ROW_PX } else { moves::BARE_PX },
                     on: settings_on,
                     bookmarked: false,
                     inside: false,

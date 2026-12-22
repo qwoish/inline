@@ -389,6 +389,8 @@ pub const SMALL: TextStyleToken = TextStyleToken {
     line_px: 20.0,
     weight: FontWeight::NORMAL,
 };
+/// Under a name, quieter than it: a count.
+pub const SMALL_NOTE: TextStyleToken = TINY.with_weight(FontWeight::NORMAL);
 pub const SMALL_MEDIUM: TextStyleToken = SMALL.with_weight(FontWeight::MEDIUM);
 pub const SMALL_STRONG: TextStyleToken = SMALL.with_weight(FontWeight::SEMIBOLD);
 
