@@ -635,6 +635,22 @@ pub fn set_frame_colour(raw_hwnd: isize, rgb: u32) {
     }
 }
 
+/// Has Windows round a frameless window's corners and draw its edge and shadow, as it does
+/// for its own small windows. False before Windows 11, which can't.
+pub fn round_corners(raw_hwnd: isize) -> bool {
+    use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
+    // SAFETY: Setting an attribute of our own window; the pointer and size describe the value.
+    unsafe {
+        DwmSetWindowAttribute(
+            HWND(raw_hwnd as *mut _),
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &DWMWCP_ROUND as *const _ as *const _,
+            std::mem::size_of_val(&DWMWCP_ROUND) as u32,
+        )
+    }
+    .is_ok()
+}
+
 /// Shows a hidden window for an `--offscreen` screenshot run without it ever appearing on
 /// the user's screen: far outside every monitor, cloaked by DWM, left out of the taskbar, at
 /// the bottom of the window stack and never activated. PrintWindow still reads it. Such a
@@ -1302,6 +1318,114 @@ pub fn show_in_corner(raw_hwnd: isize, at: (i32, i32), size: (f32, f32)) {
             w,
             h,
             SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
+        );
+    }
+}
+
+/// Puts the Quick note's window at its size (px at 100%), over everything: at `at` if that's
+/// given, where it is if it's showing, or bottom right on the mouse's display. All of it stays
+/// on the screen. `focus` also shows it and hands it the keyboard. Call it outside a GPUI
+/// update, like [`show_capture_on_cursor_monitor`].
+pub fn place_note(raw_hwnd: isize, at: Option<(i32, i32)>, size: (f32, f32), focus: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{GWL_STYLE, SWP_FRAMECHANGED, WS_POPUP};
+    let hwnd = HWND(raw_hwnd as *mut _);
+    let here = corner_of(raw_hwnd);
+    // SAFETY: Styling, placing and showing our own window on a monitor Windows names.
+    unsafe {
+        if here.is_none() {
+            // No frame of any kind: the window is what's drawn in it.
+            SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP.0 as isize);
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_TOOLWINDOW.0 as isize);
+        }
+        let at = here.or(at);
+        let mut p = POINT::default();
+        match at {
+            Some((x, y)) => p = POINT { x, y },
+            None => {
+                let _ = GetCursorPos(&mut p);
+            }
+        }
+        let monitor = MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
+        let Some(work) = work_area(monitor) else {
+            return;
+        };
+        if MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) != monitor {
+            // There first, so the window has that monitor's scale when it's measured.
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                work.left,
+                work.top,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+        let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+        let (w, h) = (
+            (size.0 * scale).round() as i32,
+            (size.1 * scale).round() as i32,
+        );
+        let gap = (24.0 * scale) as i32;
+        let (left, top) = at.unwrap_or((work.right - w - gap, work.bottom - h - gap));
+        let r = fit_rect(
+            RECT {
+                left,
+                top,
+                right: left + w,
+                bottom: top + h,
+            },
+            work,
+            0,
+            true,
+        );
+        let show = if focus {
+            SWP_SHOWWINDOW
+        } else {
+            Default::default()
+        };
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            r.left,
+            r.top,
+            r.right - r.left,
+            r.bottom - r.top,
+            SWP_NOACTIVATE | SWP_FRAMECHANGED | show,
+        );
+    }
+    if focus {
+        bring_to_front(hwnd);
+    }
+}
+
+/// Where a window of ours stands, while it's showing.
+pub fn corner_of(raw_hwnd: isize) -> Option<(i32, i32)> {
+    let hwnd = HWND(raw_hwnd as *mut _);
+    let mut r = RECT::default();
+    // SAFETY: Read-only queries of our own window into a value of our own.
+    unsafe {
+        (IsWindowVisible(hwnd).as_bool() && GetWindowRect(hwnd, &mut r).is_ok())
+            .then_some((r.left, r.top))
+    }
+}
+
+/// Lets the mouse, just pressed on it, move a window of ours, as a title bar does. Windows
+/// runs the move after this returns.
+pub fn drag_window(raw_hwnd: isize) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+    use windows::Win32::UI::WindowsAndMessaging::WM_SYSCOMMAND;
+    /// SC_MOVE, started from the caption.
+    const MOVE: usize = 0xF012;
+    // SAFETY: Ending our own mouse capture and posting to our own window.
+    unsafe {
+        let _ = ReleaseCapture();
+        let _ = PostMessageW(
+            Some(HWND(raw_hwnd as *mut _)),
+            WM_SYSCOMMAND,
+            WPARAM(MOVE),
+            LPARAM(0),
         );
     }
 }

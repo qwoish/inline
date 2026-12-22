@@ -43,6 +43,7 @@ use crate::platform::SingleInstanceGuard;
 use crate::settings::{AppSettings, Appearance};
 use crate::views::capture_window::{CaptureInit, CaptureStart, CaptureWindow};
 use crate::views::main_window::{Closing, LaunchOptions, MainWindow, MainWindowInit};
+use crate::views::quick_note::{KeepCallback, QuickSlot};
 use crate::watcher::VaultWatcher;
 
 struct CliArgs {
@@ -591,6 +592,7 @@ fn main() {
             Rc::new(std::cell::RefCell::new(None));
         let main_for_cap = Rc::clone(&main_entity_slot);
         let open_tx = event_tx.clone();
+        let event_tx_quick = event_tx.clone();
 
         let hk_for_capture = hotkey_handle.clone();
         let launch_screenclip = cli.capture_init.launch_screenclip;
@@ -635,8 +637,30 @@ fn main() {
             })
             .ok();
 
+        // The Quick note takes a snip while it's up, and is made the first time it's opened.
+        let quick = QuickSlot::default();
+        let quick_for_snip = quick.clone();
+        if let Some(cap_h) = capture_window {
+            with_capture(cap_h, cx, |c, _, _| {
+                c.set_on_snip(Rc::new(move |image, cx| {
+                    quick_for_snip.take_snip(image, cx)
+                }));
+            });
+        }
+        let keep_quick: KeepCallback = {
+            let main = Rc::clone(&main_entity_slot);
+            Rc::new(move |keep, cx| {
+                let slot = main.borrow().clone();
+                if let Some((main, _)) = slot {
+                    main.update(cx, |m, _| m.keep_quick(keep));
+                }
+            })
+        };
+
+        let quick_for_theme = quick.clone();
         let cap_for_theme = capture_window;
         let on_appearance_changed = Rc::new(move |mode, scale, cx: &mut App| {
+            quick_for_theme.set_look(mode, scale, cx);
             if let Some(cap_h) = cap_for_theme {
                 let _ = cap_h.update(cx, |root, window, cx| {
                     if let Ok(cap_ent) = root.view().clone().downcast::<CaptureWindow>() {
@@ -748,6 +772,12 @@ fn main() {
                     AppEvent::HotkeyPressed(HotkeySlot::Record) => {
                         let _ = cx.update(first_party::recorder::hotkey);
                     }
+                    AppEvent::HotkeyPressed(HotkeySlot::Note) => {
+                        let init = |cx: &mut gpui::AsyncApp| {
+                            on_main(main_window, cx, |m, _, _| m.quick_init())
+                        };
+                        quick.toggle(init, keep_quick.clone(), cx);
+                    }
                     AppEvent::SnipReady { start, sequence } => {
                         if let Some(cap_h) = capture_window {
                             let _ = cx.update(|cx| {
@@ -782,6 +812,15 @@ fn main() {
                     }
                     AppEvent::TrayQuit | AppEvent::QuitAnyway => {
                         // Writing that can't be kept is shown with its reason first.
+                        if cx
+                            .update(|cx| quick.ready_to_quit(cx))
+                            .is_ok_and(|ready| !ready)
+                            && matches!(ev, AppEvent::TrayQuit)
+                        {
+                            let _ =
+                                event_tx_quick.try_send(AppEvent::HotkeyPressed(HotkeySlot::Note));
+                            continue;
+                        }
                         if matches!(ev, AppEvent::TrayQuit)
                             && on_main(main_window, cx, |m, window, cx| m.ready_to_quit(window, cx))
                                 == Some(false)
@@ -851,7 +890,7 @@ impl MainPlace {
 }
 
 /// `--test-events <file>`: a test run's stand-in for the tray and the hotkeys. Every word
-/// added to the file is done once: show, open, capture, snip, record, settings, quit, crash.
+/// added to the file is done once: show, open, capture, snip, record, note, settings, quit, crash.
 fn follow_test_events(path: PathBuf, tx: async_channel::Sender<AppEvent>) {
     std::thread::spawn(move || {
         let mut done = 0;
@@ -863,6 +902,7 @@ fn follow_test_events(path: PathBuf, tx: async_channel::Sender<AppEvent>) {
                     "show" => AppEvent::HotkeyPressed(HotkeySlot::Show),
                     "snip" => AppEvent::HotkeyPressed(HotkeySlot::Snip),
                     "record" => AppEvent::HotkeyPressed(HotkeySlot::Record),
+                    "note" => AppEvent::HotkeyPressed(HotkeySlot::Note),
                     "open" => AppEvent::TrayOpen,
                     "capture" => AppEvent::TrayCapture,
                     "settings" => AppEvent::TraySettings,

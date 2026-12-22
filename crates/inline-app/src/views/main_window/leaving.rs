@@ -9,6 +9,7 @@ use super::MainWindow;
 use crate::first_party::voice;
 use crate::hotkey_tray::AppEvent;
 use crate::platform;
+use crate::views::quick_note::{Keep, QuickInit};
 
 /// What the message's button carries instead of a change to undo.
 const QUIT_ANYWAY: &str = "quit-anyway";
@@ -89,6 +90,27 @@ impl MainWindow {
         } else {
             String::new()
         };
+        self.keep_tabs();
+    }
+
+    /// What the Quick note opens with.
+    pub fn quick_init(&self) -> QuickInit {
+        QuickInit {
+            vault: self.vault.clone(),
+            mode: self.theme_mode,
+            ui_scale: self.settings.ui_scale,
+            note: self.settings.quick_note.clone(),
+            place: self.settings.quick_place,
+            clipboard_allowed: self.clipboard_allowed,
+        }
+    }
+
+    /// The Quick note's note or place, for next time.
+    pub fn keep_quick(&mut self, keep: Keep) {
+        match keep {
+            Keep::Note(id) => self.settings.quick_note = id,
+            Keep::Place(at) => self.settings.quick_place = Some(at),
+        }
         self.keep_tabs();
     }
 

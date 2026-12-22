@@ -36,13 +36,20 @@ pub enum HotkeySlot {
     Snip,
     /// Starts recording the screen, or stops.
     Record,
+    /// Shows or puts away the Quick note.
+    Note,
 }
 
 /// How many hotkeys there are.
-pub const SLOTS: usize = 3;
+pub const SLOTS: usize = 4;
 
 impl HotkeySlot {
-    pub const ALL: [HotkeySlot; SLOTS] = [HotkeySlot::Show, HotkeySlot::Snip, HotkeySlot::Record];
+    pub const ALL: [HotkeySlot; SLOTS] = [
+        HotkeySlot::Show,
+        HotkeySlot::Snip,
+        HotkeySlot::Record,
+        HotkeySlot::Note,
+    ];
 
     /// Its place in [`HotkeySlot::ALL`], for what's kept one per slot.
     pub fn index(self) -> usize {
@@ -401,9 +408,10 @@ impl TrayMenu {
         let menu = Menu::new();
         let open = MenuItem::new("Open Inline", true, None);
         let capture = MenuItem::new("Quick capture", true, None);
+        let note = MenuItem::new("Quick note", true, None);
         let settings = MenuItem::new("Settings", true, None);
         let quit = MenuItem::new("Quit", true, None);
-        for item in [&open, &capture, &settings, &quit] {
+        for item in [&open, &capture, &note, &settings, &quit] {
             let _ = menu.append(item);
         }
         let icon = TrayIconBuilder::new()
@@ -417,6 +425,7 @@ impl TrayMenu {
         let picks = [
             (open.id().clone(), AppEvent::TrayOpen),
             (capture.id().clone(), AppEvent::TrayCapture),
+            (note.id().clone(), AppEvent::HotkeyPressed(HotkeySlot::Note)),
             (settings.id().clone(), AppEvent::TraySettings),
             (quit.id().clone(), AppEvent::TrayQuit),
         ];
@@ -631,7 +640,7 @@ mod tests {
         let backend = registry.clone();
         let (tx, _rx) = async_channel::unbounded();
         let handle = HotkeyTrayHandle::spawn_with_backend(
-            [Some(RARE.into()), None, None],
+            [Some(RARE.into()), None, None, None],
             ThreadOptions {
                 tray: false,
                 hotkeys: true,
@@ -664,7 +673,7 @@ mod tests {
         let backend = registry.clone();
         let (tx, _rx) = async_channel::unbounded();
         let handle = HotkeyTrayHandle::spawn_with_backend(
-            [Some(RARE.into()), None, None],
+            [Some(RARE.into()), None, None, None],
             ThreadOptions {
                 tray: false,
                 hotkeys: false,

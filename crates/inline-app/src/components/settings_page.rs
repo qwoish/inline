@@ -684,10 +684,11 @@ impl RenderOnce for SettingsPage {
             let mut sentence = info.sentence.to_string();
             let mut extra: Option<AnyElement> = None;
             let control: AnyElement = match info.id {
-                "hotkey" | "snip_hotkey" | "record_hotkey" => {
+                "hotkey" | "snip_hotkey" | "record_hotkey" | "note_hotkey" => {
                     let slot = match info.id {
                         "hotkey" => HotkeySlot::Show,
                         "snip_hotkey" => HotkeySlot::Snip,
+                        "note_hotkey" => HotkeySlot::Note,
                         _ => HotkeySlot::Record,
                     };
                     let recording = d.recording == Some(slot);
@@ -1300,6 +1301,7 @@ fn hotkey_control(c: HotkeyControl, pal: Palette, window: &mut Window, cx: &mut 
         HotkeySlot::Show => "set-hotkey",
         HotkeySlot::Snip => "set-snip-hotkey",
         HotkeySlot::Record => "set-record-hotkey",
+        HotkeySlot::Note => "set-note-hotkey",
     };
     let (h, on_hover) = motion::hover(id, window, cx);
     let line = theme::hairline(window);

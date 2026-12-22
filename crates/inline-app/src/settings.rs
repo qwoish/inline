@@ -10,6 +10,7 @@ use crate::theme::ThemeMode;
 
 pub const DEFAULT_HOTKEY: &str = "Ctrl+Alt+Space";
 pub const DEFAULT_RECORD_HOTKEY: &str = "Ctrl+Alt+R";
+pub const DEFAULT_NOTE_HOTKEY: &str = "Ctrl+Alt+N";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -88,6 +89,11 @@ pub struct AppSettings {
     pub snip_hotkey: Option<String>,
     /// Starts or stops recording the screen. Empty: off.
     pub record_hotkey: String,
+    /// Shows or puts away the Quick note. Empty: off.
+    pub note_hotkey: String,
+    /// The note the Quick note is on, by id, and where its box stood, in screen pixels.
+    pub quick_note: Option<String>,
+    pub quick_place: Option<(i32, i32)>,
     pub appearance: Appearance,
     pub ui_scale: f32,
     /// Which sizing `ui_scale` was chosen under. A scale chosen before the smaller look
@@ -156,6 +162,9 @@ impl Default for AppSettings {
             hotkey: DEFAULT_HOTKEY.to_string(),
             snip_hotkey: None,
             record_hotkey: DEFAULT_RECORD_HOTKEY.to_string(),
+            note_hotkey: DEFAULT_NOTE_HOTKEY.to_string(),
+            quick_note: None,
+            quick_place: None,
             appearance: Appearance::FollowWindows,
             ui_scale: 1.0,
             look: 0,
@@ -201,6 +210,7 @@ impl AppSettings {
             HotkeySlot::Record => {
                 on(crate::first_party::recorder::ID).then(|| self.record_hotkey.clone())
             }
+            HotkeySlot::Note => Some(self.note_hotkey.clone()),
         }
         .filter(|k| !k.trim().is_empty())
     }
@@ -211,6 +221,7 @@ impl AppSettings {
             HotkeySlot::Show => self.hotkey = key.unwrap_or_else(|| DEFAULT_HOTKEY.into()),
             HotkeySlot::Snip => self.snip_hotkey = key,
             HotkeySlot::Record => self.record_hotkey = key.unwrap_or_default(),
+            HotkeySlot::Note => self.note_hotkey = key.unwrap_or_default(),
         }
     }
 
@@ -356,6 +367,8 @@ impl AppSettings {
         kept.boards_for = self.boards_for.clone();
         kept.boards_seen = self.boards_seen.clone();
         kept.place = self.place;
+        kept.quick_note = self.quick_note.clone();
+        kept.quick_place = self.quick_place;
         kept.home_draft = self.home_draft.clone();
         kept.save(path)
     }
@@ -512,6 +525,13 @@ pub const SETTINGS: &[SettingInfo] = &[
         "Record hotkey",
         "Starts recording your screen from any app, and stops it.",
         "recorder video clip shortcut keyboard key",
+    ),
+    info(
+        "note_hotkey",
+        Group::Capture,
+        "Quick note hotkey",
+        "Opens a small box to write in, over whatever you're doing. It's kept in Notes.",
+        "text box write jot shortcut keyboard key",
     ),
     info(
         "attach_copied",
@@ -696,6 +716,9 @@ mod tests {
             hotkey: "Ctrl+Shift+Space".into(),
             snip_hotkey: Some("F13".into()),
             record_hotkey: "Ctrl+Alt+F9".into(),
+            note_hotkey: String::new(),
+            quick_note: Some("01J".into()),
+            quick_place: Some((-300, 40)),
             appearance: Appearance::Night,
             ui_scale: 1.25,
             look: LOOK_VERSION,
@@ -733,6 +756,8 @@ mod tests {
         assert_eq!(loaded.hotkey, "Ctrl+Shift+Space");
         assert_eq!(loaded.snip_hotkey.as_deref(), Some("F13"));
         assert_eq!(loaded.record_hotkey, "Ctrl+Alt+F9");
+        assert_eq!(loaded.hotkey_for(HotkeySlot::Note), None);
+        assert_eq!(loaded.quick_place, Some((-300, 40)));
         assert_eq!(loaded.plugins_off, ["snip"]);
         assert_eq!((loaded.tab, loaded.tabs.len()), (1, 1));
         assert_eq!(loaded.theme_night.as_deref(), Some("Slate"));

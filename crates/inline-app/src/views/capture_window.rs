@@ -25,6 +25,8 @@ use crate::theme::{self, ThemeMode};
 pub type SavedCallback = Rc<dyn Fn(Saved, &mut App) + 'static>;
 /// Opens Snip & mark up in the main window on a picture kept in the vault.
 pub type MarkUpCallback = Rc<dyn Fn(String, &mut App) + 'static>;
+/// Offers a snip that came through; true if it was taken, so Quick capture stays away.
+pub type SnipCallback = Rc<dyn Fn(&CapturedImage, &mut App) -> bool + 'static>;
 
 /// Where Quick capture opens from, so its choices start there.
 #[derive(Debug, Clone, Default)]
@@ -169,6 +171,7 @@ pub struct CaptureWindow {
     snip_gen: u64,
     on_saved: Option<SavedCallback>,
     on_mark_up: Option<MarkUpCallback>,
+    on_snip: Option<SnipCallback>,
     focus_handle: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -332,6 +335,7 @@ impl CaptureWindow {
             snip_gen: 0,
             on_saved,
             on_mark_up: None,
+            on_snip: None,
             focus_handle,
             _subs: vec![sub_title, sub_why, sub_note_search],
         }
@@ -875,6 +879,7 @@ impl CaptureWindow {
         if self.snip.as_ref().is_none_or(|wait| wait.seq != start) {
             return;
         }
+        let from_panel = self.snip.as_ref().is_some_and(|wait| wait.from_panel);
         self.stop_snip();
         let generation = self.snip_gen;
         cx.spawn_in(window, async move |this, cx| {
@@ -897,6 +902,10 @@ impl CaptureWindow {
                 }
                 match image.filter(|_| platform::clipboard_sequence() == seq) {
                     Some(img) => {
+                        let take = this.on_snip.clone().filter(|_| !from_panel);
+                        if take.is_some_and(|take| take(&img, cx)) {
+                            return;
+                        }
                         this.screenshot = Some(img);
                         this.sync_memory_image_notice();
                     }
@@ -908,6 +917,10 @@ impl CaptureWindow {
             });
         })
         .detach();
+    }
+
+    pub fn set_on_snip(&mut self, f: SnipCallback) {
+        self.on_snip = Some(f);
     }
 
     pub fn set_on_mark_up(&mut self, f: MarkUpCallback) {

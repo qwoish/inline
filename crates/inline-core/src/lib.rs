@@ -35,6 +35,7 @@ mod plugins;
 mod previews;
 mod profile_text;
 mod project;
+mod quick_note;
 mod reach;
 mod recordings;
 mod render;
@@ -112,6 +113,7 @@ pub use project::{
     MatchedBy, Project, ProjectDraft, ProjectEdit, ProjectFolders, ProjectMatch, ProjectRepository,
     ProjectSummary,
 };
+pub use quick_note::{QuickText, picture_words};
 pub use reach::set_share_patience;
 pub use recordings::{
     COUNTDOWNS, FRAME_RATES, PickedApp, Recording, RecordingChoices, new_recording, recordings,

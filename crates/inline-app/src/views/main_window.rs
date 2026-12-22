@@ -3307,6 +3307,7 @@ impl MainWindow {
                 HotkeySlot::Show => format!("{spec} already shows and hides Inline."),
                 HotkeySlot::Snip => format!("{spec} is already your snip hotkey."),
                 HotkeySlot::Record => format!("{spec} already records your screen."),
+                HotkeySlot::Note => format!("{spec} already opens the Quick note."),
             });
         }
         if let Some(ref h) = self.hotkey_handle {
@@ -5287,7 +5288,12 @@ fn colour_window_frame(hwnd: Option<isize>, mode: ThemeMode) {
     let Some(hwnd) = hwnd else {
         return;
     };
-    let c = mode.palette().bar.to_rgb();
+    frame_in(hwnd, mode.palette().bar);
+}
+
+/// Windows' thin frame round a window, in one of the app's colours.
+pub fn frame_in(hwnd: isize, colour: gpui::Hsla) {
+    let c = colour.to_rgb();
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
     platform::set_frame_colour(hwnd, (byte(c.r) << 16) | (byte(c.g) << 8) | byte(c.b));
 }
