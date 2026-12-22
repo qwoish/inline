@@ -10,7 +10,7 @@ use crate::util::folder_contains;
 use crate::{Error, Result};
 
 pub const PROFILE_FILE: &str = "profile.md";
-const ITEM_DIRS: [&str; 5] = ["rules", "references", "memory", "workflows", "prompts"];
+pub(crate) const ITEM_DIRS: [&str; 5] = ["rules", "references", "memory", "workflows", "prompts"];
 
 /// An open vault folder. Cheap to create; every call reads the files directly.
 #[derive(Debug, Clone)]

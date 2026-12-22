@@ -404,6 +404,23 @@ enum ProfileCmd {
         #[arg(long)]
         yes: bool,
     },
+    /// Write everything your profiles hold to one file: to read, or to set up another
+    /// Inline with. The me profile and your quoted words stay out unless you ask.
+    Pack {
+        file: PathBuf,
+        /// Take the me profile too.
+        #[arg(long)]
+        me: bool,
+        /// Keep your quoted words beside the rules.
+        #[arg(long)]
+        quotes: bool,
+    },
+    /// Set this vault up from a file made with pack. Says what changes; --yes does it.
+    Unpack {
+        file: PathBuf,
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1073,6 +1090,74 @@ fn run(cli: Cli) -> Result<i32, Error> {
                     }
                     println!(
                         "Nothing written yet. Run again with --yes to add it. Undo works as usual."
+                    );
+                }
+            }
+        }
+        Cmd::Profile {
+            cmd: ProfileCmd::Pack { file, me, quotes },
+        } => {
+            let made = open()?.setup_file(inline_core::SetupFileOptions {
+                with_me: me,
+                with_quotes: quotes,
+            })?;
+            made.save(&file)?;
+            if json {
+                print_json(&made)?;
+            } else {
+                println!(
+                    "Wrote {} to {}: {}.",
+                    if made.profiles.len() == 1 {
+                        "1 profile".into()
+                    } else {
+                        format!("{} profiles", made.profiles.len())
+                    },
+                    file.display(),
+                    made.profiles.join(", ")
+                );
+                if made.pictures_left > 0 {
+                    println!(
+                        "Pictures left out, since the file holds words only: {}.",
+                        made.pictures_left
+                    );
+                }
+                for rel in &made.names_places {
+                    println!("Names a place on this PC: {rel}");
+                }
+            }
+        }
+        Cmd::Profile {
+            cmd: ProfileCmd::Unpack { file, yes },
+        } => {
+            let text = inline_core::SetupFile::read(&file)?;
+            let v = open()?;
+            if yes {
+                let saved = v.use_setup_file(&text)?;
+                if json {
+                    print_json(&saved)?;
+                } else {
+                    println!(
+                        "{} Undo with: inl undo {}",
+                        saved.message,
+                        saved.op.unwrap_or_default()
+                    );
+                }
+            } else {
+                let plan = v.setup_file_plan(&text)?;
+                if json {
+                    print_json(&plan)?;
+                } else {
+                    for (what, names) in [
+                        ("Would add", &plan.new),
+                        ("Would replace", &plan.replaced),
+                        ("Would leave as they are", &plan.kept),
+                    ] {
+                        if !names.is_empty() {
+                            println!("{what}: {}", names.join(", "));
+                        }
+                    }
+                    println!(
+                        "Nothing written yet. Run again with --yes to do it. Undo works as usual."
                     );
                 }
             }

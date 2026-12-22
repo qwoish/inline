@@ -45,6 +45,7 @@ pub mod secrets;
 mod seed;
 mod services;
 pub mod setup;
+mod setup_file;
 mod store;
 mod themes;
 mod unmade;
@@ -124,6 +125,7 @@ pub use review::{Review, ReviewAnswer, ReviewKind, ReviewStatus, SubmitReview, S
 pub use search::{Hit, SearchSnapshot};
 pub use seed::SeedAddition;
 pub use services::{SERVICES, Service, host, service_of};
+pub use setup_file::{SetupFile, SetupFileOptions, SetupFilePlan};
 pub use store::{BOARD_HISTORY_KEEP, FileChange, LogEntry, RecoveryReport};
 pub use themes::{
     EXAMPLE_THEMES, THEME_COLOURS, Theme, ThemeEntry, all_themes, contrast, make_theme_file,
