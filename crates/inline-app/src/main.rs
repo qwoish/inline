@@ -15,6 +15,7 @@ mod model;
 mod needs;
 mod note_editor;
 mod notes_model;
+mod notices;
 mod platform;
 mod plugin_ui;
 mod settings;
@@ -684,6 +685,15 @@ fn main() {
             }
         });
 
+        // Only a run with its icon in the tray may put something on your screen by itself.
+        if let Some(events) = &cli.test_events {
+            cx.set_global(notices::Teller::File(events.with_extension("notices")));
+        } else if hotkey_handle.as_ref().is_some_and(|h| h.in_tray) && !cli.offscreen {
+            cx.set_global(notices::Teller::Windows(notices::Windows::start(
+                event_tx.clone(),
+            )));
+        }
+
         let main_hwnd_slot: Rc<std::cell::Cell<Option<isize>>> =
             Rc::new(std::cell::Cell::new(None));
         let main_hwnd_writer = Rc::clone(&main_hwnd_slot);
@@ -810,6 +820,13 @@ fn main() {
                     AppEvent::VaultChanged => {
                         on_main(main_window, cx, |m, _, cx| m.reload_from_vault(cx));
                     }
+                    AppEvent::NoticeAnswered(said) => {
+                        let answer = notices::Answer::read(&said);
+                        if answer == notices::Answer::Look {
+                            place.show();
+                        }
+                        on_main(main_window, cx, |m, _, cx| m.notice_answered(answer, cx));
+                    }
                     AppEvent::ActivityChanged => {
                         on_main(main_window, cx, |m, _, cx| m.activity_changed(cx));
                     }
@@ -831,6 +848,11 @@ fn main() {
                             place.show();
                             continue;
                         }
+                        let _ = cx.update(|cx| {
+                            if let Some(t) = cx.try_global::<notices::Teller>() {
+                                t.close();
+                            }
+                        });
                         clipboard_for_shutdown.shutdown();
                         if !cli.offscreen {
                             let _ = clipboard::cleanup_legacy_temp_previews(&std::env::temp_dir());
@@ -910,6 +932,9 @@ fn follow_test_events(path: PathBuf, tx: async_channel::Sender<AppEvent>) {
                     "capture" => AppEvent::TrayCapture,
                     "settings" => AppEvent::TraySettings,
                     "quit" => AppEvent::TrayQuit,
+                    said if said.starts_with("notice:") => {
+                        AppEvent::NoticeAnswered(said["notice:".len()..].replace('+', " "))
+                    }
                     "crash" => panic!("a test run asked for this"),
                     _ => continue,
                 };

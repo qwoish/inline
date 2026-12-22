@@ -11,6 +11,7 @@ mod clips;
 mod content_mark;
 pub mod copies;
 pub mod crash;
+mod declined;
 mod error;
 mod folder_links;
 mod frontmatter;
@@ -132,7 +133,7 @@ pub use themes::{
     parse_colour, parse_theme, read_themes, theme_text, theme_warnings,
 };
 pub use unmade::{AiLabel, UnmadeFile, unmake_file};
-pub use util::{count_word, folder_contains, has_every_word, one_line};
+pub use util::{count_word, folder_contains, has_every_word, one_line, truncate};
 pub use vault::{Item, Kind, Level, Profile, Vault};
 
 /// Sent to every MCP client as `instructions`, and printed by `inl setup`.

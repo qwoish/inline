@@ -393,11 +393,9 @@ mod tests {
     #[test]
     fn the_open_button_stays_short() {
         let says = |name: &str, site: &str| {
-            let a = MyAccount {
-                name: name.into(),
-                site: site.into(),
-                ..Default::default()
-            };
+            let mut a = MyAccount::default();
+            a.name = name.into();
+            a.site = site.into();
             a.opens().map(|u| open_says(&a, &u)).unwrap_or_default()
         };
         assert_eq!(says("Claude 1", ""), "claude.ai");

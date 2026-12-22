@@ -76,6 +76,8 @@ pub enum AppEvent {
     TrayCapture,
     TraySettings,
     TrayQuit,
+    /// A Windows notification was pressed: which button, as notices.rs wrote it.
+    NoticeAnswered(String),
     /// Quit although some writing couldn't be saved: you picked that.
     QuitAnyway,
     VaultChanged,

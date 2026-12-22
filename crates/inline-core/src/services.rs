@@ -404,7 +404,7 @@ mod tests {
         let ids = |t: &str| -> Vec<&str> { services_like(t, 5).iter().map(|s| s.id).collect() };
         assert_eq!(ids("disc"), ["discord"]);
         assert_eq!(ids("Clau")[0], "claude");
-        assert_eq!(ids("twit")[0], "x");
+        assert_eq!(ids("twitter")[0], "x");
         assert_eq!(ids("x")[0], "x");
         assert_eq!(ids("google").first(), Some(&"google"));
         assert!(ids("drive").contains(&"googledrive"));

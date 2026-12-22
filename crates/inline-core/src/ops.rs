@@ -499,6 +499,7 @@ impl Vault {
         let lock = self.write_lock()?;
         let profile = self.load_visible(&input.profile)?;
         let text = one_line(&need(&input.text, "The rule text")?);
+        self.refuse_declined(&text, input.user_said.as_deref())?;
         let same = |a: &str, b: &str| {
             let words = |s: &str| {
                 s.split_whitespace()
@@ -602,6 +603,7 @@ impl Vault {
         let lock = self.write_lock()?;
         let profile = self.load_visible(profile)?;
         let title = one_line(&need(title, "The memory")?);
+        self.refuse_declined(&title, None)?;
         let id = new_id();
         let mut doc = item_doc(&id);
         doc.set("title", title.clone());
@@ -647,6 +649,7 @@ impl Vault {
         let lock = self.write_lock()?;
         let profile = self.load_visible(profile)?;
         let title = one_line(&need(title, "The reference title")?);
+        self.refuse_declined(&title, None)?;
         let body = body.map(str::trim).unwrap_or("");
         let summary = summary
             .map(one_line)
@@ -926,6 +929,7 @@ impl Vault {
             changes,
             None,
         )?;
+        self.note_declined(&item);
         let msg = "Discarded.".to_string();
         Ok(self.reviewed(&item, op, msg))
     }
@@ -966,6 +970,9 @@ impl Vault {
             changes,
             None,
         )?;
+        if item.needs_review() {
+            self.note_declined(&item);
+        }
         let msg = format!("Removed from {title}.");
         Ok(self.reviewed(&item, op, msg))
     }

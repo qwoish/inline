@@ -23,8 +23,8 @@ use windows::Win32::System::DataExchange::{
     GetClipboardSequenceNumber, IsClipboardFormatAvailable, RegisterClipboardFormatW,
 };
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_SZ, RegCloseKey, RegDeleteValueW,
-    RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows::Win32::System::Threading::{
     AttachThreadInput, CreateMutexW, GetCurrentThreadId, OpenProcess,
@@ -848,6 +848,41 @@ pub fn set_start_at_login(enabled: bool) -> Result<(), String> {
         };
         let _ = RegCloseKey(hkey);
         result
+    }
+}
+
+/// Tells Windows the name and picture our notifications carry, under
+/// `HKCU\Software\Classes\AppUserModelId\<app>`. Without it they still come, unnamed.
+pub fn say_who_notices_are_from(app: &str, icon: &std::path::Path) {
+    let subkey = wide(&format!(r"Software\Classes\AppUserModelId\{app}"));
+    let mut hkey = HKEY::default();
+    // SAFETY: a key of our own under HKCU, made if it's missing, with two text values whose
+    // buffers are NUL-ended and outlive the calls.
+    unsafe {
+        if RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            None,
+            PCWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            None,
+            &mut hkey,
+            None,
+        )
+        .is_err()
+        {
+            return;
+        }
+        for (name, value) in [
+            ("DisplayName", "Inline".to_string()),
+            ("IconUri", icon.to_string_lossy().into_owned()),
+        ] {
+            let (name, value) = (wide(name), wide(&value));
+            let bytes = std::slice::from_raw_parts(value.as_ptr().cast::<u8>(), value.len() * 2);
+            let _ = RegSetValueExW(hkey, PCWSTR(name.as_ptr()), Some(0), REG_SZ, Some(bytes));
+        }
+        let _ = RegCloseKey(hkey);
     }
 }
 

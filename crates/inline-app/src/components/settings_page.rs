@@ -58,6 +58,7 @@ pub enum Change {
     Group(Group),
     ReopenTabs(bool),
     AttachCopied(bool),
+    Notices(bool),
     NoteSize(f32),
     KeepDays(u32),
     EarlierAfter(u32),
@@ -110,6 +111,7 @@ pub struct SettingsViewData {
     pub start_at_login: bool,
     pub reopen_tabs: bool,
     pub attach_copied: bool,
+    pub notices: bool,
     pub note_size: f32,
     pub appearance: Appearance,
     pub ui_scale: f32,
@@ -748,6 +750,7 @@ impl RenderOnce for SettingsPage {
                     on.clone(),
                     Change::AttachCopied,
                 ),
+                "notices" => off_on("set-notices", pal, d.notices, on.clone(), Change::Notices),
                 "note_size" => {
                     let now = d.note_size;
                     choice(

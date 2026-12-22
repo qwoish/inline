@@ -142,6 +142,8 @@ pub struct AppSettings {
     pub reopen_tabs: bool,
     /// Quick capture takes a picture you copied in the last 30 seconds.
     pub attach_copied: bool,
+    /// Windows says so when an agent saves something, with Accept and Decline.
+    pub notices: bool,
     /// Days a conversation everyone answered is kept; 0 keeps it always.
     pub keep_days: u32,
     /// Hours without a word before an agent goes to Earlier on the Knock page.
@@ -190,6 +192,7 @@ impl Default for AppSettings {
             theme_day: None,
             reopen_tabs: true,
             attach_copied: true,
+            notices: true,
             keep_days: inline_core::KEEP_DAYS as u32,
             earlier_after_hours: (inline_core::QUIET_AFTER_MS / 3_600_000) as u32,
             motion: Motion::FollowWindows,
@@ -562,6 +565,13 @@ pub const SETTINGS: &[SettingInfo] = &[
         "ai mcp codex cursor agents.md connect setup",
     ),
     info(
+        "notices",
+        Group::Agents,
+        "Tell me when an agent saves something",
+        "A Windows notification to accept or decline it from. What you leave waits in the Inbox.",
+        "notification toast accept decline review popup",
+    ),
+    info(
         "keep_days",
         Group::Agents,
         "Keep answered conversations",
@@ -744,6 +754,7 @@ mod tests {
             theme_day: None,
             reopen_tabs: true,
             attach_copied: false,
+            notices: false,
             keep_days: 0,
             earlier_after_hours: 24,
             motion: Motion::Less,
@@ -762,7 +773,7 @@ mod tests {
         assert_eq!((loaded.tab, loaded.tabs.len()), (1, 1));
         assert_eq!(loaded.theme_night.as_deref(), Some("Slate"));
         assert_eq!(loaded.update_checked, 1_766_327_405);
-        assert!(!loaded.attach_copied);
+        assert!(!loaded.attach_copied && !loaded.notices);
         assert_eq!((loaded.keep_days, loaded.earlier_after_hours), (0, 24));
         assert_eq!(loaded.motion, Motion::Less);
         assert!(!loaded.sidebar_names);
@@ -918,7 +929,7 @@ mod old_files {
         let path = dir.path().join("settings.toml");
         fs::write(&path, "appearance = \"night\"\ntab = 0\n").unwrap();
         let s = AppSettings::load(&path);
-        assert!(s.reopen_tabs && s.attach_copied);
+        assert!(s.reopen_tabs && s.attach_copied && s.notices);
         assert_eq!((s.keep_days, s.earlier_after_hours), (30, 6));
         assert_eq!(
             (s.motion, s.theme_night.clone()),

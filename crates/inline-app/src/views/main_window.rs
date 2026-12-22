@@ -359,6 +359,8 @@ pub struct MainWindow {
     plugin_view: usize,
     /// A plugin has something over the window (`Plugin::over`): it has the keys.
     plugin_over: bool,
+    /// What agents saved that Windows hasn't said yet.
+    news: crate::notices::Watch,
     anchors: Rc<TitleBarAnchors>,
     open_item_id: Option<String>,
     closing_item_id: Option<String>,
@@ -712,6 +714,7 @@ impl MainWindow {
             profiles_cache: loaded_profiles,
             plugin_view: 0,
             plugin_over: false,
+            news: Default::default(),
             anchors: Rc::new(TitleBarAnchors::default()),
             open_item_id,
             closing_item_id: None,
@@ -807,6 +810,7 @@ impl MainWindow {
             }
         }
 
+        this.tell_news(cx);
         this.rebuild_saved_entries();
         if opts.start_gallery && this.page.has_photos() {
             this.active_page = ActivePage::Gallery;
@@ -1523,6 +1527,7 @@ impl MainWindow {
             self.reload_notes(cx);
             self.refresh_saved_media(cx);
             self.reload_boards(cx);
+            self.tell_news(cx);
             cx.notify();
             return;
         }
@@ -1543,6 +1548,7 @@ impl MainWindow {
         self.home = home;
         self.profiles_cache = loaded_profiles;
         self.projects_cache = projects;
+        self.tell_news(cx);
         self.vault_stamp = vault_stamp;
         self.reminder_date = reminder_date;
         if let Some(confirm) = &self.confirm_remove
@@ -1687,22 +1693,6 @@ impl MainWindow {
                 for rule in group {
                     let keep = rule.id.clone();
                     let second = rule.id.clone();
-                    let second_btn: (String, crate::components::ClickHandler) = if rule.is_proposed
-                    {
-                        (
-                            "Discard".into(),
-                            Box::new(
-                                cx.listener(move |this, _, _, cx| this.handle_discard(&second, cx)),
-                            ),
-                        )
-                    } else {
-                        (
-                            "Undo".into(),
-                            Box::new(cx.listener(move |this, _, _, cx| {
-                                this.handle_undo_item(&second, cx)
-                            })),
-                        )
-                    };
                     rows.push(InboxRow {
                         label: format!("{} · {}", rule.by, rule.profile_title),
                         text: rule.text.clone(),
@@ -1714,7 +1704,12 @@ impl MainWindow {
                                     cx.listener(move |this, _, _, cx| this.handle_keep(&keep, cx)),
                                 ),
                             ),
-                            second_btn,
+                            (
+                                "Discard".into(),
+                                Box::new(cx.listener(move |this, _, _, cx| {
+                                    this.handle_discard(&second, cx)
+                                })),
+                            ),
                         ],
                     });
                 }
@@ -2089,6 +2084,7 @@ impl MainWindow {
             start_at_login: self.settings.start_at_login,
             reopen_tabs: self.settings.reopen_tabs,
             attach_copied: self.settings.attach_copied,
+            notices: self.settings.notices,
             note_size: self.settings.note_size,
             appearance: self.settings.appearance,
             ui_scale: self.settings.ui_scale,
@@ -2267,6 +2263,7 @@ impl MainWindow {
                 self.settings.attach_copied = on;
                 cx.set_global(capture_settings(&self.settings, &self.settings_path));
             }
+            Change::Notices(on) => self.settings.notices = on,
             Change::NoteSize(px) => {
                 self.settings.note_size = px.clamp(theme::READ_MIN_PX, theme::READ_MAX_PX);
             }
@@ -3058,8 +3055,51 @@ impl MainWindow {
         }
     }
 
+    /// Has Windows say what agents saved since the last look, once they've been quiet a moment.
+    fn tell_news(&mut self, cx: &mut Context<Self>) {
+        let now = crate::notices::waiting(&self.vault, &self.profiles_cache, &self.home.needs);
+        let (gone, new) = self.news.look(now);
+        if let Some(t) = cx.try_global::<crate::notices::Teller>() {
+            t.take_back(gone);
+        }
+        if !new {
+            return;
+        }
+        let there = self.news.pending();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(crate::notices::QUIET).await;
+            let _ = this.update(cx, |this, cx| {
+                // More came meanwhile: its own wait says them all.
+                if this.news.pending() != there {
+                    return;
+                }
+                let notices = this.news.say();
+                if this.settings.notices
+                    && let Some(t) = cx.try_global::<crate::notices::Teller>()
+                {
+                    notices.into_iter().for_each(|n| t.show(n));
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Accept or Decline on a Windows notification, or a press on it.
+    pub fn notice_answered(&mut self, answer: crate::notices::Answer, cx: &mut Context<Self>) {
+        if answer == crate::notices::Answer::Look {
+            self.inbox_open = true;
+            cx.notify();
+            return;
+        }
+        let wrong = crate::notices::answer(&self.vault, &answer);
+        self.reload_from_vault(cx);
+        for why in wrong {
+            self.push_toast(why, None, None, cx);
+        }
+    }
+
     fn handle_discard(&mut self, id: &str, cx: &mut Context<Self>) {
-        match self.vault.discard(id) {
+        match self.vault.decline(id) {
             Ok(saved) => {
                 if self.open_item_id.as_deref() == Some(id) {
                     self.open_item_id = None;

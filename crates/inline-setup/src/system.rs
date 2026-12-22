@@ -35,6 +35,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR};
 
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Inline";
+/// What Inline told Windows about its notifications (inline-app's notices.rs).
+const NOTICES_KEY: &str = r"Software\Classes\AppUserModelId\Inline.App";
 const ENV_KEY: &str = "Environment";
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
@@ -63,6 +65,13 @@ impl WinSystem {
         match &self.root {
             Some(r) => format!(r"{r}\Run"),
             None => RUN_KEY.into(),
+        }
+    }
+
+    fn notices_key(&self) -> String {
+        match &self.root {
+            Some(r) => format!(r"{r}\Notices"),
+            None => NOTICES_KEY.into(),
         }
     }
 
@@ -231,6 +240,10 @@ impl System for WinSystem {
     }
 
     fn remove_uninstall_entry(&mut self) -> Result<()> {
+        let notices = wide(&self.notices_key());
+        // SAFETY: a NUL-ended key name under HKCU. Left behind it does nothing, so a refusal
+        // doesn't stop the uninstall.
+        let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(notices.as_ptr())) };
         let name = wide(&self.uninstall_key());
         // SAFETY: a NUL-ended key name under HKCU.
         let rc = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(name.as_ptr())) };

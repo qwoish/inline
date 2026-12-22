@@ -126,6 +126,13 @@ impl Item {
             .get_str("title")
             .unwrap_or_else(|| crate::util::truncate(&self.text(), 80))
     }
+    /// Everything it says in words, for telling whether two say the same.
+    pub(crate) fn title_and_text(&self) -> String {
+        match self.kind {
+            Kind::Rule => self.text(),
+            _ => self.title(),
+        }
+    }
     pub fn level(&self) -> Option<Level> {
         self.doc
             .get_str("level")
