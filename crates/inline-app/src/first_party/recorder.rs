@@ -161,7 +161,7 @@ impl Plugin for RecorderPlugin {
             file,
             engine: None,
             phase: Phase::Idle,
-            pretend: !allowed(cx).screen,
+            pretend: pretends(cx),
             started: Instant::now(),
             displays: Vec::new(),
             sounding: Vec::new(),
@@ -190,7 +190,7 @@ impl Plugin for RecorderPlugin {
     fn page(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.seen.is_none() {
             // Just opened.
-            self.pretend = !allowed(cx).screen;
+            self.pretend = pretends(cx);
             self.find_last(cx);
             self.list(cx);
         }
@@ -386,7 +386,7 @@ impl RecorderPlugin {
     fn press(&mut self, cx: &mut Context<Self>) {
         match self.phase {
             Phase::Idle | Phase::Saved(_) => {
-                self.pretend = !allowed(cx).screen;
+                self.pretend = pretends(cx);
                 self.displays = displays(self.pretend);
                 match self.choices.countdown {
                     0 => self.start(cx),
@@ -883,6 +883,12 @@ fn programs(pretend: bool) -> (Vec<PickedApp>, Vec<PickedApp>) {
 /// `choosing`, wherever the mouse is.
 fn test_bar() -> Option<String> {
     std::env::var("INLINE_RECORDER_BAR").ok()
+}
+
+/// Off the screen nothing is captured, unless the run is there to try just that
+/// (`INLINE_RECORDER_PICTURE=live`).
+fn pretends(cx: &App) -> bool {
+    !allowed(cx).screen && std::env::var_os("INLINE_RECORDER_PICTURE").is_none_or(|p| p != "live")
 }
 
 /// A picture file in place of the screen, for a test run's page.

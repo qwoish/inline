@@ -1,5 +1,7 @@
 //! The graphics card: a device, and drawing one picture onto another.
 
+use std::cell::RefCell;
+
 use std::mem::size_of;
 
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
@@ -38,6 +40,8 @@ pub struct Gpu {
     sampler: ID3D11SamplerState,
     blend: ID3D11BlendState,
     edges: ID3D11RasterizerState,
+    small: RefCell<Option<Texture>>,
+    back: RefCell<Option<(u32, u32, ID3D11Texture2D)>>,
 }
 
 /// Four corners from the vertex's number, placed by two rectangles in 0 to 1: where on the
@@ -220,6 +224,8 @@ impl Gpu {
                 sampler: sampler.ok_or_else(missing)?,
                 blend: blend.ok_or_else(missing)?,
                 edges: edges.ok_or_else(missing)?,
+                small: RefCell::default(),
+                back: RefCell::default(),
             })
         }
     }
@@ -369,32 +375,58 @@ impl Gpu {
         }
     }
 
+    /// The copy the processor can read, kept from one picture to the next.
+    fn back_texture(&self, width: u32, height: u32) -> Result<ID3D11Texture2D> {
+        if let Some((w, h, raw)) = &*self.back.borrow()
+            && (*w, *h) == (width, height)
+        {
+            return Ok(raw.clone());
+        }
+        let mut raw = None;
+        // SAFETY: a valid description; the texture comes back through `raw`.
+        unsafe {
+            self.device.CreateTexture2D(
+                &D3D11_TEXTURE2D_DESC {
+                    Width: width,
+                    Height: height,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    SampleDesc: DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
+                    Usage: D3D11_USAGE_STAGING,
+                    CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                    ..Default::default()
+                },
+                None,
+                Some(&mut raw),
+            )
+        }
+        .doing("read a picture back")?;
+        let raw = raw.ok_or_else(missing)?;
+        *self.back.borrow_mut() = Some((width, height, raw.clone()));
+        Ok(raw)
+    }
+
+    /// The small picture that's read back, kept from one to the next like its copy.
+    pub fn small(&self, width: u32, height: u32) -> Result<Texture> {
+        if let Some(t) = &*self.small.borrow()
+            && (t.width, t.height) == (width, height)
+        {
+            return Ok(t.clone());
+        }
+        let t = self.texture(width, height)?;
+        *self.small.borrow_mut() = Some(t.clone());
+        Ok(t)
+    }
+
     /// Reads a picture back, as blue, green, red, solid bytes in rows without gaps.
     pub fn read(&self, from: &Texture) -> Result<Vec<u8>> {
-        let mut raw = None;
+        let raw = self.back_texture(from.width, from.height)?;
         // SAFETY: a staging copy of the same size, mapped only while it's read.
         unsafe {
-            self.device
-                .CreateTexture2D(
-                    &D3D11_TEXTURE2D_DESC {
-                        Width: from.width,
-                        Height: from.height,
-                        MipLevels: 1,
-                        ArraySize: 1,
-                        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                        SampleDesc: DXGI_SAMPLE_DESC {
-                            Count: 1,
-                            Quality: 0,
-                        },
-                        Usage: D3D11_USAGE_STAGING,
-                        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-                        ..Default::default()
-                    },
-                    None,
-                    Some(&mut raw),
-                )
-                .doing("read a picture back")?;
-            let raw = raw.ok_or_else(missing)?;
             self.context.CopyResource(&raw, &from.raw);
             let mut m = D3D11_MAPPED_SUBRESOURCE::default();
             self.context

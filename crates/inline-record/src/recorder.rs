@@ -529,7 +529,7 @@ impl Work {
         let w = SMALL.min(c.width);
         let h = (c.height as u64 * w as u64 / c.width.max(1) as u64).max(1) as u32;
         let small = || -> Result<Picture> {
-            let to = gpu.texture(w, h)?;
+            let to = gpu.small(w, h)?;
             gpu.draw(c, whole(c), &to, whole(&to), whole(&to));
             Ok(Picture {
                 width: w,
