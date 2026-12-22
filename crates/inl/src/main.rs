@@ -744,7 +744,7 @@ fn warn(problems: &[String]) {
 
 /// The cwd a Claude Code hook sends on stdin, if any. Waits briefly so a
 /// stdin that never closes can't hang the session start.
-fn hook_cwd() -> Option<PathBuf> {
+fn hook_input() -> Option<(PathBuf, bool)> {
     if std::io::stdin().is_terminal() {
         return None;
     }
@@ -756,7 +756,9 @@ fn hook_cwd() -> Option<PathBuf> {
     });
     let input = rx.recv_timeout(Duration::from_millis(300)).ok()?;
     let v: serde_json::Value = serde_json::from_str(&input).ok()?;
-    v.get("cwd")?.as_str().map(PathBuf::from)
+    let cwd = v.get("cwd")?.as_str().map(PathBuf::from)?;
+    let compacted = v.get("source").and_then(|s| s.as_str()) == Some("compact");
+    Some((cwd, compacted))
 }
 
 fn exe() -> Result<PathBuf, Error> {
@@ -804,13 +806,17 @@ fn run(cli: Cli) -> Result<i32, Error> {
     match cli.cmd {
         Cmd::Start { hook, folder } => {
             let mut v = open()?;
-            if let Some(f) = folder.or_else(|| if hook { hook_cwd() } else { None }) {
+            let input = if hook { hook_input() } else { None };
+            let compacted = input.as_ref().is_some_and(|(_, c)| *c);
+            if let Some(f) = folder.or(input.map(|(f, _)| f)) {
                 v = v.with_cwd(f);
             }
             let r = v.start()?;
             warn(&r.problems);
             if json {
                 print_json(&r)?;
+            } else if hook && compacted {
+                print!("{}", inline_core::hook_text_compacted(&r));
             } else if hook {
                 print!("{}", inline_core::hook_text(&r));
             } else {

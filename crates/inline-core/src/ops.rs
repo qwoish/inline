@@ -20,6 +20,9 @@ pub struct StartResult {
     /// Main, the linked profiles, then the project's lines and its account check.
     pub text: String,
     pub profiles: Vec<String>,
+    /// What the project keeps about itself in files, if anything.
+    #[serde(skip)]
+    pub knowledge: Option<crate::Knowledge>,
     /// The project this folder belongs to, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
@@ -212,7 +215,7 @@ pub(crate) fn item_doc(id: &str) -> Doc {
 }
 
 /// Asks an agent to take a name for its session (Knock).
-const NAME_TEXT: &str = "# Your name\nTake a name for this session, so the user can tell you apart from other agents: `inl agent start <word> \"what you're doing\"`, or the agent tool's start, with one word for the work, such as fix. It gives you a name like FIX-3: after that call inl with `--agent FIX-3`, and use `--chat FIX-3` in Knock. Say what you're on with `inl agent doing`, and when you finish, `inl agent done \"what you did\"`.\n";
+const NAME_TEXT: &str = "# Your name\nTake a name for this session, so the user can tell you apart from other agents (you have one from before the chat was compacted? Keep it): `inl agent start <word> \"what you're doing\"`, or the agent tool's start, with one word for the work, such as fix. It gives you a name like FIX-3: after that call inl with `--agent FIX-3`, and use `--chat FIX-3` in Knock. Say what you're on with `inl agent doing`, and when you finish, `inl agent done \"what you did\"`.\n";
 
 impl Vault {
     /// Main, then the profiles linked to the current folder, then the folder's
@@ -254,6 +257,11 @@ impl Vault {
                 texts.push(offer);
             }
         }
+        // Said for any folder that keeps some, a project here or not.
+        let knowledge = crate::Knowledge::find(self.cwd());
+        if let Some(k) = &knowledge {
+            texts.push(k.text());
+        }
         let accounts = self.start_accounts_text();
         if !accounts.is_empty() {
             texts.push(accounts);
@@ -287,6 +295,7 @@ impl Vault {
         Ok(StartResult {
             text: texts.join("\n"),
             profiles: names,
+            knowledge,
             project,
             account,
             letters: letters.into_iter().map(|n| n.id).collect(),
@@ -1420,5 +1429,14 @@ pub fn hook_text(start: &StartResult) -> String {
 Load a profile listed under Profiles with the inline MCP tool load_profile (or `inl load <name>`) \
 before work in that area. start has already run for this chat, so don't run it again.\n\n{}",
         start.text
+    )
+}
+
+/// The same after Claude Code compacted the chat: first what to read again.
+pub fn hook_text_compacted(start: &StartResult) -> String {
+    format!(
+        "{}{}",
+        crate::Knowledge::after_compaction(start.knowledge.as_ref()),
+        hook_text(start)
     )
 }

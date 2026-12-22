@@ -407,3 +407,49 @@ fn a_new_folder_is_offered_as_a_project_until_the_user_answers() {
     let _ = fs::remove_dir_all(shop);
     let _ = fs::remove_dir_all(other);
 }
+
+#[test]
+fn start_names_the_projects_knowledge_and_says_what_to_tidy() {
+    let w = World::new();
+    let game = somewhere_to_work("knowing-game");
+    let v = w.vault().with_cwd(game.join("src"));
+    assert!(v.start().unwrap().knowledge.is_none());
+    let bare = inline_core::hook_text_compacted(&v.start().unwrap());
+    assert!(bare.starts_with("This chat was just compacted"));
+
+    // Only an older handover file: that one is read.
+    write(&game.join("HANDOFF.md"), "Next: jumping.");
+    let text = v.start().unwrap().text;
+    assert!(text.contains("HANDOFF.md` before you start"), "{text}");
+
+    // A knowledge folder comes before it, and only the first two are read each time.
+    let kept = game.join("knowledge");
+    write(&kept.join("PURPOSE.md"), "A game about a lamp.");
+    write(&kept.join("STATUS.md"), "The lamp jumps.");
+    write(&kept.join("LOOK.md"), "Warm.");
+    let start = v.start().unwrap();
+    assert!(!start.text.contains("HANDOFF.md`"));
+    assert!(start.text.contains("PURPOSE.md` and `"));
+    assert!(start.text.contains("LOOK beside them only when"));
+    assert!(!start.text.contains("Tidy at your next"));
+    assert!(!start.text.contains("The lamp jumps."));
+    let again = inline_core::hook_text_compacted(&start);
+    assert!(again.contains("PURPOSE.md` and `") && again.contains("knowledge\\STATUS.md` again"));
+
+    // Too long, and left behind by the work.
+    write(&kept.join("STATUS.md"), &"Did a thing.\n".repeat(600));
+    let line = |at: &str, what: &str| format!("0 1 A B <a@b> {at} +0100\t{what}\n");
+    let mut log = line("1000", "commit: long ago");
+    for _ in 0..7 {
+        log.push_str(&line("99999999999", "commit: more"));
+    }
+    log.push_str(&line("99999999999", "checkout: moving from a to b"));
+    write(&game.join(".git").join("logs").join("HEAD"), &log);
+    let text = v.start().unwrap().text;
+    assert!(
+        text.contains("- STATUS.md is about 7800 characters"),
+        "{text}"
+    );
+    assert!(text.contains("- STATUS.md hasn't changed in the last 7 commits"));
+    let _ = fs::remove_dir_all(game);
+}

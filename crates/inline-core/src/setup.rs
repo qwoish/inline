@@ -485,7 +485,7 @@ pub fn agents_block(inl: &str) -> String {
     format!(
         "{BLOCK_START}
 ## Inline
-At the start of a chat, run `{inl} start` once and follow what it prints; skip it when its text is already in the chat. Before work in an area it lists under Profiles, run `{inl} load <profile>`.
+At the start of a chat, run `{inl} start` once and follow what it prints; skip it when its text is already in the chat. After your chat was compacted, or when it goes on from a summary, run it again and read the project's knowledge files it names. Before work in an area it lists under Profiles, run `{inl} load <profile>`.
 When the user says they like or dislike something for good, run `{inl} rule add --profile <profile> --level avoid|prefer|never|always \"<a reusable rule>\" --user-said \"<their words>\"`. For a rule you came up with yourself, leave out --user-said.
 Save without asking in the chat: the user accepts or declines each one in Inline. What they decline is gone; carry on as if it never happened. Never save secrets, credentials or personal data.{ps}
 {BLOCK_END}

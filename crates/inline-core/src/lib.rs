@@ -20,6 +20,7 @@ pub mod gitconfig;
 pub mod install;
 mod item_cache;
 mod knock;
+mod knowledge;
 mod links;
 mod markup;
 mod media;
@@ -74,6 +75,7 @@ pub use knock::{
     KnockAgent, KnockDone, KnockLease, KnockPresence, KnockQueued, KnockQuiet, KnockStatus,
     knock_exe, knock_finished, knock_open, knock_status,
 };
+pub use knowledge::Knowledge;
 pub use links::{Backlink, Holder, Link, LinkList, LinkView, Target};
 pub use markup::{
     HIGHLIGHT_OPACITY, MARK_COLOURS, MARK_RED, Mark, MarkKind, Markup, MarkupVersion, arrow_head,
@@ -92,6 +94,7 @@ pub use notes::{
 };
 pub use ops::{
     AddRule, GetResult, ImageInput, ProfileSummary, Saved, StartResult, UndoResult, hook_text,
+    hook_text_compacted,
 };
 pub use places::{
     PORTABLE_MARKER, cache_dir, default_vault, home, portable_data, portable_root,
@@ -140,7 +143,8 @@ pub use vault::{Item, Kind, Level, Profile, Vault};
 pub const INSTRUCTIONS: &str =
     "Inline holds the user's shared guidance. Every AI tool they use follows the same profiles.
 - Call `start` once, at the beginning of a chat, and follow Main. Skip it when its text is
-  already in the chat.
+  already in the chat. After your chat was compacted, or when it goes on from a summary, call
+  it again and read the project's knowledge files it names.
 - Before work in an area listed under Profiles, call `load_profile` for it.
 - When the user says they dislike or like something for good, call `add_rule` in the profile
   the work belongs to. Phrase it as a reusable instruction, put their words in `user_said`,
