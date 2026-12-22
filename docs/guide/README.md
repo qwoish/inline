@@ -127,8 +127,9 @@ They're under Plugins; Settings › Plugins turns each off.
   point at it to pause, stop or change any of that.
   - **Playing and cutting:** click a clip in Saved › Recordings. Space plays. Drag the red line, press `B` to cut there, point at
     a piece and click **Drop**, then **Save as new video**. The first video stays as it is.
-- **Clipboard:** the pictures you copied. Click the ones you want, then copy them together, put them on a board or keep them as
-  references from the bar at the foot.
+- **Clipboard:** the pictures you copied. Click one to see it big: the wheel zooms, dragging moves it, `←` and `→` go to the next. Press
+  `Select` at the top (or hold `Shift` or `Ctrl`) to pick several, then copy them together, put them on a board or keep them
+  as references from the bar at the foot.
 
 ## Updates
 
