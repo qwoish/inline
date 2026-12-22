@@ -914,7 +914,7 @@ impl CaptureWindow {
         let current = platform::clipboard_sequence();
         if current != 0 && current != wait.seq && platform::clipboard_has_image() {
             let start = wait.seq;
-            self.finish_snip(start, current, window, cx);
+            self.finish_snip(start, window, cx);
         } else {
             let from_panel = wait.from_panel;
             self.stop_snip();
@@ -933,14 +933,9 @@ impl CaptureWindow {
     }
 
     /// The snip reached the clipboard: attach it and show Quick capture with focus in the
-    /// title. The clipboard can still be busy for a moment, so reading retries briefly.
-    pub fn finish_snip(
-        &mut self,
-        start: u32,
-        seq: u32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// title. The clipboard can still be busy for a moment, so reading retries briefly, and
+    /// takes the picture that's there now: Windows puts a snip there more than once.
+    pub fn finish_snip(&mut self, start: u32, window: &mut Window, cx: &mut Context<Self>) {
         if self.snip.as_ref().is_none_or(|wait| wait.seq != start) {
             return;
         }
@@ -952,7 +947,7 @@ impl CaptureWindow {
             for _ in 0..10 {
                 image = cx
                     .background_executor()
-                    .spawn(async move { clipboard::read_snip(seq) })
+                    .spawn(async { clipboard::read_pasted_image() })
                     .await;
                 if image.is_some() {
                     break;
@@ -965,7 +960,7 @@ impl CaptureWindow {
                 if this.snip_gen != generation {
                     return;
                 }
-                match image.filter(|_| platform::clipboard_sequence() == seq) {
+                match image {
                     Some(img) => this.take_snip(img, from_panel, window, cx),
                     None => {
                         this.error = Some("The snip didn't come through. Try Snip again.".into());

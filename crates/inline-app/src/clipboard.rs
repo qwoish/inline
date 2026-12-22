@@ -343,11 +343,6 @@ fn detect_gpui_format(bytes: &[u8], path: &Path) -> Option<GpuiImageFormat> {
     }
 }
 
-/// Reads the image a snip just put on the clipboard, strictly in memory (no temp files).
-pub fn read_snip(seq: u32) -> Option<CapturedImage> {
-    read_current_image(&WinClipboardSource, seq)
-}
-
 pub fn read_pasted_url() -> Option<String> {
     let mut clipboard = arboard::Clipboard::new().ok()?;
     let text = clipboard.get_text().ok()?;

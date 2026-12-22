@@ -71,7 +71,6 @@ pub enum AppEvent {
     /// A new image reached the clipboard while a snip was running.
     SnipReady {
         start: u32,
-        sequence: u32,
     },
     TrayOpen,
     TrayCapture,
@@ -563,10 +562,7 @@ unsafe extern "system" fn listener_proc(
             unsafe {
                 let _ = RemoveClipboardFormatListener(hwnd);
             }
-            let _ = tx.try_send(AppEvent::SnipReady {
-                start,
-                sequence: seq,
-            });
+            let _ = tx.try_send(AppEvent::SnipReady { start });
         }
         return LRESULT(0);
     }
