@@ -6,11 +6,14 @@ It never calls an AI model and never goes online by itself.
 
 - [Install](#install)
 - [The first start](#the-first-start)
+- [The sidebar](#the-sidebar)
+- [The Quick note](#the-quick-note)
 - [Connect your AI tools](#connect-your-ai-tools)
 - [Updates](#updates)
 - [A portable copy](#a-portable-copy)
 - [Where your files are](#where-your-files-are)
 - [Copies of the vault](#copies-of-the-vault)
+- [Set up someone else's Inline](#set-up-someone-elses-inline)
 - [If Inline stops unexpectedly](#if-inline-stops-unexpectedly)
 - [Uninstall](#uninstall)
 
@@ -42,6 +45,25 @@ The window's X puts Inline away by the clock, so its hotkeys and Quick capture k
 there or the Start menu brings it back as you left it. To end it, right-click the icon and pick **Quit**. If something
 you wrote can't be saved, Inline shows it to you first.
 
+## The sidebar
+
+- **Move** anything: hold it with the left button and drag. A heading takes what's under it along.
+- **Bookmark** a project, a profile or a plugin from its right-click menu. It goes to the top of its group and stays there
+  when you fold the group.
+- **Hide** anything from its right-click menu. To get it back, right-click empty space in the sidebar, pick **Show
+  hidden** and click it.
+
+## The Quick note
+
+`Ctrl+Alt+N` opens a small box over whatever you're doing (Settings › Capture changes the key). Write in it, click other
+things, and it stays on top. It's kept in Notes as you type. The same key, Esc or × puts it away; **Start a new one** begins
+another and leaves this one in Notes.
+
+Take a snip with Inline's Snip hotkey while the box is up, and it lands where you're writing:
+`I don't like this text "image.png"`. **Copy all** gives the text with each picture's place on your PC, ready to paste to an
+agent that runs here. The snip is on the clipboard too, as always. The Snip hotkey is off until you pick a key in
+Settings › Capture.
+
 ## Connect your AI tools
 
 Connecting makes a tool read your profiles at the start of every task, and gives it Inline's tools (search, load a
@@ -62,9 +84,9 @@ it, named `<file>.inline-backup-<time>`.
 
 Restart the tool afterwards so it reads its settings again.
 
-## The tools that come with it
+## The plugins that come with it
 
-They're under Tools; Settings › Plugins turns each off.
+They're under Plugins; Settings › Plugins turns each off.
 
 - **Accounts:** which account is where. Type "Claude" and its email, and the logo comes by itself. Notes go with each,
   such as "use this one for audits". An agent sees an account only when you turn that on for it. Don't put passwords in
@@ -127,6 +149,14 @@ A copy is a zip of the vault without its undo history (`.inline\history`), made 
 ask: **Settings › Your files › Make a copy now**, or `inl snapshot` in a terminal (`--into <folder>` for somewhere
 else, `--keep <n>` for how many to keep). The newest three are kept. To go back to one, quit Inline, move your vault
 folder aside, and unzip the copy in its place.
+
+## Set up someone else's Inline
+
+`inl profile pack my-setup.md` writes everything your profiles hold to one file: a list of what's in it, then every rule,
+guide and workflow. Read it, change what you like, and send it. On the other PC, `inl profile unpack my-setup.md` says what
+it would add and replace, and `--yes` does it.
+
+The Me profile and your quoted words stay out; `--me` and `--quotes` take them along. Pictures aren't in it.
 
 ## If Inline stops unexpectedly
 

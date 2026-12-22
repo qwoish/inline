@@ -239,6 +239,7 @@ pub struct Sidebar {
     /// Design px with its names showing.
     width: f32,
     settings_open: bool,
+    menu_open: bool,
     groups: Vec<SideGroup>,
     /// Where the dragged row would land.
     landing: Option<(String, bool)>,
@@ -266,6 +267,7 @@ impl Sidebar {
             names: true,
             width: theme::LIST_PX,
             settings_open: false,
+            menu_open: false,
             groups: Vec::new(),
             landing: None,
             folded: Vec::new(),
@@ -297,6 +299,12 @@ impl Sidebar {
     pub fn names(mut self, names: bool, width: f32) -> Self {
         self.names = names;
         self.width = width;
+        self
+    }
+
+    /// A right-click menu is up: a name over a key would cover it.
+    pub fn menu_open(mut self, open: bool) -> Self {
+        self.menu_open = open;
         self
     }
 
@@ -723,7 +731,9 @@ impl Sidebar {
             .rounded(theme::r_row())
             .cursor_pointer()
             .on_hover(on_hover)
-            .tooltip(move |_, cx| tooltip_view(title.clone(), None, pal, cx))
+            .when(!self.menu_open, |el| {
+                el.tooltip(move |_, cx| tooltip_view(title.clone(), None, pal, cx))
+            })
             .when(!on, |el| {
                 el.bg(theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, h))
             })

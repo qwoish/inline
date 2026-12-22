@@ -182,6 +182,9 @@ fn name_match(name: &str, query: &str) -> Option<u8> {
     }
 }
 
+/// A sidebar key, with where it goes, its name and its picture. A heading has only its key.
+type SidePlace = (String, Option<(Address, String, Lead)>);
+
 impl MainWindow {
     // ---- Where the window is -------------------------------------------------------------
 
@@ -536,7 +539,7 @@ impl MainWindow {
                     self.tools.plugins = self.vault.plugins();
                 }
                 if !self.tool_places().iter().any(|(a, _)| a == address) {
-                    self.push_toast("That tool isn't on any more.".into(), None, None, cx);
+                    self.push_toast("That plugin isn't on any more.".into(), None, None, cx);
                     return false;
                 }
                 match address {
@@ -861,7 +864,7 @@ impl MainWindow {
     // ---- The sidebar's places --------------------------------------------------------------
 
     /// Every place the sidebar can hold, in the order it starts in, headings among them.
-    fn side_places(&self) -> Vec<(String, Option<(Address, String, Lead)>)> {
+    fn side_places(&self) -> Vec<SidePlace> {
         let picture = |t: Target| Lead::Picture(self.place_pictures(&t).into_iter().next());
         let place = |a: Address, title: String, lead: Lead| {
             a.place_key().map(|k| (k, Some((a, title, lead))))
@@ -920,14 +923,18 @@ impl MainWindow {
     }
 
     /// The sidebar's order: as you left it, with what's new since then.
-    fn side_order(&self, places: &[(String, Option<(Address, String, Lead)>)]) -> Vec<String> {
+    fn side_order(&self, places: &[SidePlace]) -> Vec<String> {
         let natural: Vec<String> = places.iter().map(|(k, _)| k.clone()).collect();
         side::arrange(&natural, &self.settings.sidebar_order)
     }
 
     fn side_groups(&self) -> Vec<SideGroup> {
         let places = self.side_places();
-        let order = self.side_order(&places);
+        let finding = self.shell.finding_hidden;
+        let mut order = self.side_order(&places);
+        // Before the rows are read, so one inside a hidden one doesn't step in under another.
+        // Headings stay: their rows would join the group above.
+        order.retain(|k| finding || k.starts_with('#') || !self.settings.hidden(k));
         let mut found: HashMap<String, (Address, String, Lead)> = places
             .into_iter()
             .filter_map(|(k, p)| p.map(|p| (k, p)))
@@ -935,7 +942,6 @@ impl MainWindow {
         let here = self.shell.tabs.here();
         // A bookmarked plugin you're in lights its own row, not Plugins as well.
         let own_row = here.place_key().filter(|k| found.contains_key(k));
-        let finding = self.shell.finding_hidden;
         side::groups(&order, |k| self.settings.bookmarked(k))
             .into_iter()
             .filter_map(|(head, rows)| {
@@ -947,9 +953,6 @@ impl MainWindow {
                     .into_iter()
                     .filter_map(|row| {
                         let hidden = self.settings.hidden(&row.key);
-                        if hidden && !finding {
-                            return None;
-                        }
                         let (address, title, lead) = found.remove(&row.key)?;
                         let on = match &own_row {
                             Some(k) => *k == row.key,
@@ -1218,7 +1221,7 @@ impl MainWindow {
             places.extend(
                 self.tool_places()
                     .into_iter()
-                    .map(|(a, name)| place(Kind::Tools, name, "Tool".into(), a)),
+                    .map(|(a, name)| place(Kind::Tools, name, "Plugin".into(), a)),
             );
         }
         if only.is_none() {
@@ -1531,6 +1534,7 @@ impl MainWindow {
         let sidebar = Sidebar::new(self.theme_mode.palette(), self.shell.tabs.here().clone())
             .names(self.sidebar_names(window), self.settings.list_px)
             .settings_open(self.settings_open)
+            .menu_open(self.shell.menu.is_some())
             .groups(self.side_groups())
             .folded(self.settings.sidebar_folded.clone())
             .on_fold({
