@@ -411,6 +411,7 @@ pub fn note_width(child: impl IntoElement, narrow: bool) -> impl IntoElement {
 
 /// What to do when you pick a new reading size.
 type SizeHandler = Rc<dyn Fn(&f32, &mut Window, &mut App)>;
+type MarksHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 
 /// The writing bar: Title, Heading or Text, then the marks, then how big it reads. What
 /// you can do with the whole note sits at the right.
@@ -420,6 +421,7 @@ pub struct PenBar {
     style: Pen,
     on_pen: Option<PenHandler>,
     on_size: Option<SizeHandler>,
+    marks: Option<(bool, MarksHandler)>,
     trailing: Vec<AnyElement>,
 }
 
@@ -430,6 +432,7 @@ impl PenBar {
             style,
             on_pen: None,
             on_size: None,
+            marks: None,
             trailing: Vec::new(),
         }
     }
@@ -442,6 +445,16 @@ impl PenBar {
     /// Smaller or bigger text, by this many steps.
     pub fn on_size(mut self, f: impl Fn(&f32, &mut Window, &mut App) + 'static) -> Self {
         self.on_size = Some(Rc::new(f));
+        self
+    }
+
+    /// Whether Markdown's marks show, and what to do when that's switched.
+    pub fn on_marks(
+        mut self,
+        shown: bool,
+        f: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.marks = Some((shown, Rc::new(f)));
         self
     }
 
@@ -580,6 +593,17 @@ impl RenderOnce for PenBar {
                         .on_click(move |_, window, cx| on_size(&by, window, cx)),
                 );
             }
+        }
+        if let Some((shown, on_marks)) = self.marks {
+            let (path, tip) = if shown {
+                (assets::HIDE, "Hide the formatting marks")
+            } else {
+                (assets::EYE, "Show the formatting marks, such as # and **")
+            };
+            bar = bar.child(
+                pen_key("pen-marks", icon(path), tip, None, pal, window, cx)
+                    .on_click(move |_, window, cx| on_marks(&!shown, window, cx)),
+            );
         }
         note_width(
             bar.child(div().flex_1()).child(

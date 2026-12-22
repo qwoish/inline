@@ -5,6 +5,11 @@ use std::borrow::Cow;
 
 use gpui::{App, AssetSource, Result, SharedString};
 
+/// What the note editor writes Markdown's marks in while they're hidden
+/// (`the test kit` makes both): no width and nothing drawn, and a dot or a bar
+/// for a list or a quote.
+const MARKS_HIDDEN: &[u8] = include_bytes!("../assets/fonts/InlineHidden.ttf");
+const MARKS_DRAWN: &[u8] = include_bytes!("../assets/fonts/InlineMarks.ttf");
 const SANS_400: &[u8] = include_bytes!("../assets/fonts/Geist-Regular.ttf");
 const SANS_500: &[u8] = include_bytes!("../assets/fonts/Geist-Medium.ttf");
 const SANS_600: &[u8] = include_bytes!("../assets/fonts/Geist-SemiBold.ttf");
@@ -348,5 +353,7 @@ pub fn register_fonts(cx: &App) -> Result<()> {
         Cow::Borrowed(HAND),
         Cow::Borrowed(NUNITO),
         Cow::Borrowed(COMIC_SHANNS),
+        Cow::Borrowed(MARKS_HIDDEN),
+        Cow::Borrowed(MARKS_DRAWN),
     ])
 }

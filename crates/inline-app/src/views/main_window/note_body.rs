@@ -38,6 +38,8 @@ pub(super) struct BodyEditor {
     /// Added at the end of the note while you wrote, saved under your writing, and still to
     /// show under it in the editor.
     under: Option<String>,
+    /// The text at the last change, to see what Backspace took.
+    was: String,
     _sub: Subscription,
 }
 
@@ -143,12 +145,24 @@ impl MainWindow {
                 .searchable(false)
                 .soft_wrap(true)
                 .placeholder("Write anything")
-                .default_value(shown)
+                .default_value(shown.clone())
         });
-        let sub = cx.subscribe_in(&input, window, |this, input, ev, _, cx| {
+        self.show_marks(&input, cx);
+        let sub = cx.subscribe_in(&input, window, |this, input, ev, window, cx| {
             if let InputEvent::Change = ev
                 && let Some(b) = this.notes.body.as_mut().filter(|b| &b.input == input)
             {
+                let now = input.read(cx).value().to_string();
+                let was = std::mem::replace(&mut b.was, now.clone());
+                if !this.settings.note_marks
+                    && let Some(rest) = crate::note_editor::left_of_a_mark(&was, &now)
+                {
+                    b.was.replace_range(rest.clone(), "");
+                    input.update(cx, |s, cx| {
+                        let range = len16(&now[..rest.start])..len16(&now[..rest.end]);
+                        s.replace_text_in_range(Some(range), "", window, cx);
+                    });
+                }
                 b.dirty = !same_text(&input.read(cx).value(), &b.base);
                 if b.dirty {
                     this.save_note_body_soon(cx);
@@ -163,8 +177,29 @@ impl MainWindow {
             dirty: false,
             turn: 0,
             under: None,
+            was: shown,
             _sub: sub,
         }
+    }
+
+    /// Hides Markdown's marks in a note's editor, or shows them, as the setting says.
+    fn show_marks(&self, input: &Entity<InputState>, cx: &mut gpui::App) {
+        let hide = !self.settings.note_marks;
+        input.update(cx, |s, cx| {
+            s.set_swaps(
+                hide.then(|| std::rc::Rc::new(crate::note_editor::marks) as _),
+                cx,
+            );
+        });
+    }
+
+    /// Shows or hides the marks in notes from now on.
+    pub(super) fn set_note_marks(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.settings.note_marks = on;
+        if let Some(input) = self.notes.body.as_ref().map(|b| b.input.clone()) {
+            self.show_marks(&input, cx);
+        }
+        cx.notify();
     }
 
     /// Saves a moment after the last change.

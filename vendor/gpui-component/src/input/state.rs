@@ -291,6 +291,10 @@ pub struct InputState {
     pub(super) masked: bool,
     pub(super) clean_on_escape: bool,
     pub(super) soft_wrap: bool,
+    /// INLINE: parts of the text written in another font: Markdown's marks, hidden or drawn
+    /// as a dot. Asked for the whole text, answered in order.
+    pub(super) swaps: Option<std::rc::Rc<dyn Fn(&str) -> Vec<(Range<usize>, SharedString)>>>,
+    pub(super) swapped: std::cell::RefCell<(Rope, Vec<(Range<usize>, SharedString)>)>,
     pub(super) pattern: Option<regex::Regex>,
     pub(super) validate: Option<Box<dyn Fn(&str, &mut Context<Self>) -> bool + 'static>>,
     pub(crate) scroll_handle: ScrollHandle,
@@ -384,6 +388,8 @@ impl InputState {
             masked: false,
             clean_on_escape: false,
             soft_wrap: true,
+            swaps: None,
+            swapped: Default::default(),
             loading: false,
             pattern: None,
             validate: None,
@@ -507,6 +513,59 @@ impl InputState {
             }
         }
         self
+    }
+
+    /// INLINE: sets which parts are written in another font, or none.
+    pub fn set_swaps(
+        &mut self,
+        swaps: Option<std::rc::Rc<dyn Fn(&str) -> Vec<(Range<usize>, SharedString)>>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.swaps = swaps;
+        *self.swapped.borrow_mut() = Default::default();
+        cx.notify();
+    }
+
+    /// INLINE: `runs`, which start at `from` in the text, cut where a font is swapped.
+    pub(super) fn with_swaps(&self, runs: Vec<gpui::TextRun>, from: usize) -> Vec<gpui::TextRun> {
+        let Some(find) = self.swaps.as_ref() else {
+            return runs;
+        };
+        let mut known = self.swapped.borrow_mut();
+        if known.0.len() != self.text.len() || known.0 != self.text {
+            *known = (self.text.clone(), find(&self.text.to_string()));
+        }
+        let mut out = Vec::with_capacity(runs.len());
+        let mut at = from;
+        for run in runs {
+            let end = at + run.len;
+            let first = known.1.partition_point(|(r, _)| r.end <= at);
+            for (r, family) in known.1[first..].iter().take_while(|(r, _)| r.start < end) {
+                if r.start > at {
+                    out.push(gpui::TextRun {
+                        len: r.start - at,
+                        ..run.clone()
+                    });
+                    at = r.start;
+                }
+                let stop = r.end.min(end);
+                let mut swapped = run.clone();
+                swapped.len = stop - at;
+                swapped.font = gpui::font(family.clone());
+                // Another colour by a hair: GPUI joins runs of one colour and keeps the font.
+                swapped.color = swapped.color.opacity(0.97);
+                out.push(swapped);
+                at = stop;
+            }
+            if end > at {
+                out.push(gpui::TextRun {
+                    len: end - at,
+                    ..run
+                });
+                at = end;
+            }
+        }
+        out
     }
 
     /// Set highlighter language for for [`InputMode::CodeEditor`] mode.

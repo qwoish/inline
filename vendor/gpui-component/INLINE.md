@@ -8,5 +8,7 @@ This is the crate as published on crates.io (Apache-2.0), used through `[patch.c
 - `src/input/state.rs`: the selection while composing (IME) counts from the composed text.
 - `src/highlighter/highlighter.rs`: an injected node (a paragraph's bold and links) is parsed once for each text,
   not once for each line on screen, and not at all over 128 KB.
+- `src/input/state.rs`, `src/input/element.rs`: parts of the text can be written in another font (`set_swaps`), which is
+  how a note's Markdown marks are hidden without leaving the text.
 
 Moving to a newer gpui-component: take the new crate, check whether these are fixed there, and carry over what isn't.

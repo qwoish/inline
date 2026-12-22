@@ -1058,6 +1058,13 @@ impl Element for TextElement {
             vec![run]
         };
 
+        // INLINE: Markdown's marks, hidden or drawn as a dot.
+        let runs = if is_empty || state.masked {
+            runs
+        } else {
+            state.with_swaps(runs, visible_start_offset)
+        };
+
         let document_colors = state
             .lsp
             .document_colors_for_range(&text, &last_layout.visible_range);
