@@ -42,12 +42,14 @@ pub struct AccountFields {
     pub new: bool,
 }
 
-/// The least a key is wide, for how many fit beside each other.
-const KEY_LEAST: f32 = 300.0;
+/// The least a key is wide, for how many fit beside each other: Copy, Open and Edit fit in one
+/// row inside it.
+const KEY_LEAST: f32 = 372.0;
+const KEY_GAP: f32 = 14.0;
 
 /// How many keys fit beside each other on a page this wide, in design px.
 pub fn keys_across(page: f32) -> usize {
-    ((page - 2.0 * theme::PAGE_EDGE_PX) / KEY_LEAST)
+    ((page - 2.0 * theme::PAGE_EDGE_PX + KEY_GAP) / (KEY_LEAST + KEY_GAP))
         .floor()
         .clamp(1.0, 4.0) as usize
 }
@@ -79,6 +81,13 @@ pub fn account_logo(name: &str, site: &str, size: f32, pal: Palette) -> AnyEleme
             ))
             .into_any_element(),
     }
+}
+
+/// The site by its address, or by its name when the address is a long one.
+fn open_says(a: &MyAccount, url: &str) -> String {
+    let host = inline_core::host(url);
+    let name = a.service().map(|s| s.name).filter(|_| host.len() > 12);
+    name.unwrap_or(host).to_string()
 }
 
 /// One account.
@@ -196,7 +205,7 @@ impl RenderOnce for AccountKey {
             .w_full()
             .rounded(theme::r(13.0))
             .py(theme::r(15.0))
-            .px(theme::r(18.0))
+            .px(theme::r(16.0))
             .flex()
             .flex_col()
             // Both looks have an edge, so pressing it in moves nothing.
@@ -308,8 +317,7 @@ impl RenderOnce for AccountKey {
         if !self.open {
             return base.child(head);
         }
-        let opens = a.opens().map(|u| inline_core::host(&u).to_string());
-        let has_buttons = !a.email.is_empty() || opens.is_some();
+        let opens = a.opens().map(|u| open_says(&a, &u));
         let buttons = div()
             .pt(theme::s16())
             .flex()
@@ -332,29 +340,20 @@ impl RenderOnce for AccountKey {
                     Button::new(id("site"), format!("Open {site}"), pal)
                         .on_click(does(AccountEvent::OpenSite(a.id.clone()))),
                 )
-            });
+            })
+            .child(
+                Button::new(id("edit"), "Edit", pal)
+                    .kind(ButtonKind::Quiet)
+                    .on_click(does(AccountEvent::Edit(a.id.clone()))),
+            );
         base.child(
+            // The name is what closes it again; the words under it can be read in peace.
             div()
+                .id(id("head"))
                 .w_full()
-                .flex()
-                .items_center()
-                .gap(theme::s8())
-                .child(
-                    // The name is what closes it again; the words under it can be read in
-                    // peace.
-                    div()
-                        .id(id("head"))
-                        .flex_1()
-                        .min_w_0()
-                        .cursor_pointer()
-                        .on_click(does(AccountEvent::Press(a.id.clone())))
-                        .child(head),
-                )
-                .child(
-                    Button::new(id("edit"), "Edit", pal)
-                        .kind(ButtonKind::Quiet)
-                        .on_click(does(AccountEvent::Edit(a.id.clone()))),
-                ),
+                .cursor_pointer()
+                .on_click(does(AccountEvent::Press(a.id.clone())))
+                .child(head),
         )
         .child(
             div()
@@ -375,7 +374,7 @@ impl RenderOnce for AccountKey {
                             ),
                     )
                 })
-                .when(has_buttons, |el| el.child(buttons))
+                .child(buttons)
                 .child(
                     div()
                         .id(id("agents-line"))
@@ -407,7 +406,7 @@ pub fn account_columns(keys: Vec<AnyElement>, across: usize) -> AnyElement {
         .w_full()
         .flex()
         .items_start()
-        .gap(theme::r(14.0))
+        .gap(theme::r(KEY_GAP))
         .children(columns.into_iter().map(|c| {
             div()
                 .flex_1()
@@ -415,7 +414,7 @@ pub fn account_columns(keys: Vec<AnyElement>, across: usize) -> AnyElement {
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap(theme::r(14.0))
+                .gap(theme::r(KEY_GAP))
                 .children(c)
         }))
         .into_any_element()
@@ -520,7 +519,9 @@ mod tests {
     #[test]
     fn as_many_keys_as_fit() {
         assert_eq!(keys_across(1222.0), 3);
-        assert_eq!(keys_across(800.0), 2);
+        // A narrow page has fewer, wide enough for their buttons.
+        assert_eq!(keys_across(1000.0), 2);
+        assert_eq!(keys_across(800.0), 1);
         assert_eq!(keys_across(300.0), 1);
         assert_eq!(keys_across(4000.0), 4);
     }
