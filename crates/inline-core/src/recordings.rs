@@ -186,6 +186,22 @@ pub fn new_recording(folder: &Path, when: &str) -> Result<PathBuf> {
         .ok_or_else(|| Error::Invalid("There are too many recordings from this minute.".into()))
 }
 
+/// A file for what's left of a clip after cutting: `Recording 2026-12-22 14.05 cut.mp4` beside
+/// it, numbered if that's there already.
+pub fn cut_recording(of: &Path) -> Result<PathBuf> {
+    let name = of.file_stem().map(|n| n.to_string_lossy().into_owned());
+    let name = name.unwrap_or_else(|| "Recording".into());
+    // One cut from a cut isn't called `cut cut`.
+    let name = name.split(" cut").next().unwrap_or(&name);
+    (1..10_000)
+        .map(|n| match n {
+            1 => of.with_file_name(format!("{name} cut.mp4")),
+            n => of.with_file_name(format!("{name} cut {n}.mp4")),
+        })
+        .find(|p| !p.exists())
+        .ok_or_else(|| Error::Invalid("There are too many cuts of this one.".into()))
+}
+
 /// How long an MP4 is, in seconds, from its own header. None when it can't be told.
 pub fn mp4_seconds(path: &Path) -> Option<f64> {
     use std::io::{Read, Seek, SeekFrom};
@@ -296,6 +312,17 @@ mod tests {
         c.flip_everything();
         assert!(c.everything && c.sound_from.is_empty());
         assert_eq!(c.hidden_words(), "Nothing");
+    }
+
+    #[test]
+    fn a_cut_goes_beside_the_first_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let first = tmp.path().join("Recording 2026-12-22 14.05.mp4");
+        let a = cut_recording(&first).unwrap();
+        assert!(a.ends_with("Recording 2026-12-22 14.05 cut.mp4"));
+        std::fs::write(&a, b"x").unwrap();
+        let b = cut_recording(&a).unwrap();
+        assert!(b.ends_with("Recording 2026-12-22 14.05 cut 2.mp4"));
     }
 
     #[test]

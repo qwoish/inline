@@ -6,14 +6,18 @@
 //! what's behind it from captures of those windows (see `scene`). The picture is written a
 //! moment late, so a window that opens is known before the first frame it's in is drawn.
 
+mod film;
 mod gpu;
 mod mp4;
+mod player;
 mod recorder;
 mod scene;
 mod screens;
 mod sound;
 mod windows_on_screen;
 
+pub use film::{Film, save_pieces, stills};
+pub use player::{Now, Player};
 pub use recorder::{Picture, Recorder, Settings, Sound};
 pub use screens::{Display, displays};
 pub use sound::apps_with_sound;

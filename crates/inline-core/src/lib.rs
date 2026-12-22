@@ -11,6 +11,7 @@ mod clips;
 mod content_mark;
 pub mod copies;
 mod covers;
+mod cuts;
 pub mod crash;
 mod declined;
 mod error;
@@ -125,9 +126,10 @@ pub use project::{
 pub use project_board::PROJECT_FRAMES;
 pub use quick_note::{QuickText, picture_words};
 pub use reach::set_share_patience;
+pub use cuts::{Cuts, Piece};
 pub use recordings::{
-    COUNTDOWNS, FRAME_RATES, PickedApp, Recording, RecordingChoices, clock_words, mp4_seconds,
-    new_recording, recordings, size_words,
+    COUNTDOWNS, FRAME_RATES, PickedApp, Recording, RecordingChoices, clock_words, cut_recording,
+    mp4_seconds, new_recording, recordings, size_words,
 };
 pub use render::estimate_tokens;
 pub use review::{Review, ReviewAnswer, ReviewKind, ReviewStatus, SubmitReview, Submitted};

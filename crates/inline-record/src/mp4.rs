@@ -21,10 +21,12 @@ pub struct Mp4 {
     sound: u32,
     samples: IMFVideoSampleAllocatorEx,
     last: i64,
+    /// Waits for the encoder instead of leaving a picture out: for what isn't live.
+    pub patient: bool,
     _manager: IMFDXGIDeviceManager,
 }
 
-fn start_media_foundation() {
+pub(crate) fn start_media_foundation() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         // SAFETY: started once and kept for the program's life.
@@ -35,7 +37,7 @@ fn start_media_foundation() {
 }
 
 /// Two numbers in one, as Media Foundation keeps sizes and rates.
-fn pair(a: u32, b: u32) -> u64 {
+pub(crate) fn pair(a: u32, b: u32) -> u64 {
     ((a as u64) << 32) | b as u64
 }
 
@@ -47,7 +49,7 @@ fn bitrate(width: u32, height: u32, fps: u32) -> u32 {
     (pixels * frames * 0.13).clamp(3e6, 80e6) as u32
 }
 
-fn kind(major: GUID, sub: GUID) -> windows::core::Result<IMFMediaType> {
+pub(crate) fn kind(major: GUID, sub: GUID) -> windows::core::Result<IMFMediaType> {
     // SAFETY: a new object with two of its values set.
     unsafe {
         let t = MFCreateMediaType()?;
@@ -184,6 +186,7 @@ impl Mp4 {
                     sound,
                     samples,
                     last: -1,
+                    patient: false,
                     _manager: manager,
                 })
             }
@@ -206,10 +209,15 @@ impl Mp4 {
         let wrote = || -> windows::core::Result<()> {
             // SAFETY: the sample is ours until it's handed to the writer.
             unsafe {
-                let sample = match self.samples.AllocateSample() {
-                    Ok(s) => s,
-                    Err(e) if e.code() == MF_E_SAMPLEALLOCATOR_EMPTY => return Ok(()),
-                    Err(e) => return Err(e),
+                let started = std::time::Instant::now();
+                let sample = loop {
+                    match self.samples.AllocateSample() {
+                        Ok(s) => break s,
+                        Err(e) if e.code() != MF_E_SAMPLEALLOCATOR_EMPTY => return Err(e),
+                        Err(_) if !self.patient => return Ok(()),
+                        Err(e) if started.elapsed().as_secs() > 10 => return Err(e),
+                        Err(_) => std::thread::sleep(std::time::Duration::from_millis(1)),
+                    }
                 };
                 let buffer = sample.GetBufferByIndex(0)?;
                 let on_card: IMFDXGIBuffer = buffer.cast()?;

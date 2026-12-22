@@ -453,6 +453,28 @@ impl Gpu {
         self.bytes(&b.raw[b.turn], size).map(Some)
     }
 
+    /// `from` as it is now, in the same bytes. It waits for the card, so it's for a thread of
+    /// its own.
+    pub fn read_now(&self, from: &Texture) -> Result<Vec<u8>> {
+        let size = (from.width, from.height);
+        let mut back = self.back.borrow_mut();
+        if back.as_ref().is_none_or(|b| b.size != size) {
+            *back = Some(Back {
+                size,
+                raw: [
+                    self.back_texture(size.0, size.1)?,
+                    self.back_texture(size.0, size.1)?,
+                ],
+                turn: 0,
+                filled: false,
+            });
+        }
+        let raw = &back.as_ref().ok_or_else(missing)?.raw[0];
+        // SAFETY: a staging copy of the same size.
+        unsafe { self.context.CopyResource(raw, &from.raw) };
+        self.bytes(raw, size)
+    }
+
     fn bytes(&self, raw: &ID3D11Texture2D, (width, height): (u32, u32)) -> Result<Vec<u8>> {
         // SAFETY: a staging texture of this size, mapped only while it's read.
         unsafe {
