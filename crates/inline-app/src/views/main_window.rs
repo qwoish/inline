@@ -12,6 +12,7 @@ use gpui::{
     IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle, Styled, Subscription, Window,
     div, prelude::FluentBuilder,
 };
+use gpui_component::WindowExt as _;
 use gpui_component::input::{InputEvent, InputState};
 use inline_core::setup::{self, ClaudePaths};
 use inline_core::{ContentChange, ReviewStatus, Saved, Vault};
@@ -3744,6 +3745,24 @@ impl MainWindow {
             {
                 self.handle_remove_click(&row.id, &row.source, cx);
                 return;
+            }
+        }
+
+        // Delete on an open note or board, while nothing is being typed, removes it. The toast
+        // has Undo. Holding the key down never runs on from one thing to the next.
+        if !mods.control
+            && !mods.alt
+            && !mods.shift
+            && key == "delete"
+            && !ev.is_held
+            && !window.has_focused_input(cx)
+        {
+            match self.active_page.clone() {
+                ActivePage::Note(id) => return self.delete_note(&id, window, cx),
+                ActivePage::Board(slug) if self.delete_means_board(&slug, cx) => {
+                    return self.board_pick(&slug, shell::MenuPick::Remove, window, cx);
+                }
+                _ => {}
             }
         }
 

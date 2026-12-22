@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, AppContext, Context, Entity, IntoElement, ParentElement, Styled, Subscription,
+    AnyElement, App, AppContext, Context, Entity, IntoElement, ParentElement, Styled, Subscription,
     Window, div,
 };
 use gpui_component::input::{InputEvent, InputState};
@@ -660,6 +660,21 @@ impl MainWindow {
             cx.stop_propagation();
         }
         took
+    }
+
+    pub(super) fn pick_board_again(&self, slug: &str, cx: &mut Context<Self>) {
+        if let Some((e, _)) = self.boards.open.get(slug) {
+            e.update(cx, |b, cx| b.show(cx));
+        }
+    }
+
+    pub(super) fn delete_means_board(&self, slug: &str, cx: &App) -> bool {
+        self.boards.viewer.is_none()
+            && self
+                .boards
+                .open
+                .get(slug)
+                .is_some_and(|(e, _)| e.read(cx).delete_means_board())
     }
 
     /// Puts a note, saved thing or reference on a board, in the first free spot.

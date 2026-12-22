@@ -402,6 +402,11 @@ impl MainWindow {
             return;
         }
         if self.address().as_ref() == Some(address) {
+            // Picked again: Delete means it, not something in it.
+            if let Address::Board(slug) = address {
+                self.pick_board_again(slug, cx);
+            }
+            self.focus_handle.focus(window);
             cx.notify();
             return;
         }

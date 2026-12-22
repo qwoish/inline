@@ -282,7 +282,7 @@ pub fn name_panel(
         .flex()
         .flex_col()
         .items_center()
-        .pt(size.height * 0.13)
+        .justify_center()
         .on_click(move |ev, window, cx| on_dismiss(ev, window, cx))
         .child(panel.on_click(|_, _, cx| cx.stop_propagation()))
         .into_any_element()

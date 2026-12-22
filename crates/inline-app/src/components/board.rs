@@ -406,6 +406,9 @@ pub struct BoardView {
     pointer: Cell<Option<Point<Pixels>>>,
     pal: Palette,
     hidden: bool,
+    /// Picked from a list and not touched since, so Delete means the board itself. After a
+    /// click on it, a Delete that misses its picture never takes the whole board.
+    just_picked: bool,
     frames: Option<Rc<std::cell::RefCell<Frames>>>,
     tool: Tool,
     /// Connect was picked on this node: the next node clicked gets the arrow.
@@ -478,6 +481,7 @@ impl BoardView {
             pointer: Cell::new(None),
             pal,
             hidden: false,
+            just_picked: true,
             frames: measure.then(Rc::default),
             tool: Tool::Select,
             connect_from: None,
@@ -555,6 +559,7 @@ impl BoardView {
     }
 
     pub fn show(&mut self, cx: &mut Context<Self>) {
+        self.just_picked = true;
         if self.hidden {
             self.hidden = false;
             // Pictures it let go of load again first; ones it kept show at once.
@@ -1140,6 +1145,7 @@ impl BoardView {
     // ---- the mouse -----------------------------------------------------------------------
 
     fn mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.just_picked = false;
         self.flush_nudge(cx);
         self.pointer.set(Some(ev.position));
         let p = self.to_board(ev.position, window);
@@ -2295,7 +2301,13 @@ impl BoardView {
         self.save(edits, true, cx);
     }
 
+    /// Whether Delete with nothing selected means the board itself.
+    pub fn delete_means_board(&self) -> bool {
+        self.just_picked && self.pen.is_none()
+    }
+
     fn remove_selected(&mut self, cx: &mut Context<Self>) {
+        self.just_picked = false;
         let mut ids: Vec<String> = std::mem::take(&mut self.sel);
         ids.extend(self.edge.take());
         if let Some(b) = self.board.as_mut() {
