@@ -17,6 +17,7 @@ use inline_core::{NoteFilter, Target};
 use super::{ActivePage, MainWindow};
 use crate::assets;
 use crate::components::page_list::{ListGroup, ListRow, PageList};
+use crate::components::side_motion::Landing;
 use crate::components::sidebar;
 use crate::components::{
     ActionMenu, GoHandler, GoMenuHandler, GoPanel, GoPanelRow, Head, How, Lead, Make, MenuItem,
@@ -43,8 +44,8 @@ pub(super) struct ShellUi {
     new_tab: bool,
     found: Vec<Found>,
     found_scroll: ScrollHandle,
-    /// Where the sidebar row being dragged would land: beside this key, after it or before.
-    landing: Option<(String, bool)>,
+    /// What's being moved in the sidebar, and what's still sliding.
+    side: sidebar::SideMoves,
     /// The sidebar shows what's hidden, faint, until Done.
     finding_hidden: bool,
 }
@@ -71,7 +72,7 @@ impl ShellUi {
             new_tab: false,
             found: Vec::new(),
             found_scroll: ScrollHandle::new(),
-            landing: None,
+            side: Default::default(),
             finding_hidden: false,
         }
     }
@@ -928,10 +929,30 @@ impl MainWindow {
         side::arrange(&natural, &self.settings.sidebar_order)
     }
 
-    fn side_groups(&self) -> Vec<SideGroup> {
+    /// The sidebar as it's drawn: while something's held, as it would be if you let go now.
+    fn side_groups(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<SideGroup> {
         let places = self.side_places();
+        let order = self.side_order(&places);
+        let held = self.shell.side.borrow().held().map(str::to_string);
+        let Some(held) = held else {
+            return self.side_groups_in(order, places);
+        };
+        let base = self.side_groups_in(order.clone(), places.clone());
+        let names = self.sidebar_names(window);
+        let folded = &self.settings.sidebar_folded;
+        let landing = self
+            .shell
+            .side
+            .borrow_mut()
+            .land(&base, folded, names, window, cx);
+        match landing {
+            Some(l) => self.side_groups_in(side::moved(&order, &held, &l.target, l.after), places),
+            None => base,
+        }
+    }
+
+    fn side_groups_in(&self, mut order: Vec<String>, places: Vec<SidePlace>) -> Vec<SideGroup> {
         let finding = self.shell.finding_hidden;
-        let mut order = self.side_order(&places);
         // Before the rows are read, so one inside a hidden one doesn't step in under another.
         // Headings stay: their rows would join the group above.
         order.retain(|k| finding || k.starts_with('#') || !self.settings.hidden(k));
@@ -982,14 +1003,20 @@ impl MainWindow {
             .collect()
     }
 
-    /// Lets go of a dragged row: it lands where the line was.
-    fn side_drop(&mut self, key: &str, cx: &mut Context<Self>) {
-        let Some((target, after)) = self.shell.landing.take() else {
-            return;
-        };
+    /// Lets go of a held row: it stays in the gap that opened for it.
+    fn side_drop(&mut self, key: &str, at: &Landing, cx: &mut Context<Self>) {
         let order = self.side_order(&self.side_places());
-        let new = side::moved(&order, key, &target, after);
+        let new = side::moved(&order, key, &at.target, at.after);
         if new != order {
+            // Into a folded group: it opens, or what you just put there would be gone.
+            let group = new
+                .iter()
+                .take_while(|k| *k != key)
+                .filter_map(|k| Head::parse(k))
+                .last();
+            if let Some(h) = group.filter(|_| !side::is_heading(key)) {
+                self.settings.sidebar_folded.retain(|f| f != h.fold_key());
+            }
             self.settings.sidebar_order = new;
             self.keep_tabs();
         }
@@ -1529,13 +1556,13 @@ impl MainWindow {
 
     pub(super) fn render_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> Sidebar {
         let view = cx.entity().downgrade();
-        let (over_view, drop_view, back_view, menu_view) =
-            (view.clone(), view.clone(), view.clone(), view);
+        let (drop_view, back_view, menu_view) = (view.clone(), view.clone(), view);
+        let groups = self.side_groups(window, cx);
         let sidebar = Sidebar::new(self.theme_mode.palette(), self.shell.tabs.here().clone())
             .names(self.sidebar_names(window), self.settings.list_px)
             .settings_open(self.settings_open)
             .menu_open(self.shell.menu.is_some())
-            .groups(self.side_groups())
+            .groups(groups)
             .folded(self.settings.sidebar_folded.clone())
             .on_fold({
                 let view = cx.entity().downgrade();
@@ -1563,18 +1590,9 @@ impl MainWindow {
                 });
             }))
             .moves(
-                self.shell.landing.clone(),
-                Rc::new(move |at, _, cx| {
-                    let at = at.map(|(k, after)| (k.to_string(), after));
-                    let _ = over_view.update(cx, |this, cx| {
-                        if this.shell.landing != at {
-                            this.shell.landing = at;
-                            cx.notify();
-                        }
-                    });
-                }),
-                Rc::new(move |key, _, cx| {
-                    let _ = drop_view.update(cx, |this, cx| this.side_drop(key, cx));
+                self.shell.side.clone(),
+                Rc::new(move |key, at, _, cx| {
+                    let _ = drop_view.update(cx, |this, cx| this.side_drop(key, at, cx));
                 }),
             )
             .on_settings(Box::new(cx.listener(|this, _, _, cx| {

@@ -16,7 +16,7 @@ pub fn is_heading(key: &str) -> bool {
 }
 
 /// Whether `inner` is a profile inside `outer`: `profile:games/roblox` in `profile:games`.
-fn is_inside(inner: &str, outer: &str) -> bool {
+pub fn is_inside(inner: &str, outer: &str) -> bool {
     outer.starts_with("profile:")
         && inner
             .strip_prefix(outer)

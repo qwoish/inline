@@ -215,57 +215,88 @@ pub fn follow(
     value
 }
 
-/// A number easing from where it was to a new target, for things that slide (a sidebar
-/// place moving aside while another is dragged past it).
-#[derive(Debug, Clone, Copy)]
-pub struct Glide {
-    from: f32,
+/// How quickly a spring gets there: about a fifth of a second.
+const STIFF: f32 = 28.0;
+
+/// A number pulled to its target without swinging past it. Its speed carries over when the
+/// target changes on the way, so things that are pushed around keep moving smoothly.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spring {
+    at: f32,
+    speed: f32,
     to: f32,
-    started: Option<Instant>,
 }
 
-impl Glide {
+impl Spring {
     pub fn at(v: f32) -> Self {
         Self {
-            from: v,
+            at: v,
+            speed: 0.0,
             to: v,
-            started: None,
         }
     }
 
-    pub fn value(&self, dur: Duration) -> f32 {
-        let Some(t0) = self.started else {
-            return self.to;
-        };
-        if dur.is_zero() {
-            return self.to;
-        }
-        let t = (t0.elapsed().as_secs_f32() / dur.as_secs_f32()).clamp(0.0, 1.0);
-        self.from + (self.to - self.from) * theme::ease(t)
+    pub fn value(&self) -> f32 {
+        self.at
     }
 
-    pub fn is_running(&self, dur: Duration) -> bool {
-        self.started.is_some_and(|t0| t0.elapsed() < dur)
+    /// How far it still has to go.
+    pub fn left(&self) -> f32 {
+        (self.to - self.at).abs()
     }
 
-    pub fn target(&self) -> f32 {
-        self.to
+    pub fn at_rest(&self) -> bool {
+        self.at == self.to && self.speed == 0.0
     }
 
-    /// Heads for `to` from wherever it is now.
-    pub fn set(&mut self, to: f32, dur: Duration) {
-        if (to - self.to).abs() < f32::EPSILON {
-            return;
-        }
-        self.from = self.value(dur);
+    /// `dt` seconds further on its way to `to`. The same at any frame rate.
+    pub fn toward(&mut self, to: f32, dt: f32) {
         self.to = to;
-        self.started = Some(Instant::now());
+        let off = self.at - to;
+        let pull = (self.speed + STIFF * off) * dt;
+        let fade = (-STIFF * dt).exp();
+        self.at = to + (off + pull) * fade;
+        self.speed = (self.speed - STIFF * pull) * fade;
+        // Closer than a screen can show.
+        if (self.at - to).abs() < 0.05 && self.speed.abs() < 4.0 {
+            *self = Self::at(to);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_spring_arrives_without_passing_its_target() {
+        for frames in [60.0, 144.0, 240.0] {
+            let mut s = Spring::at(0.0);
+            let mut n = 0;
+            while !(s.at_rest() && s.value() == 34.0) {
+                let was = s.value();
+                s.toward(34.0, 1.0 / frames);
+                assert!(s.value() >= was && s.value() <= 34.0);
+                n += 1;
+            }
+            let took = n as f32 / frames;
+            assert!((0.2..0.45).contains(&took), "{took} s at {frames}");
+        }
     }
 
-    /// Jumps to `from` and eases to `to` (something dropped into a new place).
-    pub fn from_to(&mut self, from: f32, to: f32) {
-        self.from = from;
-        self.to = to;
-        self.started = Some(Instant::now());
+    #[test]
+    fn a_spring_turned_round_keeps_its_speed() {
+        let mut s = Spring::at(0.0);
+        for _ in 0..4 {
+            s.toward(34.0, 1.0 / 60.0);
+        }
+        let was = s.value();
+        // Still going that way for a moment, then back.
+        s.toward(0.0, 0.001);
+        assert!(s.value() > was);
+        for _ in 0..60 {
+            s.toward(0.0, 1.0 / 60.0);
+        }
+        assert_eq!(s.value(), 0.0);
     }
 }

@@ -5,25 +5,28 @@
 //!
 //! That's how it starts. Hold a row or a heading and drag it to put it anywhere; a
 //! right-click bookmarks it, which takes it to the top of its group, or hides it (side.rs has
-//! the order). Each group folds away under its arrow, keeping the place you're in and its
-//! bookmarks. The name over Projects and Profiles opens the page of every one of them.
+//! the order, side_motion.rs the movement). Each group folds away under its arrow, and so does
+//! a profile with others inside it, keeping the place you're in and the bookmarks. The name over Projects and Profiles opens the page of every one of them.
 //!
 //! Its names can be hidden: it then narrows to the pictures and icons alone, each with its
 //! name as a tooltip. A board or a note is reached from its place or from the library, so
 //! there is no second list beside the page.
 
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext, Context, ElementId, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ObjectFit, ParentElement, Render, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Window, div, img, prelude::FluentBuilder, svg,
+    MouseDownEvent, ObjectFit, ParentElement, Pixels, Render, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, Transformation, Window, deferred, div, img,
+    percentage, prelude::FluentBuilder, svg,
 };
 
 use crate::assets;
+use crate::components::side_motion::{self as moves, Landing, SideMotion};
 use crate::components::{
-    Button, ClickHandler, float_panel, icon_button, keyboard_target, motion, raised, tooltip_view,
+    Button, ClickHandler, icon_button, keyboard_target, motion, raised, sunk, tooltip_view,
 };
 use crate::tabs::Address;
 use crate::theme::{self, Palette, TextStyled};
@@ -37,13 +40,12 @@ pub type ResizeHandler = Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'st
 /// A right-click in the sidebar: on a row or a heading, by its key, or on its empty part.
 pub type SideMenuHandler =
     Rc<dyn Fn(Option<&str>, &MouseDownEvent, &mut Window, &mut App) + 'static>;
-/// Where the row being dragged would land: beside this key, after it or before. None
-/// outside the sidebar.
-pub type OverHandler = Rc<dyn Fn(Option<(&str, bool)>, &mut Window, &mut App) + 'static>;
+/// A held row or heading let go of, by its key, and where it lands.
+pub type DropHandler = Rc<dyn Fn(&str, &Landing, &mut Window, &mut App) + 'static>;
 /// Something done to a row or a heading, by its key.
 pub type KeyHandler = Rc<dyn Fn(&str, &mut Window, &mut App) + 'static>;
-/// A group folded away or opened again, by its key: `projects`, `profiles`, `library`.
-pub type FoldHandler = Rc<dyn Fn(&'static str, &mut Window, &mut App) + 'static>;
+/// What the sidebar keeps between frames about what's moving in it.
+pub type SideMoves = Rc<RefCell<SideMotion>>;
 
 /// Where a click opens something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,13 +93,19 @@ const THUMB_PX: f32 = 22.0;
 const BARE_THUMB_PX: f32 = 30.0;
 /// The key a place sits in when the names are hidden.
 const BARE_KEY_W: f32 = 42.0;
-const BARE_KEY_H: f32 = 38.0;
 /// A row: its left padding, the gap after its picture, its right padding.
 const ROW_PAD_L: f32 = 8.0;
 const ROW_GAP: f32 = 10.0;
 /// The bookmark beside a bookmarked place's name.
 const MARK_PX: f32 = 12.0;
 const ROW_PAD_R: f32 = 10.0;
+/// The arrow of a row with others inside it, which stands a little into the right padding.
+const ARROW_PX: f32 = 22.0;
+const ARROW_OUT: f32 = 6.0;
+/// How faint what goes along with a held row is: the rows of its group, the ones inside it.
+const ALONG: f32 = 0.45;
+/// How much of the mouse's way sideways a held row follows.
+const SIDEWAYS: f32 = 0.15;
 /// How faint a hidden row is while you look for what's hidden.
 const FAINT: f32 = 0.45;
 /// The sidebar's own padding each side.
@@ -166,7 +174,7 @@ impl Head {
     }
 
     /// What settings call it when it's folded.
-    fn fold_key(self) -> &'static str {
+    pub fn fold_key(self) -> &'static str {
         match self {
             Head::Projects => "projects",
             Head::Profiles => "profiles",
@@ -196,26 +204,152 @@ pub struct SideGroup {
 #[derive(Debug, Clone)]
 pub struct SideDrag {
     pub key: String,
+    /// As it's drawn: cut to its room.
     title: SharedString,
+    lead: Option<Lead>,
+    indent: f32,
+    bookmarked: bool,
+    names: bool,
+    /// Design px.
+    width: f32,
     palette: Palette,
 }
 
-/// What follows the mouse while something is dragged: its name on a small key.
-struct SideGhost(SideDrag);
+/// What follows the mouse while something is held: the row itself, lifted off the sidebar.
+struct SideGhost {
+    drag: SideDrag,
+    /// Where the mouse was when it was picked up.
+    from: Pixels,
+}
 
 impl Render for SideGhost {
     fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let pal = self.0.palette;
-        // A little to the right, so the name under it can still be read.
-        float_panel(pal, window)
-            .ml(theme::s24())
-            .h(theme::r(32.0))
-            .px(theme::s12())
+        let d = &self.drag;
+        let pal = d.palette;
+        // It stays over its column, so it's clear where it goes.
+        let back = (window.mouse_position().x - self.from) * (1.0 - SIDEWAYS);
+        let lead = d
+            .lead
+            .as_ref()
+            .map(|l| lead_of(l, &d.title, d.names, true, pal));
+        // The root of what's held can't be moved itself, so it's held by one that can.
+        let shifted = |el: gpui::Div| div().child(div().relative().left(-back).child(el));
+        let el = div()
             .flex()
             .items_center()
+            .bg(pal.control)
+            .shadow(pal.shadow_lifted(window))
             .text_token(theme::SMALL_MEDIUM)
-            .text_color(pal.text)
-            .child(self.0.title.clone())
+            .text_color(pal.text);
+        if !d.names {
+            return shifted(
+                el.w(theme::r(BARE_KEY_W))
+                    .h(theme::r(moves::BARE_PX))
+                    .justify_center()
+                    .rounded(theme::r_row())
+                    .children(lead),
+            );
+        }
+        let h = if d.lead.is_some() {
+            moves::ROW_PX
+        } else {
+            moves::HEAD_PX
+        };
+        let el = el
+            .w(theme::r(d.width))
+            .h(theme::r(h))
+            .pl(theme::r(ROW_PAD_L + d.indent))
+            .pr(theme::r(ROW_PAD_R))
+            .gap(theme::r(ROW_GAP))
+            .rounded(theme::r_ctl())
+            .children(lead)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(d.title.clone()),
+            )
+            .when(d.bookmarked, |el| {
+                el.child(small_mark(assets::BOOKMARK_FULL, pal.text))
+            });
+        shifted(el)
+    }
+}
+
+/// The small picture after a name: its bookmark, or that it's hidden.
+fn small_mark(path: &'static str, colour: gpui::Hsla) -> gpui::Svg {
+    svg()
+        .flex_shrink_0()
+        .path(path)
+        .size(theme::r(MARK_PX))
+        .text_color(colour)
+}
+
+/// A place's picture, or its initials on a plain key.
+fn thumb(picture: &Option<PathBuf>, title: &str, size: f32, pal: Palette) -> AnyElement {
+    let base = div()
+        .flex_shrink_0()
+        .size(theme::r(size))
+        .rounded(theme::r(size * 0.27))
+        .overflow_hidden()
+        .border(theme::r(1.0))
+        .border_color(pal.line);
+    match picture {
+        Some(p) => base
+            .relative()
+            .child(
+                img(p.clone())
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Cover),
+            )
+            .into_any_element(),
+        None => base
+            .bg(pal.surface_hi)
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_token(if size > 26.0 {
+                theme::SMALL_MEDIUM
+            } else {
+                theme::TINY
+            })
+            .text_color(pal.ink)
+            // Beside its name one letter is enough; a key alone gets two.
+            .child(SharedString::from(if size > 26.0 {
+                initials(title)
+            } else {
+                initials(title).chars().take(1).collect()
+            }))
+            .into_any_element(),
+    }
+}
+
+fn icon(path: &'static str, on: bool, pal: Palette) -> AnyElement {
+    div()
+        .flex_shrink_0()
+        .size(theme::r(THUMB_PX))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            svg()
+                .path(path)
+                .size(theme::icon_small())
+                .text_color(if on { pal.text } else { pal.muted }),
+        )
+        .into_any_element()
+}
+
+/// What stands before a name, or alone in a key.
+fn lead_of(lead: &Lead, title: &str, names: bool, on: bool, pal: Palette) -> AnyElement {
+    let size = if names { THUMB_PX } else { BARE_THUMB_PX };
+    match lead {
+        Lead::Picture(p) => thumb(p, title, size, pal),
+        Lead::Icon(path) => icon(path, on, pal),
     }
 }
 
@@ -241,22 +375,21 @@ pub struct Sidebar {
     settings_open: bool,
     menu_open: bool,
     groups: Vec<SideGroup>,
-    /// Where the dragged row would land.
-    landing: Option<(String, bool)>,
-    /// The groups folded away, by key.
+    /// What's moving, and where the list is scrolled to.
+    moving: SideMoves,
+    /// The groups and profiles folded away, by key.
     folded: Vec<String>,
     on_go: Option<GoHandler>,
     on_menu: Option<SideMenuHandler>,
     on_unhide: Option<KeyHandler>,
     on_done: Option<ClickHandler>,
-    on_over: Option<OverHandler>,
-    on_drop: Option<KeyHandler>,
+    on_drop: Option<DropHandler>,
     on_settings: Option<ClickHandler>,
     on_names: Option<ClickHandler>,
     on_add_project: Option<ClickHandler>,
     on_add_profile: Option<ClickHandler>,
     on_resize: Option<ResizeHandler>,
-    on_fold: Option<FoldHandler>,
+    on_fold: Option<KeyHandler>,
 }
 
 impl Sidebar {
@@ -269,13 +402,12 @@ impl Sidebar {
             settings_open: false,
             menu_open: false,
             groups: Vec::new(),
-            landing: None,
+            moving: SideMoves::default(),
             folded: Vec::new(),
             on_go: None,
             on_menu: None,
             on_unhide: None,
             on_done: None,
-            on_over: None,
             on_drop: None,
             on_settings: None,
             on_names: None,
@@ -291,7 +423,9 @@ impl Sidebar {
         self
     }
 
-    pub fn on_fold(mut self, f: FoldHandler) -> Self {
+    /// Folds a group or a profile away, or opens it again, by its key: `projects`, `profiles`,
+    /// `library`, or a profile's own.
+    pub fn on_fold(mut self, f: KeyHandler) -> Self {
         self.on_fold = Some(f);
         self
     }
@@ -335,15 +469,9 @@ impl Sidebar {
         self
     }
 
-    /// Rows and headings can be dragged: where one would land, then letting go of it.
-    pub fn moves(
-        mut self,
-        landing: Option<(String, bool)>,
-        over: OverHandler,
-        drop: KeyHandler,
-    ) -> Self {
-        self.landing = landing;
-        self.on_over = Some(over);
+    /// Rows and headings can be dragged: what's moving, and letting go of one.
+    pub fn moves(mut self, moving: SideMoves, drop: DropHandler) -> Self {
+        self.moving = moving;
         self.on_drop = Some(drop);
         self
     }
@@ -375,95 +503,83 @@ impl Sidebar {
         self
     }
 
-    /// Makes a row or a heading draggable, and draws the line where the dragged one lands.
-    fn movable<E>(&self, el: E, key: &str, title: &str, window: &Window, cx: &App) -> E
+    /// Makes a row or a heading draggable. While it's held its place is a gap, pressed in.
+    fn movable<E>(&self, el: E, drag: SideDrag) -> E
     where
         E: StatefulInteractiveElement + ParentElement + Styled + FluentBuilder,
     {
-        let pal = self.palette;
-        let Some(over) = self.on_over.clone().filter(|_| !key.is_empty()) else {
+        if self.on_drop.is_none() || drag.key.is_empty() {
             return el;
-        };
-        let landing = self
-            .landing
-            .as_ref()
-            .filter(|(k, _)| k == key && cx.has_active_drag())
-            .map(|(_, after)| *after);
-        let at = key.to_string();
-        el.relative()
-            .on_drag(
-                SideDrag {
-                    key: key.to_string(),
-                    title: title.to_string().into(),
-                    palette: pal,
-                },
-                |drag, _, _, cx| {
-                    let drag = drag.clone();
-                    cx.new(|_| SideGhost(drag))
-                },
-            )
-            .on_drag_move::<SideDrag>(move |ev, window, cx| {
-                if ev.bounds.contains(&ev.event.position) {
-                    let after = ev.event.position.y > ev.bounds.center().y;
-                    over(Some((&at, after)), window, cx)
-                }
-            })
-            .when_some(landing, |el, after| {
-                let line = div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .h(theme::hairline(window) * 2.0)
-                    .rounded(theme::r(1.0))
-                    .bg(pal.text);
-                el.child(if after {
-                    line.bottom(-theme::r(2.0))
-                } else {
-                    line.top(-theme::r(2.0))
-                })
-            })
+        }
+        let moving = self.moving.clone();
+        el.on_drag(drag, move |drag, under, window, cx| {
+            moving.borrow_mut().pick(drag, under.y, window);
+            let (drag, from) = (drag.clone(), window.mouse_position().x);
+            cx.new(|_| SideGhost { drag, from })
+        })
     }
 
-    /// A place's picture, or its initials on a plain key.
-    fn thumb(&self, picture: &Option<PathBuf>, title: &str, size: f32) -> AnyElement {
-        let pal = self.palette;
-        let base = div()
+    /// The gap the held one lands in.
+    fn gap(&self, key: &str, window: &Window) -> AnyElement {
+        let h = match (self.names, crate::side::is_heading(key)) {
+            (true, true) => moves::HEAD_PX,
+            (true, false) => moves::ROW_PX,
+            (false, _) => moves::BARE_PX,
+        };
+        div()
             .flex_shrink_0()
-            .size(theme::r(size))
-            .rounded(theme::r(size * 0.27))
-            .overflow_hidden()
-            .border(theme::r(1.0))
-            .border_color(pal.line);
-        match picture {
-            Some(p) => base
-                .relative()
-                .child(
-                    img(p.clone())
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .object_fit(ObjectFit::Cover),
-                )
-                .into_any_element(),
-            None => base
-                .bg(pal.surface_hi)
+            .h(theme::r(h))
+            .when(self.names, |el| el.w_full())
+            .when(!self.names, |el| el.w(theme::r(BARE_KEY_W)))
+            .child(sunk(div().size_full(), self.palette, window))
+            .opacity(self.moving.borrow().gap())
+            .into_any_element()
+    }
+
+    /// The arrow that opens and closes what's under it, turning as it does.
+    fn arrow(
+        &self,
+        key: &str,
+        shown: f32,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyElement> {
+        let f = self.on_fold.clone()?;
+        let pal = self.palette;
+        let id = ElementId::Name(format!("side-fold-{key}").into());
+        let (h, on_hover) = motion::hover(id.clone(), window, cx);
+        let turn_id = ElementId::Name(format!("side-turn-{key}").into());
+        let open = !self.is_folded(key);
+        let open = motion::follow(turn_id, open, theme::T_FLOAT_MS, window, cx);
+        let key = key.to_string();
+        Some(
+            div()
+                .id(id)
+                .flex_shrink_0()
+                .opacity(shown)
+                .size(theme::r(ARROW_PX))
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_token(if size > 26.0 {
-                    theme::SMALL_MEDIUM
-                } else {
-                    theme::TINY
+                .rounded(theme::r_ctl())
+                .cursor_pointer()
+                .on_hover(on_hover)
+                .bg(theme::mix(pal.control_hi.opacity(0.0), pal.control_hi, h))
+                // A press on it is no start of moving the row.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    f(&key, window, cx)
                 })
-                .text_color(pal.ink)
-                // Beside its name one letter is enough; a key alone gets two.
-                .child(SharedString::from(if size > 26.0 {
-                    initials(title)
-                } else {
-                    initials(title).chars().take(1).collect()
-                }))
+                .child(
+                    svg()
+                        .path(assets::CHEVRON_RIGHT)
+                        .size(theme::r(12.0))
+                        .text_color(theme::mix(pal.muted, pal.text, h))
+                        .with_transformation(Transformation::rotate(percentage(open * 0.25))),
+                )
                 .into_any_element(),
-        }
+        )
     }
 
     /// A row with its name, or a key without it, as the names are now.
@@ -487,17 +603,20 @@ impl Sidebar {
             on,
             bookmarked,
             faint,
-            ..
+            inside,
         } = e;
-        let name = title.clone();
         let id = ElementId::Name(id.into());
         let (h, on_hover) = motion::hover(id.clone(), window, cx);
+        // Nothing lights up under what's held.
+        let h = if self.holding() { 0.0 } else { h };
         let indent = 14.0 * depth as f32;
-        let mark_room = if bookmarked || faint {
-            MARK_PX + ROW_GAP
-        } else {
-            0.0
-        };
+        let mut mark_room = 0.0;
+        if bookmarked || faint {
+            mark_room += MARK_PX + ROW_GAP;
+        }
+        if inside {
+            mark_room += ARROW_PX - ARROW_OUT + ROW_GAP;
+        }
         // A no-wrap line keeps its first measure, so it's cut to the room it has here.
         let room = self.width
             - SIDE_PAD_L
@@ -511,20 +630,36 @@ impl Sidebar {
             - 2.0;
         let title = theme::cut_to(&title, theme::SMALL_MEDIUM, room, window);
         let mark = (bookmarked || faint).then(|| {
-            svg()
-                .flex_shrink_0()
-                .path(if faint {
+            small_mark(
+                if faint {
                     assets::HIDE
                 } else {
                     assets::BOOKMARK_FULL
-                })
-                .size(theme::r(MARK_PX))
-                .text_color(theme::mix(pal.muted, pal.text, if on { 1.0 } else { h }))
+                },
+                theme::mix(pal.muted, pal.text, if on { 1.0 } else { h }),
+            )
         });
+        // Closed, the arrow stays: there's more in here. Open, it shows under the mouse.
+        let arrow = inside.then(|| {
+            let shown = if self.is_folded(&key) { 1.0 } else { h };
+            let arrow = self.arrow(&key, shown, window, cx);
+            div().mr(theme::r(-ARROW_OUT)).children(arrow)
+        });
+        let drag = SideDrag {
+            key,
+            title: title.clone().into(),
+            lead: Some(lead.clone()),
+            indent,
+            bookmarked,
+            names: true,
+            width: self.width - SIDE_PAD_L - SIDE_PAD_R,
+            palette: pal,
+        };
+        let lead = lead_of(&lead, &title, true, on, pal);
         let el = keyboard_target(div().id(id), pal, window)
             .w_full()
             .flex_shrink_0()
-            .h(theme::r(32.0))
+            .h(theme::r(moves::ROW_PX))
             .pl(theme::r(ROW_PAD_L + indent))
             .pr(theme::r(ROW_PAD_R))
             .flex()
@@ -552,30 +687,14 @@ impl Sidebar {
                     .child(SharedString::from(title)),
             )
             .children(mark)
+            .children(arrow)
             .when(faint, |el| el.opacity(FAINT + (1.0 - FAINT) * h));
-        let el = if faint {
-            el
-        } else {
-            self.movable(el, &key, &name, window, cx)
-        };
+        let el = if faint { el } else { self.movable(el, drag) };
         if on { raised(el, pal, window) } else { el }
     }
 
-    fn icon(&self, path: &'static str, on: bool) -> AnyElement {
-        let pal = self.palette;
-        div()
-            .flex_shrink_0()
-            .size(theme::r(THUMB_PX))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                svg()
-                    .path(path)
-                    .size(theme::icon_small())
-                    .text_color(if on { pal.text } else { pal.muted }),
-            )
-            .into_any_element()
+    fn holding(&self) -> bool {
+        self.moving.borrow().held().is_some()
     }
 
     fn is_folded(&self, key: &str) -> bool {
@@ -596,7 +715,6 @@ impl Sidebar {
     ) -> AnyElement {
         let pal = self.palette;
         let (label, key, to) = (head.label(), head.fold_key(), head.page());
-        let folded = self.is_folded(key);
         let on = to.as_ref().is_some_and(|a| *a == self.here);
         let name_id = ElementId::Name(format!("side-cap-{key}").into());
         let (h, on_hover) = motion::hover(name_id.clone(), window, cx);
@@ -631,37 +749,12 @@ impl Sidebar {
                 el.on_click(move |_, window, cx| f(head.key(), window, cx))
             }),
             Some(to) => goes_to(name, to, self.on_go.clone(), None),
-            None => name.when_some(fold.clone(), |el, f| {
+            None => name.when_some(fold, |el, f| {
                 el.on_click(move |_, window, cx| f(key, window, cx))
             }),
         };
-        let arrow = fold.map(|f| {
-            let id = ElementId::Name(format!("side-fold-{key}").into());
-            let (ah, on_arrow_hover) = motion::hover(id.clone(), window, cx);
-            div()
-                .id(id)
-                .flex_shrink_0()
-                .opacity(row_h)
-                .size(theme::r(22.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(theme::r_ctl())
-                .cursor_pointer()
-                .on_hover(on_arrow_hover)
-                .bg(theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, ah))
-                .on_click(move |_, window, cx| f(key, window, cx))
-                .child(
-                    svg()
-                        .path(if folded {
-                            assets::CHEVRON_RIGHT
-                        } else {
-                            assets::CHEVRON_DOWN
-                        })
-                        .size(theme::r(12.0))
-                        .text_color(theme::mix(pal.muted, pal.text, ah)),
-                )
-        });
+        let row_h = if self.holding() { 0.0 } else { row_h };
+        let arrow = self.arrow(key, row_h, window, cx);
         let menu = self.on_menu.clone().filter(|_| !hidden);
         let row = div()
             .id(row_id)
@@ -674,8 +767,8 @@ impl Sidebar {
                 })
             })
             .flex_shrink_0()
-            .h(theme::r(30.0))
-            .mt(theme::s12())
+            .h(theme::r(moves::HEAD_PX))
+            .mt(theme::r(moves::HEAD_OVER_PX))
             .flex()
             .items_center()
             .gap(theme::r(2.0))
@@ -699,8 +792,17 @@ impl Sidebar {
         if hidden {
             row.into_any_element()
         } else {
-            self.movable(row, head.key(), label, window, cx)
-                .into_any_element()
+            let drag = SideDrag {
+                key: head.key().into(),
+                title: label.into(),
+                lead: None,
+                indent: 0.0,
+                bookmarked: false,
+                names: true,
+                width: self.width - SIDE_PAD_L - SIDE_PAD_R,
+                palette: pal,
+            };
+            self.movable(row, drag).into_any_element()
         }
     }
 
@@ -714,24 +816,36 @@ impl Sidebar {
             lead,
             title,
             on,
-            picture,
+            bookmarked,
             faint,
             ..
         } = e;
-        let name = title.clone();
+        let picture = matches!(lead, Lead::Picture(_));
+        let drag = SideDrag {
+            key,
+            title: title.clone().into(),
+            lead: Some(lead.clone()),
+            indent: 0.0,
+            bookmarked,
+            names: false,
+            width: BARE_KEY_W,
+            palette: pal,
+        };
+        let lead = lead_of(&lead, &title, false, on, pal);
+        let quiet = self.menu_open || self.holding();
         let id = ElementId::Name(id.into());
         let (h, on_hover) = motion::hover(id.clone(), window, cx);
         let el = keyboard_target(div().id(id), pal, window)
             .flex_shrink_0()
             .w(theme::r(BARE_KEY_W))
-            .h(theme::r(BARE_KEY_H))
+            .h(theme::r(moves::BARE_PX))
             .flex()
             .items_center()
             .justify_center()
             .rounded(theme::r_row())
             .cursor_pointer()
             .on_hover(on_hover)
-            .when(!self.menu_open, |el| {
+            .when(!quiet, |el| {
                 el.tooltip(move |_, cx| tooltip_view(title.clone(), None, pal, cx))
             })
             .when(!on, |el| {
@@ -739,11 +853,7 @@ impl Sidebar {
             })
             .child(lead)
             .when(faint, |el| el.opacity(FAINT + (1.0 - FAINT) * h));
-        let el = if faint {
-            el
-        } else {
-            self.movable(el, &key, &name, window, cx)
-        };
+        let el = if faint { el } else { self.movable(el, drag) };
         match (on, picture) {
             // A picture you're in gets a ring; an icon you're in, a raised key.
             (true, true) => el.border(theme::r(1.5)).border_color(pal.text),
@@ -752,10 +862,58 @@ impl Sidebar {
         }
     }
 
+    /// A row or a key with what a click and a right-click on it do.
+    fn place_row(
+        &self,
+        group: &SideGroup,
+        row: &SideRow,
+        inside: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let faint = row.hidden || group.hidden;
+        let el = self.entry(
+            Entry {
+                id: format!("side-{}", row.key),
+                key: row.key.clone(),
+                lead: row.lead.clone(),
+                title: row.title.clone(),
+                depth: row.depth,
+                on: row.on,
+                bookmarked: row.bookmarked,
+                inside,
+                faint,
+            },
+            window,
+            cx,
+        );
+        if faint {
+            let back = match group.head.filter(|_| group.hidden) {
+                Some(h) => h.key().to_string(),
+                None => row.key.clone(),
+            };
+            return el
+                .when_some(self.on_unhide.clone(), |el, f| {
+                    el.on_click(move |_, window, cx| f(&back, window, cx))
+                })
+                .into_any_element();
+        }
+        let key = row.key.clone();
+        goes_to(el, row.address.clone(), self.on_go.clone(), None)
+            .when_some(self.on_menu.clone(), |el, f| {
+                el.on_mouse_down(MouseButton::Right, move |ev, window, cx| {
+                    cx.stop_propagation();
+                    f(Some(&key), ev, window, cx)
+                })
+            })
+            .into_any_element()
+    }
+
     fn divider(&self) -> AnyElement {
         div()
             .flex_shrink_0()
-            .my(theme::s4())
+            .mt(theme::s4())
+            .mb(theme::s8())
             .w(theme::r(26.0))
             .h(theme::r(1.0))
             .bg(self.palette.line)
@@ -768,13 +926,13 @@ struct Entry {
     id: String,
     /// Its key, which it's moved and hidden by.
     key: String,
-    lead: AnyElement,
+    lead: Lead,
     title: String,
     depth: usize,
     on: bool,
-    /// Its lead is a picture, so being in it shows as a ring.
-    picture: bool,
     bookmarked: bool,
+    /// Others are inside it, so it folds.
+    inside: bool,
     /// Hidden, and shown only while you look for what's hidden.
     faint: bool,
 }
@@ -787,7 +945,36 @@ impl RenderOnce for Sidebar {
         let mut add_project = self.on_add_project.take();
         let mut add_profile = self.on_add_profile.take();
 
-        for group in std::mem::take(&mut self.groups) {
+        let groups = std::mem::take(&mut self.groups);
+        // Everything one frame further on its way to where it stands now.
+        let held = self.moving.borrow().held().map(str::to_string);
+        let held = held.as_deref();
+        let now = moves::spots(&groups, &self.folded, names, held);
+        let off = self.moving.borrow_mut().step(&now, window, cx);
+        let settling = self.moving.borrow().settling().map(str::to_string);
+        let place = |row: AnyElement, key: &str| {
+            let Some(y) = off.get(key) else {
+                return row;
+            };
+            let el = div().relative().top(theme::r(*y)).w_full();
+            if settling.as_deref() != Some(key) {
+                return el.child(row).into_any_element();
+            }
+            // The one that was let go passes over the others on its way, and comes down.
+            let lifted = (y.abs() / moves::ROW_PX).min(1.0);
+            let face = div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(theme::r(moves::ROW_PX))
+                .rounded(theme::r_ctl())
+                .bg(pal.control.opacity(lifted));
+            let el = el.when(names && !crate::side::is_heading(key), |el| el.child(face));
+            deferred(el.child(div().relative().child(row))).into_any_element()
+        };
+
+        for (n, group) in groups.iter().enumerate() {
             let head = group.head;
             // The tour lights up Profiles and Library.
             let lit = head.and_then(|h| match h {
@@ -795,9 +982,6 @@ impl RenderOnce for Sidebar {
                 Head::Profiles => Some("profiles"),
                 Head::Library => Some("library"),
             });
-            // Folded, a group keeps the place you're in and its bookmarks. Without names
-            // there's no arrow to open it again, so everything shows.
-            let folded = names && head.is_some_and(|h| self.is_folded(h.fold_key()));
             if let Some(h) = head {
                 if names {
                     let add = match h {
@@ -805,78 +989,80 @@ impl RenderOnce for Sidebar {
                         Head::Profiles => add_profile.take().map(|f| (f, "New profile")),
                         Head::Library => None,
                     };
-                    let cap = self.caption(h, group.hidden, add, window, cx);
-                    rows.push(marked(lit, cap));
-                } else if !rows.is_empty() {
+                    let cap = if held == Some(h.key()) {
+                        div()
+                            .pt(theme::r(moves::HEAD_OVER_PX))
+                            .child(self.gap(h.key(), window))
+                            .into_any_element()
+                    } else {
+                        self.caption(h, group.hidden, add, window, cx)
+                    };
+                    let cap = div()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .w_full()
+                        .pb(theme::r(moves::GAP_PX))
+                        .child(marked(lit, cap))
+                        .into_any_element();
+                    rows.push(place(cap, h.key()));
+                } else if n > 0 {
                     rows.push(self.divider());
                 }
             }
-            for row in group.rows {
-                if folded && !row.on && !row.bookmarked && !row.hidden {
+            let shows = moves::showing(group, &self.folded, names, held);
+            for (i, (row, shown)) in group.rows.iter().zip(shows).enumerate() {
+                // Folding closes its room, and what's under it follows.
+                let open_id = ElementId::Name(format!("side-open-{}", row.key).into());
+                let open = motion::follow(open_id, shown, theme::T_OPEN_MS, window, cx);
+                if !shown && (open < 0.01 || held.is_some()) {
                     continue;
                 }
-                let picture = matches!(row.lead, Lead::Picture(_));
-                let lead = match &row.lead {
-                    Lead::Picture(p) => {
-                        self.thumb(p, &row.title, if names { THUMB_PX } else { BARE_THUMB_PX })
-                    }
-                    Lead::Icon(path) => self.icon(path, row.on),
-                };
-                let faint = row.hidden || group.hidden;
-                let el = self.entry(
-                    Entry {
-                        id: format!("side-{}", row.key),
-                        key: row.key.clone(),
-                        lead,
-                        title: row.title,
-                        depth: row.depth,
-                        on: row.on,
-                        picture,
-                        bookmarked: row.bookmarked,
-                        faint,
-                    },
-                    window,
-                    cx,
-                );
-                let back = if group.hidden {
-                    head.map_or_else(|| row.key.clone(), |h| h.key().to_string())
+                let (tall, gap) = if names {
+                    (moves::ROW_PX, moves::GAP_PX)
                 } else {
-                    row.key.clone()
+                    (moves::BARE_PX, moves::BARE_GAP_PX)
                 };
-                let el = if faint {
-                    el.when_some(self.on_unhide.clone(), |el, f| {
-                        el.on_click(move |_, window, cx| f(&back, window, cx))
+                let el = if held == Some(row.key.as_str()) {
+                    self.gap(&row.key, window)
+                } else {
+                    let inside = group.rows.get(i + 1).is_some_and(|r| r.depth > row.depth);
+                    self.place_row(group, row, inside, window, cx)
+                };
+                let along = held.is_some_and(|h| moves::goes_along(&groups, h, &row.key));
+                let folding = open < 0.999 && held.is_none();
+                let el = div()
+                    .flex()
+                    .flex_col()
+                    .flex_shrink_0()
+                    .w_full()
+                    .when(!names, |el| el.items_center())
+                    .when(folding, |el| {
+                        el.h(theme::r((tall + gap) * open))
+                            .overflow_hidden()
+                            .opacity(open)
                     })
-                } else {
-                    let key = row.key;
-                    goes_to(el, row.address, self.on_go.clone(), None).when_some(
-                        self.on_menu.clone(),
-                        |el, f| {
-                            el.on_mouse_down(MouseButton::Right, move |ev, window, cx| {
-                                cx.stop_propagation();
-                                f(Some(&key), ev, window, cx)
-                            })
-                        },
-                    )
-                };
-                rows.push(marked(lit, el.into_any_element()));
+                    .when(along, |el| el.opacity(ALONG))
+                    .pb(theme::r(gap))
+                    .child(marked(lit, el))
+                    .into_any_element();
+                rows.push(place(el, &row.key));
             }
         }
 
         // The foot: Settings, and hiding the names.
         let settings_on = self.settings_open;
         let gear = {
-            let lead = self.icon(assets::SETTINGS, settings_on);
             let el = self.entry(
                 Entry {
                     id: "side-settings".into(),
                     key: String::new(),
-                    lead,
+                    lead: Lead::Icon(assets::SETTINGS),
                     title: "Settings".into(),
                     depth: 0,
                     on: settings_on,
-                    picture: false,
                     bookmarked: false,
+                    inside: false,
                     faint: false,
                 },
                 window,
@@ -956,11 +1142,12 @@ impl RenderOnce for Sidebar {
                     f(ev, window, cx)
                 })
         });
-        let (left, blank, drop) = (
-            self.on_over.clone(),
+        let (blank, drop, moving) = (
             self.on_menu.clone(),
             self.on_drop.take(),
+            self.moving.clone(),
         );
+        let scroll = moving.borrow().scroll.clone();
         div()
             .id("side")
             .relative()
@@ -975,16 +1162,13 @@ impl RenderOnce for Sidebar {
             .flex()
             .flex_col()
             .when(!names, |el| el.items_center())
-            // Outside the sidebar nothing's marked, so letting go there moves nothing.
-            .when_some(left, |el, f| {
-                el.on_drag_move::<SideDrag>(move |ev, window, cx| {
-                    if !ev.bounds.contains(&ev.event.position) {
-                        f(None, window, cx)
+            .when_some(drop, |el, f| {
+                el.on_drop::<SideDrag>(move |d, window, cx| {
+                    let landing = moving.borrow_mut().let_go(window);
+                    if let Some(at) = landing {
+                        f(&d.key, &at, window, cx)
                     }
                 })
-            })
-            .when_some(drop, |el, f| {
-                el.on_drop::<SideDrag>(move |d, window, cx| f(&d.key, window, cx))
             })
             .when_some(blank, |el, f| {
                 el.on_mouse_down(MouseButton::Right, move |ev, window, cx| {
@@ -999,9 +1183,9 @@ impl RenderOnce for Sidebar {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .when(!names, |el| el.items_center().gap(theme::s4()))
-                    .when(names, |el| el.gap(theme::r(2.0)))
+                    .when(!names, |el| el.items_center())
                     .overflow_y_scroll()
+                    .track_scroll(&scroll)
                     .children(rows),
             )
             .children(done)
