@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -7,7 +8,7 @@ use gpui::{
     Window, prelude::FluentBuilder,
 };
 use gpui_component::input::InputState;
-use inline_core::{ImageInput, NewSaved, Note, NotePart, Saved, SavedKind, Target};
+use inline_core::{ImageInput, NewSaved, Note, NotePart, Profile, Saved, SavedKind, Target, Vault};
 
 use super::{ActivePage, MainWindow};
 use crate::components::saved::{
@@ -21,6 +22,7 @@ use crate::components::{
 };
 use crate::model::display_author;
 use crate::theme;
+use crate::thumbs::ThumbCache;
 
 #[derive(Default)]
 pub(super) struct SavedUi {
@@ -35,6 +37,16 @@ pub(super) struct SavedUi {
     entries: Vec<SavedEntryView>,
     confirm_remove: Option<String>,
     thumb_gen: u64,
+    /// What stands for each profile and project with pictures (`profile:ui`), best first.
+    covers: HashMap<String, Vec<PlaceCover>>,
+    covers_gen: u64,
+}
+
+/// A picture standing for a place: a copy for a card, and a smaller one for the sidebar.
+#[derive(Clone)]
+struct PlaceCover {
+    card: PathBuf,
+    small: PathBuf,
 }
 
 #[derive(Clone)]
@@ -144,6 +156,55 @@ impl SavedUi {
     pub(super) fn confirms(&self, id: &str) -> bool {
         self.confirm_remove.as_deref() == Some(id)
     }
+}
+
+/// How many of a place's newest pictures are looked at for its cover, and how many are kept.
+const COVER_FROM: usize = 24;
+const COVER_KEEP: usize = 6;
+
+/// The liveliest pictures first: at the size of a row a grey one says nothing.
+fn covers_now(
+    vault: &Vault,
+    thumbs: &ThumbCache,
+    profiles: &[Profile],
+    saved: &[Note],
+) -> HashMap<String, Vec<PlaceCover>> {
+    let mut found = vault.covers(profiles, saved);
+    for c in found.values_mut() {
+        c.pictures.truncate(COVER_FROM);
+    }
+    let all: Vec<PathBuf> = found.values().flat_map(|c| c.pictures.clone()).collect();
+    let small = thumbs.smaller().ensure_all(&all);
+    let picked: HashMap<String, Vec<PathBuf>> = found
+        .into_iter()
+        .map(|(place, c)| {
+            // One that couldn't be made smaller can't be drawn either.
+            let mut p: Vec<PathBuf> = c.pictures;
+            p.retain(|p| small.get(p).is_some_and(|s| s != p));
+            p.sort_by_key(|p| std::cmp::Reverse(crate::thumbs::colour(&small[p])));
+            let pairs = p.iter().map(|p| (p.as_path(), p.as_path()));
+            (place, crate::thumbs::different(pairs, COVER_KEEP))
+        })
+        .filter(|(_, p)| !p.is_empty())
+        .collect();
+    let cards: Vec<PathBuf> = picked
+        .values()
+        .flat_map(|p| p.iter().take(3).cloned())
+        .collect();
+    let cards = thumbs.ensure_all(&cards);
+    picked
+        .into_iter()
+        .map(|(place, p)| {
+            let covers = p
+                .into_iter()
+                .map(|p| PlaceCover {
+                    card: cards.get(&p).unwrap_or(&p).clone(),
+                    small: small.get(&p).unwrap_or(&p).clone(),
+                })
+                .collect();
+            (place, covers)
+        })
+        .collect()
 }
 
 impl MainWindow {
@@ -441,6 +502,7 @@ impl MainWindow {
 
     pub(super) fn refresh_saved_media(&mut self, cx: &mut Context<Self>) {
         self.rebuild_saved_entries();
+        self.find_covers(cx);
         if self.active_page == ActivePage::Gallery {
             self.ensure_gallery_thumbs(cx);
         } else if self.active_page == ActivePage::Saved {
@@ -538,8 +600,41 @@ impl MainWindow {
         (hero, about.into_iter().map(saved_tile).collect())
     }
 
-    /// Small copies of the newest pictures kept about a place, up to three, for its tile.
+    /// Finds what stands for each place and makes its small copies, off the window's thread.
+    pub(super) fn find_covers(&mut self, cx: &mut Context<Self>) {
+        self.saved.covers_gen += 1;
+        let generation = self.saved.covers_gen;
+        let (vault, thumbs) = (self.vault.clone(), self.thumbs.clone());
+        let (profiles, saved) = (self.profiles_cache.clone(), self.home.saved.clone());
+        cx.spawn(async move |this, cx| {
+            let covers = cx
+                .background_executor()
+                .spawn(async move { covers_now(&vault, &thumbs, &profiles, &saved) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.saved.covers_gen == generation {
+                    view.saved.covers = covers;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The small picture beside a place's name.
+    pub(super) fn place_lead(&self, target: &Target) -> Option<PathBuf> {
+        match self.saved.covers.get(&target.to_string()) {
+            Some(c) => c.first().map(|c| c.small.clone()),
+            None => self.place_pictures(target).into_iter().next(),
+        }
+    }
+
+    /// Small copies of the pictures that stand for a place, up to three, for its tile: its
+    /// references first. Until those are found, the newest kept about it.
     pub(super) fn place_pictures(&self, target: &Target) -> Vec<PathBuf> {
+        if let Some(c) = self.saved.covers.get(&target.to_string()) {
+            return c.iter().take(3).map(|c| c.card.clone()).collect();
+        }
         let mut about: Vec<&SavedEntryView> = self
             .saved
             .entries

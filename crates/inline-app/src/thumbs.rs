@@ -219,6 +219,35 @@ pub fn different<'a>(
     out
 }
 
+/// How much colour a picture has, from its small copy: about 0 for grey, 100 and more for a
+/// lively one (Hasler and Suesstrunk's measure). Read once; 0 for one that can't be read.
+pub fn colour(path: &Path) -> u32 {
+    static COLOURS: LazyLock<Mutex<HashMap<PathBuf, u32>>> = LazyLock::new(Mutex::default);
+    let known = || COLOURS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(c) = known().get(path) {
+        return *c;
+    }
+    let c = image::open(path).map_or(0, |i| colour_of(&i.thumbnail(64, 64).to_rgb8()));
+    known().insert(path.to_path_buf(), c);
+    c
+}
+
+fn colour_of(i: &image::RgbImage) -> u32 {
+    let n = f64::from(i.width() * i.height()).max(1.0);
+    let sides: Vec<(f64, f64)> = i
+        .pixels()
+        .map(|p| {
+            let [r, g, b] = p.0.map(f64::from);
+            (r - g, (r + g) / 2.0 - b)
+        })
+        .collect();
+    let mean = |f: fn(&(f64, f64)) -> f64| sides.iter().map(f).sum::<f64>() / n;
+    let (a, b) = (mean(|s| s.0), mean(|s| s.1));
+    let (aa, bb) = (mean(|s| s.0 * s.0), mean(|s| s.1 * s.1));
+    let spread = (aa - a * a + bb - b * b).max(0.0).sqrt();
+    (spread + 0.3 * (a * a + b * b).sqrt()) as u32
+}
+
 /// Videos get a still of their first frame instead of a scaled copy.
 const VIDEOS: [&str; 6] = ["mp4", "webm", "mov", "mkv", "avi", "m4v"];
 

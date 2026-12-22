@@ -871,7 +871,7 @@ impl MainWindow {
 
     /// Every place the sidebar can hold, in the order it starts in, headings among them.
     fn side_places(&self) -> Vec<SidePlace> {
-        let picture = |t: Target| Lead::Picture(self.place_pictures(&t).into_iter().next());
+        let picture = |t: Target| Lead::Picture(self.place_lead(&t));
         let place = |a: Address, title: String, lead: Lead| {
             a.place_key().map(|k| (k, Some((a, title, lead))))
         };

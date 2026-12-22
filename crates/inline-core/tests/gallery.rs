@@ -183,3 +183,32 @@ fn profile_line_lists_counts_and_ids_and_multi_get_returns_every_image() {
     assert_eq!(got[4].image.as_deref(), Some(PNG_B));
     assert!(got[4].text.contains("Part D Home"));
 }
+
+#[test]
+fn covers_come_from_references_never_dislikes_and_a_parent_borrows() {
+    let (tmp, v) = vault();
+    let liked = |p: &str, png: &[u8]| {
+        v.add_photo(p, true, ImageInput::Bytes(png.to_vec()), "Like this.")
+            .unwrap()
+    };
+    v.add_photo("ui", false, ImageInput::Bytes(PNG_A.to_vec()), "Not this.")
+        .unwrap();
+    v.new_profile("games", "Games.", None, &[]).unwrap();
+    v.new_profile("games/roblox", "Roblox.", None, &[]).unwrap();
+    let all = |v: &Vault| {
+        let names = v.profile_names().unwrap();
+        let profiles: Vec<_> = names.iter().map(|n| v.load(n).unwrap()).collect();
+        v.covers(&profiles, &v.saved_items())
+    };
+    assert!(all(&v).is_empty(), "a dislike never stands for a place");
+
+    liked("ui", PNG_B);
+    liked("games/roblox", PNG_A);
+    let found = all(&v);
+    assert_eq!(found["profile:ui"].pictures.len(), 1);
+    assert!(!found["profile:ui"].borrowed);
+    let games = &found["profile:games"];
+    assert!(games.borrowed);
+    assert_eq!(games.pictures, found["profile:games/roblox"].pictures);
+    drop(tmp);
+}

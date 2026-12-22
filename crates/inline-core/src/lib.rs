@@ -10,6 +10,7 @@ mod changes;
 mod clips;
 mod content_mark;
 pub mod copies;
+mod covers;
 pub mod crash;
 mod declined;
 mod error;
@@ -67,6 +68,7 @@ pub use boards::{
 };
 pub use clips::Clip;
 pub use content_mark::{ContentChange, ContentMark};
+pub use covers::Cover;
 pub use error::{Error, Result};
 pub use frontmatter::Doc;
 pub use gallery::{Photo, PhotoKind};

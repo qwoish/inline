@@ -900,6 +900,7 @@ impl MainWindow {
             }
         }
 
+        this.find_covers(cx);
         // Saved's small pictures load in the background once Inline has settled, so Saved
         // opens with every picture already there.
         cx.spawn(async move |this, cx| {
