@@ -93,6 +93,10 @@ pub struct AppSettings {
     pub note_hotkey: String,
     /// The note the Quick note is on, by id, and where its box stood, in screen pixels.
     pub quick_note: Option<String>,
+    /// The hotkeys that are off until you pick a key, by their setting.
+    pub hotkeys: std::collections::BTreeMap<String, String>,
+    /// Projects from before 0.16 were given their boards.
+    pub project_boards: bool,
     pub quick_at: Option<(i32, i32)>,
     pub appearance: Appearance,
     pub ui_scale: f32,
@@ -123,6 +127,8 @@ pub struct AppSettings {
     pub list_px: f32,
     /// How big a note reads, in px.
     pub note_size: f32,
+    /// Markdown's marks, such as # and **, show in a note while you write.
+    pub note_marks: bool,
     /// Profiles whose References show as a board rather than a grid (`profile:<name>`).
     pub boards_for: Vec<String>,
     /// For each board, when the newest thing an agent added was there while you looked, so
@@ -166,6 +172,8 @@ impl Default for AppSettings {
             record_hotkey: DEFAULT_RECORD_HOTKEY.to_string(),
             note_hotkey: DEFAULT_NOTE_HOTKEY.to_string(),
             quick_note: None,
+            hotkeys: Default::default(),
+            project_boards: false,
             quick_at: None,
             appearance: Appearance::FollowWindows,
             ui_scale: 1.0,
@@ -182,6 +190,7 @@ impl Default for AppSettings {
             bookmarks: Vec::new(),
             list_px: crate::theme::LIST_PX,
             note_size: crate::theme::READ_PX,
+            note_marks: false,
             boards_for: Vec::new(),
             boards_seen: Default::default(),
             tab: 0,
@@ -214,6 +223,9 @@ impl AppSettings {
                 on(crate::first_party::recorder::ID).then(|| self.record_hotkey.clone())
             }
             HotkeySlot::Note => Some(self.note_hotkey.clone()),
+            HotkeySlot::Pause if !on(crate::first_party::recorder::ID) => None,
+            HotkeySlot::Clipboard if !on(crate::first_party::clipboard_view::ID) => None,
+            _ => self.hotkeys.get(slot.setting()).cloned(),
         }
         .filter(|k| !k.trim().is_empty())
     }
@@ -225,6 +237,12 @@ impl AppSettings {
             HotkeySlot::Snip => self.snip_hotkey = key,
             HotkeySlot::Record => self.record_hotkey = key.unwrap_or_default(),
             HotkeySlot::Note => self.note_hotkey = key.unwrap_or_default(),
+            _ => {
+                self.hotkeys.remove(slot.setting());
+                if let Some(key) = key {
+                    self.hotkeys.insert(slot.setting().into(), key);
+                }
+            }
         }
     }
 
@@ -367,6 +385,7 @@ impl AppSettings {
         kept.tools_pinned = self.tools_pinned.clone();
         kept.list_px = self.list_px;
         kept.note_size = self.note_size;
+        kept.note_marks = self.note_marks;
         kept.boards_for = self.boards_for.clone();
         kept.boards_seen = self.boards_seen.clone();
         kept.place = self.place;
@@ -419,6 +438,7 @@ impl AppSettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Group {
     General,
+    Hotkeys,
     Capture,
     Notes,
     Agents,
@@ -428,8 +448,9 @@ pub enum Group {
 }
 
 impl Group {
-    pub const ALL: [Group; 7] = [
+    pub const ALL: [Group; 8] = [
         Group::General,
+        Group::Hotkeys,
         Group::Capture,
         Group::Notes,
         Group::Agents,
@@ -441,6 +462,7 @@ impl Group {
     pub fn label(self) -> &'static str {
         match self {
             Group::General => "General",
+            Group::Hotkeys => "Hotkeys",
             Group::Capture => "Capture",
             Group::Notes => "Notes",
             Group::Agents => "Agents",
@@ -481,13 +503,6 @@ const fn info(
 /// Every setting, in page order.
 pub const SETTINGS: &[SettingInfo] = &[
     info(
-        "hotkey",
-        Group::General,
-        "Hotkey",
-        "Shows or hides Inline from any app. Click it, then press any key or combination.",
-        "shortcut keyboard key open show hide",
-    ),
-    info(
         "start_at_login",
         Group::General,
         "Start at login",
@@ -516,25 +531,81 @@ pub const SETTINGS: &[SettingInfo] = &[
         "tour help start welcome guide introduction tutorial",
     ),
     info(
-        "snip_hotkey",
-        Group::Capture,
-        "Snip hotkey",
-        "Snips part of the screen. It goes to your clipboard, and to the Quick note if that's open or else to Quick capture.",
-        "screenshot shortcut keyboard key screen",
+        "hotkey",
+        Group::Hotkeys,
+        "Show or hide Inline",
+        "From any app. Click a key to change it, then press any key or combination.",
+        "shortcut keyboard open key hotkey",
     ),
     info(
-        "record_hotkey",
-        Group::Capture,
-        "Record hotkey",
-        "Starts recording your screen from any app, and stops it.",
-        "recorder video clip shortcut keyboard key",
+        "find_hotkey",
+        Group::Hotkeys,
+        "Go to anything",
+        "Brings Inline up with the search open.",
+        "search find open jump shortcut keyboard key hotkey",
     ),
     info(
         "note_hotkey",
-        Group::Capture,
-        "Quick note hotkey",
-        "Opens a small box to write in, over whatever you're doing. It's kept in Notes.",
-        "text box write jot shortcut keyboard key",
+        Group::Hotkeys,
+        "Quick note",
+        "A small box to write in, over whatever you're doing. It's kept in Notes.",
+        "text box write jot shortcut keyboard key hotkey",
+    ),
+    info(
+        "capture_hotkey",
+        Group::Hotkeys,
+        "Quick capture",
+        "Saves something for your agents, from any app.",
+        "save idea reference rule shortcut keyboard key hotkey",
+    ),
+    info(
+        "snip_hotkey",
+        Group::Hotkeys,
+        "Snip the screen",
+        "It goes to your clipboard, and to the Quick note if that's open or else to Quick capture.",
+        "screenshot picture shortcut keyboard key hotkey",
+    ),
+    info(
+        "record_hotkey",
+        Group::Hotkeys,
+        "Record the screen",
+        "Starts a recording, and stops it.",
+        "recorder video clip shortcut keyboard key hotkey",
+    ),
+    info(
+        "pause_hotkey",
+        Group::Hotkeys,
+        "Pause the recording",
+        "Holds a recording where it is, then goes on with it.",
+        "recorder video resume shortcut keyboard key hotkey",
+    ),
+    info(
+        "knock_hotkey",
+        Group::Hotkeys,
+        "Knock",
+        "Every agent, and what they're doing.",
+        "agents messages shortcut keyboard key hotkey",
+    ),
+    info(
+        "inbox_hotkey",
+        Group::Hotkeys,
+        "Inbox",
+        "What agents saved that waits for you.",
+        "accept decline waiting shortcut keyboard key hotkey",
+    ),
+    info(
+        "clipboard_hotkey",
+        Group::Hotkeys,
+        "Clipboard",
+        "What you copied lately.",
+        "copy paste history shortcut keyboard key hotkey",
+    ),
+    info(
+        "window_keys",
+        Group::Hotkeys,
+        "While you're in Inline",
+        "These always work.",
+        "shortcuts list keys tab ctrl shortcut keyboard key hotkey",
     ),
     info(
         "attach_copied",
@@ -549,6 +620,13 @@ pub const SETTINGS: &[SettingInfo] = &[
         "Note size",
         "How big a note's words read. A\u{2212} and A+ over a note change it too.",
         "font text size bigger smaller zoom read",
+    ),
+    info(
+        "note_marks",
+        Group::Notes,
+        "Formatting marks",
+        "Show # and ** in a note. Off, you see only how it looks.",
+        "markdown hashtag stars hide symbols",
     ),
     info(
         "claude_code",
@@ -727,6 +805,8 @@ mod tests {
             snip_hotkey: Some("F13".into()),
             record_hotkey: "Ctrl+Alt+F9".into(),
             note_hotkey: String::new(),
+            hotkeys: [("knock_hotkey".to_string(), "F14".to_string())].into(),
+            project_boards: true,
             quick_note: Some("01J".into()),
             quick_at: Some((-300, 40)),
             appearance: Appearance::Night,
@@ -744,6 +824,7 @@ mod tests {
             bookmarks: vec!["profile:ui".into()],
             list_px: 300.0,
             note_size: 19.0,
+            note_marks: true,
             boards_for: vec!["profile:ui".into()],
             boards_seen: [("ideas".to_string(), "2026-12-19T10:00:00Z".to_string())].into(),
             tab: 1,
@@ -768,6 +849,12 @@ mod tests {
         assert_eq!(loaded.snip_hotkey.as_deref(), Some("F13"));
         assert_eq!(loaded.record_hotkey, "Ctrl+Alt+F9");
         assert_eq!(loaded.hotkey_for(HotkeySlot::Note), None);
+        assert_eq!(loaded.hotkey_for(HotkeySlot::Knock).as_deref(), Some("F14"));
+        assert_eq!(loaded.hotkey_for(HotkeySlot::Inbox), None);
+        // Every hotkey has its row in Settings.
+        for slot in HotkeySlot::ALL {
+            assert!(SETTINGS.iter().any(|i| i.id == slot.setting()));
+        }
         assert_eq!(loaded.quick_at, Some((-300, 40)));
         assert_eq!(loaded.plugins_off, ["snip"]);
         assert_eq!((loaded.tab, loaded.tabs.len()), (1, 1));
@@ -1038,7 +1125,12 @@ mod old_files {
         assert_eq!(ids("Font"), ["note_size", "ui_scale"]);
         assert_eq!(
             ids("clipboard"),
-            ["snip_hotkey", "attach_copied", "plugins"]
+            [
+                "snip_hotkey",
+                "clipboard_hotkey",
+                "attach_copied",
+                "plugins"
+            ]
         );
         assert_eq!(ids("shortcut screen"), ["snip_hotkey", "record_hotkey"]);
         assert_eq!(ids("update"), ["updates", "copies"]);

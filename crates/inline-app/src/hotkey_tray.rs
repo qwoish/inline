@@ -39,10 +39,22 @@ pub enum HotkeySlot {
     Record,
     /// Shows or puts away the Quick note.
     Note,
+    /// Opens Quick capture.
+    Capture,
+    /// Pauses a recording, or goes on with it.
+    Pause,
+    /// Opens Go to anything.
+    Find,
+    /// Opens Knock's page.
+    Knock,
+    /// Opens the Inbox.
+    Inbox,
+    /// Opens the Clipboard's page.
+    Clipboard,
 }
 
 /// How many hotkeys there are.
-pub const SLOTS: usize = 4;
+pub const SLOTS: usize = 10;
 
 impl HotkeySlot {
     pub const ALL: [HotkeySlot; SLOTS] = [
@@ -50,7 +62,45 @@ impl HotkeySlot {
         HotkeySlot::Snip,
         HotkeySlot::Record,
         HotkeySlot::Note,
+        HotkeySlot::Capture,
+        HotkeySlot::Pause,
+        HotkeySlot::Find,
+        HotkeySlot::Knock,
+        HotkeySlot::Inbox,
+        HotkeySlot::Clipboard,
     ];
+
+    /// Its setting's id.
+    pub fn setting(self) -> &'static str {
+        match self {
+            HotkeySlot::Show => "hotkey",
+            HotkeySlot::Snip => "snip_hotkey",
+            HotkeySlot::Record => "record_hotkey",
+            HotkeySlot::Note => "note_hotkey",
+            HotkeySlot::Capture => "capture_hotkey",
+            HotkeySlot::Pause => "pause_hotkey",
+            HotkeySlot::Find => "find_hotkey",
+            HotkeySlot::Knock => "knock_hotkey",
+            HotkeySlot::Inbox => "inbox_hotkey",
+            HotkeySlot::Clipboard => "clipboard_hotkey",
+        }
+    }
+
+    /// What a key that has this does, after "already".
+    pub fn does(self) -> &'static str {
+        match self {
+            HotkeySlot::Show => "shows and hides Inline",
+            HotkeySlot::Snip => "snips your screen",
+            HotkeySlot::Record => "records your screen",
+            HotkeySlot::Note => "opens the Quick note",
+            HotkeySlot::Capture => "opens Quick capture",
+            HotkeySlot::Pause => "pauses a recording",
+            HotkeySlot::Find => "opens Go to anything",
+            HotkeySlot::Knock => "opens Knock",
+            HotkeySlot::Inbox => "opens the Inbox",
+            HotkeySlot::Clipboard => "opens the Clipboard",
+        }
+    }
 
     /// Its place in [`HotkeySlot::ALL`], for what's kept one per slot.
     pub fn index(self) -> usize {
@@ -608,6 +658,10 @@ mod tests {
         }
     }
 
+    fn only_show() -> [Option<String>; SLOTS] {
+        HotkeySlot::ALL.map(|s| (s == HotkeySlot::Show).then(|| RARE.into()))
+    }
+
     impl HotkeyBackend for SimulatedRegistry {
         fn register(&mut self, hk: HotKey) -> Result<(), HotkeyRegError> {
             SimulatedRegistry::register(self, hk)
@@ -624,7 +678,7 @@ mod tests {
         let backend = registry.clone();
         let (tx, _rx) = async_channel::unbounded();
         let handle = HotkeyTrayHandle::spawn_with_backend(
-            [Some(RARE.into()), None, None, None],
+            only_show(),
             ThreadOptions {
                 tray: false,
                 hotkeys: true,
@@ -657,7 +711,7 @@ mod tests {
         let backend = registry.clone();
         let (tx, _rx) = async_channel::unbounded();
         let handle = HotkeyTrayHandle::spawn_with_backend(
-            [Some(RARE.into()), None, None, None],
+            only_show(),
             ThreadOptions {
                 tray: false,
                 hotkeys: false,

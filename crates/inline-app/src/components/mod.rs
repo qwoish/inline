@@ -82,3 +82,8 @@ pub use tool_page::read_colour;
 pub use tool_page::{ToolMedia, ToolPage, ToolPart, ToolResult};
 pub use wall::{TileFace, TileMenuHandler, Viewer, Wall, WallTile};
 pub use written::{NotePaper, NoteTitle, PenBar, SpotHandler, Written, note_width};
+
+/// `Copy #7k2m`: the short id you give an agent to point it at this.
+pub fn copy_id_label(id: &str) -> gpui::SharedString {
+    format!("Copy {}", inline_core::short_code(id)).into()
+}

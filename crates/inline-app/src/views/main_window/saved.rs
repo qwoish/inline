@@ -1541,6 +1541,13 @@ impl MainWindow {
                 }),
             ));
         }
+        let code_of = id.clone();
+        primary_actions.push(
+            Button::new("copy-saved-id", crate::components::copy_id_label(&id), pal)
+                .keyboard()
+                .on_click(cx.listener(move |this, _, _, cx| this.copy_id(&code_of, cx)))
+                .into_any_element(),
+        );
         if !primary_actions.is_empty() {
             detail.push(saved_actions(primary_actions));
         }

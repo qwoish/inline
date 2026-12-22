@@ -14,7 +14,7 @@ use gpui::{
 use crate::assets;
 use crate::components::{GoHandler, GoMenuHandler, goes_to, keyboard_target, motion};
 use crate::tabs::Address;
-use crate::theme::{self, Palette, TextStyled};
+use crate::theme::{self, Palette, TextStyled, ThemeMode};
 
 /// What a tool's tile shows, so you pick it by what it does rather than by its name.
 #[derive(Debug, Clone, PartialEq)]
@@ -64,6 +64,12 @@ pub enum Thing {
         when: String,
         /// Up to three small copies of pictures kept about it.
         pictures: Vec<PathBuf>,
+    },
+    /// A profile inside the one you're on: its picture, going dark towards its name.
+    Inside {
+        title: String,
+        when: String,
+        picture: Option<PathBuf>,
     },
     Saved {
         title: String,
@@ -353,6 +359,93 @@ impl RenderOnce for ThingCard {
                             ),
                     )
             }
+            Thing::Inside {
+                title,
+                when,
+                picture,
+            } => {
+                // By day a card without a picture stays light, and its words dark.
+                let faded = picture.is_some() || pal.mode == ThemeMode::Night;
+                let words = if faded { theme::on_picture() } else { pal.text };
+                let letter = picture.is_none().then(|| {
+                    let first: String = title.chars().take(1).collect();
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .pb(theme::r(theme::INSIDE_PX * 0.45))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_size(theme::r(theme::INSIDE_LETTER_PX))
+                        .text_color(pal.muted.opacity(0.45))
+                        .child(SharedString::from(first.to_uppercase()))
+                });
+                shell
+                    .relative()
+                    .h(theme::r(theme::INSIDE_PX))
+                    .overflow_hidden()
+                    .rounded(theme::r_card())
+                    .bg(pal.surface_hi)
+                    .children(letter)
+                    .when_some(picture, |el, path| {
+                        el.child(
+                            img(path)
+                                .absolute()
+                                .inset_0()
+                                .size_full()
+                                .object_fit(ObjectFit::Cover),
+                        )
+                    })
+                    .when(faded, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .bg(theme::under_words())
+                                .opacity(1.0 - h * 0.18),
+                        )
+                    })
+                    .child(corners(pal.shell, theme::CARD_PX))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded(theme::r_card())
+                            .border(line)
+                            .border_color(theme::mix(words.opacity(0.1), words.opacity(0.28), h)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(theme::s16())
+                            .right(theme::s16())
+                            .bottom(theme::s12())
+                            .flex()
+                            .flex_col()
+                            .gap(theme::r(2.0))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .overflow_hidden()
+                                    .line_clamp(1)
+                                    .text_ellipsis()
+                                    .text_token(theme::LEAD_STRONG)
+                                    .text_color(words)
+                                    .child(SharedString::from(title)),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .overflow_hidden()
+                                    .line_clamp(2)
+                                    .text_ellipsis()
+                                    .text_token(theme::SMALL)
+                                    .text_color(words.opacity(0.82))
+                                    .child(SharedString::from(when)),
+                            ),
+                    )
+            }
             Thing::Saved {
                 title,
                 text,
@@ -623,7 +716,6 @@ fn tool_face(
 /// A picture that fills its box, with rounded corners. GPUI rounds the whole picture, not the
 /// part that shows, so the corners are drawn over it in the colour behind it.
 pub fn filled_picture(path: PathBuf, behind: Hsla, radius_px: f32, grey: bool) -> impl IntoElement {
-    let ring = theme::CORNER_RING_PX;
     div()
         .absolute()
         .inset_0()
@@ -634,14 +726,18 @@ pub fn filled_picture(path: PathBuf, behind: Hsla, radius_px: f32, grey: bool) -
                 .object_fit(ObjectFit::Cover)
                 .grayscale(grey),
         )
-        .child(
-            div()
-                .absolute()
-                .inset(theme::r(-ring))
-                .border(theme::r(ring))
-                .border_color(behind)
-                .rounded(theme::r(radius_px + ring)),
-        )
+        .child(corners(behind, radius_px))
+}
+
+/// Rounds what's under it, in the colour behind it.
+fn corners(behind: Hsla, radius_px: f32) -> impl IntoElement {
+    let ring = theme::CORNER_RING_PX;
+    div()
+        .absolute()
+        .inset(theme::r(-ring))
+        .border(theme::r(ring))
+        .border_color(behind)
+        .rounded(theme::r(radius_px + ring))
 }
 
 /// The parts of an edge-to-edge page, one under another.

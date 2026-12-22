@@ -612,6 +612,7 @@ impl MainWindow {
                 .collect::<Vec<_>>()
         });
         let img_path = photo.image_path.clone();
+        let code_of = photo.id.clone();
         Some(
             PhotoPanel::new(pal, photo, self.page.title.clone(), narrow)
                 .can_step(can_step)
@@ -638,6 +639,7 @@ impl MainWindow {
                     this.keyboard_focus = false;
                     this.open_selected_rule(cx);
                 }))
+                .on_copy_id(cx.listener(move |this, _, _, cx| this.copy_id(&code_of, cx)))
                 .on_toggle_move(cx.listener(|this, _, _, cx| {
                     this.gallery.move_picker_open = !this.gallery.move_picker_open;
                     cx.notify();

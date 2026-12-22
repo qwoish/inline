@@ -364,6 +364,15 @@ impl MainWindow {
         let Some(note) = self.notes.page.as_ref() else {
             return;
         };
+        // Only a letter is still edited part by part. A note is written on as one page: a
+        // second editor under it, never drawn, took the page's own writing for a conflict and
+        // then nothing let you leave the note.
+        if !note.letter {
+            if let Some(b) = self.notes.body.as_ref().filter(|b| b.id == note.id) {
+                b.input.update(cx, |s, cx| s.focus(window, cx));
+            }
+            return;
+        }
         let Some(expected) = inline_core::NotePartEdit::capture(
             note.parts.iter().map(|part| part.edit_key.clone()),
             index,
@@ -1157,6 +1166,15 @@ impl MainWindow {
                     this.keep_tabs();
                     cx.notify();
                 }));
+            if !p.letter {
+                bar = bar.on_marks(
+                    self.settings.note_marks,
+                    cx.listener(|this, on: &bool, _, cx| {
+                        this.set_note_marks(*on, cx);
+                        this.keep_tabs();
+                    }),
+                );
+            }
         }
         let more = Button::new("note-more", "\u{2026}", pal)
             .kind(ButtonKind::Quiet)

@@ -297,6 +297,8 @@ struct InboxRuleRow {
     by: String,
     text: String,
     is_proposed: bool,
+    stance: Option<crate::components::inbox::Stance>,
+    kind: inline_core::Kind,
 }
 
 pub type AppearanceSyncCallback = Rc<dyn Fn(ThemeMode, f32, &mut App) + 'static>;
@@ -355,6 +357,8 @@ pub struct MainWindow {
     /// Whether Home's Needs you list is expanded below the slim banner.
     inbox_open: bool,
     inbox_rules: std::collections::HashMap<String, Vec<InboxRuleRow>>,
+    /// Places whose things all show in the Inbox, past the first few.
+    inbox_all: std::collections::HashSet<String>,
     profiles_cache: Vec<inline_core::Profile>,
     plugin_view: usize,
     /// A plugin has something over the window (`Plugin::over`): it has the keys.
@@ -711,6 +715,7 @@ impl MainWindow {
             _focus_sub: focus_sub,
             inbox_open: opts.start_needs_expanded,
             inbox_rules: inbox_rules(&loaded_profiles),
+            inbox_all: Default::default(),
             profiles_cache: loaded_profiles,
             plugin_view: 0,
             plugin_over: false,
@@ -932,7 +937,18 @@ impl MainWindow {
             cx.background_executor()
                 .timer(Duration::from_millis(400))
                 .await;
-            let _ = this.update(cx, |view, cx| view.refresh_activity(cx));
+            let _ = this.update(cx, |view, cx| {
+                view.refresh_activity(cx);
+                // Projects from before boards came with them get one, once: a board you
+                // remove stays gone.
+                if !view.settings.project_boards {
+                    view.settings.project_boards = true;
+                    view.persist_settings();
+                    if view.vault.give_projects_boards() > 0 {
+                        view.reload_from_vault(cx);
+                    }
+                }
+            });
         })
         .detach();
 
@@ -1677,7 +1693,7 @@ impl MainWindow {
     }
 
     fn render_inbox(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
-        use crate::components::inbox::{InboxRow, inbox_panel};
+        use crate::components::inbox::{InboxLine, InboxRow, inbox_panel};
         let pal = self.theme_mode.palette();
         // What agents wrote to you comes first, newest first; Messages is at the foot.
         let mut said = self.message_inbox_rows(window, cx);
@@ -1687,16 +1703,47 @@ impl MainWindow {
             .is_some()
             .then(|| said.pop())
             .flatten();
-        let mut rows = said;
+        let mut rows: Vec<InboxLine> = said.into_iter().map(InboxLine::Row).collect();
         for item in &self.home.needs {
             if let NeedTarget::Rules(profile) = &item.target
                 && let Some(group) = self.inbox_rules.get(profile)
             {
-                for rule in group {
+                let together = group.len() > 1;
+                if together && let Some(first) = group.first() {
+                    let ids: Vec<String> = group.iter().map(|r| r.id.clone()).collect();
+                    rows.push(InboxLine::Group {
+                        title: first.profile_title.clone(),
+                        what: what_waits(group),
+                        button: (
+                            format!("Keep all {}", group.len()),
+                            Box::new(cx.listener(move |this, _, _, cx| {
+                                let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+                                let kept = this.vault.keep_these(&ids);
+                                this.finish_inbox_write(kept, cx);
+                            })),
+                        ),
+                    });
+                }
+                let most = if self.inbox_all.contains(profile) || group.len() <= INBOX_FEW + 1 {
+                    group.len()
+                } else {
+                    INBOX_FEW
+                };
+                for rule in &group[..most] {
                     let keep = rule.id.clone();
                     let second = rule.id.clone();
-                    rows.push(InboxRow {
-                        label: format!("{} · {}", rule.by, rule.profile_title),
+                    let kind = match rule.kind {
+                        inline_core::Kind::Rule => "",
+                        inline_core::Kind::Reference => "Reference · ",
+                        inline_core::Kind::Memory => "Memory · ",
+                    };
+                    rows.push(InboxLine::Row(InboxRow {
+                        stance: rule.stance,
+                        label: if together {
+                            format!("{kind}{}", rule.by)
+                        } else {
+                            format!("{kind}{} · {}", rule.by, rule.profile_title)
+                        },
                         text: rule.text.clone(),
                         extra: None,
                         buttons: vec![
@@ -1713,7 +1760,17 @@ impl MainWindow {
                                 })),
                             ),
                         ],
-                    });
+                    }));
+                }
+                if most < group.len() {
+                    let profile = profile.clone();
+                    rows.push(InboxLine::More(
+                        format!("Show {} more", group.len() - most),
+                        Box::new(cx.listener(move |this, _, _, cx| {
+                            this.inbox_all.insert(profile.clone());
+                            cx.notify();
+                        })),
+                    ));
                 }
                 continue;
             }
@@ -1793,7 +1850,8 @@ impl MainWindow {
                     .clone()
                     .map(|text| crate::components::saved::saved_text(text, pal))
             });
-            rows.push(InboxRow {
+            rows.push(InboxLine::Row(InboxRow {
+                stance: None,
                 label: item.heading.clone(),
                 text: if account {
                     item.strip_sentence.clone()
@@ -1802,11 +1860,11 @@ impl MainWindow {
                 },
                 buttons,
                 extra,
-            });
+            }));
         }
-        rows.extend(self.knock_inbox_row(cx));
-        rows.extend(self.plugin_inbox_rows(cx));
-        rows.extend(foot);
+        let rest = self.knock_inbox_row(cx).into_iter();
+        let rest = rest.chain(self.plugin_inbox_rows(cx)).chain(foot);
+        rows.extend(rest.map(InboxLine::Row));
         let pane = inbox_panel(pal, rows, window, cx);
         let placed = float_at(
             "inbox-float",
@@ -1842,6 +1900,38 @@ impl MainWindow {
                 );
             }
             Err(error) => self.push_toast(error.to_string(), None, None, cx),
+        }
+    }
+
+    /// Copies a thing's short id, for you to give an agent. A picture only you see is shared
+    /// then, or the agent couldn't open what you're pointing it at.
+    pub(super) fn copy_id(&mut self, id: &str, cx: &mut Context<Self>) {
+        let code = inline_core::short_code(id);
+        cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
+        let private = self
+            .vault
+            .find_note(id)
+            .is_ok_and(|n| n.saved_kind().is_some() && !n.is_shared());
+        if !private {
+            self.push_toast(
+                format!("Copied {code}. Paste it to any agent."),
+                None,
+                None,
+                cx,
+            );
+            return;
+        }
+        match self.vault.set_note_share(&format!("id:{id}"), true) {
+            Ok(saved) => {
+                self.reload_from_vault(cx);
+                self.push_toast(
+                    format!("Copied {code}. Agents can open this picture now."),
+                    saved.op.as_ref().map(|_| "Keep private".into()),
+                    saved.op,
+                    cx,
+                );
+            }
+            Err(e) => self.push_toast(e.to_string(), None, None, cx),
         }
     }
 
@@ -2088,6 +2178,7 @@ impl MainWindow {
             attach_copied: self.settings.attach_copied,
             notices: self.settings.notices,
             note_size: self.settings.note_size,
+            note_marks: self.settings.note_marks,
             appearance: self.settings.appearance,
             ui_scale: self.settings.ui_scale,
             sidebar_names: self.settings.sidebar_names,
@@ -2266,6 +2357,7 @@ impl MainWindow {
                 cx.set_global(capture_settings(&self.settings, &self.settings_path));
             }
             Change::Notices(on) => self.settings.notices = on,
+            Change::NoteMarks(on) => self.set_note_marks(on, cx),
             Change::NoteSize(px) => {
                 self.settings.note_size = px.clamp(theme::READ_MIN_PX, theme::READ_MAX_PX);
             }
@@ -3360,12 +3452,7 @@ impl MainWindow {
                     .is_some_and(|o| o.eq_ignore_ascii_case(&spec))
         });
         if let Some(other) = taken {
-            return Err(match other {
-                HotkeySlot::Show => format!("{spec} already shows and hides Inline."),
-                HotkeySlot::Snip => format!("{spec} is already your snip hotkey."),
-                HotkeySlot::Record => format!("{spec} already records your screen."),
-                HotkeySlot::Note => format!("{spec} already opens the Quick note."),
-            });
+            return Err(format!("{spec} already {}.", other.does()));
         }
         if let Some(ref h) = self.hotkey_handle {
             h.set(slot, Some(spec.clone()))?;
@@ -4278,7 +4365,12 @@ impl MainWindow {
         // The guide's words read in one narrow column; the other views keep the wide one.
         if self.active_page == ActivePage::Profile {
             let about = self.profile_about(window, cx);
-            let mut parts = vec![cover.into_any_element(), reading_column(body)];
+            let mut parts = vec![cover.into_any_element()];
+            let inside = self.profiles_inside(window, cx);
+            if !inside.is_empty() {
+                parts.push(guide_column(inside));
+            }
+            parts.push(reading_column(body));
             if !about.is_empty() {
                 parts.push(guide_column(about));
             }
@@ -5281,6 +5373,26 @@ impl VaultStamp {
     }
 }
 
+/// How many of one place's things show before "Show more".
+const INBOX_FEW: usize = 3;
+
+/// "8 rules, 2 references": what waits for one place.
+fn what_waits(group: &[InboxRuleRow]) -> String {
+    use inline_core::Kind;
+    [
+        (Kind::Rule, "rule", "rules"),
+        (Kind::Reference, "reference", "references"),
+        (Kind::Memory, "memory", "memories"),
+    ]
+    .iter()
+    .filter_map(|(kind, one, many)| {
+        let n = group.iter().filter(|r| r.kind == *kind).count();
+        (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }))
+    })
+    .collect::<Vec<_>>()
+    .join(", ")
+}
+
 fn inbox_row_count(
     needs: &[NeedItem],
     rules: &std::collections::HashMap<String, Vec<InboxRuleRow>>,
@@ -5307,7 +5419,12 @@ fn inbox_rules(
                     id: item.id.clone(),
                     profile_title: profile_title.clone(),
                     by: crate::model::display_author(item.doc.get_str("by")),
-                    text: item.text(),
+                    text: match item.kind {
+                        inline_core::Kind::Rule => item.text(),
+                        _ => item.title(),
+                    },
+                    stance: item.level().map(Into::into),
+                    kind: item.kind,
                     is_proposed: item.is_proposed(),
                 })
                 .collect();

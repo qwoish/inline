@@ -662,7 +662,8 @@ fn build_sections(
             .filter(|n| n != "main" && !n.contains('/'))
             .collect()
     } else {
-        profile.children.clone()
+        // The profiles inside this one are the pictures under its cover.
+        Vec::new()
     };
     let mut link_rows = Vec::new();
     for child_name in child_names {
@@ -1126,7 +1127,6 @@ mod tests {
                 "Never",
                 "Ask me first",
                 "References",
-                "Related profiles",
             ]
         );
         // Seeded rules read as part of setting Inline up; agent rules name the agent.

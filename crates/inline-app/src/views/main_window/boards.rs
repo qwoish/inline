@@ -414,6 +414,7 @@ impl MainWindow {
                     self.push_toast(e, None, None, cx);
                 }
             }
+            BoardEvent::CopyId(id) => self.copy_id(&id, cx),
             BoardEvent::Say(s) => self.push_toast(s, None, None, cx),
             BoardEvent::Refocus => self.focus_handle.focus(window),
         }

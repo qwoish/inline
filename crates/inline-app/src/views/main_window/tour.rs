@@ -494,7 +494,7 @@ impl MainWindow {
                 ))
                 // A key another app has does nothing here, so it isn't taught as if it did.
                 .body_opt(self.show_key_trouble().map(|e| tour::problem(pal, e)))
-                .note("Snip part of the screen and mark it up from the same place. Both keys can be changed in Settings › Capture.")
+                .note("Snip part of the screen and mark it up from the same place. Both keys can be changed in Settings › Hotkeys.")
                 .left(skip)
                 .right(back)
                 .right(next("Next")),

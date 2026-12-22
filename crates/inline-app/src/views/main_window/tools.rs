@@ -937,6 +937,7 @@ impl MainWindow {
     pub(super) fn knock_inbox_row(&self, cx: &mut Context<Self>) -> Option<InboxRow> {
         let line = self.tools.knock_waiting.clone()?;
         Some(InboxRow {
+            stance: None,
             label: "Knock's bar".into(),
             text: line,
             buttons: vec![(
@@ -1111,6 +1112,7 @@ impl MainWindow {
                 extra = extra.child(crate::components::saved::saved_text(text, pal));
             }
             rows.push(InboxRow {
+                stance: None,
                 label: if changed {
                     format!("{} changed since you kept it", p.name)
                 } else {

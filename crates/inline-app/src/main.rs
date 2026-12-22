@@ -791,6 +791,9 @@ fn main() {
                         };
                         quick.toggle(init, keep_quick.clone(), cx);
                     }
+                    AppEvent::HotkeyPressed(HotkeySlot::Pause) => {
+                        let _ = cx.update(first_party::recorder::pause_hotkey);
+                    }
                     AppEvent::SnipReady { start } => {
                         if let Some(cap_h) = capture_window {
                             let _ = cx.update(|cx| {
@@ -803,7 +806,7 @@ fn main() {
                     AppEvent::KeyRecorded { vk, mods } => {
                         on_main(main_window, cx, |m, _, cx| m.on_key_recorded(vk, mods, cx));
                     }
-                    AppEvent::TrayCapture => {
+                    AppEvent::TrayCapture | AppEvent::HotkeyPressed(HotkeySlot::Capture) => {
                         if let Some(cap_h) = capture_window {
                             let _ = cx.update(|cx| {
                                 with_capture(cap_h, cx, |c, window, cx| {
@@ -811,6 +814,12 @@ fn main() {
                                 })
                             });
                         }
+                    }
+                    AppEvent::HotkeyPressed(slot) => {
+                        place.show();
+                        on_main(main_window, cx, |m, window, cx| {
+                            m.hotkey_page(slot, window, cx)
+                        });
                     }
                     AppEvent::TrayOpen => place.show(),
                     AppEvent::TraySettings => {
@@ -928,6 +937,11 @@ fn follow_test_events(path: PathBuf, tx: async_channel::Sender<AppEvent>) {
                     "snip" => AppEvent::HotkeyPressed(HotkeySlot::Snip),
                     "record" => AppEvent::HotkeyPressed(HotkeySlot::Record),
                     "note" => AppEvent::HotkeyPressed(HotkeySlot::Note),
+                    "pause" => AppEvent::HotkeyPressed(HotkeySlot::Pause),
+                    "find" => AppEvent::HotkeyPressed(HotkeySlot::Find),
+                    "knock" => AppEvent::HotkeyPressed(HotkeySlot::Knock),
+                    "inbox" => AppEvent::HotkeyPressed(HotkeySlot::Inbox),
+                    "clipboard" => AppEvent::HotkeyPressed(HotkeySlot::Clipboard),
                     "open" => AppEvent::TrayOpen,
                     "capture" => AppEvent::TrayCapture,
                     "settings" => AppEvent::TraySettings,

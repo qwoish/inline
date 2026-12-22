@@ -231,7 +231,7 @@ impl MainWindow {
     }
 
     /// What a tab at this address is called.
-    fn title_of(&self, address: &Address) -> String {
+    pub(super) fn title_of(&self, address: &Address) -> String {
         let found = match address {
             Address::Note(id) => self
                 .notes
@@ -363,6 +363,11 @@ impl MainWindow {
         if self.edit_target.is_some() {
             self.save_edit(window, cx);
             if self.edit_target.is_some() {
+                // Never a click that does nothing: say what's in the way.
+                let said = self.edit_error.clone().unwrap_or_else(|| {
+                    "What you're editing changed somewhere else. Save or cancel it first.".into()
+                });
+                self.push_toast(said, None, None, cx);
                 return false;
             }
         }
@@ -377,6 +382,30 @@ impl MainWindow {
             self.push_toast(said.into(), None, None, cx);
         }
         unsaved.is_none()
+    }
+
+    /// A hotkey that brings Inline up on one of its pages.
+    pub fn hotkey_page(
+        &mut self,
+        slot: crate::hotkey_tray::HotkeySlot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::hotkey_tray::HotkeySlot;
+        match slot {
+            HotkeySlot::Find => self.open_go("", false, window, cx),
+            HotkeySlot::Knock => self.go_to(&Address::Messages, How::Here, window, cx),
+            HotkeySlot::Clipboard => {
+                let at = Address::Plugin(crate::first_party::clipboard_view::ID.into());
+                self.go_to(&at, How::Here, window, cx);
+            }
+            HotkeySlot::Inbox => {
+                self.close_floats();
+                self.inbox_open = true;
+                cx.notify();
+            }
+            _ => {}
+        }
     }
 
     pub(super) fn go_to(

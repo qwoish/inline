@@ -694,6 +694,12 @@ pub fn place_height() -> Rems {
     r(PLACE_PX)
 }
 pub const PLACE_PX: f32 = 130.0;
+/// A profile inside the one you're on: its card's height, how narrow it gets, the room
+/// between two, and the letter that stands in for a picture.
+pub const INSIDE_PX: f32 = 168.0;
+pub const INSIDE_MIN_W_PX: f32 = 230.0;
+pub const INSIDE_GAP_PX: f32 = 14.0;
+pub const INSIDE_LETTER_PX: f32 = 72.0;
 /// The narrowest a place's tile gets on Home.
 pub const PLACE_MIN_W_PX: f32 = 280.0;
 /// A sheet of paper's one round corner.

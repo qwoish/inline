@@ -170,6 +170,53 @@ impl MainWindow {
         .into_any_element()
     }
 
+    /// The profiles inside the one you're on, each with its picture.
+    pub(super) fn profiles_inside(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let own = format!("{}/", self.page.profile_name);
+        let pal = self.theme_mode.palette();
+        let cells: Vec<AnyElement> = self
+            .profiles_cache
+            .iter()
+            .filter(|p| p.name.strip_prefix(&own).is_some_and(|n| !n.contains('/')))
+            .map(|p| {
+                let place = Target::Profile(p.name.clone());
+                ThingCard::new(
+                    pal,
+                    format!("inside-{}", p.name),
+                    Address::Profile(p.name.clone(), Default::default()),
+                    Thing::Inside {
+                        title: p.title(),
+                        when: p.when(),
+                        picture: self.place_pictures(&place).into_iter().next(),
+                    },
+                )
+                .on_go(self.go_handler(cx))
+                .on_menu(self.go_menu_handler(cx))
+                .into_any_element()
+            })
+            .collect();
+        if cells.is_empty() {
+            return Vec::new();
+        }
+        let row = crate::components::things::grid(
+            cells,
+            theme::INSIDE_MIN_W_PX,
+            crate::components::guide_width(window),
+            theme::INSIDE_GAP_PX,
+            false,
+        );
+        vec![crate::components::guide_part(
+            format!("Inside {}", self.page.title),
+            None,
+            pal,
+            row,
+        )]
+    }
+
     pub(super) fn render_home(&self, cx: &mut Context<Self>) -> HomePage {
         let recent = left_off(&self.recent)
             .into_iter()

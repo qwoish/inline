@@ -101,6 +101,7 @@ pub struct PhotoPanel {
     on_close: Option<ClickHandler>,
     on_open_image: Option<ClickHandler>,
     on_open_rule: Option<ClickHandler>,
+    on_copy_id: Option<ClickHandler>,
     on_toggle_move: Option<ClickHandler>,
     on_move_to: Option<StrHandler>,
     on_remove: Option<ClickHandler>,
@@ -135,6 +136,7 @@ impl PhotoPanel {
             on_close: None,
             on_open_image: None,
             on_open_rule: None,
+            on_copy_id: None,
             on_toggle_move: None,
             on_move_to: None,
             on_remove: None,
@@ -166,6 +168,7 @@ impl PhotoPanel {
     panel_handler!(on_close);
     panel_handler!(on_open_image);
     panel_handler!(on_open_rule);
+    panel_handler!(on_copy_id);
     panel_handler!(on_toggle_move);
     panel_handler!(on_remove);
 }
@@ -297,6 +300,15 @@ impl RenderOnce for PhotoPanel {
             .items_center()
             .gap(theme::s8())
             .child(Button::new("photo-open-rule", open_label, pal).on_click_opt(self.on_open_rule))
+            .child(
+                Button::new(
+                    "photo-copy-id",
+                    crate::components::copy_id_label(&photo.id),
+                    pal,
+                )
+                .kind(ButtonKind::Quiet)
+                .on_click_opt(self.on_copy_id),
+            )
             .child(
                 Button::new("photo-move", "Move to\u{2026}", pal)
                     .kind(ButtonKind::Quiet)

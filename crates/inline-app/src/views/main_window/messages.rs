@@ -141,11 +141,30 @@ impl MainWindow {
     }
 
     /// Reads messages and previews again, and puts new previews on their boards.
+    /// Opens what agents asked to show, each in a tab behind the one you're on.
+    fn open_for_agents(&mut self, cx: &mut Context<Self>) {
+        for s in self.vault.take_shown() {
+            let Some(address) = crate::tabs::Address::parse(&s.at) else {
+                continue;
+            };
+            let title = self.title_of(&address);
+            self.shell.tabs.open(address, &title, false);
+            self.keep_tabs();
+            self.push_toast(
+                format!("{} opened a tab for you: {title}.", s.by),
+                None,
+                None,
+                cx,
+            );
+        }
+    }
+
     pub(super) fn refresh_activity(&mut self, cx: &mut Context<Self>) {
         let placed = self.vault.place_previews().unwrap_or(0);
         if placed > 0 {
             self.reload_boards(cx);
         }
+        self.open_for_agents(cx);
         let m = &mut self.messages;
         m.convs = self.vault.conversations();
         m.previews = self
@@ -298,6 +317,7 @@ impl MainWindow {
             );
             if let Some(p) = m.preview.clone() {
                 rows.push(InboxRow {
+                    stance: None,
                     label,
                     text: m.text.clone(),
                     buttons: vec![
@@ -377,6 +397,7 @@ impl MainWindow {
                             ),
                     );
                 rows.push(InboxRow {
+                    stance: None,
                     label,
                     text: m.text.clone(),
                     buttons: Vec::new(),
@@ -386,6 +407,7 @@ impl MainWindow {
             }
             let reply = id.clone();
             rows.push(InboxRow {
+                stance: None,
                 label,
                 text: m.text.clone(),
                 buttons: vec![
@@ -412,6 +434,7 @@ impl MainWindow {
         if !o.working.is_empty() || !o.earlier.is_empty() {
             let text = "Who's working, and who worked earlier.".to_string();
             rows.push(InboxRow {
+                stance: None,
                 label: "Knock".into(),
                 text,
                 buttons: vec![(

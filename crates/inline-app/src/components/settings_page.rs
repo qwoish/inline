@@ -60,6 +60,7 @@ pub enum Change {
     AttachCopied(bool),
     Notices(bool),
     NoteSize(f32),
+    NoteMarks(bool),
     KeepDays(u32),
     EarlierAfter(u32),
     Motion(Motion),
@@ -113,6 +114,7 @@ pub struct SettingsViewData {
     pub attach_copied: bool,
     pub notices: bool,
     pub note_size: f32,
+    pub note_marks: bool,
     pub appearance: Appearance,
     pub ui_scale: f32,
     pub sidebar_names: bool,
@@ -684,13 +686,9 @@ impl RenderOnce for SettingsPage {
             let mut sentence = info.sentence.to_string();
             let mut extra: Option<AnyElement> = None;
             let control: AnyElement = match info.id {
-                "hotkey" | "snip_hotkey" | "record_hotkey" | "note_hotkey" => {
-                    let slot = match info.id {
-                        "hotkey" => HotkeySlot::Show,
-                        "snip_hotkey" => HotkeySlot::Snip,
-                        "note_hotkey" => HotkeySlot::Note,
-                        _ => HotkeySlot::Record,
-                    };
+                "window_keys" => window_keys(pal, window),
+                id if slot_of(id).is_some() => {
+                    let slot = slot_of(id).unwrap_or(HotkeySlot::Show);
                     let recording = d.recording == Some(slot);
                     let value = d.hotkeys[slot.index()].clone();
                     let note = d.hotkey_notes[slot.index()].clone();
@@ -749,6 +747,13 @@ impl RenderOnce for SettingsPage {
                     Change::AttachCopied,
                 ),
                 "notices" => off_on("set-notices", pal, d.notices, on.clone(), Change::Notices),
+                "note_marks" => off_on(
+                    "set-marks",
+                    pal,
+                    d.note_marks,
+                    on.clone(),
+                    Change::NoteMarks,
+                ),
                 "note_size" => {
                     let now = d.note_size;
                     choice(
@@ -1284,6 +1289,42 @@ fn setting(
         .into_any_element()
 }
 
+fn slot_of(setting: &str) -> Option<HotkeySlot> {
+    HotkeySlot::ALL.into_iter().find(|s| s.setting() == setting)
+}
+
+/// The keys that work inside Inline's window (shell.rs `shell_key`), to look up.
+const WINDOW_KEYS: [(&str, &str); 7] = [
+    ("Go to anything", "Ctrl+K"),
+    ("Run a plugin", "Ctrl+P"),
+    ("New tab", "Ctrl+T"),
+    ("Close the tab", "Ctrl+W"),
+    ("Next tab", "Ctrl+Tab"),
+    ("Tab before", "Ctrl+Shift+Tab"),
+    ("Hide the sidebar's names", "Ctrl+\\"),
+];
+
+fn window_keys(pal: Palette, window: &mut Window) -> AnyElement {
+    let line = theme::hairline(window);
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .children(WINDOW_KEYS.iter().enumerate().map(|(i, (what, key))| {
+            div()
+                .w_full()
+                .py(theme::s8())
+                .flex()
+                .justify_between()
+                .gap(theme::s16())
+                .text_token(theme::SMALL_MEDIUM)
+                .when(i > 0, |el| el.border_t(line).border_color(pal.line))
+                .child(div().text_color(pal.text).child(*what))
+                .child(div().text_color(pal.muted).child(*key))
+        }))
+        .into_any_element()
+}
+
 struct HotkeyControl {
     slot: HotkeySlot,
     value: Option<String>,
@@ -1298,12 +1339,7 @@ struct HotkeyControl {
 /// `Cancel` while listening and `Turn off` for an optional hotkey, then one sentence under it
 /// when there's something to say.
 fn hotkey_control(c: HotkeyControl, pal: Palette, window: &mut Window, cx: &mut App) -> AnyElement {
-    let id = match c.slot {
-        HotkeySlot::Show => "set-hotkey",
-        HotkeySlot::Snip => "set-snip-hotkey",
-        HotkeySlot::Record => "set-record-hotkey",
-        HotkeySlot::Note => "set-note-hotkey",
-    };
+    let id = c.slot.setting();
     let (h, on_hover) = motion::hover(id, window, cx);
     let line = theme::hairline(window);
     let slot = c.slot;

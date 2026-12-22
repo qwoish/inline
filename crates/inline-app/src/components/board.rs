@@ -207,6 +207,8 @@ pub enum BoardEvent {
     /// Open a video in the user's own player.
     Play(PathBuf),
     Say(String),
+    /// Copy this thing's short id.
+    CopyId(String),
     /// Writing on the board ended: the window takes the keys back.
     Refocus,
 }
@@ -286,6 +288,7 @@ enum Act {
     Frame,
     Words,
     Flip,
+    CopyId,
     Remove,
 }
 
@@ -2001,6 +2004,9 @@ impl BoardView {
                     }
                     _ => {}
                 }
+                if let Some(of) = n.item.as_ref().or(n.preview.as_ref()) {
+                    out.push((Act::CopyId, super::copy_id_label(of).to_string()));
+                }
                 out.push((Act::Remove, "Remove".into()));
                 out
             }
@@ -2028,6 +2034,11 @@ impl BoardView {
             Act::Open | Act::Browser => {
                 if let Some(id) = one {
                     self.open(&id, cx);
+                }
+            }
+            Act::CopyId => {
+                if let Some(of) = node.and_then(|n| n.item.or(n.preview)) {
+                    cx.emit(BoardEvent::CopyId(of));
                 }
             }
             Act::Frame => self.put_in_frame(window, cx),
@@ -3690,7 +3701,7 @@ impl BoardView {
         // About how wide it is: each button's words and padding.
         let wide = acts
             .iter()
-            .map(|(_, l)| l.chars().count() as f32 * 7.4 + 24.0)
+            .map(|(_, l)| l.chars().count() as f32 * 7.4 + 34.0)
             .sum::<f32>()
             * unit
             + 12.0;

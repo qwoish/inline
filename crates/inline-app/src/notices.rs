@@ -41,7 +41,9 @@ fn item_news(vault: &Vault, p: &Profile, item: &Item, place: &str) -> News {
     let what = match (item.kind, item.level()) {
         (Kind::Rule, Some(inline_core::Level::Avoid)) => "New dislike",
         (Kind::Rule, Some(inline_core::Level::Prefer)) => "New like",
-        (Kind::Rule, _) => "New rule",
+        (Kind::Rule, Some(inline_core::Level::Never)) => "New \u{201c}never\u{201d}",
+        (Kind::Rule, Some(inline_core::Level::Always)) => "New \u{201c}always\u{201d}",
+        (Kind::Rule, None) => "New rule",
         (Kind::Reference, _) => "New reference",
         (Kind::Memory, _) => "New memory",
     };

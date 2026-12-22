@@ -59,7 +59,7 @@ the others. Bookmark it and it becomes a wide cover at the top of its group: fol
 
 ## The Quick note
 
-`Ctrl+Alt+N` opens a small box over whatever you're doing (Settings › Capture changes the key). Write in it, click other
+`Ctrl+Alt+N` opens a small box over whatever you're doing (Settings › Hotkeys changes the key). Write in it, click other
 things, and it stays on top. It's kept in Notes as you type. The same key, Esc or × puts it away; **Start a new one** begins
 another and leaves this one in Notes.
 
@@ -67,7 +67,13 @@ Press Inline's Snip hotkey and the screen stops: drag over a part, click a windo
 leaves it. The snip goes to your clipboard, and while the Quick note is up it also lands where you're writing:
 `I don't like this text "image.png"`. **Copy all** gives the text with each picture's place on your PC, ready to paste to an
 agent that runs here. With the note away the snip goes to Quick capture instead. The Snip hotkey is off until you pick a key in
-Settings › Capture.
+Settings › Hotkeys, where every other hotkey is too: Go to anything, Quick capture, Knock, the Inbox, the Clipboard and pausing
+a recording. The keys that work inside Inline are listed under them.
+
+## Notes
+
+A note shows what you wrote without Markdown's marks: bold is bold and a heading is big, with no `#` or `**`. The eye in the
+bar above the page shows the marks again, and Settings › Notes keeps them that way.
 
 ## Connect your AI tools
 
@@ -93,9 +99,15 @@ From then on:
 
 - **What an agent saves** comes to you as a Windows notification with **Accept** and **Decline**; the agent doesn't ask in the
   chat. Not at your PC? It waits in the Inbox. What you decline is gone, and agents can't save it again unless you say it
-  yourself. Several at once are one notification. Settings › Agents › "Tell me when an agent saves something" turns them off.
+  yourself. Several at once are one notification. The Inbox says **Do** or **Don't** on each and groups them by where they go;
+  **Keep all** takes a whole group. Settings › Agents › "Tell me when an agent saves something" turns them off.
 - **In a folder Inline doesn't know,** the agent asks once whether to make it a project. Say yes and it fills in what the
   project is for; say no, or nothing, and it isn't asked again. `inl project draft <folder>` makes it one later.
+- **A new project comes with a board**, with frames for references, designs, work in progress and documents. Agents put what
+  they want you to see there, and can open a tab for you behind the one you're on (`inl show board:<name>`).
+- **Anything has a short id**, such as `#7k2m`. A picture's **Copy #7k2m** button, on a board or opened, copies it; tell an
+  agent "use #7k2m for the loading screen" and it opens that one. Copying a private picture's id shares it, and **Keep
+  private** takes that back.
 - **A project's own notes** (`knowledge\`, or an older `HANDOFF.md`) are named at the start of each chat, with a word when one
   has grown too long or fallen behind. After Claude Code compacts a chat, it's told to read them again.
 
@@ -109,7 +121,7 @@ They're under Plugins; Settings › Plugins turns each off.
 - **Unmade with AI:** drop pictures on it to take the hidden "made with AI" label out. The clean copy is saved beside the
   original as `name clean.png`, and a click on the picture copies it.
 - **Recorder:** records a display into `Videos\Inline`, and Saved › Recordings shows the clips. `Ctrl+Alt+R` starts and
-  stops it from anywhere (Settings › Capture changes that). Pick the frame rate, a countdown, whose sound it takes and
+  stops it from anywhere (Settings › Hotkeys changes that). Pick the frame rate, a countdown, whose sound it takes and
   which apps it leaves out. While it records, a small timer stands in the screen's corner that the video doesn't show:
   point at it to pause, stop or change any of that.
 

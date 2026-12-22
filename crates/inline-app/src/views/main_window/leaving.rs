@@ -138,7 +138,7 @@ impl MainWindow {
         self.hotkey_notes[crate::hotkey_tray::HotkeySlot::Show.index()]
             .as_ref()
             .filter(|n| n.error)
-            .map(|n| format!("{} Pick another in Settings › Capture.", n.text))
+            .map(|n| format!("{} Pick another in Settings › Hotkeys.", n.text))
     }
 
     /// `Quit anyway` was picked in a message, rather than `Undo`.
