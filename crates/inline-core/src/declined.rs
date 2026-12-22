@@ -94,6 +94,26 @@ impl Vault {
         Ok(())
     }
 
+    /// Has an agent say that a rule is for every project before it goes into a profile. One about
+    /// a single game would steer every other game after it. The user isn't asked.
+    pub fn only_for_every_project(&self, said: Option<bool>) -> Result<()> {
+        const THERE: &str = "that project's knowledge/DECISIONS.md, or LOOK.md when it's about how \
+             things look, with the user's words";
+        match said {
+            _ if is_the_user(self.agent()) => Ok(()),
+            Some(true) => Ok(()),
+            Some(false) => Err(Error::Invalid(format!(
+                "Not saved: a profile is for every project of its kind, and this is about one. \
+                 Write it in {THERE}."
+            ))),
+            None => Err(Error::Invalid(format!(
+                "Not saved yet. A profile is for every project of its kind: would this still be \
+                 right in a completely different one, in another style? If so, say it again with \
+                 every_project (--every-project). If it's about this project, write it in {THERE}."
+            ))),
+        }
+    }
+
     /// Takes away something an agent saved: the user doesn't want it. Undo brings it back.
     pub fn decline(&self, id: &str) -> Result<Saved> {
         let item = self.find_item(id)?;
@@ -119,6 +139,50 @@ mod tests {
             user_said: said.map(str::to_string),
             screenshot: None,
         }
+    }
+
+    #[test]
+    fn a_rule_about_one_project_stays_out_of_the_profiles() {
+        let tmp = tempfile::tempdir().expect("folder");
+        let you = Vault::open(tmp.path()).expect("vault").with_agent("app");
+        let agent = you.clone().with_agent("claude-code");
+        let said = |v| match agent.only_for_every_project(v) {
+            Err(Error::Invalid(m)) => m,
+            other => panic!("{other:?}"),
+        };
+        assert!(said(None).contains("completely different"));
+        assert!(said(Some(false)).contains("DECISIONS.md"));
+        assert!(agent.only_for_every_project(Some(true)).is_ok());
+        assert!(you.only_for_every_project(None).is_ok());
+    }
+
+    /// A rule saved in one profile and moved to another by hand: Undo in the review once said
+    /// it was done while the rule stayed.
+    #[test]
+    fn declining_finds_a_rule_that_was_moved() {
+        let tmp = tempfile::tempdir().expect("folder");
+        let you = Vault::open(tmp.path()).expect("vault").with_agent("app");
+        for name in ["me", "3d"] {
+            // They may be there from the start.
+            let _ = you.new_profile(name, "always", None, &[]);
+        }
+        let agent = you.clone().with_agent("claude-code");
+        let mut one = rule("Only build weapons from references.", Some("a rule"));
+        one.profile = "me".into();
+        let saved = agent.add_rule(one).expect("saved");
+        let from = std::path::PathBuf::from(&saved.path);
+        let to = you.root().join("profiles/3d/rules");
+        fs::create_dir_all(&to).expect("folder");
+        let to = to.join(from.file_name().expect("name"));
+        fs::rename(&from, &to).expect("moved");
+
+        // Undoing the save can't be done any more, and says so.
+        assert!(matches!(you.undo(Some(&saved.id)), Err(Error::Conflict(_))));
+        assert!(to.exists());
+        let gone = you.decline(&saved.id).expect("declined");
+        assert!(!to.exists() && gone.message.contains("3"));
+        you.undo(gone.op.as_deref()).expect("back");
+        assert!(to.exists());
     }
 
     #[test]

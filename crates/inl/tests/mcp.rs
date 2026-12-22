@@ -286,6 +286,7 @@ fn start_load_profile_add_rule_over_stdio() {
             "text": "No tall pills with small text inside.",
             "why": "Tags read as buttons.",
             "user_said": "I don't like how the tags look",
+            "every_project": true,
             "screenshot": PNG_B64
         }),
     );
@@ -322,6 +323,7 @@ fn start_load_profile_add_rule_over_stdio() {
             "level": "prefer",
             "text": "Big calm profile cards.",
             "user_said": "I like big calm cards",
+            "every_project": true,
             "screenshot": PNG_B64
         }),
     );
@@ -350,10 +352,27 @@ fn start_load_profile_add_rule_over_stdio() {
     assert_eq!(images[0]["data"], PNG_B64);
     assert_eq!(images[1]["data"], PNG_B64);
 
+    // One about a single project isn't saved in a profile, and the answer says where it goes.
+    for said in [json!(null), json!(false)] {
+        let niche = c.call(
+            "add_rule",
+            json!({
+                "profile": "ui",
+                "level": "always",
+                "text": "Only build mechs when a reference came first.",
+                "user_said": "thats a rule",
+                "every_project": said
+            }),
+        );
+        assert_eq!(niche["isError"], json!(true));
+        assert!(text(&niche).contains("knowledge/DECISIONS.md"), "{niche}");
+    }
+    assert!(!text(&c.call("load_profile", json!({"name": "ui"}))).contains("mechs"));
+
     // A rule the agent thought up itself waits for review.
     let idea = c.call(
         "add_rule",
-        json!({"profile": "ui", "level": "prefer", "text": "Prefer 8 px spacing."}),
+        json!({"profile": "ui", "level": "prefer", "text": "Prefer 8 px spacing.", "every_project": true}),
     );
     assert!(text(&idea).starts_with("Proposed a like for UI."));
     assert!(!text(&c.call("load_profile", json!({"name": "ui"}))).contains("8 px spacing"));
@@ -364,7 +383,7 @@ fn start_load_profile_add_rule_over_stdio() {
         .collect();
     let refused = c.call(
         "add_rule",
-        json!({"profile": "main", "level": "always", "text": format!("Use AKIA{}", &fake[..16]), "user_said": "x"}),
+        json!({"profile": "main", "level": "always", "text": format!("Use AKIA{}", &fake[..16]), "user_said": "x", "every_project": true}),
     );
     assert_eq!(refused["isError"], json!(true));
     assert!(text(&refused).contains("AWS key"));

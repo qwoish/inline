@@ -377,11 +377,17 @@ enum RuleCmd {
         /// An image file of the specific part.
         #[arg(long)]
         screenshot: Option<PathBuf>,
+        /// It would still be right in a completely different project of this kind. What's about
+        /// one project goes in that project's knowledge/DECISIONS.md or LOOK.md.
+        #[arg(long = "every-project")]
+        every_project: bool,
     },
     /// Approve a proposed rule, so agents see it.
     Keep { id: String },
     /// Drop a proposed rule and its screenshot. `inl undo` can bring it back.
     Discard { id: String },
+    /// Take a rule out of its profile, when the user asked for that. `inl undo` brings it back.
+    Remove { id: String },
 }
 
 #[derive(Subcommand)]
@@ -886,9 +892,12 @@ fn run(cli: Cli) -> Result<i32, Error> {
                     why,
                     user_said,
                     screenshot,
+                    every_project,
                 },
         } => {
-            let saved = open()?.add_rule(AddRule {
+            let vault = open()?;
+            vault.only_for_every_project(every_project.then_some(true))?;
+            let saved = vault.add_rule(AddRule {
                 profile,
                 level: level.into(),
                 text,
@@ -919,6 +928,16 @@ fn run(cli: Cli) -> Result<i32, Error> {
             cmd: RuleCmd::Discard { id },
         } => {
             let r = open()?.discard(&id)?;
+            if json {
+                print_json(&r)?;
+            } else {
+                println!("{} {}. Undo with: inl undo {}", r.message, r.id, r.id);
+            }
+        }
+        Cmd::Rule {
+            cmd: RuleCmd::Remove { id },
+        } => {
+            let r = open()?.decline(&id)?;
             if json {
                 print_json(&r)?;
             } else {

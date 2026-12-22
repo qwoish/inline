@@ -3221,28 +3221,6 @@ impl MainWindow {
         }
     }
 
-    fn handle_undo_item(&mut self, id: &str, cx: &mut Context<Self>) {
-        match self.vault.undo(Some(id)) {
-            Ok(res) => {
-                if self.open_item_id.as_deref() == Some(id) {
-                    self.open_item_id = None;
-                }
-                self.reload_from_vault(cx);
-                self.push_toast(
-                    "Undone".to_string(),
-                    Some("Redo".to_string()),
-                    Some(res.op),
-                    cx,
-                );
-            }
-            Err(inline_core::Error::Conflict(msg)) => {
-                self.reload_from_vault(cx);
-                self.push_toast(msg, None, None, cx);
-            }
-            Err(e) => self.push_toast(e.to_string(), None, None, cx),
-        }
-    }
-
     fn handle_toast_undo(&mut self, toast_id: u64, op: &str, cx: &mut Context<Self>) {
         self.toasts.retain(|t| t.id != toast_id);
         if self.quit_anyway_picked(op) || self.unhide_picked(op, cx) {
@@ -4157,7 +4135,9 @@ impl MainWindow {
                     this.handle_keep(&row_id_keep, cx);
                 }))
                 .on_undo(cx.listener(move |this, _, _, cx| {
-                    this.handle_undo_item(&row_id_undo, cx);
+                    // Not wanted, wherever it is by now: undoing the change that saved it
+                    // missed a rule that had been moved since.
+                    this.handle_discard(&row_id_undo, cx);
                 }))
                 .on_discard(cx.listener(move |this, _, _, cx| {
                     this.handle_discard(&row_id_discard, cx);

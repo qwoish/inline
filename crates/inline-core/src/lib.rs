@@ -158,6 +158,9 @@ pub const INSTRUCTIONS: &str =
   the work belongs to. Phrase it as a reusable instruction, put their words in `user_said`,
   and attach a screenshot of the specific part if you can capture one. For a rule you came
   up with yourself, leave `user_said` out.
+- Profiles are for every project of their kind. What's about the project you're in (its look,
+  its pieces, what to build first) goes in its own `knowledge/` DECISIONS or LOOK, never in a
+  profile: the next project may be nothing like it.
 - Save without asking in the chat: the user accepts or declines each one in Inline. What they
   decline is gone; carry on as if it never happened.
 - Save durable knowledge only. Never save secrets, credentials or personal data.";

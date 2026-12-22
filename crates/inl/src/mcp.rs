@@ -84,7 +84,7 @@ fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             "add_rule",
-            "Add a rule to a profile. Phrase it as a reusable instruction. Put the user's own words in user_said; leave it out for a rule you came up with. The user accepts or declines it in Inline: don't ask in the chat.",
+            "Add a rule to a profile. A profile is a way of working for every project of its kind, so a rule must still be right in a completely different project in another style. What's about one project (its look, its pieces, what to build first, what waits for the user) goes in that project's knowledge/DECISIONS.md or LOOK.md, not here. Phrase it as a reusable instruction, without this project's names. Put the user's own words in user_said; leave it out for a rule you came up with. The user accepts or declines it in Inline: don't ask in the chat.",
             schema(json!({
                 "type": "object",
                 "properties": {
@@ -93,14 +93,15 @@ fn tools() -> Vec<Tool> {
                     "text": {"type": "string"},
                     "why": {"type": "string"},
                     "user_said": {"type": "string", "description": "The user's exact words."},
+                    "every_project": {"type": "boolean", "description": "True only when it would still be right in a completely different project of this kind, in another style. False when it's about the project you're in."},
                     "screenshot": {"type": "string", "description": "An image file path, or base64 image data, of the specific part."}
                 },
-                "required": ["profile", "level", "text"]
+                "required": ["profile", "level", "text", "every_project"]
             })),
         ),
         Tool::new(
             "save",
-            "Save durable knowledge: a memory (one fact), a reference (with a one-line summary), a new profile (needs when), a note, a website, a picture, or a letter to the next agents in a project or profile (needs about). Never secrets or personal data.",
+            "Save durable knowledge: a memory (one fact), a reference (with a one-line summary), a new profile (needs when), a note, a website, a picture, or a letter to the next agents in a project or profile (needs about). A memory or reference in a profile is for every project; what's about one project goes in its knowledge folder. Never secrets or personal data.",
             schema(json!({
                 "type": "object",
                 "properties": {
@@ -484,6 +485,7 @@ impl Server {
             }
             "add_rule" => {
                 let v = vault()?;
+                v.only_for_every_project(bool_arg(args, "every_project")?)?;
                 let screenshot = arg(args, "screenshot")
                     .map(|s| ImageInput::from_arg(&s))
                     .transpose()?;

@@ -1176,6 +1176,15 @@ impl Vault {
             }
         }
 
+        // Every file it made is gone already: saying "undone" would be a lie while the thing
+        // lives on somewhere else.
+        if changes.is_empty() {
+            return Err(Error::Conflict(format!(
+                "There's nothing left of this {} to undo where it was made. If it's still in Inline, it was moved: remove it where it is now.",
+                entry.action
+            )));
+        }
+
         let new_op = self.commit_locked(
             &lock,
             "undo",

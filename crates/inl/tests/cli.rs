@@ -24,6 +24,7 @@ fn propose(vault: &std::path::Path, text: &str) -> String {
             "ui",
             "--level",
             "prefer",
+            "--every-project",
         ],
     );
     assert!(out.status.success());
@@ -57,6 +58,11 @@ fn keep_and_discard_proposed_rules() {
 
     // Keeping again, or an unknown id, fails with the documented exit codes.
     assert_eq!(inl(vault, &["rule", "keep", &a]).status.code(), Some(1));
+    // Kept, it can still be taken out, and brought back.
+    assert!(inl(vault, &["rule", "remove", &a]).status.success());
+    assert!(!ui(vault).contains("8 px spacing"));
+    assert!(inl(vault, &["undo", &a]).status.success());
+    assert!(ui(vault).contains("8 px spacing"));
     assert_eq!(
         inl(vault, &["rule", "discard", "01ZZZZZZZZZZZZZZZZZZZZZZZZ"])
             .status
