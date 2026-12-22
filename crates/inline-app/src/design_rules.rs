@@ -46,6 +46,31 @@ mod tests {
         );
     }
 
+    /// GPUI's Windows shader divides by a shadow's blur, so one with none is never drawn. That
+    /// took the edge and the light off every raised key for three days without a word.
+    #[test]
+    fn no_shadow_without_blur() {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut files = Vec::new();
+        for name in ["inline-app", "inline-ui", "inline-setup"] {
+            collect_rs_files(&crates.join(name).join("src"), &mut files);
+        }
+        let mut found = Vec::new();
+        for path in files.iter().filter(|p| !p.ends_with("design_rules.rs")) {
+            for (i, line) in fs::read_to_string(path).unwrap().lines().enumerate() {
+                let code: String = strip_line_comment(line).split_whitespace().collect();
+                if code.contains("blur_radius:px(0.") || code.contains("blur_radius:gpui::px(0.") {
+                    found.push(format!("{}:{}", path.display(), i + 1));
+                }
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "use theme::crisp() for a sharp line:\n{}",
+            found.join("\n")
+        );
+    }
+
     fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(entries) = fs::read_dir(dir) else {
             return;

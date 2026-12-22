@@ -503,11 +503,31 @@ impl RenderOnce for Toggle {
 /// A raised key: `control` fill, a hairline edge, a light along the top and
 /// a small shadow. The open place in the sidebar, the open tab, the open row in the list and
 /// the chosen part of a switch all look like this.
+///
+/// The edge and the light are inside it, so a list or a bar that ends where the key does
+/// can't cut them off. Its own border must be a hairline (see [`keyboard_target`]) in both
+/// states, or being chosen moves it.
 pub fn raised<E>(element: E, pal: Palette, window: &Window) -> E
 where
     E: Styled + ParentElement,
 {
-    element.bg(pal.control).shadow(pal.shadow_key(window))
+    let line = theme::hairline(window);
+    let mut element = element
+        .bg(pal.control)
+        .border(line)
+        .border_color(pal.edge)
+        .shadow(pal.shadow_under_key(window));
+    let corners = element.style().corner_radii.clone();
+    let mut light = div()
+        .absolute()
+        .top(-line)
+        .left(-line)
+        .right(-line)
+        .bottom(-line)
+        .border_t(line)
+        .border_color(pal.top_light());
+    light.style().corner_radii = corners;
+    element.child(light)
 }
 
 /// Pressed into the piece it's in: `well` with a shade along its top and a light under it.
@@ -525,7 +545,7 @@ where
         .shadow(vec![gpui::BoxShadow {
             color: light,
             offset: gpui::point(gpui::px(0.0), line),
-            blur_radius: gpui::px(0.0),
+            blur_radius: theme::crisp(),
             spread_radius: gpui::px(0.0),
         }])
         .child(

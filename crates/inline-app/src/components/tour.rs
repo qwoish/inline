@@ -342,6 +342,8 @@ impl RenderOnce for ToolChoices {
                 .items_center()
                 .gap(theme::s12())
                 .rounded(theme::r_ctl())
+                .border(theme::hairline(window))
+                .border_color(pal.edge.opacity(0.0))
                 .cursor_pointer()
                 .on_hover(on_hover)
                 .when(!row.on, |el| {

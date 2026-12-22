@@ -100,6 +100,9 @@ impl PageList {
             .flex()
             .items_center()
             .rounded(theme::r_ctl())
+            // The edge's room, so opening one moves nothing.
+            .border(theme::hairline(window))
+            .border_color(pal.edge.opacity(0.0))
             .when(!on, |el| {
                 el.bg(theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, h))
             })

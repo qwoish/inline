@@ -1475,7 +1475,12 @@ impl Palette {
         )
     }
 
-    /// A raised key's edge, drawn as shadows so it follows the corners: a soft shadow under
+    /// The soft shadow under a raised key.
+    pub fn shadow_under_key(&self, window: &Window) -> Vec<BoxShadow> {
+        self.shadow_key(window).into_iter().take(1).collect()
+    }
+
+    /// A raised card's edge, drawn as shadows so it follows the corners: a soft shadow under
     /// it, a hairline ring, and a light along the top edge over the ring.
     pub fn shadow_key(&self, window: &Window) -> Vec<BoxShadow> {
         let line = hairline(window);
@@ -1490,13 +1495,13 @@ impl Palette {
             BoxShadow {
                 color: self.edge,
                 offset: point(px(0.0), px(0.0)),
-                blur_radius: px(0.0),
+                blur_radius: crisp(),
                 spread_radius: line,
             },
             BoxShadow {
                 color: Hsla::from(rgb(0xFFFFFF)).opacity(if night { 0.13 } else { 1.0 }),
                 offset: point(px(0.0), -line),
-                blur_radius: px(0.0),
+                blur_radius: crisp(),
                 spread_radius: px(0.0),
             },
         ]
@@ -1585,6 +1590,13 @@ impl Palette {
             spread_radius: px(0.0),
         }]
     }
+}
+
+/// The blur of a shadow that is a sharp line: a key's outline, the light along its top. Never
+/// zero: GPUI's Windows shader divides by it, so a shadow with none isn't drawn at all, and
+/// every key turns into a flat pill.
+pub fn crisp() -> Pixels {
+    px(0.2)
 }
 
 /// Mixes two colours in sRGB: `t = 0` gives `a`, `t = 1` gives `b`.

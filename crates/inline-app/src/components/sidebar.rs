@@ -90,6 +90,9 @@ where
 const BARE_PX: f32 = 60.0;
 /// What stands before a name is this wide, whatever it is, so names line up. A cover fills it.
 const LEAD_PX: f32 = 38.0;
+/// The raised square with a place's letter, beside its name and alone.
+const LETTER_PX: f32 = 22.0;
+const LETTER_ALONE_PX: f32 = 30.0;
 /// The key a place sits in when the names are hidden.
 const BARE_KEY_W: f32 = 42.0;
 /// A row: its left padding, the gap after its picture, its right padding.
@@ -338,9 +341,23 @@ fn lead_of(
             } else {
                 short
             };
+            // The small raised square every place without a picture has.
+            let size = if names { LETTER_PX } else { LETTER_ALONE_PX };
             div()
-                .text_token(theme::SMALL_MEDIUM)
-                .text_color(colour)
+                .size(theme::r(size))
+                .rounded(theme::r(size * 0.27))
+                .border(theme::r(1.0))
+                .border_color(pal.line)
+                .bg(pal.surface_hi)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_token(if names {
+                    theme::TINY
+                } else {
+                    theme::SMALL_MEDIUM
+                })
+                .text_color(pal.ink)
                 .child(SharedString::from(short))
                 .into_any_element()
         }

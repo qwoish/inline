@@ -676,9 +676,12 @@ pub fn grid(
     if fill {
         cols = cols.min(cells.len().max(1));
     }
+    // Every tile's width is said outright. Shared out by flex, a long line or a picture in a
+    // tile widened its row, so rows ended past the page's edge and tiles lay over each other.
+    let cell_px = cell_width(width_px, gap_px, cols);
     // Nothing here gives way to the height: the tiles keep their own, and the page scrolls.
     let mut rows = div()
-        .w_full()
+        .w(theme::r(width_px))
         .flex_shrink_0()
         .flex()
         .flex_col()
@@ -687,11 +690,32 @@ pub fn grid(
     while cells.peek().is_some() {
         let mut row = div().w_full().flex_shrink_0().flex().gap(theme::r(gap_px));
         for _ in 0..cols {
-            // An empty cell keeps the last row's widths the same as the ones above.
             let cell = cells.next();
-            row = row.child(div().flex_1().w_0().min_w_0().children(cell));
+            row = row.child(div().flex_none().w(theme::r(cell_px)).children(cell));
         }
         rows = rows.child(row);
     }
     rows.into_any_element()
+}
+
+/// How wide each of `cols` tiles is, so that they and their gaps fill `width_px` exactly.
+fn cell_width(width_px: f32, gap_px: f32, cols: usize) -> f32 {
+    let cols = cols.max(1) as f32;
+    ((width_px - gap_px * (cols - 1.0)) / cols).max(0.0)
+}
+
+#[cfg(test)]
+mod grid_tests {
+    use super::cell_width;
+
+    #[test]
+    fn tiles_and_their_gaps_fill_the_page_and_no_more() {
+        for width in [240.0_f32, 519.5, 700.0, 946.0, 1100.0] {
+            for cols in 1..=5 {
+                let all = cell_width(width, 16.0, cols) * cols as f32 + 16.0 * (cols - 1) as f32;
+                assert!((all - width).abs() < 0.01, "{cols} tiles in {width}: {all}");
+            }
+        }
+        assert_eq!(cell_width(10.0, 16.0, 3), 0.0);
+    }
 }

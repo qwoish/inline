@@ -224,7 +224,8 @@ impl TitleBar {
             .gap(theme::s8())
             .rounded(theme::r_ctl())
             .border(theme::hairline(window))
-            .border_color(if on { pal.edge } else { pal.edge.opacity(0.0) })
+            // The edge's room, so opening one moves nothing.
+            .border_color(pal.edge.opacity(0.0))
             .when(on, |el| raised(el, pal, window))
             .cursor_pointer()
             .text_token(theme::SMALL_MEDIUM)
