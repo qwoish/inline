@@ -727,6 +727,11 @@ impl Vault {
                 let _ = fs::remove_file(&path);
                 continue;
             }
+            // One still being written has a temporary name until it's renamed: counting it
+            // would show a wait twice, or show one that is gone a moment later.
+            if path.extension().is_none_or(|x| x != "json") {
+                continue;
+            }
             let read = (0..3).find_map(|i| {
                 if i > 0 {
                     std::thread::sleep(Duration::from_millis(15));

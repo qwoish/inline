@@ -308,6 +308,28 @@ fn a_listening_file_left_by_a_stopped_wait_counts_as_gone() {
 }
 
 #[test]
+fn a_listening_file_still_being_written_is_not_counted() {
+    let w = World::new();
+    let me = std::process::id();
+    let dir = w.vault.join("activity/listening");
+    let body = format!(r#"{{"agent":"claude-code","since":"2026-12-20T10:00:00Z","pid":{me}}}"#);
+    let half = dir.join(format!(".claude-code-{me}.json.01ABC.tmp"));
+    write(&half, &body);
+    assert!(w.user().listening().is_empty());
+    assert!(half.exists(), "its writer still needs it");
+    // While the file is written again, the wait counts once.
+    write(&dir.join(format!("claude-code-{me}.json")), &body);
+    assert_eq!(w.user().listening().len(), 1);
+    // One left by a writer that was stopped is cleared like any old file.
+    let old = fs::File::options().write(true).open(&half).unwrap();
+    old.set_modified(std::time::SystemTime::now() - Duration::from_secs(120))
+        .unwrap();
+    drop(old);
+    assert_eq!(w.user().listening().len(), 1);
+    assert!(!half.exists());
+}
+
+#[test]
 fn messages_show_at_session_start_after_letters_until_answered() {
     let w = World::new();
     let ask = w
