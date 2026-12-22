@@ -29,6 +29,16 @@ pub struct Texture {
     pub height: u32,
 }
 
+/// Two copies the processor can read, used in turn: the card is done with the older one, so
+/// reading it never makes the recording wait.
+struct Back {
+    size: (u32, u32),
+    raw: [ID3D11Texture2D; 2],
+    turn: usize,
+    /// The other one holds a picture.
+    filled: bool,
+}
+
 pub struct Gpu {
     pub device: ID3D11Device,
     pub context: ID3D11DeviceContext,
@@ -41,7 +51,7 @@ pub struct Gpu {
     blend: ID3D11BlendState,
     edges: ID3D11RasterizerState,
     small: RefCell<Option<Texture>>,
-    back: RefCell<Option<(u32, u32, ID3D11Texture2D)>>,
+    back: RefCell<Option<Back>>,
 }
 
 /// Four corners from the vertex's number, placed by two rectangles in 0 to 1: where on the
@@ -375,13 +385,8 @@ impl Gpu {
         }
     }
 
-    /// The copy the processor can read, kept from one picture to the next.
+    /// A copy the processor can read.
     fn back_texture(&self, width: u32, height: u32) -> Result<ID3D11Texture2D> {
-        if let Some((w, h, raw)) = &*self.back.borrow()
-            && (*w, *h) == (width, height)
-        {
-            return Ok(raw.clone());
-        }
         let mut raw = None;
         // SAFETY: a valid description; the texture comes back through `raw`.
         unsafe {
@@ -405,9 +410,7 @@ impl Gpu {
             )
         }
         .doing("read a picture back")?;
-        let raw = raw.ok_or_else(missing)?;
-        *self.back.borrow_mut() = Some((width, height, raw.clone()));
-        Ok(raw)
+        raw.ok_or_else(missing)
     }
 
     /// The small picture that's read back, kept from one to the next like its copy.
@@ -422,23 +425,48 @@ impl Gpu {
         Ok(t)
     }
 
-    /// Reads a picture back, as blue, green, red, solid bytes in rows without gaps.
-    pub fn read(&self, from: &Texture) -> Result<Vec<u8>> {
-        let raw = self.back_texture(from.width, from.height)?;
-        // SAFETY: a staging copy of the same size, mapped only while it's read.
+    /// Hands `from` over to be read and gives the one handed over before it, as blue, green,
+    /// red, solid bytes in rows without gaps. The first time there's none.
+    pub fn read_last(&self, from: &Texture) -> Result<Option<Vec<u8>>> {
+        let size = (from.width, from.height);
+        let mut back = self.back.borrow_mut();
+        if back.as_ref().is_none_or(|b| b.size != size) {
+            *back = Some(Back {
+                size,
+                raw: [
+                    self.back_texture(size.0, size.1)?,
+                    self.back_texture(size.0, size.1)?,
+                ],
+                turn: 0,
+                filled: false,
+            });
+        }
+        let Some(b) = back.as_mut() else {
+            return Ok(None);
+        };
+        // SAFETY: a staging copy of the same size.
+        unsafe { self.context.CopyResource(&b.raw[b.turn], &from.raw) };
+        b.turn ^= 1;
+        if !std::mem::replace(&mut b.filled, true) {
+            return Ok(None);
+        }
+        self.bytes(&b.raw[b.turn], size).map(Some)
+    }
+
+    fn bytes(&self, raw: &ID3D11Texture2D, (width, height): (u32, u32)) -> Result<Vec<u8>> {
+        // SAFETY: a staging texture of this size, mapped only while it's read.
         unsafe {
-            self.context.CopyResource(&raw, &from.raw);
             let mut m = D3D11_MAPPED_SUBRESOURCE::default();
             self.context
-                .Map(&raw, 0, D3D11_MAP_READ, 0, Some(&mut m))
+                .Map(raw, 0, D3D11_MAP_READ, 0, Some(&mut m))
                 .doing("read a picture back")?;
-            let row = from.width as usize * 4;
-            let mut out = Vec::with_capacity(row * from.height as usize);
-            for y in 0..from.height as usize {
+            let row = width as usize * 4;
+            let mut out = Vec::with_capacity(row * height as usize);
+            for y in 0..height as usize {
                 let at = (m.pData as *const u8).add(y * m.RowPitch as usize);
                 out.extend_from_slice(std::slice::from_raw_parts(at, row));
             }
-            self.context.Unmap(&raw, 0);
+            self.context.Unmap(raw, 0);
             for px in out.as_chunks_mut::<4>().0 {
                 px[3] = 255;
             }

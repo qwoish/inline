@@ -30,6 +30,9 @@ pub const ID: &str = "recorder";
 
 /// How often it looks at the recorder, the mouse and the clock while anything shows them.
 const LOOK: Duration = Duration::from_millis(60);
+/// How often it looks for a new picture while one shows, for the preview to move as the
+/// screen does.
+const PICTURE: Duration = Duration::from_millis(15);
 /// The page is gone once it hasn't been drawn for this long: nothing is captured for it.
 const GONE: Duration = Duration::from_millis(1200);
 /// How often the lists of programs and displays are read again while they're open.
@@ -68,6 +71,15 @@ fn with(cx: &mut App, f: impl FnOnce(&mut RecorderPlugin, &mut Context<RecorderP
 /// Its hotkey was pressed: starts, stops, or calls off the countdown.
 pub fn hotkey(cx: &mut App) {
     with(cx, |this, cx| this.press(cx));
+}
+
+/// Its other hotkey: holds a recording, or goes on with it.
+pub fn pause_hotkey(cx: &mut App) {
+    with(cx, |this, cx| {
+        if this.phase == Phase::Recording {
+            this.does(&RecorderEvent::Pause, cx);
+        }
+    });
 }
 
 /// Finishes a recording before returning, for when Inline is about to quit.
@@ -528,7 +540,24 @@ impl RecorderPlugin {
             return;
         }
         cx.spawn(async move |this, cx| {
+            let mut looked = Instant::now() - LOOK;
             loop {
+                let pictures = this.update(cx, |this, cx| {
+                    if this.watching && looked.elapsed() < LOOK {
+                        let _ = contain(ID, || this.next_picture(cx));
+                    }
+                    this.watching
+                });
+                if looked.elapsed() < LOOK && pictures.is_ok() {
+                    let wait = if pictures.unwrap_or_default() {
+                        PICTURE
+                    } else {
+                        LOOK
+                    };
+                    cx.background_executor().timer(wait).await;
+                    continue;
+                }
+                looked = Instant::now();
                 let next = this.update(cx, |this, cx| {
                     contain(ID, || this.tick(cx)).unwrap_or_default()
                 });
@@ -538,7 +567,6 @@ impl RecorderPlugin {
                     Ok(Next::Wait) => {}
                     Ok(Next::Done) | Err(_) => break,
                 }
-                cx.background_executor().timer(LOOK).await;
             }
         })
         .detach();
@@ -607,6 +635,15 @@ impl RecorderPlugin {
             return Next::Done;
         }
         next
+    }
+
+    fn next_picture(&mut self, cx: &mut Context<Self>) {
+        let was = self.look.picture.as_ref().map(|p| p.0.clone());
+        self.take_picture(cx);
+        let now = self.look.picture.as_ref().map(|p| &p.0);
+        if was.as_ref().map(Arc::as_ptr) != now.map(Arc::as_ptr) {
+            cx.notify();
+        }
     }
 
     fn take_picture(&mut self, cx: &mut Context<Self>) {

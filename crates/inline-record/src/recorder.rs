@@ -78,10 +78,10 @@ enum Do {
     Stop(Sender<Result<PathBuf>>),
 }
 
-/// The widest a picture for showing gets.
-const SMALL: u32 = 960;
+/// The widest a picture for showing gets: about what the page shows it at.
+const SMALL: u32 = 1280;
 /// How often it's made.
-const SHOW_EVERY: i64 = 66 * MS;
+const SHOW_EVERY: i64 = SECOND / 30;
 /// The most H.264 encoders take.
 const MOST: (i32, i32) = (4096, 2304);
 
@@ -518,7 +518,8 @@ impl Work {
     /// Puts a small copy where [`Recorder::picture`] finds it.
     fn show(&mut self) {
         let t = now();
-        if !self.watching || t - self.shown < SHOW_EVERY {
+        // A little early is on time: the clock's steps aren't even.
+        if !self.watching || t - self.shown < SHOW_EVERY - 4 * MS {
             return;
         }
         let (Some(scene), Some(gpu)) = (&self.scene, &self.gpu) else {
@@ -528,17 +529,21 @@ impl Work {
         let c = &scene.canvas;
         let w = SMALL.min(c.width);
         let h = (c.height as u64 * w as u64 / c.width.max(1) as u64).max(1) as u32;
-        let small = || -> Result<Picture> {
+        let small = || -> Result<Option<Picture>> {
             let to = gpu.small(w, h)?;
             gpu.draw(c, whole(c), &to, whole(&to), whole(&to));
-            Ok(Picture {
+            Ok(Some(Picture {
                 width: w,
                 height: h,
-                bgra: gpu.read(&to)?,
-            })
+                bgra: match gpu.read_last(&to)? {
+                    Some(b) => b,
+                    None => return Ok(None),
+                },
+            }))
         };
         match small() {
-            Ok(p) => self.say(|s| {
+            Ok(None) => {}
+            Ok(Some(p)) => self.say(|s| {
                 s.picture = Some(Arc::new(p));
                 s.no_picture = None;
             }),

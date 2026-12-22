@@ -80,6 +80,26 @@ fn as_given(writer: &IMFSinkWriter, stream: u32) {
     }
 }
 
+/// How good every picture is, of 100. Left to a number of bits a second, the graphics card's
+/// encoder made busy moments so coarse that dark greys turned purple in blocks until the next
+/// whole picture. At this it's quantiser 21 or so throughout, and a still screen costs nothing.
+const QUALITY: u32 = 80;
+
+fn steady_quality() -> windows::core::Result<IMFAttributes> {
+    let mut how = None;
+    // SAFETY: a new object with two of its values set.
+    unsafe {
+        MFCreateAttributes(&mut how, 2)?;
+        let how = how.ok_or_else(windows::core::Error::empty)?;
+        how.SetUINT32(
+            &CODECAPI_AVEncCommonRateControlMode,
+            eAVEncCommonRateControlMode_Quality.0 as u32,
+        )?;
+        how.SetUINT32(&CODECAPI_AVEncCommonQuality, QUALITY)?;
+        Ok(how)
+    }
+}
+
 impl Mp4 {
     pub fn create(gpu: &Gpu, path: &Path, width: u32, height: u32, fps: u32) -> Result<Self> {
         start_media_foundation();
@@ -119,7 +139,13 @@ impl Mp4 {
                     t.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pair(1, 1))?;
                 }
                 let video = writer.AddStream(&out)?;
-                writer.SetInputMediaType(video, &given, None)?;
+                // An encoder that doesn't know this keeps to the bits a second above.
+                if writer
+                    .SetInputMediaType(video, &given, &steady_quality()?)
+                    .is_err()
+                {
+                    writer.SetInputMediaType(video, &given, None)?;
+                }
                 as_given(&writer, video);
 
                 let out = kind(MFMediaType_Audio, MFAudioFormat_AAC)?;
@@ -242,6 +268,7 @@ impl Mp4 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::windows_on_screen::Area;
 
     #[test]
     fn bigger_and_smoother_gets_more_but_not_silly() {
@@ -250,5 +277,56 @@ mod tests {
         assert!(bitrate(1920, 1080, 30) < hd && hd < bitrate(3840, 2160, 60));
         assert!(bitrate(1920, 1080, 120) < hd * 2);
         assert_eq!(bitrate(100, 100, 30), 3_000_000);
+    }
+    /// Two seconds of a dark page being scrolled, then still. `INLINE_VIDEO_OUT` says where
+    /// it goes, for `the test kit`, which measures the greys.
+    #[test]
+    #[ignore = "needs a graphics card, and writes the file the script measures"]
+    fn a_dark_page_scrolled() {
+        let out = std::env::var("INLINE_VIDEO_OUT").expect("where to write");
+        // SAFETY: as the recorder's own thread does.
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(
+                None,
+                windows::Win32::System::Com::COINIT_MULTITHREADED,
+            );
+        }
+        let gpu = Gpu::new().expect("gpu");
+        let canvas = gpu.texture(1920, 1080).expect("texture");
+        let mut file = Mp4::create(&gpu, Path::new(&out), 1920, 1080, 60).expect("file");
+        let grey = |v: u8| [v as f32 / 255.0; 3];
+        let page = gpu.texture(1920, 1080 + 120 * 14).expect("page");
+        gpu.clear(&page, grey(0x18));
+        let mut n = 1u32;
+        for row in 0..60 {
+            let (mut x, y) = (300, row * 44);
+            while x < 1500 {
+                n = n.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                let w = 3 + (n >> 16) as i32 % 9;
+                // Most words are light, some coloured, as in an editor.
+                let part = |by: u32| 0.4 + (n >> by & 7) as f32 / 12.0;
+                let ink = match n >> 20 & 3 {
+                    0 => [part(9), part(12), part(15)],
+                    _ => grey(0xd0),
+                };
+                gpu.fill(&page, Area::new(x, y + 8, x + w, y + 24), ink);
+                x += w + 4 + ((n >> 24) as i32 % 5) * 3;
+            }
+        }
+        let all = Area::sized(1920, 1080);
+        let start = std::time::Instant::now();
+        for frame in 0..240i32 {
+            // Every second: a third of it moving fast, never by whole pixels, then still.
+            let (page_at, t) = (frame / 60 * 397, (frame % 60).min(20));
+            let part = Area::new(t, page_at + t * 13, 1920 - t, page_at + t * 13 + 1080 - t);
+            gpu.draw(&page, part, &canvas, all, all);
+            file.picture(&gpu, &canvas, frame as i64 * SECOND / 60, SECOND / 60)
+                .expect("frame");
+            // The writer keeps sound and pictures side by side, and waits for either.
+            file.sound(&[0; 1600], frame as u64 * 800).expect("sound");
+            let next = std::time::Duration::from_millis(frame as u64 * 1000 / 60);
+            std::thread::sleep(next.saturating_sub(start.elapsed()));
+        }
+        file.finish().expect("finish");
     }
 }

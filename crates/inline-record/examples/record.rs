@@ -5,6 +5,7 @@
 //!            [--then <seconds>:display=<id>|fps=<n>|pause|go|hide=<exe>] ...
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use inline_record::{Recorder, Settings, Sound, apps_on_screen, apps_with_sound, displays};
@@ -67,8 +68,19 @@ fn main() {
     r.start(file).unwrap();
     println!("started in {} ms", t.elapsed().as_millis());
     let t = Instant::now();
+    // What the page would show: how many new pictures came, and the longest wait for one.
+    let (mut last, mut new, mut at, mut gap) = (r.picture(), 0, t, Duration::ZERO);
     while t.elapsed().as_secs_f64() < seconds {
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(4));
+        let now = r.picture();
+        if let Some(p) = &now
+            && last.as_ref().is_none_or(|l| !Arc::ptr_eq(l, p))
+        {
+            new += 1;
+            gap = gap.max(at.elapsed());
+            at = Instant::now();
+            last = now;
+        }
         while later
             .first()
             .is_some_and(|(at, _)| t.elapsed().as_secs_f64() >= *at)
@@ -83,6 +95,10 @@ fn main() {
             r.set(s.clone());
         }
     }
+    println!(
+        "preview {new} pictures, longest wait {} ms",
+        gap.as_millis()
+    );
     println!("length {:?}, picture {}", r.length(), r.picture().is_some());
     if let Some((e, f)) = r.broke() {
         println!("BROKE {e} {f:?}");
