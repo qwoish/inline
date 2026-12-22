@@ -68,7 +68,7 @@ Settings › Capture.
 
 ## Connect your AI tools
 
-Connecting makes a tool read your profiles at the start of every task, and gives it Inline's tools (search, load a
+Connecting makes a tool read your profiles at the start of every chat, and gives it Inline's tools (search, load a
 profile, add a rule and so on). Inline shows the exact change first and keeps a copy of every file it changes, next to
 it, named `<file>.inline-backup-<time>`.
 
@@ -85,6 +85,16 @@ it, named `<file>.inline-backup-<time>`.
 | A project's agents | `inl setup agents-md <folder>` | A short "run inl start first" block in `<folder>\AGENTS.md` |
 
 Restart the tool afterwards so it reads its settings again.
+
+From then on:
+
+- **What an agent saves** comes to you as a Windows notification with **Accept** and **Decline**; the agent doesn't ask in the
+  chat. Not at your PC? It waits in the Inbox. What you decline is gone, and agents can't save it again unless you say it
+  yourself. Several at once are one notification. Settings › Agents › "Tell me when an agent saves something" turns them off.
+- **In a folder Inline doesn't know,** the agent asks once whether to make it a project. Say yes and it fills in what the
+  project is for; say no, or nothing, and it isn't asked again. `inl project draft <folder>` makes it one later.
+- **A project's own notes** (`knowledge\`, or an older `HANDOFF.md`) are named at the start of each chat, with a word when one
+  has grown too long or fallen behind. After Claude Code compacts a chat, it's told to read them again.
 
 ## The plugins that come with it
 
