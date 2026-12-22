@@ -1015,7 +1015,11 @@ impl MainWindow {
                         let on = match &own_row {
                             Some(k) => *k == row.key,
                             None => match &address {
-                                Address::Profile(..) | Address::Project(..) => false,
+                                // One place alone: it's lit only when you're in it.
+                                Address::Profile(..)
+                                | Address::Project(..)
+                                | Address::Plugin(_)
+                                | Address::Tool(_) => false,
                                 a => a.kind() == here.kind(),
                             },
                         };
