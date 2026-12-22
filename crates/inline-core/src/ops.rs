@@ -249,6 +249,10 @@ impl Vault {
             }
             texts.push(t);
         }
+        let accounts = self.start_accounts_text();
+        if !accounts.is_empty() {
+            texts.push(accounts);
+        }
         // An agent without a name for this session is asked to take one, after the project
         // and before letters, so what comes before keeps its bytes.
         let me = self.me();

@@ -23,6 +23,7 @@ mod links;
 mod markup;
 mod media;
 mod messages;
+mod my_accounts;
 mod notes;
 mod notes_index;
 mod ops;
@@ -40,9 +41,11 @@ mod review;
 mod search;
 pub mod secrets;
 mod seed;
+mod services;
 pub mod setup;
 mod store;
 mod themes;
+mod unmade;
 pub mod updates;
 mod util;
 mod vault;
@@ -77,6 +80,7 @@ pub use messages::{
     ACTIVITY_DIR, ANYONE, Answer, Conversation, KEEP_DAYS, Listener, MESSAGE_CHARS, Message,
     PREVIEWS_DIR, Sent, YOU, messages_text, who,
 };
+pub use my_accounts::MyAccount;
 pub use notes::{
     BodyHow, BodyWrite, HomeNotes, LETTER_CHARS, NewNote, NewSaved, Note, NoteFilter, NotePart,
     NotePartEdit, NotePartKey, NoteSound, NoteSummary, NoteView, ReadBatchGuard, START_CHARS,
@@ -112,11 +116,13 @@ pub use render::estimate_tokens;
 pub use review::{Review, ReviewAnswer, ReviewKind, ReviewStatus, SubmitReview, Submitted};
 pub use search::{Hit, SearchSnapshot};
 pub use seed::SeedAddition;
+pub use services::{SERVICES, Service, host, service_of};
 pub use store::{BOARD_HISTORY_KEEP, FileChange, LogEntry, RecoveryReport};
 pub use themes::{
     EXAMPLE_THEMES, THEME_COLOURS, Theme, ThemeEntry, all_themes, contrast, make_theme_file,
     parse_colour, parse_theme, read_themes, theme_text, theme_warnings,
 };
+pub use unmade::{AiLabel, UnmadeFile, unmake_file};
 pub use util::{count_word, folder_contains, has_every_word, one_line};
 pub use vault::{Item, Kind, Level, Profile, Vault};
 
