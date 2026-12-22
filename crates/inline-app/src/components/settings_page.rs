@@ -85,6 +85,8 @@ pub enum Change {
     ShowTour,
     /// Makes a copy of the vault now.
     MakeCopy,
+    /// Copies "Inline 0.18.0", to tell someone which one you have.
+    CopyVersion,
 }
 
 /// What Settings says about updates.
@@ -134,6 +136,10 @@ pub struct SettingsViewData {
     /// Settings › Plugins, in the order shown.
     pub plugins: Vec<PluginSetting>,
     pub version: String,
+    /// The day this version was put on this PC, if it was installed.
+    pub installed: Option<String>,
+    /// The folder Inline runs from.
+    pub program_dir: Option<PathBuf>,
     pub update_folder: Option<PathBuf>,
     pub update: UpdateLine,
     pub copies_dir: PathBuf,
@@ -1139,24 +1145,57 @@ impl RenderOnce for SettingsPage {
                         ],
                     )
                 }
-                "updates" => {
+                "version" => {
                     let v = &d.version;
+                    sentence = match &d.installed {
+                        Some(day) => format!("Inline {v}, on this PC since {day}."),
+                        None => format!("Inline {v}."),
+                    };
+                    div()
+                        .child(change_button(
+                            "set-copy-version",
+                            "Copy",
+                            pal,
+                            on.clone(),
+                            Change::CopyVersion,
+                        ))
+                        .into_any_element()
+                }
+                "program" => match &d.program_dir {
+                    Some(dir) => path_row(
+                        pal,
+                        dir,
+                        vec![
+                            change_button(
+                                "set-open-program",
+                                "Open folder",
+                                pal,
+                                on.clone(),
+                                Change::OpenFolder(dir.clone()),
+                            )
+                            .into_any_element(),
+                        ],
+                    ),
+                    None => div().into_any_element(),
+                },
+                "updates" => {
+                    // The version is said above it, under Version.
                     sentence = match (&d.update_folder, &d.update) {
-                        (None, _) => format!("Inline {v}. {sentence}"),
+                        (None, _) => sentence,
                         (Some(_), UpdateLine::Ready(new)) => format!(
                             "Inline {new} is ready. A copy of your vault is made first, then Inline restarts."
                         ),
                         (Some(_), UpdateLine::Updating) => {
                             "Making a copy of your vault, then Inline restarts.".to_string()
                         }
-                        (Some(_), UpdateLine::Looking) => format!("Inline {v}. Looking…"),
+                        (Some(_), UpdateLine::Looking) => "Looking…".to_string(),
                         (Some(_), UpdateLine::UpToDate) => {
-                            format!("Inline {v}, the newest in this folder.")
+                            "You have the newest one in this folder.".to_string()
                         }
-                        (Some(_), UpdateLine::Problem(why)) => format!("Inline {v}. {why}"),
-                        (Some(_), UpdateLine::Unknown) => format!(
-                            "Inline {v}. Inline looks in this folder when it starts and once a day."
-                        ),
+                        (Some(_), UpdateLine::Problem(why)) => why.clone(),
+                        (Some(_), UpdateLine::Unknown) => {
+                            "Inline looks in this folder when it starts and once a day.".to_string()
+                        }
                     };
                     match &d.update_folder {
                         None => div()

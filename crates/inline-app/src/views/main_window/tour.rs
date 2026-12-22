@@ -24,6 +24,23 @@ use crate::theme::{self, ThemeMode};
 /// This build's version.
 pub(super) const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// The day this version was put on this PC. Setup writes the program anew each time; a
+/// portable copy carries the day it was zipped, so it says nothing.
+pub(super) fn installed_on() -> Option<String> {
+    if inline_core::portable_root().is_some() {
+        return None;
+    }
+    let at = std::env::current_exe()
+        .ok()?
+        .metadata()
+        .ok()?
+        .modified()
+        .ok()?;
+    let secs = at.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    let on = crate::platform::local_time(secs)?;
+    Some(crate::notes_model::day(on, crate::notes_model::local_now()))
+}
+
 /// Steps with a number: 1 to 6. 0 is the welcome and 7 the end.
 const STEPS: usize = 6;
 const END: usize = STEPS + 1;
@@ -577,7 +594,7 @@ impl MainWindow {
                 });
                 items.push(match &self.settings.update_folder {
                     Some(f) => (true, format!("Updates come from {f}")),
-                    None => (false, "No update folder yet: Settings › General".into()),
+                    None => (false, "No update folder yet: Settings › About".into()),
                 });
                 TourCard::new(pal, "You're set")
                     .wide()
@@ -627,7 +644,7 @@ impl MainWindow {
                         if quiet && view.updates.told.as_deref() != Some(v.as_str()) {
                             view.updates.told = Some(v.clone());
                             view.push_toast(
-                                format!("Inline {v} is ready to install, in Settings › General."),
+                                format!("Inline {v} is ready to install, in Settings › About."),
                                 None,
                                 None,
                                 cx,

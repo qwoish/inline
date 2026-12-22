@@ -3197,7 +3197,7 @@ dependencies = [
 
 [[package]]
 name = "inl"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -3211,7 +3211,7 @@ dependencies = [
 
 [[package]]
 name = "inline-app"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "arboard",
  "async-channel 2.5.0",
@@ -3236,7 +3236,7 @@ dependencies = [
 
 [[package]]
 name = "inline-core"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "base64 0.23.1",
  "flate2",
@@ -3255,7 +3255,7 @@ dependencies = [
 
 [[package]]
 name = "inline-record"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "windows 0.61.3",
  "windows-core 0.61.2",
@@ -3263,7 +3263,7 @@ dependencies = [
 
 [[package]]
 name = "inline-setup"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "gpui",
  "gpui-component",
@@ -3275,7 +3275,7 @@ dependencies = [
 
 [[package]]
 name = "inline-ui"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "gpui",
  "gpui-component",

@@ -518,7 +518,7 @@ pub fn local_now() -> Option<LocalTime> {
 }
 
 /// `11 Dec`, with the year when it isn't this year.
-fn day(t: LocalTime, now: Option<LocalTime>) -> String {
+pub fn day(t: LocalTime, now: Option<LocalTime>) -> String {
     let month = MONTHS
         .get(usize::from(t.month.saturating_sub(1)))
         .copied()

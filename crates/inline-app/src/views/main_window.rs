@@ -404,6 +404,8 @@ pub struct MainWindow {
     settings_open: bool,
     /// The group Settings shows, its search, and the themes there are to pick.
     settings_group: crate::settings::Group,
+    /// The day this version came onto this PC, for Settings › About.
+    installed_on: Option<String>,
     settings_search: Entity<InputState>,
     _settings_search_sub: Subscription,
     settings_themes: Vec<inline_core::ThemeEntry>,
@@ -757,6 +759,7 @@ impl MainWindow {
             list_drag: None,
             settings_open: opts.start_settings_open,
             settings_group: crate::settings::Group::General,
+            installed_on: tour::installed_on(),
             settings_search,
             _settings_search_sub: settings_search_sub,
             settings_themes,
@@ -2204,6 +2207,10 @@ impl MainWindow {
             claude_error: self.claude_error.clone(),
             plugins: self.plugin_settings(),
             version: tour::VERSION.to_string(),
+            installed: self.installed_on.clone(),
+            program_dir: std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(PathBuf::from)),
             update_folder: self.settings.update_folder.as_ref().map(PathBuf::from),
             update: self
                 .updates
@@ -2438,6 +2445,14 @@ impl MainWindow {
             }
             Change::MakeCopy => {
                 self.make_copy_now(cx);
+                return;
+            }
+            Change::CopyVersion => {
+                if self.clipboard_allowed {
+                    let words = format!("Inline {}", tour::VERSION);
+                    cx.write_to_clipboard(ClipboardItem::new_string(words.clone()));
+                    self.push_toast(format!("Copied \u{201c}{words}\u{201d}."), None, None, cx);
+                }
                 return;
             }
             Change::MakeTheme => match self.make_theme() {

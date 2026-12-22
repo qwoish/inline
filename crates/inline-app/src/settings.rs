@@ -445,10 +445,11 @@ pub enum Group {
     Appearance,
     Plugins,
     Data,
+    About,
 }
 
 impl Group {
-    pub const ALL: [Group; 8] = [
+    pub const ALL: [Group; 9] = [
         Group::General,
         Group::Hotkeys,
         Group::Capture,
@@ -457,6 +458,7 @@ impl Group {
         Group::Appearance,
         Group::Plugins,
         Group::Data,
+        Group::About,
     ];
 
     pub fn label(self) -> &'static str {
@@ -469,6 +471,7 @@ impl Group {
             Group::Appearance => "Appearance",
             Group::Plugins => "Plugins",
             Group::Data => "Your files",
+            Group::About => "About",
         }
     }
 }
@@ -515,13 +518,6 @@ pub const SETTINGS: &[SettingInfo] = &[
         "Reopen your tabs",
         "When Inline starts, the tabs you had open come back.",
         "restore session pages",
-    ),
-    info(
-        "updates",
-        Group::General,
-        "Updates",
-        "Inline looks in a folder you pick for a newer version, when it starts and once a day, and asks before it updates. Nothing goes online.",
-        "update upgrade version new release install folder",
     ),
     info(
         "tour",
@@ -739,6 +735,27 @@ pub const SETTINGS: &[SettingInfo] = &[
         "Themes folder",
         "Put a theme file here and it shows under Night theme or Day theme. Make a theme copies the colours you see now, Night or Day, into a new file and opens it. Save it and come back to Inline to see it.",
         "theme colour color files",
+    ),
+    info(
+        "version",
+        Group::About,
+        "Version",
+        "",
+        "about number release build which",
+    ),
+    info(
+        "updates",
+        Group::About,
+        "Updates",
+        "Inline looks in a folder you pick for a newer version, when it starts and once a day, and asks before it updates. Nothing goes online.",
+        "update upgrade version new release install folder",
+    ),
+    info(
+        "program",
+        Group::About,
+        "Where Inline is",
+        "The app itself. Your notes and settings are kept somewhere else.",
+        "about install folder program exe location",
     ),
 ];
 
@@ -1133,7 +1150,8 @@ mod old_files {
             ]
         );
         assert_eq!(ids("shortcut screen"), ["snip_hotkey", "record_hotkey"]);
-        assert_eq!(ids("update"), ["updates", "copies"]);
+        assert_eq!(ids("update"), ["copies", "updates"]);
+        assert_eq!(ids("version"), ["version", "updates"]);
         assert_eq!(ids("backup"), ["copies"]);
         assert_eq!(ids("tutorial"), ["tour"]);
         assert!(ids("nothing like this").is_empty());

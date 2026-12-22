@@ -137,7 +137,7 @@ internet.
 
 1. Put a release in the folder: `Inline-Setup-<version>.exe` and `latest.json`, as a release build writes them in
    `dist\`.
-2. In **Settings › General › Updates**, choose that folder.
+2. In **Settings › About › Updates**, choose that folder.
 
 Inline looks there when it starts and once a day, and says once when a newer version is waiting. **Update to
 <version> and restart** copies the setup out of the folder, checks it against the SHA-256 in `latest.json`, makes a copy
