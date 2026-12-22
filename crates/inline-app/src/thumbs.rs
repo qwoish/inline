@@ -24,6 +24,8 @@ pub const SMALL_MAX_H: u32 = 192;
 
 /// A square copy's side (`ThumbCache::squares`): a sidebar cover at 200 % scaling, and more.
 const SQUARE: u32 = 160;
+/// A wide copy (`ThumbCache::wides`): the sidebar's width at 200 %, a little taller than drawn.
+const WIDE: (u32, u32) = (520, 190);
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -32,8 +34,8 @@ pub struct ThumbCache {
     dir: PathBuf,
     /// The largest a copy may be, fitted whole.
     max: (u32, u32),
-    /// Cut to a square instead: the part of the picture with the most colour.
-    square: bool,
+    /// Cut to exactly this shape instead: the part of the picture with the most colour.
+    cut: bool,
 }
 
 impl Default for ThumbCache {
@@ -47,7 +49,7 @@ impl ThumbCache {
         Self {
             dir,
             max: (THUMB_MAX_W, THUMB_MAX_H),
-            square: false,
+            cut: false,
         }
     }
 
@@ -57,7 +59,7 @@ impl ThumbCache {
         Self {
             dir: self.dir.join("256"),
             max: (SMALL_MAX_W, SMALL_MAX_H),
-            square: false,
+            cut: false,
         }
     }
 
@@ -66,7 +68,16 @@ impl ThumbCache {
         Self {
             dir: self.dir.join("squares"),
             max: (SQUARE, SQUARE),
-            square: true,
+            cut: true,
+        }
+    }
+
+    /// Wide copies for the covers of what's bookmarked.
+    pub fn wides(&self) -> Self {
+        Self {
+            dir: self.dir.join("wides"),
+            max: WIDE,
+            cut: true,
         }
     }
 
@@ -75,7 +86,7 @@ impl ThumbCache {
         Self {
             dir: self.dir.join("1600"),
             max: (1600, 1200),
-            square: false,
+            cut: false,
         }
     }
 
@@ -147,7 +158,7 @@ impl ThumbCache {
             .min(misses.len());
         if workers <= 1 {
             for (src, key) in misses {
-                if let Some(built) = build_thumb(&self.dir, &src, &key, self.max, self.square) {
+                if let Some(built) = build_thumb(&self.dir, &src, &key, self.max, self.cut) {
                     out.insert(src, built);
                 }
             }
@@ -155,7 +166,7 @@ impl ThumbCache {
         }
         let chunk_size = misses.len().div_ceil(workers);
         let dir = &self.dir;
-        let (max, square) = (self.max, self.square);
+        let (max, cut) = (self.max, self.cut);
         let built: Vec<(PathBuf, PathBuf)> = std::thread::scope(|s| {
             let handles: Vec<_> = misses
                 .chunks(chunk_size)
@@ -163,7 +174,7 @@ impl ThumbCache {
                     s.spawn(move || {
                         let mut local = Vec::with_capacity(chunk.len());
                         for (src, key) in chunk {
-                            if let Some(path) = build_thumb(dir, src, key, max, square) {
+                            if let Some(path) = build_thumb(dir, src, key, max, cut) {
                                 local.push((src.clone(), path));
                             }
                         }
@@ -267,13 +278,7 @@ fn colour_of(i: &image::RgbImage) -> u32 {
 /// Videos get a still of their first frame instead of a scaled copy.
 const VIDEOS: [&str; 6] = ["mp4", "webm", "mov", "mkv", "avi", "m4v"];
 
-fn build_thumb(
-    dir: &Path,
-    src: &Path,
-    key: &str,
-    max: (u32, u32),
-    square: bool,
-) -> Option<PathBuf> {
+fn build_thumb(dir: &Path, src: &Path, key: &str, max: (u32, u32), cut: bool) -> Option<PathBuf> {
     let _ = fs::create_dir_all(dir);
     let video = src
         .extension()
@@ -285,8 +290,8 @@ fn build_thumb(
         image::open(src).ok()?
     };
     let (w, h) = img.dimensions();
-    let thumb = if square {
-        liveliest_square(&img, max.0)
+    let thumb = if cut {
+        liveliest(&img, max)
     } else if w > max.0 || h > max.1 {
         img.resize(max.0, max.1, FilterType::Triangle)
     } else {
@@ -325,31 +330,22 @@ fn build_thumb(
     Some(dest)
 }
 
-/// The square with the most colour, out of five along the picture's longer side. Its middle
-/// wins when they're alike, since that's where most pictures have their subject.
-fn liveliest_square(img: &DynamicImage, side: u32) -> DynamicImage {
-    let (w, h) = img.dimensions();
-    let short = w.min(h).max(1);
-    let (w, h) = (
-        (w as f32 / short as f32 * side as f32).round() as u32,
-        (h as f32 / short as f32 * side as f32).round() as u32,
-    );
-    let small = img.resize_exact(w.max(side), h.max(side), FilterType::Triangle);
-    let over = w.max(h).saturating_sub(side);
-    let cut = |step: u32| {
-        let at = over * step / 4;
-        let (x, y) = if w > h { (at, 0) } else { (0, at) };
-        small.crop_imm(x, y, side, side)
-    };
+/// The part of this shape with the most colour, out of five along the way the picture is longer
+/// than it. The middle wins when they're alike, since that's where most have their subject.
+fn liveliest(img: &DynamicImage, (w, h): (u32, u32)) -> DynamicImage {
+    let (iw, ih) = img.dimensions();
+    let scale = (w as f32 / iw.max(1) as f32).max(h as f32 / ih.max(1) as f32);
+    let whole = |side: u32, least: u32| ((side as f32 * scale).round() as u32).max(least);
+    let small = img.resize_exact(whole(iw, w), whole(ih, h), FilterType::Triangle);
+    let (over_x, over_y) = (small.width() - w, small.height() - h);
+    let cut = |step: u32| small.crop_imm(over_x * step / 4, over_y * step / 4, w, h);
     [2, 1, 3, 0, 4]
         .into_iter()
         .map(|step| {
             let piece = cut(step);
             let far = step.abs_diff(2) as f32;
-            (
-                colour_of(&piece.to_rgb8()) as f32 * (1.0 - 0.1 * far),
-                piece,
-            )
+            let colour = colour_of(&piece.to_rgb8()) as f32;
+            (colour * (1.0 - 0.1 * far), piece)
         })
         .reduce(|best, next| if next.0 > best.0 { next } else { best })
         .map_or_else(|| cut(2), |(_, piece)| piece)
@@ -455,7 +451,7 @@ mod tests {
     }
 
     #[test]
-    fn a_square_copy_takes_the_liveliest_part() {
+    fn a_cut_copy_takes_the_liveliest_part() {
         let mut wide = image::RgbImage::from_pixel(1000, 200, image::Rgb([90, 90, 90]));
         for x in 780..1000 {
             for y in 0..200 {
@@ -467,12 +463,12 @@ mod tests {
                 wide.put_pixel(x, y, image::Rgb(c));
             }
         }
-        let got = liveliest_square(&DynamicImage::ImageRgb8(wide), 40);
+        let got = liveliest(&DynamicImage::ImageRgb8(wide), (40, 40));
         assert_eq!(got.dimensions(), (40, 40));
         assert!(colour_of(&got.to_rgb8()) > 60);
         // All alike: the middle.
         let grey = image::RgbImage::from_fn(300, 100, |x, _| image::Rgb([(x / 2) as u8; 3]));
-        let got = liveliest_square(&DynamicImage::ImageRgb8(grey), 100).to_rgb8();
+        let got = liveliest(&DynamicImage::ImageRgb8(grey), (100, 100)).to_rgb8();
         assert_eq!(got.get_pixel(0, 0).0, [50; 3]);
     }
 }

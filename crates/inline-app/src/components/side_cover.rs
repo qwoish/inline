@@ -12,7 +12,7 @@ use gpui::{
 
 use crate::components::motion;
 use crate::components::sidebar::SideMoves;
-use crate::theme::{self, Palette};
+use crate::theme::{self, Palette, TextStyled};
 
 /// How long the first picture stays under the mouse, and each one after it.
 const FIRST: Duration = Duration::from_millis(500);
@@ -21,7 +21,10 @@ const EACH: Duration = Duration::from_millis(1100);
 /// What stands for a place, the liveliest first.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Cover {
+    /// Square copies.
     pub pictures: Vec<PathBuf>,
+    /// The same ones cut wide.
+    pub wide: Vec<PathBuf>,
     /// How many the place has, which can be more than are kept here.
     pub count: usize,
     /// What they're called, for one: `reference`.
@@ -62,7 +65,7 @@ fn turned(on: Duration, pictures: usize) -> (usize, Option<Duration>) {
 pub fn point_at(
     moving: &SideMoves,
     key: &str,
-    cover: &Rc<Cover>,
+    (cover, wide): (&Rc<Cover>, bool),
     on: bool,
     window: &mut Window,
     cx: &mut App,
@@ -85,7 +88,8 @@ pub fn point_at(
         since,
         left_at: None,
     });
-    for p in &cover.pictures {
+    let come = if wide { &cover.wide } else { &cover.pictures };
+    for p in come {
         let at = gpui::Resource::Path(p.as_path().into());
         let _ = cx.fetch_asset::<gpui::ImgResourceLoader>(&at);
     }
@@ -127,23 +131,23 @@ pub fn turning_at(moving: &SideMoves, key: &str, pictures: usize) -> Option<usiz
 }
 
 /// Its pictures, filling the box this is put in, which has the same corners.
-pub fn pictures(
+fn pictures(
     moving: &SideMoves,
     key: &str,
-    cover: &Cover,
+    pictures: &[PathBuf],
     corner: f32,
     cx: &App,
 ) -> Vec<AnyElement> {
     let one = |i: usize| {
         div().absolute().inset_0().child(
-            img(cover.pictures[i].clone())
+            img(pictures[i].clone())
                 .size_full()
                 .rounded(theme::r(corner))
                 .object_fit(ObjectFit::Cover),
         )
     };
     let m = moving.borrow();
-    let Some((from, to, n)) = showing(m.turning.as_ref(), key, cover.pictures.len()) else {
+    let Some((from, to, n)) = showing(m.turning.as_ref(), key, pictures.len()) else {
         return vec![one(0).into_any_element()];
     };
     let id = ElementId::Name(SharedString::from(format!("side-turn-{key}-{n}")));
@@ -169,6 +173,101 @@ pub fn marks(at: usize, of: usize, lit: gpui::Hsla) -> AnyElement {
         .into_any_element()
 }
 
+/// The space round a wide cover, where the ring of the one you're in goes.
+const RING_PX: f32 = 3.0;
+
+/// A bookmarked place: its picture as wide as the sidebar, its name on it, and at the right
+/// how many it has (or which one shows) and what else belongs there.
+#[allow(clippy::too_many_arguments)]
+pub fn wide(
+    moving: &SideMoves,
+    key: &str,
+    cover: &Cover,
+    title: SharedString,
+    on: bool,
+    after: Option<AnyElement>,
+    pal: Palette,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
+    let corner = 10.0;
+    let ring = theme::CORNER_RING_PX;
+    let (under, ink) = pal.over_picture();
+    let of = cover.wide.len();
+    let count = match turning_at(moving, key, of) {
+        Some(at) => marks(at, of, ink),
+        None => div()
+            .text_token(theme::TINY)
+            .child(SharedString::from(cover.count.to_string()))
+            .into_any_element(),
+    };
+    let face = div()
+        .relative()
+        .size_full()
+        .rounded(theme::r(corner))
+        .bg(pal.surface_hi)
+        .shadow(pal.shadow_key(window))
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .overflow_hidden()
+                .children(pictures(moving, key, &cover.wide, 0.0, cx))
+                // Dark along the foot, so the name can be read on any picture.
+                .child(div().absolute().inset_0().bg(gpui::linear_gradient(
+                    180.0,
+                    gpui::linear_color_stop(under.opacity(0.0), 0.15),
+                    gpui::linear_color_stop(gpui::Hsla { a: 0.72, ..under }, 1.0),
+                )))
+                // GPUI rounds the whole picture, not the part that shows, so the corners are
+                // drawn over it.
+                .child(
+                    div()
+                        .absolute()
+                        .inset(theme::r(-ring))
+                        .border(theme::r(ring))
+                        .border_color(pal.bar)
+                        .rounded(theme::r(corner + ring)),
+                ),
+        )
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .pl(theme::r(11.0))
+                .pr(theme::r(10.0))
+                .pb(theme::r(6.0))
+                .flex()
+                .items_center()
+                .gap(theme::r(8.0))
+                .text_color(ink)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_token(theme::SMALL_STRONG)
+                        .child(title),
+                )
+                .child(count)
+                .children(after),
+        );
+    div()
+        .size_full()
+        .p(theme::r(RING_PX))
+        .rounded(theme::r(corner + RING_PX))
+        .when(on, |el| {
+            el.border(theme::r(1.5))
+                .border_color(pal.text)
+                .p(theme::r(RING_PX - 1.5))
+        })
+        .child(face)
+        .into_any_element()
+}
+
 /// The square cover before a name, or alone in a key: a softly raised piece.
 pub fn square(
     moving: &SideMoves,
@@ -188,7 +287,7 @@ pub fn square(
         .bg(pal.surface_hi)
         .shadow(pal.shadow_key(window))
         .when(!cover.pictures.is_empty(), |el| {
-            el.children(pictures(moving, key, cover, corner, cx))
+            el.children(pictures(moving, key, &cover.pictures, corner, cx))
         })
         .into_any_element()
 }
@@ -227,6 +326,7 @@ mod tests {
     fn it_says_how_many() {
         let c = |count| Cover {
             pictures: Vec::new(),
+            wide: Vec::new(),
             count,
             word: "reference",
         };

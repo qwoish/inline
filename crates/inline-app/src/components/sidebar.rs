@@ -210,6 +210,8 @@ pub struct SideDrag {
     lead: Option<Lead>,
     /// How tall it is, in design px.
     tall: f32,
+    /// A wide cover with its name on it.
+    wide: bool,
     indent: f32,
     bookmarked: bool,
     names: bool,
@@ -261,6 +263,18 @@ impl Render for SideGhost {
                     .rounded(theme::r_row())
                     .children(lead),
             );
+        }
+        if d.wide
+            && let Some(Lead::Cover(c)) = &d.lead
+        {
+            let title = d.title.clone();
+            let face = cover::wide(&still, &d.key, c, title, false, None, pal, window, cx);
+            let el = div()
+                .w(theme::r(d.width - d.indent))
+                .h(theme::r(d.tall))
+                .rounded(theme::r_row())
+                .shadow(pal.shadow_lifted(window));
+            return shifted(el.child(face));
         }
         let el = el
             .w(theme::r(d.width))
@@ -524,6 +538,7 @@ impl Sidebar {
         &self,
         key: &str,
         shown: f32,
+        on_picture: bool,
         window: &mut Window,
         cx: &mut App,
     ) -> Option<AnyElement> {
@@ -535,6 +550,11 @@ impl Sidebar {
         let open = !self.is_folded(key);
         let open = motion::follow(turn_id, open, theme::T_FLOAT_MS, window, cx);
         let key = key.to_string();
+        let (lit, ink) = if on_picture {
+            pal.over_picture()
+        } else {
+            (pal.control_hi, theme::mix(pal.muted, pal.text, h))
+        };
         Some(
             div()
                 .id(id)
@@ -547,7 +567,7 @@ impl Sidebar {
                 .rounded(theme::r_ctl())
                 .cursor_pointer()
                 .on_hover(on_hover)
-                .bg(theme::mix(pal.control_hi.opacity(0.0), pal.control_hi, h))
+                .bg(theme::mix(lit.opacity(0.0), lit, h))
                 // A press on it is no start of moving the row.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, window, cx| {
@@ -558,7 +578,7 @@ impl Sidebar {
                     svg()
                         .path(assets::CHEVRON_RIGHT)
                         .size(theme::r(12.0))
-                        .text_color(theme::mix(pal.muted, pal.text, h))
+                        .text_color(ink)
                         .with_transformation(Transformation::rotate(percentage(open * 0.25))),
                 )
                 .into_any_element(),
@@ -584,6 +604,7 @@ impl Sidebar {
             title,
             depth,
             tall,
+            wide,
             on,
             bookmarked,
             faint,
@@ -595,7 +616,7 @@ impl Sidebar {
         let h = if self.holding() { 0.0 } else { h };
         let indent = 14.0 * depth as f32;
         let mut mark_room = 0.0;
-        if bookmarked || faint {
+        if (bookmarked && !wide) || faint {
             mark_room += MARK_PX + ROW_GAP;
         }
         if inside {
@@ -612,7 +633,12 @@ impl Sidebar {
             - ROW_PAD_R
             - mark_room
             - 2.0;
-        let title = theme::cut_to(&title, theme::SMALL_MEDIUM, room, window);
+        let style = if wide {
+            theme::SMALL_STRONG
+        } else {
+            theme::SMALL_MEDIUM
+        };
+        let title = theme::cut_to(&title, style, room, window);
         // Under the name of a place with a cover: how many pictures, or which one this is.
         let under = match &lead {
             Lead::Cover(c) => {
@@ -629,7 +655,7 @@ impl Sidebar {
             }
             _ => None,
         };
-        let on_hover = self.pointed(&key, &lead, on_hover);
+        let on_hover = self.pointed(&key, &lead, wide, on_hover);
         let mark = (bookmarked || faint).then(|| {
             small_mark(
                 if faint {
@@ -643,7 +669,7 @@ impl Sidebar {
         // Closed, the arrow stays: there's more in here. Open, it shows under the mouse.
         let arrow = inside.then(|| {
             let shown = if self.is_folded(&key) { 1.0 } else { h };
-            let arrow = self.arrow(&key, shown, window, cx);
+            let arrow = self.arrow(&key, shown, wide, window, cx);
             div().mr(theme::r(-ARROW_OUT)).children(arrow)
         });
         let drag = SideDrag {
@@ -651,12 +677,30 @@ impl Sidebar {
             title: title.clone().into(),
             lead: Some(lead.clone()),
             tall,
+            wide,
             indent,
             bookmarked,
             names: true,
             width: self.width - SIDE_PAD_L - SIDE_PAD_R,
             palette: pal,
         };
+        if wide && let Lead::Cover(c) = &lead {
+            let after = arrow.map(IntoElement::into_any_element);
+            let name = title.clone().into();
+            let key = &drag.key;
+            let face = cover::wide(&self.moving, key, c, name, on, after, pal, window, cx);
+            // Nothing lights up: its pictures turn.
+            let el = keyboard_target(div().id(id), pal, window)
+                .w_full()
+                .flex_shrink_0()
+                .h(theme::r(tall))
+                .pl(theme::r(indent))
+                .rounded(theme::r_row())
+                .cursor_pointer()
+                .on_hover(on_hover)
+                .child(face);
+            return self.movable(el, drag);
+        }
         let at = (&self.moving, drag.key.as_str());
         let lead = lead_of(&lead, at, &title, true, on, pal, window, cx);
         let el = keyboard_target(div().id(id), pal, window)
@@ -709,6 +753,7 @@ impl Sidebar {
         &self,
         key: &str,
         lead: &Lead,
+        wide: bool,
         lights: impl Fn(&bool, &mut Window, &mut App) + 'static,
     ) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
         let (moving, key) = (self.moving.clone(), key.to_string());
@@ -720,7 +765,7 @@ impl Sidebar {
             lights(on, window, cx);
             if let Some(c) = &turns {
                 let on = *on && moving.borrow().held().is_none();
-                cover::point_at(&moving, &key, c, on, window, cx);
+                cover::point_at(&moving, &key, (c, wide), on, window, cx);
             }
         }
     }
@@ -786,7 +831,7 @@ impl Sidebar {
             }),
         };
         let row_h = if self.holding() { 0.0 } else { row_h };
-        let arrow = self.arrow(key, row_h, window, cx);
+        let arrow = self.arrow(key, row_h, false, window, cx);
         let menu = self.on_menu.clone().filter(|_| !hidden);
         let row = div()
             .id(row_id)
@@ -829,6 +874,7 @@ impl Sidebar {
                 title: label.into(),
                 lead: None,
                 tall: moves::HEAD_PX,
+                wide: false,
                 indent: 0.0,
                 bookmarked: false,
                 names: true,
@@ -860,6 +906,7 @@ impl Sidebar {
             title: title.clone().into(),
             lead: Some(lead.clone()),
             tall,
+            wide: false,
             indent: 0.0,
             bookmarked,
             names: false,
@@ -872,7 +919,7 @@ impl Sidebar {
         let quiet = self.menu_open || self.holding();
         let id = ElementId::Name(id.into());
         let (h, on_hover) = motion::hover(id.clone(), window, cx);
-        let on_hover = self.pointed(&drag.key, &turns, on_hover);
+        let on_hover = self.pointed(&drag.key, &turns, false, on_hover);
         let el = keyboard_target(div().id(id), pal, window)
             .flex_shrink_0()
             .w(theme::r(BARE_KEY_W))
@@ -906,6 +953,7 @@ impl Sidebar {
         group: &SideGroup,
         row: &SideRow,
         inside: bool,
+        wide: f32,
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
@@ -917,7 +965,8 @@ impl Sidebar {
                 lead: row.lead.clone(),
                 title: row.title.clone(),
                 depth: row.depth,
-                tall: moves::tall(row, self.names),
+                tall: moves::tall(row, self.names, wide),
+                wide: moves::is_wide(row, self.names),
                 on: row.on,
                 bookmarked: row.bookmarked,
                 inside,
@@ -970,6 +1019,8 @@ struct Entry {
     depth: usize,
     /// Design px.
     tall: f32,
+    /// A wide cover with its name on it.
+    wide: bool,
     on: bool,
     bookmarked: bool,
     /// Others are inside it, so it folds.
@@ -993,9 +1044,10 @@ impl RenderOnce for Sidebar {
         let now = moves::spots(&groups, &self.folded, names, held);
         let off = self.moving.borrow_mut().step(&now, window, cx);
         let settling = self.moving.borrow().settling().map(str::to_string);
+        let wide = moves::wide_px(&groups);
         let tall_of = |key: &str| {
             let row = groups.iter().flat_map(|g| &g.rows).find(|r| r.key == key);
-            row.map_or(moves::ROW_PX, |r| moves::tall(r, names))
+            row.map_or(moves::ROW_PX, |r| moves::tall(r, names, wide))
         };
         let place = |row: AnyElement, key: &str| {
             let Some(y) = off.get(key) else {
@@ -1063,7 +1115,7 @@ impl RenderOnce for Sidebar {
                 if !shown && (open < 0.01 || held.is_some()) {
                     continue;
                 }
-                let tall = moves::tall(row, names);
+                let tall = moves::tall(row, names, wide);
                 let gap = if names {
                     moves::GAP_PX
                 } else {
@@ -1073,7 +1125,7 @@ impl RenderOnce for Sidebar {
                     self.gap(tall, window)
                 } else {
                     let inside = group.rows.get(i + 1).is_some_and(|r| r.depth > row.depth);
-                    self.place_row(group, row, inside, window, cx)
+                    self.place_row(group, row, inside, wide, window, cx)
                 };
                 let along = held.is_some_and(|h| moves::goes_along(&groups, h, &row.key));
                 let folding = open < 0.999 && held.is_none();
@@ -1107,6 +1159,7 @@ impl RenderOnce for Sidebar {
                     title: "Settings".into(),
                     depth: 0,
                     tall: if names { moves::ROW_PX } else { moves::BARE_PX },
+                    wide: false,
                     on: settings_on,
                     bookmarked: false,
                     inside: false,

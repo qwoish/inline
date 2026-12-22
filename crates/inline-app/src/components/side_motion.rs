@@ -21,6 +21,10 @@ pub const ROW_PX: f32 = 32.0;
 /// A row with a cover, and a key with one.
 pub const COVER_PX: f32 = 50.0;
 pub const BARE_COVER_PX: f32 = 46.0;
+/// A bookmarked place's wide cover, and each one once there are more than [`WIDE_MOST`].
+pub const WIDE_PX: f32 = 76.0;
+pub const WIDE_LOW_PX: f32 = 58.0;
+const WIDE_MOST: usize = 3;
 pub const GAP_PX: f32 = 2.0;
 pub const HEAD_PX: f32 = 30.0;
 pub const HEAD_OVER_PX: f32 = 12.0;
@@ -61,9 +65,26 @@ pub fn showing(group: &SideGroup, folded: &[String], names: bool, held: Option<&
         .collect()
 }
 
-/// How tall a row or a key is, in design px, without the space after it.
-pub fn tall(row: &SideRow, names: bool) -> f32 {
+/// Whether a row is a wide cover with its name on it: a bookmarked place that has pictures.
+pub fn is_wide(row: &SideRow, names: bool) -> bool {
+    names && row.bookmarked && !row.hidden && matches!(row.lead, Lead::Cover(_))
+}
+
+/// How tall the wide covers are: lower when there are many, so the list doesn't run away.
+pub fn wide_px(groups: &[SideGroup]) -> f32 {
+    let rows = groups.iter().flat_map(|g| &g.rows);
+    if rows.filter(|r| is_wide(r, true)).count() > WIDE_MOST {
+        WIDE_LOW_PX
+    } else {
+        WIDE_PX
+    }
+}
+
+/// How tall a row or a key is, in design px, without the space after it. `wide` is
+/// [`wide_px`].
+pub fn tall(row: &SideRow, names: bool, wide: f32) -> f32 {
     match (&row.lead, names) {
+        (Lead::Cover(_), true) if is_wide(row, names) => wide,
         (Lead::Cover(_), true) => COVER_PX,
         (Lead::Cover(_), false) => BARE_COVER_PX,
         (_, true) => ROW_PX,
@@ -87,6 +108,7 @@ pub fn spots(
     names: bool,
     held: Option<&str>,
 ) -> Vec<Spot> {
+    let wide = wide_px(groups);
     let mut out = Vec::new();
     let mut top = 0.0;
     let mut put = |key: &str, tall: f32| {
@@ -108,7 +130,7 @@ pub fn spots(
         let shows = showing(group, folded, names, held);
         for (row, _) in group.rows.iter().zip(shows).filter(|(_, s)| *s) {
             let gap = if names { GAP_PX } else { BARE_GAP_PX };
-            put(&row.key, tall(row, names) + gap);
+            put(&row.key, tall(row, names, wide) + gap);
         }
     }
     out
@@ -380,5 +402,48 @@ mod tests {
         let all = list("#profiles profile:g profile:g/r profile:g/u profile:ui");
         assert_eq!(lands(&all, "profile:g", 44.0), ("profile:ui".into(), false));
         assert_eq!(lands(&all, "profile:g", 80.0), ("profile:ui".into(), true));
+    }
+
+    fn covered(key: &str, bookmarked: bool) -> SideRow {
+        let cover = crate::components::side_cover::Cover {
+            pictures: Vec::new(),
+            wide: Vec::new(),
+            count: 1,
+            word: "reference",
+        };
+        SideRow {
+            key: key.into(),
+            address: crate::tabs::Address::Home,
+            title: key.into(),
+            lead: Lead::Cover(std::rc::Rc::new(cover)),
+            depth: 0,
+            on: false,
+            bookmarked,
+            hidden: false,
+        }
+    }
+
+    #[test]
+    fn bookmarked_covers_are_wide_and_get_lower_when_there_are_many() {
+        let group = |marks: usize| SideGroup {
+            head: None,
+            hidden: false,
+            rows: (0..5)
+                .map(|i| covered(&format!("profile:{i}"), i < marks))
+                .collect(),
+        };
+        let heights = |marks| -> Vec<f32> {
+            let all = spots(&[group(marks)], &[], true, None);
+            all.iter().map(|s| s.tall - GAP_PX).collect()
+        };
+        assert_eq!(
+            heights(1),
+            [WIDE_PX, COVER_PX, COVER_PX, COVER_PX, COVER_PX]
+        );
+        assert_eq!(heights(3)[2], WIDE_PX);
+        assert_eq!(heights(4)[..4], [WIDE_LOW_PX; 4]);
+        // Without names every cover is a key of one size.
+        let bare = spots(&[group(4)], &[], false, None);
+        assert!(bare.iter().all(|s| s.tall == BARE_COVER_PX + BARE_GAP_PX));
     }
 }

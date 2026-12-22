@@ -52,8 +52,16 @@ type PlaceCovers = HashMap<String, PlaceCover>;
 struct PlaceCover {
     /// How many pictures the place has.
     count: usize,
-    /// The best few: a copy for a card, and a smaller one for the sidebar.
-    pictures: Vec<(PathBuf, PathBuf)>,
+    /// The best few.
+    pictures: Vec<Copies>,
+}
+
+/// One picture's small copies: for a card, and cut square and wide for the sidebar.
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Copies {
+    card: PathBuf,
+    square: PathBuf,
+    wide: PathBuf,
 }
 
 /// The covers of the last time, in the small copies' folder: the sidebar opens with them
@@ -74,7 +82,7 @@ fn last_covers(vault: &Vault, thumbs: &ThumbCache) -> PlaceCovers {
     let mut covers = last.map(|l| l.covers).unwrap_or_default();
     for c in covers.values_mut() {
         c.pictures
-            .retain(|(card, small)| card.is_file() && small.is_file());
+            .retain(|p| [&p.card, &p.square, &p.wide].iter().all(|f| f.is_file()));
     }
     covers.retain(|_, c| !c.pictures.is_empty());
     covers
@@ -238,14 +246,19 @@ fn covers_now(
         })
         .filter(|(_, p)| !p.is_empty())
         .collect();
-    let cards: Vec<PathBuf> = picked.values().flat_map(|p| p.iter().cloned()).collect();
-    let cards = thumbs.ensure_all(&cards);
+    let few: Vec<PathBuf> = picked.values().flat_map(|p| p.iter().cloned()).collect();
+    let cards = thumbs.ensure_all(&few);
+    let wides = thumbs.wides().ensure_all(&few);
     picked
         .into_iter()
         .map(|(place, p)| {
             let copies = |p: PathBuf| {
                 let of = |made: &HashMap<PathBuf, PathBuf>| made.get(&p).unwrap_or(&p).clone();
-                (of(&cards), of(&small))
+                Copies {
+                    card: of(&cards),
+                    square: of(&small),
+                    wide: of(&wides),
+                }
             };
             let count = counts.get(&place).copied().unwrap_or(p.len());
             let pictures = p.into_iter().map(copies).collect();
@@ -685,7 +698,8 @@ impl MainWindow {
             .iter()
             .map(|(place, c)| {
                 let cover = Cover {
-                    pictures: c.pictures.iter().map(|(_, small)| small.clone()).collect(),
+                    pictures: c.pictures.iter().map(|p| p.square.clone()).collect(),
+                    wide: c.pictures.iter().map(|p| p.wide.clone()).collect(),
                     count: c.count,
                     word: if place.starts_with("profile:") {
                         "reference"
@@ -709,7 +723,7 @@ impl MainWindow {
     pub(super) fn place_pictures(&self, target: &Target) -> Vec<PathBuf> {
         if let Some(c) = self.saved.covers.get(&target.to_string()) {
             let cards = c.pictures.iter().take(3);
-            return cards.map(|(card, _)| card.clone()).collect();
+            return cards.map(|p| p.card.clone()).collect();
         }
         let mut about: Vec<&SavedEntryView> = self
             .saved
