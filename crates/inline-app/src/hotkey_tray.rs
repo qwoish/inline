@@ -34,14 +34,19 @@ pub enum HotkeySlot {
     Show,
     /// Snips part of the screen, then opens Quick capture with it.
     Snip,
+    /// Starts recording the screen, or stops.
+    Record,
 }
 
+/// How many hotkeys there are.
+pub const SLOTS: usize = 3;
+
 impl HotkeySlot {
-    fn index(self) -> usize {
-        match self {
-            HotkeySlot::Show => 0,
-            HotkeySlot::Snip => 1,
-        }
+    pub const ALL: [HotkeySlot; SLOTS] = [HotkeySlot::Show, HotkeySlot::Snip, HotkeySlot::Record];
+
+    /// Its place in [`HotkeySlot::ALL`], for what's kept one per slot.
+    pub fn index(self) -> usize {
+        self as usize
     }
 }
 
@@ -93,8 +98,8 @@ pub struct HotkeyTrayHandle {
     /// Whether the tray icon is there, so a closed window can wait behind it.
     pub in_tray: bool,
     cmd_tx: mpsc::Sender<Cmd>,
-    /// Why a hotkey didn't register at startup, one per slot (Show, then Snip).
-    pub initial_errors: [Option<String>; 2],
+    /// Why a hotkey didn't register at startup, one per slot.
+    pub initial_errors: [Option<String>; SLOTS],
 }
 
 const WM_INLINE_CMD: u32 = WM_APP + 2;
@@ -118,12 +123,11 @@ impl HotkeyTrayHandle {
     /// Spawns the Win32 thread. Never fails startup if a hotkey is already taken; instead
     /// records `initial_errors` so Settings can explain what happened.
     pub fn spawn(
-        show: String,
-        snip: Option<String>,
+        specs: [Option<String>; SLOTS],
         opts: ThreadOptions,
         event_tx: async_channel::Sender<AppEvent>,
     ) -> Self {
-        Self::spawn_with_backend(show, snip, opts, event_tx, || {
+        Self::spawn_with_backend(specs, opts, event_tx, || {
             GlobalHotKeyManager::new()
                 .map(|m| Box::new(WinHotkeyBackend(m)) as Box<dyn HotkeyBackend>)
                 .map_err(|e| format!("Windows hotkeys didn't start ({e})."))
@@ -131,8 +135,7 @@ impl HotkeyTrayHandle {
     }
 
     fn spawn_with_backend<F>(
-        show: String,
-        snip: Option<String>,
+        specs: [Option<String>; SLOTS],
         opts: ThreadOptions,
         event_tx: async_channel::Sender<AppEvent>,
         make_backend: F,
@@ -141,7 +144,7 @@ impl HotkeyTrayHandle {
         F: FnOnce() -> Result<Box<dyn HotkeyBackend>, String> + Send + 'static,
     {
         let (tid_tx, tid_rx) = mpsc::channel();
-        let (status_tx, status_rx) = mpsc::channel::<([Option<String>; 2], isize, bool)>();
+        let (status_tx, status_rx) = mpsc::channel::<([Option<String>; SLOTS], isize, bool)>();
         let (cmd_tx, cmd_rx) = mpsc::channel::<Cmd>();
 
         thread::spawn(move || {
@@ -163,13 +166,11 @@ impl HotkeyTrayHandle {
                     }
                 }));
             }
-            let mut init_errs: [Option<String>; 2] = [hotkeys.error.clone(), None];
+            let mut init_errs: [Option<String>; SLOTS] = Default::default();
+            init_errs[0] = hotkeys.error.clone();
             if init_errs[0].is_none() {
-                for (slot, spec) in [
-                    (HotkeySlot::Show, Some(show.as_str())),
-                    (HotkeySlot::Snip, snip.as_deref()),
-                ] {
-                    if let Err(e) = hotkeys.set(slot, spec) {
+                for (slot, spec) in HotkeySlot::ALL.into_iter().zip(&specs) {
+                    if let Err(e) = hotkeys.set(slot, spec.as_deref()) {
                         init_errs[slot.index()] = Some(format!("{e} Record another below."));
                     }
                 }
@@ -303,18 +304,18 @@ struct Hotkeys {
     manager: Option<Box<dyn HotkeyBackend>>,
     enabled: bool,
     error: Option<String>,
-    active: [Option<HotKey>; 2],
+    active: [Option<HotKey>; SLOTS],
     /// The ids of `active`, for the handler Windows calls.
     ids: HotkeyIds,
 }
 
-type HotkeyIds = Arc<Mutex<[Option<u32>; 2]>>;
+type HotkeyIds = Arc<Mutex<[Option<u32>; SLOTS]>>;
 
 fn slot_of(ids: &HotkeyIds, id: u32) -> Option<HotkeySlot> {
     let ids = ids
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    [HotkeySlot::Show, HotkeySlot::Snip]
+    HotkeySlot::ALL
         .into_iter()
         .find(|s| ids[s.index()] == Some(id))
 }
@@ -336,7 +337,7 @@ impl Hotkeys {
             manager,
             enabled,
             error,
-            active: [None, None],
+            active: Default::default(),
             ids: HotkeyIds::default(),
         }
     }
@@ -630,8 +631,7 @@ mod tests {
         let backend = registry.clone();
         let (tx, _rx) = async_channel::unbounded();
         let handle = HotkeyTrayHandle::spawn_with_backend(
-            RARE.into(),
-            None,
+            [Some(RARE.into()), None, None],
             ThreadOptions {
                 tray: false,
                 hotkeys: true,
@@ -639,7 +639,7 @@ mod tests {
             tx,
             move || Ok(Box::new(backend)),
         );
-        assert_eq!(handle.initial_errors, [None, None]);
+        assert!(handle.initial_errors.iter().all(Option::is_none));
         let rare = keys::parse(RARE).unwrap().to_global();
         assert!(registry.register(rare).is_err(), "Inline holds the key");
 
@@ -664,8 +664,7 @@ mod tests {
         let backend = registry.clone();
         let (tx, _rx) = async_channel::unbounded();
         let handle = HotkeyTrayHandle::spawn_with_backend(
-            RARE.into(),
-            None,
+            [Some(RARE.into()), None, None],
             ThreadOptions {
                 tray: false,
                 hotkeys: false,

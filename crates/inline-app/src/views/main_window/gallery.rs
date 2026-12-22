@@ -530,6 +530,7 @@ impl MainWindow {
                 .map(|p| WallTile {
                     id: p.id.clone(),
                     face: TileFace::Picture {
+                        plays: false,
                         path: p.thumb_path.clone(),
                         shape: crate::thumbs::shape(&p.thumb_path),
                         said: p.user_said.is_some(),

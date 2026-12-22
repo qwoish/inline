@@ -865,6 +865,10 @@ impl MainWindow {
     ) -> crate::components::TileMenuHandler {
         let view = cx.entity().downgrade();
         Rc::new(move |id, ev, _, cx| {
+            // A recording is a file, with nothing here to put on a board or share.
+            if super::clips::is_clip_id(id) {
+                return;
+            }
             let _ = view.update(cx, |this, cx| {
                 this.shell.menu = Some((MenuFor::Item(id.to_string()), ev.position));
                 cx.notify();

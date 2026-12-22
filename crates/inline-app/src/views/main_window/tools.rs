@@ -978,6 +978,8 @@ impl MainWindow {
         if id == crate::first_party::voice::ID {
             let cache = self.vault.plugin_cache_dir(id);
             crate::first_party::voice::stop(self.vault.clone(), cache, cx);
+        } else if id == crate::first_party::recorder::ID {
+            crate::first_party::recorder::turned_off(cx);
         } else if id == crate::first_party::knock_tab::ID {
             cx.set_global(crate::first_party::knock_tab::KnockPath(None));
             cx.set_global(crate::first_party::knock_tab::KnockWaiting(None));
@@ -1007,6 +1009,10 @@ impl MainWindow {
                 ));
             }
             self.persist_settings();
+            // Its key is free for other apps while it's off.
+            if id == crate::first_party::recorder::ID {
+                self.resume_hotkeys();
+            }
             // One that crashed stays stopped until Inline starts again.
             let running = self.tier2.iter().any(|r| r.info().id == id)
                 && inline_ui::plugin::why_stopped(id).is_none();

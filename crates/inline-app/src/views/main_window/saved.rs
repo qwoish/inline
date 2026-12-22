@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, IntoElement, PathPromptOptions, SharedString,
-    Window,
+    Window, prelude::FluentBuilder,
 };
 use gpui_component::input::InputState;
 use inline_core::{ImageInput, NewSaved, Note, NotePart, Saved, SavedKind, Target};
@@ -24,7 +24,7 @@ use crate::theme;
 
 #[derive(Default)]
 pub(super) struct SavedUi {
-    /// 0 everything, 1 pictures, 2 websites.
+    /// 0 everything, 1 pictures, 2 websites, 3 recordings.
     pub index: usize,
     /// Only what's about this profile or project, by its name on the page.
     about: Option<String>,
@@ -138,6 +138,11 @@ impl SavedUi {
 
     pub(super) fn selected_id(&self) -> Option<&str> {
         self.selected.as_deref()
+    }
+
+    /// Whether Remove was clicked once for this one.
+    pub(super) fn confirms(&self, id: &str) -> bool {
+        self.confirm_remove.as_deref() == Some(id)
     }
 }
 
@@ -284,6 +289,7 @@ impl MainWindow {
         self.inbox_open = false;
         self.profile_add_open = false;
         self.ensure_saved_thumbs(cx);
+        self.read_clips(cx);
         cx.notify();
     }
 
@@ -337,11 +343,13 @@ impl MainWindow {
             .collect();
         if let Some(ref sel) = self.saved.selected
             && !self.saved.entries.iter().any(|e| &e.note.id == sel)
+            && self.selected_clip().is_none()
         {
             self.saved.selected = None;
         }
         if let Some(ref cid) = self.saved.confirm_remove
             && !self.saved.entries.iter().any(|e| &e.note.id == cid)
+            && self.selected_clip().is_none()
         {
             self.saved.confirm_remove = None;
         }
@@ -455,6 +463,7 @@ impl MainWindow {
             .filter(|e| match self.saved.index {
                 1 => e.note.saved_kind() == Some(SavedKind::Picture),
                 2 => e.note.saved_kind() == Some(SavedKind::Website),
+                3 => false,
                 _ => true,
             })
             .filter(|e| about.is_none_or(|a| &e.about_heading.1 == a))
@@ -463,11 +472,35 @@ impl MainWindow {
         shown
     }
 
-    fn visible_saved_ids(&self) -> Vec<String> {
-        self.shown_saved()
-            .iter()
-            .map(|e| e.note.id.clone())
-            .collect()
+    /// The wall: what's saved, and the recordings among it by when they were made. Clips
+    /// aren't about anything, so picking a profile or project leaves them out.
+    fn wall_tiles(&self) -> Vec<WallTile> {
+        let saved = self.shown_saved();
+        let clips = match self.saved.index {
+            3 => self.clip_tiles(),
+            0 if self.saved.about.is_none() => self.clip_tiles(),
+            _ => Vec::new(),
+        };
+        if clips.is_empty() {
+            return saved.into_iter().map(saved_tile).collect();
+        }
+        let when = |e: &SavedEntryView| {
+            let created = e.note.created();
+            created
+                .and_then(|c| crate::model::parse_rfc3339_secs(&c))
+                .unwrap_or(0)
+        };
+        let mut all: Vec<(u64, WallTile)> = saved
+            .into_iter()
+            .map(|e| (when(e), saved_tile(e)))
+            .collect();
+        all.extend(clips);
+        super::clips::by_time(all)
+    }
+
+    /// What the wall shows, in its order.
+    pub(super) fn saved_ids(&self) -> Vec<String> {
+        self.wall_tiles().into_iter().map(|t| t.id).collect()
     }
 
     /// The newest picture kept about a place, and everything else kept about it.
@@ -514,7 +547,8 @@ impl MainWindow {
     }
 
     pub(super) fn open_saved_image(&self) -> Option<PathBuf> {
-        self.selected_saved()?.first_image.clone()
+        self.clip_picture()
+            .or_else(|| self.selected_saved()?.first_image.clone())
     }
 
     pub(super) fn close_saved(&mut self) {
@@ -523,7 +557,7 @@ impl MainWindow {
     }
 
     pub(super) fn step_saved(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let ids = self.visible_saved_ids();
+        let ids = self.saved_ids();
         let n = ids.len();
         if n == 0 {
             return;
@@ -539,6 +573,7 @@ impl MainWindow {
         };
         self.saved.selected = Some(ids[next].clone());
         self.saved.confirm_remove = None;
+        self.look_at_clip(cx);
         cx.notify();
     }
 
@@ -857,11 +892,16 @@ impl MainWindow {
             return;
         }
         self.saved.confirm_remove = None;
-        let ids = self.visible_saved_ids();
+        let ids = self.saved_ids();
         let next_sel = ids.iter().position(|x| x == id).and_then(|i| {
             let rem: Vec<&String> = ids.iter().filter(|x| x.as_str() != id).collect();
             rem.get(i).or_else(|| rem.last()).map(|s| (*s).clone())
         });
+        if self.remove_clip(id, cx) {
+            self.saved.selected = next_sel;
+            self.look_at_clip(cx);
+            return;
+        }
         let result = self.vault.archive_note(&format!("id:{id}"), true);
         if result.is_ok() {
             self.saved.selected = next_sel;
@@ -888,13 +928,13 @@ impl MainWindow {
 
     pub(super) fn render_saved(&self, wide: bool, cx: &mut Context<Self>) -> AnyElement {
         let pal = self.theme_mode.palette();
-        let switch =
-            Segmented::new(
-                "saved-modes",
-                vec!["Everything".into(), "Pictures".into(), "Websites".into()],
-                self.saved.index,
-                pal,
-            )
+        let recordings = self.saved.index == 3;
+        let mut modes: Vec<SharedString> =
+            vec!["Everything".into(), "Pictures".into(), "Websites".into()];
+        if recordings || self.has_recordings() {
+            modes.push("Recordings".into());
+        }
+        let switch = Segmented::new("saved-modes", modes, self.saved.index, pal)
             .keyboard()
             .on_select(cx.listener(|this, index: &usize, window, cx| {
                 this.switch_saved_mode(*index, window, cx)
@@ -906,7 +946,7 @@ impl MainWindow {
             .iter()
             .map(|e| (e.about_heading.0, e.about_heading.1.as_str()))
             .collect();
-        if abouts.len() > 1 {
+        if abouts.len() > 1 && !recordings {
             for (i, (_, name)) in abouts.into_iter().enumerate() {
                 let on = self.saved.about.as_deref() == Some(name);
                 let pick = (!on).then(|| name.to_string());
@@ -927,19 +967,32 @@ impl MainWindow {
                 );
             }
         }
-        let top = top.child(
-            Button::new("add-saved", "Add", pal)
-                .keyboard()
-                .kind(ButtonKind::Main)
-                .on_click(cx.listener(|this, _, window, cx| {
-                    let kind = if this.saved.index == 1 {
-                        SavedKind::Picture
-                    } else {
-                        SavedKind::Website
-                    };
-                    this.begin_saved_editor(kind, None, None, window, cx)
-                })),
-        );
+        let top = if recordings {
+            top.when(self.recorder_on(), |top| {
+                top.child(
+                    Button::new("record-saved", "Record", pal)
+                        .keyboard()
+                        .kind(ButtonKind::Main)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_plugin(crate::first_party::recorder::ID, cx)
+                        })),
+                )
+            })
+        } else {
+            top.child(
+                Button::new("add-saved", "Add", pal)
+                    .keyboard()
+                    .kind(ButtonKind::Main)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let kind = if this.saved.index == 1 {
+                            SavedKind::Picture
+                        } else {
+                            SavedKind::Website
+                        };
+                        this.begin_saved_editor(kind, None, None, window, cx)
+                    })),
+            )
+        };
         let mut out = vec![top.into_any_element()];
         if let Some(bar) = self.render_saved_drafts(cx) {
             out.push(at_the_edges(bar).into_any_element());
@@ -954,11 +1007,15 @@ impl MainWindow {
             out.push(at_the_edges(detail).into_any_element());
             return page_stack(out);
         }
-        let tiles: Vec<WallTile> = self.shown_saved().into_iter().map(saved_tile).collect();
+        let tiles = self.wall_tiles();
         if tiles.is_empty() && self.saved.editor.is_none() {
             out.push(
                 at_the_edges(empty_state(
-                    "Nothing here yet. Drop a picture, paste a picture or a link with Ctrl+V, or use Add.",
+                    if recordings {
+                        "Nothing here yet. What you record with the Recorder shows up here."
+                    } else {
+                        "Nothing here yet. Drop a picture, paste a picture or a link with Ctrl+V, or use Add."
+                    },
                     pal,
                 ))
                 .into_any_element(),
@@ -967,6 +1024,7 @@ impl MainWindow {
         let select: StrHandler = Rc::new(cx.listener(|this, id: &str, _, cx| {
             this.saved.selected = Some(id.to_string());
             this.saved.confirm_remove = None;
+            this.look_at_clip(cx);
             cx.notify();
         }));
         out.push(
@@ -1182,6 +1240,9 @@ impl MainWindow {
         wide: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if self.active_page == ActivePage::Saved && self.selected_clip().is_some() {
+            return self.render_clip_detail(wide, cx);
+        }
         let view = self.selected_saved()?;
         let entry = &view.note;
         let pal = self.theme_mode.palette();
@@ -1343,7 +1404,7 @@ impl MainWindow {
         let can_step = if in_gallery {
             self.page.photos.len() > 1
         } else {
-            self.visible_saved_ids().len() > 1
+            self.saved_ids().len() > 1
         };
         let on_prev = can_step.then(|| {
             Box::new(cx.listener(move |this, _, _, cx| {
@@ -1409,6 +1470,7 @@ fn saved_tile(e: &SavedEntryView) -> WallTile {
         .unwrap_or_default();
     let face = match &e.thumb_path {
         Some(path) => TileFace::Picture {
+            plays: false,
             path: path.clone(),
             shape: crate::thumbs::shape(path),
             said: !text.is_empty(),

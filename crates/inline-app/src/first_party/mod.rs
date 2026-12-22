@@ -10,6 +10,7 @@ pub mod accounts;
 pub mod clipboard_view;
 pub mod knock_tab;
 pub mod markup;
+pub mod recorder;
 pub mod unmade;
 pub mod voice;
 
@@ -18,6 +19,8 @@ pub mod voice;
 pub struct Allowed {
     pub clipboard: bool,
     pub file_picker: bool,
+    /// Capturing the screen, and windows of a plugin's own.
+    pub screen: bool,
 }
 
 impl Global for Allowed {}
@@ -26,6 +29,7 @@ pub fn allowed(cx: &App) -> Allowed {
     cx.try_global::<Allowed>().copied().unwrap_or(Allowed {
         clipboard: false,
         file_picker: false,
+        screen: false,
     })
 }
 

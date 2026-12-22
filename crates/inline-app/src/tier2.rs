@@ -19,6 +19,7 @@ pub fn registrations() -> Vec<Registration> {
         inline_ui::plugin::registration::<crate::first_party::markup::MarkupPlugin>(),
         inline_ui::plugin::registration::<crate::first_party::clipboard_view::ClipboardPlugin>(),
         inline_ui::plugin::registration::<crate::first_party::knock_tab::KnockPlugin>(),
+        inline_ui::plugin::registration::<crate::first_party::recorder::RecorderPlugin>(),
         inline_ui::plugin::registration::<crate::first_party::unmade::UnmadePlugin>(),
         inline_ui::plugin::registration::<crate::first_party::voice::VoicePlugin>(),
     ];
@@ -124,6 +125,7 @@ mod tests {
             crate::first_party::clipboard_view::ID,
             crate::first_party::knock_tab::ID,
             crate::first_party::markup::ID,
+            crate::first_party::recorder::ID,
             crate::first_party::unmade::ID,
             crate::first_party::voice::ID,
         ];

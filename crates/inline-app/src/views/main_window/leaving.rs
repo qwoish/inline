@@ -56,6 +56,10 @@ impl MainWindow {
         if let Err(e) = memo {
             self.push_toast(e, None, None, cx);
         }
+        // Finished here, since a video without its end can't be played.
+        if let Err(e) = crate::first_party::recorder::stop_now(cx) {
+            self.push_toast(format!("The recording wasn't saved: {e}"), None, None, cx);
+        }
         let mut waiting = !self.ready_to_leave(window, cx);
         if !waiting && let Some(said) = self.not_kept(cx) {
             self.push_toast(said, None, None, cx);
@@ -109,7 +113,7 @@ impl MainWindow {
 
     /// Why the Show hotkey does nothing, if another app has it.
     pub(super) fn show_key_trouble(&self) -> Option<String> {
-        self.hotkey_notes[super::note_index(crate::hotkey_tray::HotkeySlot::Show)]
+        self.hotkey_notes[crate::hotkey_tray::HotkeySlot::Show.index()]
             .as_ref()
             .filter(|n| n.error)
             .map(|n| format!("{} Pick another in Settings › Capture.", n.text))

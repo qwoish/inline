@@ -11,7 +11,7 @@ use gpui::{
 };
 
 use crate::components::{Button, ButtonKind, ClickHandler, Segmented, motion, tooltip_view};
-use crate::hotkey_tray::HotkeySlot;
+use crate::hotkey_tray::{HotkeySlot, SLOTS};
 use crate::settings::{Appearance, Group, Motion, SettingInfo};
 use crate::theme::{self, Palette, TextStyled, tile};
 
@@ -101,12 +101,12 @@ pub enum UpdateLine {
 
 #[derive(Debug, Clone)]
 pub struct SettingsViewData {
-    pub hotkey: String,
-    pub snip_hotkey: Option<String>,
+    /// The key of each hotkey, in [`HotkeySlot::ALL`]'s order.
+    pub hotkeys: [Option<String>; SLOTS],
     /// The recorder that's listening for a key, if any.
     pub recording: Option<HotkeySlot>,
     /// Notes under the Show and Snip recorders.
-    pub hotkey_notes: [Option<HotkeyNote>; 2],
+    pub hotkey_notes: [Option<HotkeyNote>; SLOTS],
     pub start_at_login: bool,
     pub reopen_tabs: bool,
     pub attach_copied: bool,
@@ -286,7 +286,7 @@ pub struct SettingsPage {
     shown: Vec<&'static SettingInfo>,
     on_record: Option<SlotHandler>,
     on_cancel_record: Option<ClickHandler>,
-    on_snip_off: Option<ClickHandler>,
+    on_hotkey_off: Option<SlotHandler>,
     on_login: Option<BoolHandler>,
     on_appearance: Option<AppearanceHandler>,
     on_scale: Option<ScaleHandler>,
@@ -317,7 +317,7 @@ impl SettingsPage {
             shown,
             on_record: None,
             on_cancel_record: None,
-            on_snip_off: None,
+            on_hotkey_off: None,
             on_login: None,
             on_appearance: None,
             on_scale: None,
@@ -333,6 +333,14 @@ impl SettingsPage {
     }
 
     /// Clicking a recorder starts (or, clicked again, cancels) recording that hotkey.
+    /// Turns a hotkey off.
+    pub fn on_hotkey_off(
+        mut self,
+        f: impl Fn(&HotkeySlot, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_hotkey_off = Some(Rc::new(f));
+        self
+    }
     pub fn on_record(mut self, f: impl Fn(&HotkeySlot, &mut Window, &mut App) + 'static) -> Self {
         self.on_record = Some(Rc::new(f));
         self
@@ -375,7 +383,6 @@ impl SettingsPage {
     }
 
     click_setter!(on_cancel_record);
-    click_setter!(on_snip_off);
     click_setter!(on_claude_preview);
     click_setter!(on_claude_apply);
     click_setter!(on_claude_cancel);
@@ -638,7 +645,6 @@ impl RenderOnce for SettingsPage {
         let d = self.data;
         let on = self.on_change.clone();
         let mut cancel = self.on_cancel_record;
-        let mut on_snip_off = self.on_snip_off;
         let (mut preview_h, mut apply_h, mut cancel_h) = (
             self.on_claude_preview,
             self.on_claude_apply,
@@ -678,18 +684,25 @@ impl RenderOnce for SettingsPage {
             let mut sentence = info.sentence.to_string();
             let mut extra: Option<AnyElement> = None;
             let control: AnyElement = match info.id {
-                "hotkey" | "snip_hotkey" => {
-                    let slot = if info.id == "hotkey" {
-                        HotkeySlot::Show
-                    } else {
-                        HotkeySlot::Snip
+                "hotkey" | "snip_hotkey" | "record_hotkey" => {
+                    let slot = match info.id {
+                        "hotkey" => HotkeySlot::Show,
+                        "snip_hotkey" => HotkeySlot::Snip,
+                        _ => HotkeySlot::Record,
                     };
                     let recording = d.recording == Some(slot);
-                    let [show_note, snip_note] = d.hotkey_notes.clone();
-                    let (value, note, on_off) = match slot {
-                        HotkeySlot::Show => (Some(d.hotkey.clone()), show_note, None),
-                        HotkeySlot::Snip => (d.snip_hotkey.clone(), snip_note, on_snip_off.take()),
-                    };
+                    let value = d.hotkeys[slot.index()].clone();
+                    let note = d.hotkey_notes[slot.index()].clone();
+                    // Inline can't be without a way to show it.
+                    let on_off = self
+                        .on_hotkey_off
+                        .clone()
+                        .filter(|_| slot != HotkeySlot::Show)
+                        .map(|f| {
+                            Box::new(move |_: &ClickEvent, w: &mut Window, cx: &mut App| {
+                                f(&slot, w, cx)
+                            }) as ClickHandler
+                        });
                     hotkey_control(
                         HotkeyControl {
                             slot,
@@ -1286,6 +1299,7 @@ fn hotkey_control(c: HotkeyControl, pal: Palette, window: &mut Window, cx: &mut 
     let id = match c.slot {
         HotkeySlot::Show => "set-hotkey",
         HotkeySlot::Snip => "set-snip-hotkey",
+        HotkeySlot::Record => "set-record-hotkey",
     };
     let (h, on_hover) = motion::hover(id, window, cx);
     let line = theme::hairline(window);

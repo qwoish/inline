@@ -1209,6 +1209,115 @@ pub fn set_clipboard(kinds: &[(u32, Vec<u8>)]) -> Result<(), String> {
     }
 }
 
+/// The folder recordings go in: `Inline` in your Videos, wherever Windows keeps those.
+pub fn recordings_folder() -> std::path::PathBuf {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_Videos, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    if let Some(p) = std::env::var_os("INLINE_RECORDINGS").filter(|v| !v.is_empty()) {
+        return p.into();
+    }
+    // SAFETY: the text Windows hands back is read once and then freed, as it asks.
+    let videos = unsafe {
+        SHGetKnownFolderPath(&FOLDERID_Videos, KF_FLAG_DEFAULT, None)
+            .ok()
+            .and_then(|p| {
+                let text = p.to_string().ok();
+                CoTaskMemFree(Some(p.0 as *const _));
+                text
+            })
+    };
+    videos
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| inline_core::home().join("Videos"))
+        .join("Inline")
+}
+
+/// Puts a file in the Recycle Bin.
+pub fn recycle(file: &Path) -> Result<(), String> {
+    use windows::Win32::UI::Shell::{
+        FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW,
+        SHFileOperationW,
+    };
+    // A list of one: it ends in two zeros.
+    let mut from = wide(&file.to_string_lossy());
+    from.push(0);
+    let mut op = SHFILEOPSTRUCTW {
+        wFunc: FO_DELETE,
+        pFrom: PCWSTR(from.as_ptr()),
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT).0 as u16,
+        ..Default::default()
+    };
+    // SAFETY: `op` and the list it points to outlive the call.
+    let failed = unsafe { SHFileOperationW(&mut op) };
+    if failed != 0 || op.fAnyOperationsAborted.as_bool() || file.exists() {
+        return Err("Windows couldn't put it in the Recycle Bin. Is it open somewhere?".into());
+    }
+    Ok(())
+}
+
+/// Shows a small window of ours in the top right corner of the display at `at`, over
+/// everything and without taking the keyboard, at `size` px at 100%. Call it outside a GPUI
+/// update, like [`show_capture_on_cursor_monitor`].
+pub fn show_in_corner(raw_hwnd: isize, at: (i32, i32), size: (f32, f32)) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_STYLE, SWP_FRAMECHANGED, WS_EX_NOACTIVATE, WS_POPUP,
+    };
+    let hwnd = HWND(raw_hwnd as *mut _);
+    // SAFETY: Styling, placing and showing our own window on a monitor Windows names.
+    unsafe {
+        let monitor = MonitorFromPoint(POINT { x: at.0, y: at.1 }, MONITOR_DEFAULTTONEAREST);
+        let Some(work) = work_area(monitor) else {
+            return;
+        };
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let quiet = ex | (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0) as isize;
+        if quiet != ex {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, quiet);
+            // No frame of any kind: the window is what's drawn in it.
+            SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP.0 as isize);
+        }
+        if MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) != monitor {
+            // There first, so the window has that monitor's scale when it's measured.
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                work.left,
+                work.top,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+        let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+        let (w, h) = (
+            (size.0 * scale).round() as i32,
+            (size.1 * scale).round() as i32,
+        );
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            work.right - w - (14.0 * scale) as i32,
+            // Under the buttons of a window that fills the screen.
+            work.top + (44.0 * scale) as i32,
+            w,
+            h,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
+        );
+    }
+}
+
+/// Whether the mouse is over a window of ours, however it got there or left.
+pub fn mouse_over(raw_hwnd: isize) -> bool {
+    let (mut p, mut r) = (POINT::default(), RECT::default());
+    // SAFETY: Read-only queries into values of our own.
+    unsafe {
+        GetCursorPos(&mut p).is_ok()
+            && GetWindowRect(HWND(raw_hwnd as *mut _), &mut r).is_ok()
+            && (r.left..r.right).contains(&p.x)
+            && (r.top..r.bottom).contains(&p.y)
+    }
+}
+
 /// Opens Windows' own snip overlay (`ms-screenclip:`), which copies the snip to the clipboard.
 pub fn launch_screenclip() -> Result<(), String> {
     if !shell_open("ms-screenclip:") {
@@ -1419,6 +1528,17 @@ mod tests {
         // Half over the edge, as somebody may leave it, is fine.
         let half = rect(1400, 300, 1296, 809);
         assert_eq!(fit_rect(half, work, 8, false), half);
+    }
+
+    /// `cargo test -p inline-app -- --ignored a_file_goes_to_the_recycle_bin`.
+    #[test]
+    #[ignore = "leaves a file in the real Recycle Bin"]
+    fn a_file_goes_to_the_recycle_bin() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("inline recycle test.mp4");
+        std::fs::write(&file, "a test").unwrap();
+        super::recycle(&file).unwrap();
+        assert!(!file.exists() && super::recycle(&file).is_err());
     }
 
     #[test]

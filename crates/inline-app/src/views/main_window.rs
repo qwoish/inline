@@ -28,7 +28,7 @@ use crate::components::{
     empty_state, float_at, guide_column, guide_part, guide_width, page_stack, reading_column,
     reading_width, said_stack, sentence_case, side_by_side, sync_component_theme, vow_lines,
 };
-use crate::hotkey_tray::{AppEvent, HotkeySlot, HotkeyTrayHandle};
+use crate::hotkey_tray::{AppEvent, HotkeySlot, HotkeyTrayHandle, SLOTS};
 use crate::keys::{self, Hotkey, Mods};
 use crate::model::{HomeModel, PageModel, RowData, RowSource};
 use crate::needs::{NeedItem, NeedTarget, ProjectModel, RequestModel};
@@ -39,6 +39,7 @@ use crate::thumbs::ThumbCache;
 use crate::views::capture_window::CaptureStart;
 
 mod boards;
+mod clips;
 mod drive;
 mod gallery;
 mod home;
@@ -305,7 +306,7 @@ pub struct MainWindow {
     settings_path: PathBuf,
     hotkey_handle: Option<Rc<HotkeyTrayHandle>>,
     /// A sentence under each hotkey's recorder: Show, then Snip.
-    hotkey_notes: [Option<HotkeyNote>; 2],
+    hotkey_notes: [Option<HotkeyNote>; SLOTS],
     /// The hotkey being recorded; Settings shows "Press a key".
     recording: Option<HotkeySlot>,
     event_tx: async_channel::Sender<AppEvent>,
@@ -334,6 +335,7 @@ pub struct MainWindow {
     thumbs: ThumbCache,
     active_page: ActivePage,
     saved: saved::SavedUi,
+    clips: clips::ClipsUi,
     clipboard_allowed: bool,
     file_picker_allowed: bool,
     project_editor: Option<projects::ProjectEditor>,
@@ -474,6 +476,8 @@ impl MainWindow {
         cx.set_global(crate::first_party::Allowed {
             clipboard: init.clipboard_allowed,
             file_picker: init.file_picker_allowed,
+            // A test run off the screen never captures it.
+            screen: init.file_picker_allowed,
         });
         let tier2 = crate::tier2::start(&vault, &mut settings, &settings_path, opts.no_plugins, cx);
         let weak = cx.weak_entity();
@@ -685,6 +689,7 @@ impl MainWindow {
             thumbs,
             active_page,
             saved: saved::SavedUi::default(),
+            clips: clips::ClipsUi::default(),
             clipboard_allowed: init.clipboard_allowed,
             file_picker_allowed: init.file_picker_allowed,
             project_editor: None,
@@ -1017,6 +1022,11 @@ impl MainWindow {
     /// Rechecks project accounts and refreshes any vault data changed since the last model load.
     fn on_window_activated(&mut self, cx: &mut Context<Self>) {
         self.reload_themes(cx);
+        if self.active_page == ActivePage::Saved {
+            self.read_clips(cx);
+        }
+        // What a plugin left off while the window was away starts again.
+        cx.notify();
         self.activate_on(crate::notes_model::local_date_in(0), cx);
     }
 
@@ -2068,8 +2078,7 @@ impl MainWindow {
             })
             .collect();
         let data = SettingsViewData {
-            hotkey: self.settings.hotkey.clone(),
-            snip_hotkey: self.settings.snip_hotkey.clone(),
+            hotkeys: HotkeySlot::ALL.map(|s| self.settings.hotkey_for(s)),
             recording: self.recording,
             hotkey_notes: self.hotkey_notes.clone(),
             start_at_login: self.settings.start_at_login,
@@ -2123,7 +2132,9 @@ impl MainWindow {
                 this.start_recording(*slot, cx);
             }))
             .on_cancel_record(cx.listener(|this, _, _, cx| this.cancel_recording(cx)))
-            .on_snip_off(cx.listener(|this, _, _, cx| this.turn_off_snip_hotkey(cx)))
+            .on_hotkey_off(
+                cx.listener(|this, slot: &HotkeySlot, _, cx| this.turn_off_hotkey(*slot, cx)),
+            )
             .on_login(cx.listener(|this, on: &bool, _, cx| {
                 this.set_start_at_login(*on, cx);
             }))
@@ -3191,14 +3202,7 @@ impl MainWindow {
         self.set_scale(SCALE_STEPS[next], window, cx);
     }
 
-    fn hotkey_spec(&self, slot: HotkeySlot) -> Option<String> {
-        match slot {
-            HotkeySlot::Show => Some(self.settings.hotkey.clone()),
-            HotkeySlot::Snip => self.settings.snip_hotkey.clone(),
-        }
-    }
-
-    /// Starts recording a hotkey: both hotkeys pause, so pressing the current one doesn't
+    /// Starts recording a hotkey: every hotkey pauses, so pressing the current one doesn't
     /// fire, and the next key pressed in this window is caught before GPUI sees it.
     /// Clicking the same recorder again cancels.
     fn start_recording(&mut self, slot: HotkeySlot, cx: &mut Context<Self>) {
@@ -3213,20 +3217,21 @@ impl MainWindow {
             return;
         };
         if let Some(ref h) = self.hotkey_handle {
-            let _ = h.set(HotkeySlot::Show, None);
-            let _ = h.set(HotkeySlot::Snip, None);
+            for s in HotkeySlot::ALL {
+                let _ = h.set(s, None);
+            }
         }
         if !platform::start_key_capture(hwnd, self.event_tx.clone()) {
             platform::stop_key_capture(hwnd);
             self.resume_hotkeys();
-            self.hotkey_notes[note_index(slot)] = Some(HotkeyNote::error(
+            self.hotkey_notes[slot.index()] = Some(HotkeyNote::error(
                 "Inline couldn't listen for keys. Try again.".to_string(),
             ));
             cx.notify();
             return;
         }
         self.recording = Some(slot);
-        self.hotkey_notes[note_index(slot)] = None;
+        self.hotkey_notes[slot.index()] = None;
         cx.notify();
     }
 
@@ -3241,14 +3246,14 @@ impl MainWindow {
         cx.notify();
     }
 
-    /// Registers both hotkeys from settings again.
+    /// Registers every hotkey from settings again.
     fn resume_hotkeys(&mut self) {
         let Some(h) = self.hotkey_handle.clone() else {
             return;
         };
-        for slot in [HotkeySlot::Show, HotkeySlot::Snip] {
-            if let Err(e) = h.set(slot, self.hotkey_spec(slot)) {
-                self.hotkey_notes[note_index(slot)] =
+        for slot in HotkeySlot::ALL {
+            if let Err(e) = h.set(slot, self.settings.hotkey_for(slot)) {
+                self.hotkey_notes[slot.index()] =
                     Some(HotkeyNote::error(format!("{e} Record another.")));
             }
         }
@@ -3263,16 +3268,16 @@ impl MainWindow {
         if let Some(hwnd) = self.hwnd {
             platform::stop_key_capture(hwnd);
         }
-        let kept = match self.hotkey_spec(slot) {
+        let kept = match self.settings.hotkey_for(slot) {
             Some(old) => format!("Kept {old}."),
-            None => "The snip hotkey stays off.".to_string(),
+            None => "That hotkey stays off.".to_string(),
         };
         let note = match self.try_hotkey(slot, vk, mods) {
             Ok(warning) => warning.map(HotkeyNote::warning),
             Err(e) => Some(HotkeyNote::error(format!("{e} {kept}"))),
         };
         self.resume_hotkeys();
-        self.hotkey_notes[note_index(slot)] = note;
+        self.hotkey_notes[slot.index()] = note;
         cx.notify();
     }
 
@@ -3289,26 +3294,24 @@ impl MainWindow {
                 "Windows keeps {spec} for debuggers, so it can't be a hotkey."
             ));
         }
-        let other = match slot {
-            HotkeySlot::Show => HotkeySlot::Snip,
-            HotkeySlot::Snip => HotkeySlot::Show,
-        };
-        if self
-            .hotkey_spec(other)
-            .is_some_and(|o| o.eq_ignore_ascii_case(&spec))
-        {
+        let taken = HotkeySlot::ALL.into_iter().find(|other| {
+            *other != slot
+                && self
+                    .settings
+                    .hotkey_for(*other)
+                    .is_some_and(|o| o.eq_ignore_ascii_case(&spec))
+        });
+        if let Some(other) = taken {
             return Err(match other {
                 HotkeySlot::Show => format!("{spec} already shows and hides Inline."),
                 HotkeySlot::Snip => format!("{spec} is already your snip hotkey."),
+                HotkeySlot::Record => format!("{spec} already records your screen."),
             });
         }
         if let Some(ref h) = self.hotkey_handle {
             h.set(slot, Some(spec.clone()))?;
         }
-        match slot {
-            HotkeySlot::Show => self.settings.hotkey = spec.clone(),
-            HotkeySlot::Snip => self.settings.snip_hotkey = Some(spec.clone()),
-        }
+        self.settings.set_hotkey(slot, Some(spec.clone()));
         self.persist_settings();
         Ok(hk.is_typing_key().then(|| {
             format!(
@@ -3318,13 +3321,13 @@ impl MainWindow {
         }))
     }
 
-    fn turn_off_snip_hotkey(&mut self, cx: &mut Context<Self>) {
+    fn turn_off_hotkey(&mut self, slot: HotkeySlot, cx: &mut Context<Self>) {
         self.cancel_recording(cx);
         if let Some(ref h) = self.hotkey_handle {
-            let _ = h.set(HotkeySlot::Snip, None);
+            let _ = h.set(slot, None);
         }
-        self.settings.snip_hotkey = None;
-        self.hotkey_notes[note_index(HotkeySlot::Snip)] = None;
+        self.settings.set_hotkey(slot, None);
+        self.hotkey_notes[slot.index()] = None;
         self.persist_settings();
         cx.notify();
     }
@@ -4671,6 +4674,14 @@ impl Render for MainWindow {
         if !self.settings_open {
             self.cancel_recording(cx);
         }
+        if self.active_page == ActivePage::Plugin(crate::first_party::recorder::ID.into()) {
+            cx.set_global(crate::first_party::recorder::RecordKey(
+                self.settings.hotkey_for(HotkeySlot::Record),
+            ));
+        }
+        if self.active_page == ActivePage::Saved {
+            self.read_new_clips(cx);
+        }
         let pal = self.theme_mode.palette();
         self.sync_tabs();
         self.tidy_boards(window, cx);
@@ -5234,13 +5245,6 @@ fn remove_confirmed(vault: &Vault, source: &RowSource) -> inline_core::Result<Sa
         RowSource::ProfileLink { .. } => Err(inline_core::Error::Invalid(
             "This row cannot be removed.".into(),
         )),
-    }
-}
-
-fn note_index(slot: HotkeySlot) -> usize {
-    match slot {
-        HotkeySlot::Show => 0,
-        HotkeySlot::Snip => 1,
     }
 }
 

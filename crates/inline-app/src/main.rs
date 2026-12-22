@@ -453,8 +453,7 @@ fn main() {
     // The thread always runs, because the snip listens on it. Test runs (`--no-tray`) get no
     // tray icon and never register global hotkeys.
     let hotkey_handle = Some(Rc::new(HotkeyTrayHandle::spawn(
-        settings.hotkey.clone(),
-        settings.snip_hotkey.clone(),
+        HotkeySlot::ALL.map(|s| settings.hotkey_for(s)),
         ThreadOptions {
             tray: !cli.no_tray,
             hotkeys: !cli.no_tray,
@@ -745,6 +744,9 @@ fn main() {
                             });
                         }
                     }
+                    AppEvent::HotkeyPressed(HotkeySlot::Record) => {
+                        let _ = cx.update(first_party::recorder::hotkey);
+                    }
                     AppEvent::SnipReady { start, sequence } => {
                         if let Some(cap_h) = capture_window {
                             let _ = cx.update(|cx| {
@@ -848,7 +850,7 @@ impl MainPlace {
 }
 
 /// `--test-events <file>`: a test run's stand-in for the tray and the hotkeys. Every word
-/// added to the file is done once: show, open, capture, snip, settings, quit, crash.
+/// added to the file is done once: show, open, capture, snip, record, settings, quit, crash.
 fn follow_test_events(path: PathBuf, tx: async_channel::Sender<AppEvent>) {
     std::thread::spawn(move || {
         let mut done = 0;
@@ -859,6 +861,7 @@ fn follow_test_events(path: PathBuf, tx: async_channel::Sender<AppEvent>) {
                 let ev = match word {
                     "show" => AppEvent::HotkeyPressed(HotkeySlot::Show),
                     "snip" => AppEvent::HotkeyPressed(HotkeySlot::Snip),
+                    "record" => AppEvent::HotkeyPressed(HotkeySlot::Record),
                     "open" => AppEvent::TrayOpen,
                     "capture" => AppEvent::TrayCapture,
                     "settings" => AppEvent::TraySettings,

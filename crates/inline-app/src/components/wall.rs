@@ -30,6 +30,8 @@ pub enum TileFace {
         disliked: bool,
         /// The original, whose marks are drawn over the tile.
         marks: Option<PathBuf>,
+        /// A video, shown by a still of it.
+        plays: bool,
     },
     Site {
         site: String,
@@ -232,6 +234,7 @@ impl Wall {
                 under,
                 disliked,
                 marks,
+                plays,
                 ..
             } => {
                 let words = if *said {
@@ -263,6 +266,28 @@ impl Wall {
                                     crate::components::markup_stage::Fit::Cover,
                                 )
                             }))
+                            .when(*plays && h < 1.0, |el| {
+                                let (under, ink) = pal.over_picture();
+                                el.child(
+                                    div()
+                                        .absolute()
+                                        .left(theme::s12())
+                                        .bottom(theme::s12())
+                                        .size(theme::r(28.0))
+                                        .rounded_full()
+                                        .bg(under)
+                                        .opacity(1.0 - h)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            gpui::svg()
+                                                .path(inline_ui::assets::PLAY)
+                                                .size(theme::icon_small())
+                                                .text_color(ink),
+                                        ),
+                                )
+                            })
                             .when(h > 0.0, |el| {
                                 el.children(fade().map(|f| {
                                     div()

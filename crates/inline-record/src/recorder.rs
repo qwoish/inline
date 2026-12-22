@@ -81,7 +81,7 @@ enum Do {
 /// The widest a picture for showing gets.
 const SMALL: u32 = 960;
 /// How often it's made.
-const SHOW_EVERY: i64 = 200 * MS;
+const SHOW_EVERY: i64 = 66 * MS;
 /// The most H.264 encoders take.
 const MOST: (i32, i32) = (4096, 2304);
 
@@ -322,7 +322,7 @@ impl Work {
         if self.take.is_some() {
             SECOND / self.settings.fps.clamp(1, 240) as i64
         } else {
-            SHOW_EVERY / 2
+            SHOW_EVERY
         }
     }
 

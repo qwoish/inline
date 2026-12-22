@@ -24,6 +24,7 @@ pub mod plugin_page;
 pub mod preview_view;
 pub mod profile_menu;
 pub mod project_page;
+pub mod recorder;
 pub mod request_page;
 pub mod rule_row;
 pub mod search_panel;

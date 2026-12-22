@@ -3220,6 +3220,7 @@ dependencies = [
  "gpui-component",
  "image",
  "inline-core",
+ "inline-record",
  "inline-ui",
  "notify",
  "raw-window-handle",

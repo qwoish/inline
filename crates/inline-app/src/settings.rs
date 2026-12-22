@@ -5,9 +5,11 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::hotkey_tray::HotkeySlot;
 use crate::theme::ThemeMode;
 
 pub const DEFAULT_HOTKEY: &str = "Ctrl+Alt+Space";
+pub const DEFAULT_RECORD_HOTKEY: &str = "Ctrl+Alt+R";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -84,6 +86,8 @@ pub struct AppSettings {
     pub hotkey: String,
     /// Snips part of the screen, then opens Quick capture with it. Off until you record one.
     pub snip_hotkey: Option<String>,
+    /// Starts or stops recording the screen. Empty: off.
+    pub record_hotkey: String,
     pub appearance: Appearance,
     pub ui_scale: f32,
     /// Which sizing `ui_scale` was chosen under. A scale chosen before the smaller look
@@ -146,6 +150,7 @@ impl Default for AppSettings {
         Self {
             hotkey: DEFAULT_HOTKEY.to_string(),
             snip_hotkey: None,
+            record_hotkey: DEFAULT_RECORD_HOTKEY.to_string(),
             appearance: Appearance::FollowWindows,
             ui_scale: 1.0,
             look: 0,
@@ -180,6 +185,28 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
+    /// The key for one of the hotkeys; none when it's off, or what it's for is.
+    pub fn hotkey_for(&self, slot: HotkeySlot) -> Option<String> {
+        let on = |plugin: &str| !self.plugins_off.iter().any(|o| o == plugin);
+        match slot {
+            HotkeySlot::Show => Some(self.hotkey.clone()),
+            HotkeySlot::Snip => self.snip_hotkey.clone(),
+            HotkeySlot::Record => {
+                on(crate::first_party::recorder::ID).then(|| self.record_hotkey.clone())
+            }
+        }
+        .filter(|k| !k.trim().is_empty())
+    }
+
+    /// Keeps a key for a hotkey, or turns it off. Show always has one.
+    pub fn set_hotkey(&mut self, slot: HotkeySlot, key: Option<String>) {
+        match slot {
+            HotkeySlot::Show => self.hotkey = key.unwrap_or_else(|| DEFAULT_HOTKEY.into()),
+            HotkeySlot::Snip => self.snip_hotkey = key,
+            HotkeySlot::Record => self.record_hotkey = key.unwrap_or_default(),
+        }
+    }
+
     pub fn default_path() -> PathBuf {
         if let Some(p) = std::env::var_os("INLINE_SETTINGS").filter(|v| !v.is_empty()) {
             return PathBuf::from(p);
@@ -455,6 +482,13 @@ pub const SETTINGS: &[SettingInfo] = &[
         "screenshot shortcut keyboard key screen",
     ),
     info(
+        "record_hotkey",
+        Group::Capture,
+        "Record hotkey",
+        "Starts recording your screen from any app, and stops it.",
+        "recorder video clip shortcut keyboard key",
+    ),
+    info(
         "attach_copied",
         Group::Capture,
         "Attach a picture you just copied",
@@ -636,6 +670,7 @@ mod tests {
         let s = AppSettings {
             hotkey: "Ctrl+Shift+Space".into(),
             snip_hotkey: Some("F13".into()),
+            record_hotkey: "Ctrl+Alt+F9".into(),
             appearance: Appearance::Night,
             ui_scale: 1.25,
             look: LOOK_VERSION,
@@ -670,6 +705,7 @@ mod tests {
         let loaded = AppSettings::load(&path);
         assert_eq!(loaded.hotkey, "Ctrl+Shift+Space");
         assert_eq!(loaded.snip_hotkey.as_deref(), Some("F13"));
+        assert_eq!(loaded.record_hotkey, "Ctrl+Alt+F9");
         assert_eq!(loaded.plugins_off, ["snip"]);
         assert_eq!((loaded.tab, loaded.tabs.len()), (1, 1));
         assert_eq!(loaded.theme_night.as_deref(), Some("Slate"));
@@ -936,7 +972,7 @@ mod old_files {
         assert_eq!(ids("dark"), ["appearance", "theme_night"]);
         assert_eq!(ids("Font"), ["note_size", "ui_scale"]);
         assert_eq!(ids("clipboard"), ["attach_copied", "plugins"]);
-        assert_eq!(ids("shortcut screen"), ["snip_hotkey"]);
+        assert_eq!(ids("shortcut screen"), ["snip_hotkey", "record_hotkey"]);
         assert_eq!(ids("update"), ["updates", "copies"]);
         assert_eq!(ids("backup"), ["copies"]);
         assert_eq!(ids("tutorial"), ["tour"]);

@@ -54,6 +54,14 @@ impl ThumbCache {
         }
     }
 
+    /// Copies big enough to look at one large, for what can't be drawn itself: a video.
+    pub fn larger(&self) -> Self {
+        Self {
+            dir: self.dir.join("1600"),
+            max: (1600, 1200),
+        }
+    }
+
     /// `INLINE_THUMBS`, else a portable copy's `data\thumbs\`, else
     /// `%LOCALAPPDATA%\Inline\thumbs\`.
     pub fn default_dir() -> PathBuf {
