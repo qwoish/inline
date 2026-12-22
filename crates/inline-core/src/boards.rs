@@ -452,6 +452,9 @@ pub struct BoardNode {
     /// one's place. `file` is that version's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preview: Option<String>,
+    /// A frame any agent may put things in, as on a project's own board.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
     /// A JSON Canvas colour: "1" to "6" or `#rrggbb`. "1" is red.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
@@ -627,6 +630,8 @@ pub struct NewNode {
     pub title: Option<String>,
     /// How a shape, text or stroke is drawn. None is the default.
     pub ink: Option<Ink>,
+    /// For a frame: any agent may put things in it.
+    pub open: bool,
 }
 
 impl NewNode {
@@ -640,7 +645,12 @@ impl NewNode {
             frame: None,
             title: None,
             ink: None,
+            open: false,
         }
+    }
+    pub fn open(mut self) -> Self {
+        self.open = true;
+        self
     }
     pub fn ink(mut self, ink: Ink) -> Self {
         self.ink = Some(ink);
@@ -853,6 +863,11 @@ fn read_node(v: &Value) -> Option<BoardNode> {
         url: str_of(o, "url"),
         by: inline_str(o, "by"),
         preview: inline_str(o, "preview"),
+        open: kind == NodeKind::Frame
+            && inline_of(o)
+                .and_then(|i| i.get("open"))
+                .and_then(Value::as_bool)
+                == Some(true),
         color: str_of(o, "color"),
         big: matches!(inline_str(o, "size").as_deref(), Some("l" | "xl")),
         ends,
@@ -1041,9 +1056,20 @@ impl Vault {
             previews.sort_by(|a, b| a.id.cmp(&b.id));
             let mut seen = board.seen.clone();
             seen.extend(previews.iter().map(|p| p.id.clone()));
+            // On a project's own board, work goes where the user looks for it.
+            let frame = board
+                .nodes
+                .iter()
+                .find(|n| n.open && n.text == crate::project_board::WORK_FRAME)
+                .map(|n| n.id.clone());
             let edits: Vec<BoardEdit> = previews
                 .iter()
-                .map(|p| BoardEdit::Add(NewNode::new(What::Preview(p.id.clone()))))
+                .map(|p| {
+                    BoardEdit::Add(NewNode {
+                        frame: frame.clone(),
+                        ..NewNode::new(What::Preview(p.id.clone()))
+                    })
+                })
                 .chain(std::iter::once(BoardEdit::Seen { items: seen }))
                 .collect();
             if self.edit_board(&board.slug, edits).is_ok() {
@@ -1856,12 +1882,21 @@ impl Editor<'_> {
         let Some(f) = frame else {
             return Ok(None);
         };
-        let Some((_, fr)) = self.find_node(f).filter(|(_, o)| o.kind == NodeKind::Frame) else {
+        // By its id, or by its name.
+        let found = self.find_node(f).map(|(_, o)| o).or_else(|| {
+            let named = |o: &BoardNode| o.text.trim().eq_ignore_ascii_case(f.trim());
+            self.nodes()
+                .into_iter()
+                .find(|o| o.kind == NodeKind::Frame && named(o))
+        });
+        let Some(fr) = found.filter(|o| o.kind == NodeKind::Frame) else {
             return Err(Error::NotFound(format!(
                 "There's no frame {f} on this board."
             )));
         };
-        self.refuse_unless_mine(&fr.by, &format!("The frame {}", fr.id))?;
+        if !fr.open {
+            self.refuse_unless_mine(&fr.by, &format!("The frame {}", fr.id))?;
+        }
         Ok(Some(fr))
     }
 
@@ -2000,6 +2035,9 @@ impl Editor<'_> {
             What::Frame(label) => {
                 node.insert("type".into(), json!("group"));
                 node.insert("label".into(), json!(one_line(label)));
+                if n.open && self.user {
+                    set_inline(&mut node, "open", Some(json!(true)));
+                }
                 (w, h) = (480, 360);
             }
             What::Image(_) | What::Url(_) => {
@@ -2845,7 +2883,11 @@ fn render_text(v: &Vault, b: &Board, things: &HashMap<String, Thing>) -> String 
     out.push_str(&format!(
         "{about}{}\n",
         if b.shared {
-            "Shared with agents: you may add to To place, or to a frame you made."
+            if b.nodes.iter().any(|n| n.open) {
+                "Shared with agents: put things in the frames marked open, by name or id. Anything else waits in To place."
+            } else {
+                "Shared with agents: you may add to To place, or to a frame you made."
+            }
         } else {
             "Private."
         }
@@ -2903,6 +2945,9 @@ fn render_text(v: &Vault, b: &Board, things: &HashMap<String, Thing>) -> String 
                 n.w,
                 n.h
             );
+            if n.open {
+                line.push_str(", open");
+            }
             if n.kind == NodeKind::Frame {
                 let inside: Vec<&str> = b
                     .nodes

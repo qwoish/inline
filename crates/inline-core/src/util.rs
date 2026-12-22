@@ -21,6 +21,33 @@ pub fn new_id() -> String {
         .unwrap_or_default()
 }
 
+/// The short id people say and paste, `#7k2m`: the last four of a thing's id. Those are
+/// random, so with a few hundred things two hardly ever share one, and `find_any` says so
+/// when they do.
+pub fn short_code(id: &str) -> String {
+    let tail = id.len().saturating_sub(4);
+    format!("#{}", id.get(tail..).unwrap_or(id).to_ascii_lowercase())
+}
+
+/// How an id is asked for: `#7k2m`, or its last four alone, is a short id. Anything else is
+/// the id from its start.
+pub(crate) fn is_short_code(asked: &str) -> bool {
+    let bare = asked.strip_prefix('#');
+    let n = bare.unwrap_or(asked).len();
+    (bare.is_some() && n >= 4) || n == 4
+}
+
+/// Whether `id` is the one asked for, in either way.
+pub(crate) fn id_matches(id: &str, asked: &str) -> bool {
+    let bare = asked.strip_prefix('#').unwrap_or(asked);
+    let part = if is_short_code(asked) {
+        id.len().checked_sub(bare.len()).and_then(|at| id.get(at..))
+    } else {
+        id.get(..bare.len())
+    };
+    part.is_some_and(|p| p.eq_ignore_ascii_case(bare))
+}
+
 /// Current UTC time as RFC 3339, to the second: `2026-12-10T19:02:11Z`.
 pub fn now_rfc3339() -> String {
     let secs = SystemTime::now()

@@ -960,6 +960,17 @@ impl Vault {
     /// Validates every affected file before changing anything so a targeted undo
     /// can never silently overwrite newer edits or external modifications.
     pub fn undo(&self, target: Option<&str>) -> Result<crate::UndoResult> {
+        let done = self.undo_op(target)?;
+        if matches!(
+            done.undone_action.as_str(),
+            "create_project" | "draft_project"
+        ) {
+            self.drop_untouched_boards();
+        }
+        Ok(done)
+    }
+
+    fn undo_op(&self, target: Option<&str>) -> Result<crate::UndoResult> {
         let lock = self.write_lock()?;
         let entries = self.log_entries()?;
         // An op is undone when an undo that is itself still in effect targets it.

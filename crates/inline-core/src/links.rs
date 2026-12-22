@@ -448,9 +448,10 @@ impl Vault {
     pub(crate) fn find_any(&self, id: &str, private: bool) -> Result<Holder> {
         let raw = crate::vault::item_id_selector(id);
         let want = raw.to_ascii_uppercase();
-        if want.len() < 6 {
+        let short = crate::util::is_short_code(&want);
+        if want.len() < 6 && !short {
             return Err(Error::Invalid(
-                "Give at least 6 characters of the id.".into(),
+                "Give at least 6 characters of the id, or its short one, such as #7k2m.".into(),
             ));
         }
         let mut matches: Vec<_> = self
@@ -459,18 +460,12 @@ impl Vault {
             .map(Holder::Item)
             .collect();
         matches.extend(
-            self.notes_by_meta(|m| {
-                m.id.get(..want.len())
-                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(&want))
-            })
-            .0
-            .into_iter()
-            .filter(|n| private || self.agent_can_see_note(n))
-            .filter(|n| {
-                n.id.get(..want.len())
-                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(&want))
-            })
-            .map(Holder::Note),
+            self.notes_by_meta(|m| crate::util::id_matches(&m.id, &want))
+                .0
+                .into_iter()
+                .filter(|n| private || self.agent_can_see_note(n))
+                .filter(|n| crate::util::id_matches(&n.id, &want))
+                .map(Holder::Note),
         );
         let exact: Vec<&Holder> = matches
             .iter()
@@ -497,6 +492,16 @@ impl Vault {
         match matches.len() {
             0 => Err(Error::NotFound(format!("Nothing has the id {raw}."))),
             1 => Ok(matches.remove(0)),
+            n if short => {
+                let which: Vec<String> = matches
+                    .iter()
+                    .map(|h| format!("{} (get {})", h.label(), h.id()))
+                    .collect();
+                Err(Error::Invalid(format!(
+                    "{n} things end in {raw}: {}. Ask the user which.",
+                    which.join(", ")
+                )))
+            }
             n => Err(Error::Invalid(format!(
                 "{n} items start with {raw}. Give more of the id."
             ))),

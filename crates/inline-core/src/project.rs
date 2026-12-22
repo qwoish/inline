@@ -498,10 +498,28 @@ impl Vault {
             .filter(|b| b.shared && b.about.as_deref() == Some(about.as_str()))
             .min_by(|a, b| a.slug.cmp(&b.slug))
         {
-            out.push_str(&format!(
-                "It has a board, {} ({}): read it with board show; what you add waits in To place for the user.\n",
-                b.title, b.slug
-            ));
+            let open: Vec<String> = self
+                .find_board(&b.slug)
+                .map(|b| b.nodes)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|n| n.open)
+                .map(|n| format!("\"{}\"", n.text))
+                .collect();
+            out.push_str(&if open.is_empty() {
+                format!(
+                    "It has a board, {} ({}): read it with board show; what you add waits in To place for the user.\n",
+                    b.title, b.slug
+                )
+            } else {
+                format!(
+                    "Its board, {} ({}), is where the user looks at the work. Put references you use, designs, pieces and documents (as shared notes) in its frames as you go: `inl board add {1} <id> --in {}`, or {}. Work you show with `inl preview` goes under Work in progress by itself. `inl show board:{1}` opens it in a tab for the user.\n",
+                    b.title,
+                    b.slug,
+                    open[0],
+                    open[1..].join(", ")
+                )
+            });
         }
         // How to hear from the user while working: one line, the same in every project.
         let flag = match self.agent() {
@@ -844,6 +862,9 @@ impl Vault {
             vec![Change::write(&project.rel, project.doc.to_text()?).if_unchanged(None)],
             None,
         )?;
+        drop(lock);
+        // The project stands without its board, so one that fails is no reason to stop.
+        let _ = self.give_project_board(&project.name);
         Ok(self.project_saved(&project, op, "Project added.".into()))
     }
 
@@ -905,8 +926,14 @@ impl Vault {
             vec![Change::write(&project.rel, project.doc.to_text()?).if_unchanged(None)],
             None,
         )?;
+        drop(lock);
+        let board = if self.give_project_board(&project.name).unwrap_or_default() {
+            " It has a board of its own: `inl board list`."
+        } else {
+            ""
+        };
         let result = format!(
-            "Drafted the {} project from {}. {} Check every line, then fix what's wrong: {}",
+            "Drafted the {} project from {}. {} Check every line, then fix what's wrong: {}.{board}",
             project.title(),
             folder.display(),
             draft.account_source,

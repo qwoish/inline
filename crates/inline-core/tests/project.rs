@@ -344,7 +344,7 @@ fn draft_reads_the_repo() {
     assert!(w.vault().draft_project(&w.root.join("nope")).is_err());
     // The write went through the log.
     let log = w.vault().log_entries().unwrap();
-    assert_eq!(log.last().unwrap().action, "draft_project");
+    assert!(log.iter().any(|e| e.action == "draft_project"));
 }
 
 #[test]

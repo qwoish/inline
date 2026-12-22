@@ -354,6 +354,31 @@ impl Vault {
         Ok(results)
     }
 
+    fn preview_got(&self, asked: &str) -> Option<Result<GetResult>> {
+        let found = self
+            .previews()
+            .into_iter()
+            .find(|p| crate::util::id_matches(&p.id, asked))?;
+        let v = found.latest()?;
+        let bytes = fs::read(&v.path).map_err(|e| Error::io(v.path.display(), e));
+        Some(bytes.map(|bytes| {
+            let mut text = format!("# {}\n{}\n", one_line(&found.title), found.sentence());
+            if let Some(c) = &v.caption {
+                text.push_str(&format!("{}\n", one_line(c)));
+            }
+            let kind = crate::util::image_ext(&bytes).map(|(_, m)| m.to_string());
+            GetResult {
+                id: found.id.clone(),
+                kind: "preview".into(),
+                profile: String::new(),
+                text,
+                image_path: Some(v.path.to_string_lossy().into_owned()),
+                image: kind.is_some().then_some(bytes),
+                mime: kind,
+            }
+        }))
+    }
+
     fn get_one(&self, id: &str) -> Result<GetResult> {
         // Word for word what find_any says for an id nobody has.
         let shown = id.trim();
@@ -416,6 +441,11 @@ impl Vault {
                 });
             }
             Ok(Holder::Project(_) | Holder::Profile(..)) => return Err(not_found()),
+            // Work an agent showed on a board has a short id too.
+            Err(e @ Error::NotFound(_)) => match self.preview_got(&shown) {
+                Some(found) => return found,
+                None => return Err(e),
+            },
             Err(e) => return Err(e),
         };
         if !self.visible(&item.profile) {
@@ -866,49 +896,68 @@ impl Vault {
     /// Approves a proposed item (making it live) or marks a newly added agent item reviewed.
     /// Other frontmatter keys and the body are kept untouched.
     pub fn keep(&self, id: &str) -> Result<Saved> {
-        let lock = self.write_lock()?;
-        let (item, related) = self.item_with_screenshot(id)?;
+        let item = self.find_item(id)?;
         if !item.needs_review() {
             return Err(Error::Invalid(format!(
                 "{} isn't waiting for review.",
                 item.id
             )));
         }
-        let was_proposed = item.is_proposed();
-        let items = related.iter().map(|i| i.id.clone()).collect();
-        let mut changes = Vec::new();
-        for mut i in related {
-            let original = self.current_doc_bytes(&i.rel, &i.doc)?;
-            let mut changed = false;
-            if i.is_proposed() {
-                i.doc.remove("status");
-                changed = true;
-            }
-            if i.is_agent_authored() && !i.is_reviewed() {
-                i.doc.set("reviewed", true);
-                changed = true;
-            }
-            if changed {
-                changes.push(
-                    Change::write(i.rel.clone(), i.doc.to_text()?)
-                        .if_unchanged(Some(crate::store::sha256_hex(original.as_bytes()))),
-                );
-            }
-        }
-        let op = self.commit_locked(
-            &lock,
-            "keep",
-            vec![item.profile.clone()],
-            items,
-            changes,
-            None,
-        )?;
-        let msg = if was_proposed {
+        let mut saved = self.keep_these(&[item.id.as_str()])?;
+        saved.message = if item.is_proposed() {
             format!("Kept. Agents that load {} see it now.", item.profile)
         } else {
             "Kept.".to_string()
         };
-        Ok(self.reviewed(&item, op, msg))
+        Ok(saved)
+    }
+
+    /// Keeps several at once, as one change that Undo takes back whole. What someone else
+    /// already kept or dropped is passed over.
+    pub fn keep_these(&self, ids: &[&str]) -> Result<Saved> {
+        let lock = self.write_lock()?;
+        let (mut first, mut profiles, mut items) = (None, Vec::new(), Vec::new());
+        let mut changes: Vec<Change> = Vec::new();
+        let mut kept = 0;
+        for id in ids {
+            let (item, related) = match self.item_with_screenshot(id) {
+                Ok(found) if found.0.needs_review() => found,
+                Ok(_) | Err(Error::NotFound(_)) => continue,
+                Err(e) => return Err(e),
+            };
+            kept += 1;
+            if !profiles.contains(&item.profile) {
+                profiles.push(item.profile.clone());
+            }
+            for mut i in related {
+                if changes.iter().any(|c| c.rel == i.rel) {
+                    continue;
+                }
+                let original = self.current_doc_bytes(&i.rel, &i.doc)?;
+                let mut changed = false;
+                if i.is_proposed() {
+                    i.doc.remove("status");
+                    changed = true;
+                }
+                if i.is_agent_authored() && !i.is_reviewed() {
+                    i.doc.set("reviewed", true);
+                    changed = true;
+                }
+                items.push(i.id.clone());
+                if changed {
+                    changes.push(
+                        Change::write(i.rel.clone(), i.doc.to_text()?)
+                            .if_unchanged(Some(crate::store::sha256_hex(original.as_bytes()))),
+                    );
+                }
+            }
+            first.get_or_insert(item);
+        }
+        let Some(first) = first else {
+            return Err(Error::Invalid("Nothing here waits for review.".into()));
+        };
+        let op = self.commit_locked(&lock, "keep", profiles, items, changes, None)?;
+        Ok(self.reviewed(&first, op, format!("Kept all {kept}.")))
     }
 
     /// Drops a proposed rule and its screenshot. The files go to history, so undo can restore them.

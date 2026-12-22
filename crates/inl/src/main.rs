@@ -55,7 +55,8 @@ enum Cmd {
         #[arg(long)]
         profile: Option<String>,
     },
-    /// One or more references, rules, memories or notes by id (a 6+ character prefix works).
+    /// One or more references, pictures, rules, memories or notes by id: a 6+ character prefix,
+    /// or the short id the user pastes (#7k2m, given here as 7k2m or in quotes)
     Get {
         #[arg(required = true, num_args = 1..)]
         ids: Vec<String>,
@@ -184,6 +185,8 @@ enum Cmd {
         #[command(subcommand)]
         cmd: PluginCmd,
     },
+    /// Open something in a tab for the user: board:<name>, project:<name>, profile:<name>, plugin:<id>, or any id
+    Show { what: String },
     /// Restore the previous version of an item, or undo the last change.
     Undo { id: Option<String> },
     /// Zip the vault, without its undo history, into a folder; the newest copies are kept.
@@ -1337,6 +1340,14 @@ fn run(cli: Cli) -> Result<i32, Error> {
             }
         }
         Cmd::Link { cmd } => return link(open()?, cmd, json),
+        Cmd::Show { what } => {
+            let said = open()?.show_user(&what)?;
+            if json {
+                print_json(&serde_json::json!({ "message": said }))?;
+            } else {
+                println!("{said}");
+            }
+        }
         Cmd::Undo { id } => {
             let r = open()?.undo(id.as_deref())?;
             if json {

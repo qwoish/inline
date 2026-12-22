@@ -588,10 +588,7 @@ impl Vault {
     }
 
     pub(crate) fn matching_items(&self, want: &str, private: bool) -> Result<Vec<Item>> {
-        self.scan_items(private, |id, _| {
-            id.get(..want.len())
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(want))
-        })
+        self.scan_items(private, |id, _| crate::util::id_matches(id, want))
     }
 
     pub(crate) fn items_with_links(&self) -> Vec<Item> {

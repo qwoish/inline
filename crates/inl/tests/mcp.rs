@@ -264,7 +264,8 @@ fn start_load_profile_add_rule_over_stdio() {
             "board",
             "agent",
             "message",
-            "preview"
+            "preview",
+            "show"
         ]
     );
 

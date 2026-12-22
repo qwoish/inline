@@ -73,7 +73,7 @@ fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             "get",
-            "One or more references, rules, memories or notes by id, returning every item and image.",
+            "One or more references, pictures, rules, memories or notes by id, returning every item and image. When the user names one as #7k2m, that's its id: get it before anything else.",
             schema(json!({
                 "type": "object",
                 "properties": {
@@ -260,6 +260,17 @@ fn tools() -> Vec<Tool> {
                     "of": {"type": "string", "description": "A new version of this preview, by its id."}
                 },
                 "required": ["file"]
+            })),
+        ),
+        Tool::new(
+            "show",
+            "Open something in a tab of Inline for the user, behind the one they're on: a board you filled, a note to read, a project. Once per thing, when it's ready to look at.",
+            schema(json!({
+                "type": "object",
+                "properties": {
+                    "what": {"type": "string", "description": "board:<name>, project:<name>, profile:<name>, plugin:<id>, or the id of a note, reference or picture."}
+                },
+                "required": ["what"]
             })),
         ),
     ]
@@ -572,6 +583,7 @@ impl Server {
                 })?;
                 text(format!("{} Id {}.", saved.message, saved.id))
             }
+            "show" => text(vault()?.show_user(&need(args, "what")?)?),
             "ack" => {
                 let v = vault()?;
                 text(v.ack(&need(args, "id")?)?.message)

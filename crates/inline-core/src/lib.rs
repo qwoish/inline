@@ -38,6 +38,7 @@ mod plugins;
 mod previews;
 mod profile_text;
 mod project;
+mod project_board;
 mod quick_note;
 mod reach;
 mod recordings;
@@ -49,6 +50,7 @@ mod seed;
 mod services;
 pub mod setup;
 mod setup_file;
+mod shown;
 mod store;
 mod themes;
 mod unmade;
@@ -120,6 +122,7 @@ pub use project::{
     MatchedBy, Project, ProjectDraft, ProjectEdit, ProjectFolders, ProjectMatch, ProjectRepository,
     ProjectSummary,
 };
+pub use project_board::PROJECT_FRAMES;
 pub use quick_note::{QuickText, picture_words};
 pub use reach::set_share_patience;
 pub use recordings::{
@@ -132,13 +135,14 @@ pub use search::{Hit, SearchSnapshot};
 pub use seed::SeedAddition;
 pub use services::{SERVICES, Service, host, service_of, services_like};
 pub use setup_file::{SetupFile, SetupFileOptions, SetupFilePlan};
+pub use shown::{SHOW_DIR, Shown};
 pub use store::{BOARD_HISTORY_KEEP, FileChange, LogEntry, RecoveryReport};
 pub use themes::{
     EXAMPLE_THEMES, THEME_COLOURS, Theme, ThemeEntry, all_themes, contrast, make_theme_file,
     parse_colour, parse_theme, read_themes, theme_text, theme_warnings,
 };
 pub use unmade::{AiLabel, UnmadeFile, unmake_file};
-pub use util::{count_word, folder_contains, has_every_word, one_line, truncate};
+pub use util::{count_word, folder_contains, has_every_word, one_line, short_code, truncate};
 pub use vault::{Item, Kind, Level, Profile, Vault};
 
 /// Sent to every MCP client as `instructions`, and printed by `inl setup`.
