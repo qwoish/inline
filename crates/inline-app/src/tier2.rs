@@ -15,9 +15,11 @@ pub fn registrations() -> Vec<Registration> {
     // Inline's own, above the built ones.
     #[allow(unused_mut)]
     let mut list: Vec<Registration> = vec![
+        inline_ui::plugin::registration::<crate::first_party::accounts::AccountsPlugin>(),
         inline_ui::plugin::registration::<crate::first_party::markup::MarkupPlugin>(),
         inline_ui::plugin::registration::<crate::first_party::clipboard_view::ClipboardPlugin>(),
         inline_ui::plugin::registration::<crate::first_party::knock_tab::KnockPlugin>(),
+        inline_ui::plugin::registration::<crate::first_party::unmade::UnmadePlugin>(),
         inline_ui::plugin::registration::<crate::first_party::voice::VoicePlugin>(),
     ];
     // >>> plugins built by `inl plugin build` (don't edit by hand)
@@ -102,6 +104,7 @@ mod tests {
             let mut root = div();
             self.said.clear();
             for p in &self.plugins {
+                let _ = p.top(window, cx);
                 match p.page(window, cx) {
                     Ok(el) => root = root.child(el),
                     Err(why) => self.said.push(format!("{}: {why}", p.info().name)),
@@ -117,9 +120,11 @@ mod tests {
     #[test]
     fn built_in_names_are_reserved() {
         let first_party = [
+            crate::first_party::accounts::ID,
             crate::first_party::clipboard_view::ID,
             crate::first_party::knock_tab::ID,
             crate::first_party::markup::ID,
+            crate::first_party::unmade::ID,
             crate::first_party::voice::ID,
         ];
         for id in first_party {

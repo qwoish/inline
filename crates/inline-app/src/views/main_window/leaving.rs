@@ -104,7 +104,7 @@ impl MainWindow {
         if self.notes.has_unadded(cx) {
             return Some("There's something you were adding to a letter or a note.".into());
         }
-        None
+        self.tier2.iter().find_map(|p| p.unsaved(cx))
     }
 
     /// Why the Show hotkey does nothing, if another app has it.

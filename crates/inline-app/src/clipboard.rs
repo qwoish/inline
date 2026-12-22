@@ -346,6 +346,74 @@ fn read_current_image(source: &dyn ClipboardSource, sequence: u32) -> Option<Cap
     (source.has_image() && source.sequence() == sequence).then_some(image)
 }
 
+/// Puts files on the clipboard, the way Explorer's Copy does, so they paste into a folder, a
+/// chat or an upload box as they are. One picture is there as pixels too, for apps that only
+/// paste those. Slow with a big picture: call it off the UI thread.
+pub fn copy_files(files: &[std::path::PathBuf]) -> Result<(), String> {
+    use windows::Win32::System::Ole::{CF_DIB, CF_HDROP};
+    let mut kinds = vec![(u32::from(CF_HDROP.0), dropped_files(files))];
+    if let [one] = files
+        && let Some(picture) = picture_of(one, 8192)
+    {
+        let mut png = Vec::new();
+        if picture
+            .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+            .is_ok()
+        {
+            kinds.push((platform::clipboard_format("PNG"), png));
+        }
+        // The old kind has no transparency, so it's left to its first bytes: a bitmap file
+        // without its file header.
+        let mut bmp = Vec::new();
+        if picture
+            .to_rgb8()
+            .write_to(&mut Cursor::new(&mut bmp), ImageFormat::Bmp)
+            .is_ok()
+            && bmp.len() > 14
+        {
+            kinds.push((u32::from(CF_DIB.0), bmp.split_off(14)));
+        }
+    }
+    platform::set_clipboard(&kinds)
+}
+
+/// The list of files Explorer puts on the clipboard: a header, then their paths in UTF-16,
+/// each ending in a zero and the list in one more.
+fn dropped_files(files: &[std::path::PathBuf]) -> Vec<u8> {
+    use std::os::windows::ffi::OsStrExt;
+    let mut b = Vec::new();
+    // Where the paths start, a point and a flag nobody uses here, and that it's UTF-16.
+    for v in [20u32, 0, 0, 0, 1] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    for f in files {
+        for unit in f.as_os_str().encode_wide().chain([0]) {
+            b.extend_from_slice(&unit.to_le_bytes());
+        }
+    }
+    b.extend_from_slice(&[0, 0]);
+    b
+}
+
+/// A picture as it's meant to be seen: turned the way its camera held it, and through
+/// Windows for the kinds only Windows can read (HEIC, AVIF).
+pub fn picture_of(path: &Path, windows_size: u32) -> Option<image::DynamicImage> {
+    use image::ImageDecoder;
+    let read = || {
+        let mut decoder = image::ImageReader::open(path)
+            .ok()?
+            .with_guessed_format()
+            .ok()?
+            .into_decoder()
+            .ok()?;
+        let turned = decoder.orientation().ok()?;
+        let mut picture = image::DynamicImage::from_decoder(decoder).ok()?;
+        picture.apply_orientation(turned);
+        Some(picture)
+    };
+    read().or_else(|| platform::video_still(path, windows_size))
+}
+
 /// Removes leftover Inline preview PNGs from older versions or abnormal exits inside `dir`.
 /// Scoped strictly to Inline's own temp preview filenames; never touches unrelated files.
 pub fn cleanup_legacy_temp_previews(dir: &Path) -> usize {
@@ -634,6 +702,49 @@ mod tests {
         tracker.poll_at(t_copy + Duration::from_secs(40));
         tracker.shutdown();
         assert!(tracker.state.lock().unwrap().latest.is_none());
+    }
+
+    /// Uses the real clipboard and puts back what was on it:
+    /// `cargo test -p inline-app -- --ignored a_copied_picture`.
+    #[test]
+    #[ignore = "uses the real clipboard"]
+    fn a_copied_picture_is_a_file_and_pixels() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("é clean.png");
+        image::RgbaImage::from_pixel(31, 17, Rgba([200, 30, 60, 255]))
+            .save(&file)
+            .unwrap();
+        let mut board = arboard::Clipboard::new().unwrap();
+        let (text, picture) = (board.get_text().ok(), board.get_image().ok());
+        let done = copy_files(std::slice::from_ref(&file));
+        let (files, seen) = (board.get().file_list(), board.get_image());
+        match (picture, text) {
+            (Some(p), _) => board.set_image(p).unwrap(),
+            (None, Some(t)) => board.set_text(t).unwrap(),
+            _ => {}
+        }
+        done.unwrap();
+        assert_eq!(files.unwrap(), [file]);
+        let seen = seen.unwrap();
+        assert_eq!((seen.width, seen.height), (31, 17));
+        assert_eq!(&seen.bytes[..3], &[200, 30, 60]);
+    }
+
+    #[test]
+    fn copied_files_are_listed_as_explorer_does() {
+        let b = dropped_files(&["C:\\a b.png".into(), "C:\\é.jpg".into()]);
+        assert_eq!(&b[..4], &20u32.to_le_bytes());
+        assert_eq!(b[16], 1, "in UTF-16");
+        let units: Vec<u16> = b[20..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect();
+        assert_eq!(
+            String::from_utf16(&units).unwrap(),
+            "C:\\a b.png\0C:\\é.jpg\0\0"
+        );
     }
 
     #[test]

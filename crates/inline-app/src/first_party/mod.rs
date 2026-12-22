@@ -6,9 +6,11 @@ use std::path::Path;
 
 use gpui::{App, Global};
 
+pub mod accounts;
 pub mod clipboard_view;
 pub mod knock_tab;
 pub mod markup;
+pub mod unmade;
 pub mod voice;
 
 /// What the app lets its plugins do in this run (`--no-clipboard`, `--offscreen`).
@@ -56,6 +58,27 @@ pub fn take_page(cx: &mut App) -> Option<String> {
 pub fn take_picture(cx: &mut App) -> Option<String> {
     cx.try_global::<OpenRequest>()?;
     cx.global_mut::<OpenRequest>().picture.take()
+}
+
+/// Sentences plugins want said, each with the change its Undo takes back.
+#[derive(Default)]
+struct Said(Vec<(String, Option<String>)>);
+
+impl Global for Said {}
+
+/// Says something at the foot of the window, with Undo when it was a change to the vault.
+pub fn say(words: String, undo: Option<String>, cx: &mut App) {
+    cx.default_global::<Said>().0.push((words, undo));
+    cx.refresh_windows();
+}
+
+/// What plugins want said, once.
+pub fn take_said(cx: &mut App) -> Vec<(String, Option<String>)> {
+    if cx.has_global::<Said>() {
+        std::mem::take(&mut cx.global_mut::<Said>().0)
+    } else {
+        Vec::new()
+    }
 }
 
 /// `C:\vault\plugins\clipboard\data\x.png` as `plugins/clipboard/data/x.png`.

@@ -388,7 +388,21 @@ impl MainWindow {
     }
 
     /// The line over a tool: back to the shelf, and its name.
-    pub(super) fn tool_top(&self, name: String, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn tool_top(
+        &self,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut top = match &self.active_page {
+            ActivePage::Plugin(id) => self
+                .tier2
+                .iter()
+                .find(|r| r.info().id == id.as_str())
+                .map(|r| r.top(window, cx)),
+            _ => None,
+        }
+        .unwrap_or_default();
         let pal = self.theme_mode.palette();
         PageTop::new(pal, name)
             .before(
@@ -400,6 +414,8 @@ impl MainWindow {
                         this.go_to(&Address::Tools, How::Here, window, cx);
                     })),
             )
+            .when_some(top.beside.take(), |t, el| t.beside(el))
+            .when_some(top.end.take(), |t, el| t.child(el))
             .into_any_element()
     }
 

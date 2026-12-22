@@ -4646,6 +4646,10 @@ impl Render for MainWindow {
         if let Some(said) = crate::first_party::voice::take_said(cx) {
             self.push_toast(said, None, None, cx);
         }
+        for (said, undo) in crate::first_party::take_said(cx) {
+            let action = undo.as_ref().map(|_| "Undo".to_string());
+            self.push_toast(said, action, undo, cx);
+        }
         self.tools.knock_waiting = cx
             .try_global::<crate::first_party::knock_tab::KnockWaiting>()
             .and_then(|w| w.0.clone());
@@ -4756,9 +4760,15 @@ impl Render for MainWindow {
                     .tier2
                     .iter()
                     .find(|r| r.info().id == plugin_id.as_str());
-                match running.map(|r| (r.info().name, r.page(window, cx))) {
-                    Some((_, Ok(page))) => frame.child(page),
-                    Some((name, Err(why))) => {
+                match running.map(|r| (r.info().name, r.wide(), r.page(window, cx))) {
+                    Some((_, false, Ok(page))) => frame.child(page),
+                    Some((_, true, Ok(page))) => frame.wide().child(
+                        div()
+                            .w_full()
+                            .pt(theme::s8())
+                            .child(crate::components::things::at_the_edges(page)),
+                    ),
+                    Some((name, _, Err(why))) => {
                         // Once more, so the frame after the crash turns it off and says so.
                         // Asking every time would redraw this page for ever.
                         if !self.settings.plugins_off.contains(plugin_id) {
@@ -4814,7 +4824,7 @@ impl Render for MainWindow {
             ActivePage::Note(_) => self.render_pen_bar(cx),
             ActivePage::Tool | ActivePage::Plugin(_) => {
                 let name = self.page_name();
-                Some(self.tool_top(name, cx))
+                Some(self.tool_top(name, window, cx))
             }
             _ => None,
         };

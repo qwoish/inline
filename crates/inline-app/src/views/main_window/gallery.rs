@@ -374,6 +374,17 @@ impl MainWindow {
         .detach();
     }
 
+    /// Hands dropped files to the plugin whose page is open, if it has a use for them.
+    pub(super) fn drop_on_plugin(&self, files: &[PathBuf], cx: &mut Context<Self>) -> bool {
+        let ActivePage::Plugin(id) = &self.active_page else {
+            return false;
+        };
+        self.tier2
+            .iter()
+            .find(|r| r.info().id == id.as_str())
+            .is_some_and(|p| p.dropped(files, cx))
+    }
+
     /// Handles file drops across the window: image files on a profile page open the add photo
     /// card; everything else is dropped as a link.
     pub(super) fn handle_drop_paths(
@@ -396,6 +407,9 @@ impl MainWindow {
                 self.begin_add_photo(first, window, cx);
                 return;
             }
+        }
+        if self.drop_on_plugin(paths.paths(), cx) {
+            return;
         }
         if matches!(self.active_page, ActivePage::Home | ActivePage::Saved)
             && paths

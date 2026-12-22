@@ -2,6 +2,7 @@
 //!
 //! Views compose only these components and never style raw elements.
 
+pub mod account_keys;
 pub mod agent_view;
 pub mod agents;
 pub mod board;
@@ -32,6 +33,7 @@ pub mod things;
 pub mod title_bar;
 pub mod tool_page;
 pub mod tour;
+pub mod unmade_stage;
 pub mod voice_live;
 pub mod wall;
 pub mod written;

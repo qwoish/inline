@@ -1158,6 +1158,57 @@ pub fn clipboard_has_image() -> bool {
     }
 }
 
+/// The number Windows gives a kind of clipboard data by its name.
+pub fn clipboard_format(name: &str) -> u32 {
+    use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
+    let name = wide(name);
+    // SAFETY: `name` ends in a zero and outlives the call.
+    unsafe { RegisterClipboardFormatW(PCWSTR(name.as_ptr())) }
+}
+
+/// Puts one thing on the clipboard in several kinds, in place of what's there.
+pub fn set_clipboard(kinds: &[(u32, Vec<u8>)]) -> Result<(), String> {
+    use windows::Win32::Foundation::{GlobalFree, HANDLE};
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    let failed = |e: windows::core::Error| format!("Couldn't copy it: {}", e.message());
+    // SAFETY: the clipboard is opened and closed on this thread; each block is as long as what
+    // is copied into it, and belongs to Windows once SetClipboardData has taken it.
+    unsafe {
+        // Another program can have it open for a moment.
+        let mut tries = 0;
+        while let Err(e) = OpenClipboard(None) {
+            tries += 1;
+            if tries > 20 {
+                return Err(failed(e));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        let done = (|| {
+            EmptyClipboard()?;
+            for (kind, bytes) in kinds.iter().filter(|(k, b)| *k != 0 && !b.is_empty()) {
+                let block = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
+                let to = GlobalLock(block);
+                if to.is_null() {
+                    let _ = GlobalFree(Some(block));
+                    return Err(windows::core::Error::from_win32());
+                }
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), to.cast::<u8>(), bytes.len());
+                let _ = GlobalUnlock(block);
+                if let Err(e) = SetClipboardData(*kind, Some(HANDLE(block.0))) {
+                    let _ = GlobalFree(Some(block));
+                    return Err(e);
+                }
+            }
+            Ok(())
+        })();
+        let _ = CloseClipboard();
+        done.map_err(failed)
+    }
+}
+
 /// Opens Windows' own snip overlay (`ms-screenclip:`), which copies the snip to the clipboard.
 pub fn launch_screenclip() -> Result<(), String> {
     if !shell_open("ms-screenclip:") {
