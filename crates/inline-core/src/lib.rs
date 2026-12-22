@@ -36,6 +36,7 @@ mod previews;
 mod profile_text;
 mod project;
 mod reach;
+mod recordings;
 mod render;
 mod review;
 mod search;
@@ -112,6 +113,10 @@ pub use project::{
     ProjectSummary,
 };
 pub use reach::set_share_patience;
+pub use recordings::{
+    COUNTDOWNS, FRAME_RATES, PickedApp, Recording, RecordingChoices, new_recording, recordings,
+    size_words,
+};
 pub use render::estimate_tokens;
 pub use review::{Review, ReviewAnswer, ReviewKind, ReviewStatus, SubmitReview, Submitted};
 pub use search::{Hit, SearchSnapshot};

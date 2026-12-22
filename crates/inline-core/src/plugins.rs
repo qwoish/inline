@@ -371,7 +371,15 @@ fn changed_meanwhile(id: &str) -> Error {
 
 /// The plugins that come with the app. Another with the same name would share its data
 /// folder and its switch.
-pub const BUILT_IN: [&str; 6] = ["accounts", "clipboard", "knock", "snip", "unmade", "voice"];
+pub const BUILT_IN: [&str; 7] = [
+    "accounts",
+    "clipboard",
+    "knock",
+    "recorder",
+    "snip",
+    "unmade",
+    "voice",
+];
 
 pub fn check_plugin_id(id: &str) -> Result<()> {
     let ok = !id.is_empty()

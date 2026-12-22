@@ -1,0 +1,270 @@
+//! What the Recorder remembers, and where its clips are. The recording itself is
+//! inline-record's; clips are plain MP4s in your Videos folder, not in the vault, so a vault
+//! kept with Git never carries them.
+
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{Error, Result};
+
+/// The frame rates to pick from.
+pub const FRAME_RATES: [u32; 3] = [30, 60, 120];
+/// Seconds to count down before it starts; 0 starts at once.
+pub const COUNTDOWNS: [u32; 3] = [0, 3, 10];
+
+/// A program picked for its sound, or to leave out: how Windows calls it, and its name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PickedApp {
+    pub exe: String,
+    pub name: String,
+}
+
+/// How the next recording is made. Changed while one runs, it's changed there too.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecordingChoices {
+    /// Windows' name for the display; the main one if it isn't there.
+    pub display: String,
+    pub fps: u32,
+    pub countdown: u32,
+    /// Everything you hear; otherwise only `sound_from`.
+    pub everything: bool,
+    pub sound_from: Vec<PickedApp>,
+    pub microphone: bool,
+    /// Programs left out of the picture.
+    pub hidden: Vec<PickedApp>,
+}
+
+impl Default for RecordingChoices {
+    fn default() -> Self {
+        Self {
+            display: String::new(),
+            fps: 60,
+            countdown: 0,
+            everything: true,
+            sound_from: Vec::new(),
+            microphone: false,
+            hidden: Vec::new(),
+        }
+    }
+}
+
+/// Takes the program out of the list, or adds it.
+fn flip(list: &mut Vec<PickedApp>, app: &PickedApp) {
+    let before = list.len();
+    list.retain(|a| a.exe != app.exe);
+    if list.len() == before {
+        list.push(app.clone());
+    }
+}
+
+impl RecordingChoices {
+    /// Reads them; anything missing or odd is as Inline starts.
+    pub fn read(file: &Path) -> Self {
+        let mut c: Self = std::fs::read_to_string(file)
+            .ok()
+            .and_then(|t| toml::from_str(&t).ok())
+            .unwrap_or_default();
+        if !FRAME_RATES.contains(&c.fps) {
+            c.fps = Self::default().fps;
+        }
+        if !COUNTDOWNS.contains(&c.countdown) {
+            c.countdown = Self::default().countdown;
+        }
+        c
+    }
+
+    pub fn write(&self, file: &Path) -> Result<()> {
+        let text = toml::to_string(self).map_err(|e| Error::Invalid(e.to_string()))?;
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| Error::io(dir.display(), e))?;
+        }
+        std::fs::write(file, text).map_err(|e| Error::io(file.display(), e))
+    }
+
+    /// Everything you hear, on or off. Off with no program picked is silence.
+    pub fn flip_everything(&mut self) {
+        self.everything = !self.everything;
+        if self.everything {
+            self.sound_from.clear();
+        }
+    }
+
+    /// One program's sound. Picking one means only the picked ones are heard.
+    pub fn flip_sound(&mut self, app: &PickedApp) {
+        self.everything = false;
+        flip(&mut self.sound_from, app);
+    }
+
+    pub fn flip_hidden(&mut self, app: &PickedApp) {
+        flip(&mut self.hidden, app);
+    }
+
+    /// The sound in a few words: `Chrome, Spotify`.
+    pub fn sound_words(&self) -> String {
+        let mut all: Vec<&str> = match self.everything {
+            true => vec!["Everything"],
+            false => self.sound_from.iter().map(|a| a.name.as_str()).collect(),
+        };
+        if self.microphone {
+            all.push("Microphone");
+        }
+        few(&all, "None")
+    }
+
+    pub fn hidden_words(&self) -> String {
+        let all: Vec<&str> = self.hidden.iter().map(|a| a.name.as_str()).collect();
+        few(&all, "Nothing")
+    }
+
+    pub fn countdown_words(&self) -> String {
+        match self.countdown {
+            0 => "Off".into(),
+            n => format!("{n} seconds"),
+        }
+    }
+}
+
+/// Two names, then how many more.
+fn few(all: &[&str], none: &str) -> String {
+    match all {
+        [] => none.into(),
+        [a] => (*a).into(),
+        [a, b] => format!("{a}, {b}"),
+        [a, rest @ ..] => format!("{a} and {} more", rest.len()),
+    }
+}
+
+/// One clip in the folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recording {
+    pub path: PathBuf,
+    /// Its file's name without `.mp4`.
+    pub name: String,
+    pub made: SystemTime,
+    pub bytes: u64,
+}
+
+impl Recording {
+    /// The clip in this file. None when it isn't an MP4.
+    pub fn of(path: &Path) -> Option<Self> {
+        path.extension().filter(|x| x.eq_ignore_ascii_case("mp4"))?;
+        let meta = path.metadata().ok().filter(|m| m.is_file())?;
+        Some(Self {
+            name: path.file_stem()?.to_string_lossy().into_owned(),
+            made: meta.modified().ok()?,
+            bytes: meta.len(),
+            path: path.to_path_buf(),
+        })
+    }
+}
+
+/// The clips in a folder, newest first. No folder is no clips.
+pub fn recordings(folder: &Path) -> Vec<Recording> {
+    let mut all: Vec<Recording> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Recording::of(&e.path()))
+        .collect();
+    all.sort_by(|a, b| b.made.cmp(&a.made).then_with(|| b.name.cmp(&a.name)));
+    all
+}
+
+/// A file for a new clip: `Recording 2026-12-22 14.05.mp4`, numbered if that's there already.
+pub fn new_recording(folder: &Path, when: &str) -> Result<PathBuf> {
+    std::fs::create_dir_all(folder).map_err(|e| Error::io(folder.display(), e))?;
+    let name = |n: u32| match n {
+        1 => format!("Recording {when}.mp4"),
+        n => format!("Recording {when} ({n}).mp4"),
+    };
+    (1..10_000)
+        .map(|n| folder.join(name(n)))
+        .find(|p| !p.exists())
+        .ok_or_else(|| Error::Invalid("There are too many recordings from this minute.".into()))
+}
+
+/// How big a file is, as people say it: `12 MB`.
+pub fn size_words(bytes: u64) -> String {
+    let mb = bytes as f64 / 1_000_000.0;
+    match mb {
+        m if m >= 1000.0 => format!("{:.1} GB", m / 1000.0),
+        m if m >= 10.0 => format!("{m:.0} MB"),
+        m => format!("{:.1} MB", m.max(0.1)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(name: &str) -> PickedApp {
+        PickedApp {
+            exe: format!("{}.exe", name.to_lowercase()),
+            name: name.into(),
+        }
+    }
+
+    #[test]
+    fn choices_are_kept_and_odd_ones_put_right() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("data/recorder.toml");
+        assert_eq!(RecordingChoices::read(&file), RecordingChoices::default());
+        let mut c = RecordingChoices {
+            fps: 120,
+            countdown: 10,
+            ..Default::default()
+        };
+        c.flip_hidden(&app("Discord"));
+        c.write(&file).unwrap();
+        assert_eq!(RecordingChoices::read(&file), c);
+        std::fs::write(&file, "fps = 7\ncountdown = 99\nmicrophone = true\n").unwrap();
+        let odd = RecordingChoices::read(&file);
+        assert_eq!((odd.fps, odd.countdown, odd.microphone), (60, 0, true));
+    }
+
+    #[test]
+    fn picking_a_program_s_sound_leaves_everything() {
+        let mut c = RecordingChoices::default();
+        assert_eq!(c.sound_words(), "Everything");
+        c.flip_sound(&app("Chrome"));
+        assert_eq!(c.sound_words(), "Chrome");
+        c.flip_sound(&app("Spotify"));
+        c.microphone = true;
+        assert_eq!(c.sound_words(), "Chrome and 2 more");
+        c.microphone = false;
+        c.flip_sound(&app("Chrome"));
+        c.flip_sound(&app("Spotify"));
+        assert_eq!(c.sound_words(), "None");
+        c.flip_everything();
+        assert!(c.everything && c.sound_from.is_empty());
+        assert_eq!(c.hidden_words(), "Nothing");
+    }
+
+    #[test]
+    fn clips_are_newest_first_and_never_written_over() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("Inline");
+        assert!(recordings(&dir).is_empty());
+        let a = new_recording(&dir, "2026-12-22 14.05").unwrap();
+        std::fs::write(&a, b"one").unwrap();
+        let b = new_recording(&dir, "2026-12-22 14.05").unwrap();
+        assert_ne!(a, b);
+        std::fs::write(&b, b"three").unwrap();
+        std::fs::write(dir.join("notes.txt"), b"no").unwrap();
+        let old = SystemTime::now() - std::time::Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(&a)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let all = recordings(&dir);
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].path, b);
+        assert_eq!(all[1].name, "Recording 2026-12-22 14.05");
+        assert_eq!(size_words(12_400_000), "12 MB");
+    }
+}
