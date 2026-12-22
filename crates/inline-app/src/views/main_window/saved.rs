@@ -183,7 +183,12 @@ fn covers_now(
             p.retain(|p| small.get(p).is_some_and(|s| s != p));
             p.sort_by_key(|p| std::cmp::Reverse(crate::thumbs::colour(&small[p])));
             let pairs = p.iter().map(|p| (p.as_path(), p.as_path()));
-            (place, crate::thumbs::different(pairs, COVER_KEEP))
+            let mut p = crate::thumbs::different(pairs, COVER_KEEP);
+            // The profile inside has the first on its own row, right below.
+            if c.borrowed && p.len() > 1 {
+                p.rotate_left(1);
+            }
+            (place, p)
         })
         .filter(|(_, p)| !p.is_empty())
         .collect();
