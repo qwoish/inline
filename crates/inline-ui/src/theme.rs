@@ -1500,6 +1500,36 @@ impl Palette {
         ]
     }
 
+    /// The edge of a window that is one raised piece: `edge` as it looks on `bar`, since
+    /// Windows draws it without see-through.
+    pub fn bar_edge(&self) -> Hsla {
+        mix(
+            self.bar,
+            self.edge.opacity(1.0 / self.edge.a.max(0.01)),
+            self.edge.a,
+        )
+    }
+
+    /// The light along the top of a raised piece.
+    pub fn top_light(&self) -> Hsla {
+        Hsla::from(rgb(0xFFFFFF)).opacity(match self.mode {
+            ThemeMode::Night => 0.10,
+            ThemeMode::Day => 1.0,
+        })
+    }
+
+    /// The shade at the top of something pressed in, and the light under it.
+    pub fn sunk(&self) -> (Hsla, Hsla) {
+        let (dark, light) = match self.mode {
+            ThemeMode::Night => (0.55, 0.07),
+            ThemeMode::Day => (0.08, 1.0),
+        };
+        (
+            Hsla::from(rgb(0x000000)).opacity(dark),
+            Hsla::from(rgb(0xFFFFFF)).opacity(light),
+        )
+    }
+
     /// The face of a big raised key: an account, a setting of the recorder.
     pub fn raised_big(&self) -> Hsla {
         match self.mode {

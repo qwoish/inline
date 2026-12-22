@@ -1323,7 +1323,8 @@ pub fn show_in_corner(raw_hwnd: isize, at: (i32, i32), size: (f32, f32)) {
 }
 
 /// Puts the Quick note's window at its size (px at 100%), over everything: at `at` if that's
-/// given, where it is if it's showing, or bottom right on the mouse's display. All of it stays
+/// given, where it is if it's showing, or top right on the mouse's display: Windows puts its
+/// notices bottom right. All of it stays
 /// on the screen. `focus` also shows it and hands it the keyboard. Call it outside a GPUI
 /// update, like [`show_capture_on_cursor_monitor`].
 pub fn place_note(raw_hwnd: isize, at: Option<(i32, i32)>, size: (f32, f32), focus: bool) {
@@ -1368,7 +1369,7 @@ pub fn place_note(raw_hwnd: isize, at: Option<(i32, i32)>, size: (f32, f32), foc
             (size.1 * scale).round() as i32,
         );
         let gap = (24.0 * scale) as i32;
-        let (left, top) = at.unwrap_or((work.right - w - gap, work.bottom - h - gap));
+        let (left, top) = at.unwrap_or((work.right - w - gap, work.top + gap));
         let r = fit_rect(
             RECT {
                 left,

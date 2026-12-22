@@ -93,7 +93,7 @@ pub struct AppSettings {
     pub note_hotkey: String,
     /// The note the Quick note is on, by id, and where its box stood, in screen pixels.
     pub quick_note: Option<String>,
-    pub quick_place: Option<(i32, i32)>,
+    pub quick_at: Option<(i32, i32)>,
     pub appearance: Appearance,
     pub ui_scale: f32,
     /// Which sizing `ui_scale` was chosen under. A scale chosen before the smaller look
@@ -164,7 +164,7 @@ impl Default for AppSettings {
             record_hotkey: DEFAULT_RECORD_HOTKEY.to_string(),
             note_hotkey: DEFAULT_NOTE_HOTKEY.to_string(),
             quick_note: None,
-            quick_place: None,
+            quick_at: None,
             appearance: Appearance::FollowWindows,
             ui_scale: 1.0,
             look: 0,
@@ -368,7 +368,7 @@ impl AppSettings {
         kept.boards_seen = self.boards_seen.clone();
         kept.place = self.place;
         kept.quick_note = self.quick_note.clone();
-        kept.quick_place = self.quick_place;
+        kept.quick_at = self.quick_at;
         kept.home_draft = self.home_draft.clone();
         kept.save(path)
     }
@@ -516,7 +516,7 @@ pub const SETTINGS: &[SettingInfo] = &[
         "snip_hotkey",
         Group::Capture,
         "Snip hotkey",
-        "Snips part of the screen, then opens Quick capture with the snip attached.",
+        "Snips part of the screen. It goes to your clipboard, and to the Quick note if that's open or else to Quick capture.",
         "screenshot shortcut keyboard key screen",
     ),
     info(
@@ -718,7 +718,7 @@ mod tests {
             record_hotkey: "Ctrl+Alt+F9".into(),
             note_hotkey: String::new(),
             quick_note: Some("01J".into()),
-            quick_place: Some((-300, 40)),
+            quick_at: Some((-300, 40)),
             appearance: Appearance::Night,
             ui_scale: 1.25,
             look: LOOK_VERSION,
@@ -757,7 +757,7 @@ mod tests {
         assert_eq!(loaded.snip_hotkey.as_deref(), Some("F13"));
         assert_eq!(loaded.record_hotkey, "Ctrl+Alt+F9");
         assert_eq!(loaded.hotkey_for(HotkeySlot::Note), None);
-        assert_eq!(loaded.quick_place, Some((-300, 40)));
+        assert_eq!(loaded.quick_at, Some((-300, 40)));
         assert_eq!(loaded.plugins_off, ["snip"]);
         assert_eq!((loaded.tab, loaded.tabs.len()), (1, 1));
         assert_eq!(loaded.theme_night.as_deref(), Some("Slate"));
@@ -1025,7 +1025,10 @@ mod old_files {
         assert_eq!(find_settings("").len(), SETTINGS.len());
         assert_eq!(ids("dark"), ["appearance", "theme_night"]);
         assert_eq!(ids("Font"), ["note_size", "ui_scale"]);
-        assert_eq!(ids("clipboard"), ["attach_copied", "plugins"]);
+        assert_eq!(
+            ids("clipboard"),
+            ["snip_hotkey", "attach_copied", "plugins"]
+        );
         assert_eq!(ids("shortcut screen"), ["snip_hotkey", "record_hotkey"]);
         assert_eq!(ids("update"), ["updates", "copies"]);
         assert_eq!(ids("backup"), ["copies"]);

@@ -100,7 +100,7 @@ impl MainWindow {
             mode: self.theme_mode,
             ui_scale: self.settings.ui_scale,
             note: self.settings.quick_note.clone(),
-            place: self.settings.quick_place,
+            place: self.settings.quick_at,
             clipboard_allowed: self.clipboard_allowed,
         }
     }
@@ -109,7 +109,7 @@ impl MainWindow {
     pub fn keep_quick(&mut self, keep: Keep) {
         match keep {
             Keep::Note(id) => self.settings.quick_note = id,
-            Keep::Place(at) => self.settings.quick_place = Some(at),
+            Keep::Place(at) => self.settings.quick_at = Some(at),
         }
         self.keep_tabs();
     }

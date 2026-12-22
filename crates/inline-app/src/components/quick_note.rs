@@ -10,7 +10,9 @@ use gpui::{
 use gpui_component::input::InputState;
 
 use crate::assets;
-use crate::components::{Button, ButtonKind, ClickHandler, icon_button, plain_input, tooltip_view};
+use crate::components::{
+    Button, ButtonKind, ClickHandler, icon_button, plain_input, sunk, tooltip_view,
+};
 use crate::theme::{self, Palette, TextStyled};
 
 /// Design px. The box is its window, with nothing round it.
@@ -113,10 +115,9 @@ impl RenderOnce for QuickNotePanel {
             .size_full()
             .flex()
             .flex_col()
-            .bg(pal.float)
-            .when(self.edge, |el| {
-                el.border(line).border_color(pal.line_strong)
-            })
+            .relative()
+            .bg(pal.bar)
+            .when(self.edge, |el| el.border(line).border_color(pal.bar_edge()))
             .child(
                 div()
                     .id("quick-name")
@@ -136,12 +137,13 @@ impl RenderOnce for QuickNotePanel {
                     .child(close),
             )
             .child(
-                div()
-                    .id("quick-words")
+                sunk(div().id("quick-words"), pal, window)
                     .flex_1()
                     .min_h_0()
-                    .pl(theme::s16())
-                    .pr(theme::s8())
+                    .mx(theme::s8())
+                    .py(theme::s8())
+                    .pl(theme::s8())
+                    .pr(theme::s4())
                     .cursor_text()
                     .child(
                         plain_input(&self.input, theme::BODY)
@@ -161,7 +163,7 @@ impl RenderOnce for QuickNotePanel {
             .child(
                 div()
                     .flex_shrink_0()
-                    .p(theme::s12())
+                    .p(theme::s8())
                     .pl(theme::s16())
                     .flex()
                     .items_center()
@@ -186,10 +188,19 @@ impl RenderOnce for QuickNotePanel {
                                 if self.copied { "Copied" } else { "Copy all" },
                                 pal,
                             )
-                            .kind(ButtonKind::Main)
                             .on_click_opt(self.on_copy),
                         )
                     }),
+            )
+            // Last, so it lies over what's drawn: the light along the top edge.
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(line)
+                    .bg(pal.top_light()),
             )
     }
 }

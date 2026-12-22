@@ -510,6 +510,40 @@ where
     element.bg(pal.control).shadow(pal.shadow_key(window))
 }
 
+/// Pressed into the piece it's in: `well` with a shade along its top and a light under it.
+/// What you write on in a small window of its own.
+pub fn sunk<E>(element: E, pal: Palette, window: &Window) -> E
+where
+    E: Styled + ParentElement,
+{
+    let (shade, light) = pal.sunk();
+    let line = theme::hairline(window);
+    element
+        .relative()
+        .rounded(theme::r_row())
+        .bg(pal.well)
+        .shadow(vec![gpui::BoxShadow {
+            color: light,
+            offset: gpui::point(gpui::px(0.0), line),
+            blur_radius: gpui::px(0.0),
+            spread_radius: gpui::px(0.0),
+        }])
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(theme::s8())
+                .rounded_t(theme::r_row())
+                .bg(gpui::linear_gradient(
+                    180.0,
+                    gpui::linear_color_stop(shade, 0.0),
+                    gpui::linear_color_stop(shade.opacity(0.0), 1.0),
+                )),
+        )
+}
+
 /// Reserve the same border space in both states so focusing a control does not move it.
 pub fn keyboard_target<E>(element: E, pal: Palette, window: &Window) -> E
 where

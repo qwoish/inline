@@ -32,7 +32,7 @@ pub struct QuickInit {
     pub ui_scale: f32,
     /// The note it was on, by id.
     pub note: Option<String>,
-    /// Where the box stood, in screen pixels.
+    /// Where you dragged the box, in screen pixels.
     pub place: Option<(i32, i32)>,
     pub clipboard_allowed: bool,
 }
@@ -42,7 +42,7 @@ pub struct QuickInit {
 pub enum Keep {
     /// The note it's on, by id.
     Note(Option<String>),
-    /// Where the box stands.
+    /// Where you dragged the box.
     Place((i32, i32)),
 }
 
@@ -62,6 +62,8 @@ pub struct QuickNote {
     copied: bool,
     clipboard_allowed: bool,
     hwnd: Option<isize>,
+    /// Where it was put when it last came up, so only a place you gave it is kept.
+    put_at: Option<(i32, i32)>,
     /// Windows draws the box's round edge; otherwise the box draws a line of its own.
     rounded: bool,
     keep: KeepCallback,
@@ -107,6 +109,7 @@ impl QuickNote {
             copied: false,
             clipboard_allowed: init.clipboard_allowed,
             hwnd,
+            put_at: None,
             rounded: hwnd.is_some_and(platform::round_corners),
             keep,
             _changes: changes,
@@ -322,7 +325,7 @@ impl QuickNote {
         self.save(cx);
         self.leave_out_an_empty_note();
         if let Some(hwnd) = self.hwnd {
-            if let Some(place) = platform::corner_of(hwnd) {
+            if let Some(place) = platform::corner_of(hwnd).filter(|p| self.put_at != Some(*p)) {
                 (self.keep)(Keep::Place(place), cx);
             }
             cx.spawn(async move |_, _| platform::hide_window(hwnd))
@@ -340,7 +343,7 @@ impl Render for QuickNote {
         };
         let hwnd = self.hwnd;
         if let Some(hwnd) = hwnd {
-            super::main_window::frame_in(hwnd, self.mode.palette().line_strong);
+            super::main_window::frame_in(hwnd, self.mode.palette().bar_edge());
         }
         div()
             .size_full()
@@ -417,6 +420,8 @@ impl QuickSlot {
         };
         // Outside GPUI's updates, so it hears what Windows says about the window.
         platform::place_note(open.hwnd, place, size_at(scale), true);
+        let put_at = platform::corner_of(open.hwnd);
+        let _ = open.view.update(cx, |v, _| v.put_at = put_at);
         let _ = open
             .window
             .update(cx, |_, window, cx| focus(&open.view, window, cx));
