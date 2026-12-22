@@ -108,7 +108,7 @@ impl Vault {
             push_lines(&mut out, "What to save", &[
                 "- Save a useful discovery, a recurring fix, a stated preference, or a decision and its reason.".into(),
                 "- Save useful references and project knowledge. Skip secrets, chatter and facts the repo already records.".into(),
-                "- Memories, references, shared notes and saved items go in directly. Rules, letters and plugins need review.".into(),
+                "- Save without asking in the chat: the user accepts or declines it in Inline. What they decline is gone; don't bring it up again.".into(),
             ]);
         }
         let workflows = self.profile_texts(&profile.name, crate::ProfileTextKind::Workflow)?;

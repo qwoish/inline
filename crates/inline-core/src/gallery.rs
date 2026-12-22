@@ -299,11 +299,22 @@ impl Vault {
                 counts.push(kind.count_label(n));
             }
         }
-        let ids: Vec<&str> = live.iter().map(|p| p.id.as_str()).collect();
+        // A rule's and a reference's picture has its id on its own line further up. Only
+        // saved pictures have no line of their own.
+        let saved: Vec<&str> = live
+            .iter()
+            .filter(|p| p.is_saved)
+            .take(12)
+            .map(|p| p.id.as_str())
+            .collect();
+        let saved = if saved.is_empty() {
+            String::new()
+        } else {
+            format!(" Saved pictures: get {}.", saved.join(" "))
+        };
         Some(format!(
-            "Photos: {} (get {})",
+            "Photos: {}. Open the few that fit the work, not all.{saved}",
             counts.join(", "),
-            ids.join(" ")
         ))
     }
 }

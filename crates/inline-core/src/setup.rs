@@ -485,9 +485,9 @@ pub fn agents_block(inl: &str) -> String {
     format!(
         "{BLOCK_START}
 ## Inline
-Before any task, run `{inl} start` and follow what it prints. When a profile it lists under Profiles fits the task, run `{inl} load <profile>` first.
-When the user says they like or dislike something and wants it remembered, run `{inl} rule add --profile <profile> --level avoid|prefer|never|always \"<a reusable rule>\" --user-said \"<their words>\"`. For a rule you came up with yourself, leave out --user-said: the user reviews it.
-Never save secrets, credentials or personal data.{ps}
+At the start of a chat, run `{inl} start` once and follow what it prints; skip it when its text is already in the chat. Before work in an area it lists under Profiles, run `{inl} load <profile>`.
+When the user says they like or dislike something for good, run `{inl} rule add --profile <profile> --level avoid|prefer|never|always \"<a reusable rule>\" --user-said \"<their words>\"`. For a rule you came up with yourself, leave out --user-said.
+Save without asking in the chat: the user accepts or declines each one in Inline. What they decline is gone; carry on as if it never happened. Never save secrets, credentials or personal data.{ps}
 {BLOCK_END}
 "
     )
@@ -648,7 +648,7 @@ pub fn codex(codex_dir: &Path, exe: &Path) -> Result<Plan> {
             path,
             old,
             new,
-            why: "Tell Codex to run inl start before every task.".into(),
+            why: "Tell Codex to run inl start at the beginning of a chat.".into(),
         },
         other => other,
     }));

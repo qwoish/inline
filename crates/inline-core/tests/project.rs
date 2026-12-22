@@ -188,9 +188,10 @@ fn a_worktree_elsewhere_matches_by_remote() {
     // An SSH remote of the same repo matches too.
     w.repo_config("[remote \"origin\"]\n\turl = git@github.com:OCTO-DEV/current.git\n");
     assert!(w.vault().match_project(&wt).is_some());
-    // Another repo doesn't.
+    // With another remote it's still a worktree of the repo in the project's folder.
     w.repo_config("[remote \"origin\"]\n\turl = https://github.com/octo-dev/other.git\n");
-    assert!(w.vault().match_project(&wt).is_none());
+    let m = w.vault().match_project(&wt).unwrap();
+    assert!(matches!(m.by, inline_core::MatchedBy::Folder(_)));
 }
 
 #[test]
@@ -344,4 +345,65 @@ fn draft_reads_the_repo() {
     // The write went through the log.
     let log = w.vault().log_entries().unwrap();
     assert_eq!(log.last().unwrap().action, "draft_project");
+}
+
+#[test]
+fn a_worktree_of_a_repo_without_a_remote_is_still_its_project() {
+    let w = World::new();
+    let v = w.vault();
+    v.draft_project(&w.repo).unwrap();
+    let tree = w.root.join("trees").join("fix");
+    let its_git = w.repo.join(".git").join("worktrees").join("fix");
+    write(&its_git.join("HEAD"), "ref: refs/heads/fix\n");
+    write(&its_git.join("commondir"), "../..\n");
+    write(
+        &tree.join(".git"),
+        &format!("gitdir: {}\n", its_git.display()),
+    );
+    let m = v.match_project(&tree).expect("matched");
+    assert_eq!(m.project.name, "current");
+    assert_eq!(m.repo.unwrap().branch.as_deref(), Some("fix"));
+}
+
+/// Not under the temporary folder, where nothing is offered.
+fn somewhere_to_work(name: &str) -> PathBuf {
+    let at = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = fs::remove_dir_all(&at);
+    write(&at.join(".git").join("HEAD"), "ref: refs/heads/main\n");
+    fs::create_dir_all(at.join("src")).unwrap();
+    at
+}
+
+#[test]
+fn a_new_folder_is_offered_as_a_project_until_the_user_answers() {
+    let w = World::new();
+    let shop = somewhere_to_work("offered-shop");
+    let v = w.vault().with_cwd(shop.join("src"));
+    let said = v.start().unwrap().text;
+    assert!(said.contains("# offered-shop isn't an Inline project"));
+    assert!(said.contains("Should I make this an Inline project?"));
+
+    // No: it isn't asked again, in there or further in.
+    v.skip_project(&shop.join("src")).unwrap();
+    assert!(!v.start().unwrap().text.contains("isn't an Inline project"));
+
+    // Yes, after all: with its purpose and profiles in one go.
+    let ui = ["ui".to_string()];
+    v.draft_project_with(&shop, Some("A shop for\nlamps."), &ui)
+        .unwrap();
+    let text = v.start().unwrap().text;
+    assert!(text.contains("# Project: ") && text.contains("A shop for lamps."));
+    assert!(text.contains("Load these profiles before work in their areas: ui."));
+    assert!(v.skip_project(&shop).is_err());
+    let odd = ["nothing-like-it".to_string()];
+    let other = somewhere_to_work("offered-other");
+    assert!(v.draft_project_with(&other, None, &odd).is_err());
+
+    // Nothing is asked in the vault or a temporary folder.
+    for folder in [w.vault.clone(), w.repo.clone()] {
+        let text = w.vault().with_cwd(folder).start().unwrap().text;
+        assert!(!text.contains("isn't an Inline project"));
+    }
+    let _ = fs::remove_dir_all(shop);
+    let _ = fs::remove_dir_all(other);
 }

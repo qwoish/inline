@@ -248,6 +248,11 @@ impl Vault {
                 account = Some(c.state);
             }
             texts.push(t);
+        } else {
+            let offer = self.project_offer();
+            if !offer.is_empty() {
+                texts.push(offer);
+            }
         }
         let accounts = self.start_accounts_text();
         if !accounts.is_empty() {
@@ -590,7 +595,7 @@ impl Vault {
             op: Some(op),
             message: if proposed {
                 format!(
-                    "Proposed {} for {title}. The user reviews it before agents see it.",
+                    "Proposed {} for {title}. The user accepts or declines it in Inline, so don't ask about it in the chat.",
                     input.level.noun()
                 )
             } else {
@@ -1413,7 +1418,7 @@ pub fn hook_text(start: &StartResult) -> String {
     format!(
         "Inline: the user's shared guidance, loaded at session start. Follow it. \
 Load a profile listed under Profiles with the inline MCP tool load_profile (or `inl load <name>`) \
-before work in that area. start has already run for this session.\n\n{}",
+before work in that area. start has already run for this chat, so don't run it again.\n\n{}",
         start.text
     )
 }

@@ -150,9 +150,12 @@ fn profile_line_lists_counts_and_ids_and_multi_get_returns_every_image() {
     let id_ref = reference.id;
 
     let ui_text = v.load_profile("ui").unwrap();
-    let expected_line = format!(
-        "Photos: 2 disliked, 2 liked, 1 reference (get {id_avoid} {id_never} {id_prefer} {id_always} {id_ref})"
-    );
+    let expected_line =
+        "Photos: 2 disliked, 2 liked, 1 reference. Open the few that fit the work, not all.";
+    // Each picture's id is there once, on the line of what it belongs to.
+    for id in [&id_avoid, &id_never, &id_prefer, &id_always, &id_ref] {
+        assert_eq!(ui_text.matches(id.as_str()).count(), 1, "{id}");
+    }
     assert!(
         ui_text.ends_with(&format!("\n{expected_line}\n")),
         "unexpected ui text:\n{ui_text}"

@@ -42,7 +42,7 @@ fn tools() -> Vec<Tool> {
     vec![
         Tool::new(
             "start",
-            "Main guidance, then this folder's project and its account check. Call it first, every task, and follow it.",
+            "Main guidance, then this folder's project and its account check. Call it once, at the start of a chat, and follow it. Skip it when its text is already in the chat.",
             schema(json!({
                 "type": "object",
                 "properties": {}
@@ -84,7 +84,7 @@ fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             "add_rule",
-            "Add a rule to a profile. Phrase it as a reusable instruction. Put the user's own words in user_said; without them the rule waits for the user's review.",
+            "Add a rule to a profile. Phrase it as a reusable instruction. Put the user's own words in user_said; leave it out for a rule you came up with. The user accepts or declines it in Inline: don't ask in the chat.",
             schema(json!({
                 "type": "object",
                 "properties": {

@@ -139,10 +139,13 @@ pub use vault::{Item, Kind, Level, Profile, Vault};
 /// Sent to every MCP client as `instructions`, and printed by `inl setup`.
 pub const INSTRUCTIONS: &str =
     "Inline holds the user's shared guidance. Every AI tool they use follows the same profiles.
-- Call `start` at the beginning of every task and follow Main.
+- Call `start` once, at the beginning of a chat, and follow Main. Skip it when its text is
+  already in the chat.
 - Before work in an area listed under Profiles, call `load_profile` for it.
-- When the user says they dislike or like something and wants it remembered, call `add_rule`
-  in the profile the work belongs to. Phrase it as a reusable instruction, put their words
-  in `user_said`, and attach a screenshot of the specific part if you can capture one.
-- Rules you come up with yourself: call `add_rule` without `user_said`. The user reviews them.
+- When the user says they dislike or like something for good, call `add_rule` in the profile
+  the work belongs to. Phrase it as a reusable instruction, put their words in `user_said`,
+  and attach a screenshot of the specific part if you can capture one. For a rule you came
+  up with yourself, leave `user_said` out.
+- Save without asking in the chat: the user accepts or declines each one in Inline. What they
+  decline is gone; carry on as if it never happened.
 - Save durable knowledge only. Never save secrets, credentials or personal data.";

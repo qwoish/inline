@@ -328,15 +328,13 @@ fn start_load_profile_add_rule_over_stdio() {
     let ui2 = text(&c.call("load_profile", json!({"name": "ui"})));
     let photos_line = ui2.lines().last().expect("profile ends with Photos line");
     assert!(
-        photos_line.starts_with("Photos: 1 disliked, 1 liked (get "),
+        photos_line.starts_with("Photos: 1 disliked, 1 liked. "),
         "{photos_line}"
     );
-    let photo_ids: Vec<&str> = photos_line
-        .split("(get ")
-        .nth(1)
-        .unwrap()
-        .trim_end_matches(')')
-        .split_whitespace()
+    let photo_ids: Vec<&str> = ui2
+        .split("(screenshot: get ")
+        .skip(1)
+        .filter_map(|s| s.split(')').next())
         .collect();
     assert_eq!(photo_ids.len(), 2);
     let multi = c.call("get", json!({"ids": photo_ids}));

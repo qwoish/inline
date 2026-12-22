@@ -38,7 +38,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Main, then this folder's project and its account check. Run it first, every task.
+    /// Main, then this folder's project and its account check. Run it once, at the start of a chat.
     Start {
         /// Format for a Claude Code SessionStart hook (reads the hook's JSON on stdin).
         #[arg(long)]
@@ -525,7 +525,17 @@ enum LinkCmd {
 #[derive(Subcommand)]
 enum ProjectCmd {
     /// Write a draft project from a repo's settings, for you to correct.
-    Draft { folder: PathBuf },
+    Draft {
+        folder: PathBuf,
+        /// What it's for, in one line.
+        #[arg(long)]
+        purpose: Option<String>,
+        /// The profiles its work is in. Separate them with commas, or repeat the flag.
+        #[arg(long, value_delimiter = ',')]
+        profiles: Vec<String>,
+    },
+    /// The user doesn't want this folder as a project: agents there don't ask again.
+    Skip { folder: PathBuf },
     /// Every project.
     List,
     /// A project as agents receive it, with its account check.
@@ -1163,8 +1173,13 @@ fn run(cli: Cli) -> Result<i32, Error> {
             }
         }
         Cmd::Project { cmd } => match cmd {
-            ProjectCmd::Draft { folder } => {
-                let saved = open()?.draft_project(&folder)?;
+            ProjectCmd::Skip { folder } => println!("{}", open()?.skip_project(&folder)?),
+            ProjectCmd::Draft {
+                folder,
+                purpose,
+                profiles,
+            } => {
+                let saved = open()?.draft_project_with(&folder, purpose.as_deref(), &profiles)?;
                 if json {
                     print_json(&saved)?;
                 } else {

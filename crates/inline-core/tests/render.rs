@@ -74,7 +74,7 @@ fn fixture(root: &Path) {
 #[test]
 fn main_from_seed() {
     let tmp = tempfile::tempdir().unwrap();
-    let v = Vault::open(tmp.path()).unwrap();
+    let v = Vault::open(tmp.path()).unwrap().with_cwd(tmp.path());
     insta::assert_snapshot!("main_seeded", v.start().unwrap().text);
 }
 
@@ -124,7 +124,9 @@ fn letters_come_last() {
     let root = tmp.path().join("vault");
     let folder = tmp.path().join("app");
     fs::create_dir_all(&folder).unwrap();
-    let seeded = Vault::open(tmp.path().join("plain")).unwrap();
+    let seeded = Vault::open(tmp.path().join("plain"))
+        .unwrap()
+        .with_cwd(tmp.path());
     let main = seeded.start().unwrap().text;
     Vault::open(&root).unwrap();
     write(

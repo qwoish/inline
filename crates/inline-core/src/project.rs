@@ -150,7 +150,128 @@ pub struct ProjectSummary {
     pub path: String,
 }
 
+/// The folder a repo's own working tree is in, when this one is a linked worktree of it.
+fn main_folder(repo: &Repo) -> Option<PathBuf> {
+    let main = repo.common_dir.parent()?;
+    (repo.common_dir != repo.git_dir && repo.common_dir.ends_with(".git"))
+        .then(|| main.to_path_buf())
+}
+
+/// The folder a project would be: the whole repo this one is in, else the folder itself.
+fn whole_folder(folder: &Path) -> PathBuf {
+    match Repo::find(folder) {
+        Some(r) => main_folder(&r).unwrap_or(r.top),
+        None => absolute(folder),
+    }
+}
+
+/// Folders the user said aren't projects, one on each line.
+const NOT_PROJECTS: &str = ".inline/not-projects.txt";
+
+/// Whether work can live here: not a drive, the home folder, one of its own folders such as
+/// Downloads, a tool's settings, or a folder of the system's (`system`).
+fn could_be_a_project(folder: &Path, home: &Path, system: &[PathBuf]) -> bool {
+    if folder.parent().is_none() || !folder.is_dir() {
+        return false;
+    }
+    let (here, home) = (
+        norm_folder(&folder.to_string_lossy()),
+        norm_folder(&home.to_string_lossy()),
+    );
+    if here == home {
+        return false;
+    }
+    if let Some(inside) = here.strip_prefix(&format!("{home}\\")) {
+        let first = inside.split('\\').next().unwrap_or_default();
+        let own = [
+            "desktop",
+            "documents",
+            "downloads",
+            "music",
+            "onedrive",
+            "pictures",
+            "videos",
+        ];
+        if first.starts_with('.') || first == "appdata" || own.contains(&inside) {
+            return false;
+        }
+    }
+    !system
+        .iter()
+        .any(|d| folder_contains(&d.to_string_lossy(), folder))
+}
+
+/// Temporary folders and Windows' own.
+fn system_folders() -> Vec<PathBuf> {
+    [
+        "TEMP",
+        "TMP",
+        "SystemRoot",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramData",
+    ]
+    .iter()
+    .filter_map(std::env::var_os)
+    .map(PathBuf::from)
+    .collect()
+}
+
 impl Vault {
+    /// What `start` says in a folder that's no project yet: ask the user, once. Empty when
+    /// they said no before, or nothing lives there.
+    pub(crate) fn project_offer(&self) -> String {
+        let folder = whole_folder(self.cwd());
+        if folder_contains(&self.root().to_string_lossy(), &folder)
+            || !could_be_a_project(&folder, &crate::home(), &system_folders())
+            || self
+                .not_projects()
+                .iter()
+                .any(|n| folder_contains(n, &folder))
+        {
+            return String::new();
+        }
+        format!(
+            "# {} isn't an Inline project\nIf this chat is work that will go on, end your first answer with one question: \"Should I make this an Inline project?\" Don't wait for the answer.\n- Yes: `inl project draft \"{}\" --purpose \"<what it's for, in one line>\" --profiles <the ones its work is in>`, then set it up as Main says.\n- No, or no answer: `inl project skip \"{1}\"`, so it isn't asked again.\n",
+            folder
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "This folder".into()),
+            folder.display()
+        )
+    }
+
+    fn not_projects(&self) -> Vec<String> {
+        fs::read_to_string(self.path(NOT_PROJECTS))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .filter(|l| !l.trim().is_empty())
+            .collect()
+    }
+
+    /// The user doesn't want this folder as a project: agents there don't ask again. It can
+    /// still be made one.
+    pub fn skip_project(&self, folder: &Path) -> Result<String> {
+        let folder = whole_folder(&absolute(folder));
+        if let Some(m) = self.match_project(&folder) {
+            return Err(Error::Invalid(format!(
+                "{} already belongs to the {} project.",
+                folder.display(),
+                m.project.title()
+            )));
+        }
+        let _lock = self.write_lock()?;
+        let mut all = self.not_projects();
+        let line = folder.to_string_lossy().into_owned();
+        if !all.iter().any(|a| norm_folder(a) == norm_folder(&line)) {
+            all.push(line);
+            let path = self.path(NOT_PROJECTS);
+            fs::write(&path, all.join("\n") + "\n").map_err(|e| Error::io(path.display(), e))?;
+        }
+        Ok(format!("Agents in {} won't ask again.", folder.display()))
+    }
+
     fn git_env(&self) -> GitEnv {
         match self.git_env_override() {
             Some(e) => e.clone(),
@@ -247,12 +368,23 @@ impl Vault {
                     .filter(|e| e.key.ends_with(".url") || e.key.ends_with(".pushurl"))
                     .filter_map(|e| e.value.as_deref().and_then(RemoteUrl::parse))
                     .collect();
-                projects.iter().find_map(|p| {
+                let by_remote = projects.iter().find_map(|p| {
                     p.remotes().iter().find_map(|want| {
                         let w = RemoteUrl::parse(want)?;
                         urls.iter()
                             .any(|u| u.same_repo(&w))
                             .then(|| (p.clone(), MatchedBy::Remote(want.clone())))
+                    })
+                });
+                // A linked worktree without a remote belongs where its own repo is.
+                by_remote.or_else(|| {
+                    let main = main_folder(r)?;
+                    projects.iter().find_map(|p| {
+                        let f = p
+                            .folders()
+                            .into_iter()
+                            .find(|f| folder_contains(f, &main))?;
+                        Some((p.clone(), MatchedBy::Folder(f)))
                     })
                 })
             }
@@ -348,12 +480,14 @@ impl Vault {
         }
         match project.tests() {
             Some(t) => out.push_str(&format!("Tests: {t}\n")),
-            None => out.push_str("Tests: not set. Ask the user which command proves a change.\n"),
+            None => out.push_str(
+                "Tests: not set. Find the command that proves a change yourself, and say which you used.\n",
+            ),
         }
         match project.data() {
             Some(d) => out.push_str(&format!("Data: {d}\n")),
             None => out.push_str(
-                "Data: not set. Ask the user before writing large files or test output.\n",
+                "Data: not set. Keep large files and test output out of the project's folder, in your scratch folder.\n",
             ),
         }
         // One line when the project has a board agents may read: the first one about it.
@@ -715,6 +849,16 @@ impl Vault {
 
     /// Writes a CLI draft using the repository root, when one contains the selected folder.
     pub fn draft_project(&self, folder: &Path) -> Result<Saved> {
+        self.draft_project_with(folder, None, &[])
+    }
+
+    /// The same, with what it's for and the profiles its work is in already filled in.
+    pub fn draft_project_with(
+        &self,
+        folder: &Path,
+        purpose: Option<&str>,
+        profiles: &[String],
+    ) -> Result<Saved> {
         let chosen = absolute(folder);
         if !chosen.is_dir() {
             return Err(Error::NotFound(format!(
@@ -722,13 +866,29 @@ impl Vault {
                 chosen.display()
             )));
         }
-        let folder = Repo::find(&chosen).map_or(chosen, |repo| repo.top);
+        let folder = whole_folder(&chosen);
         let lock = self.write_lock()?;
         let mut draft = self.inspect_project_folder(&folder)?;
         draft
             .project
             .doc
             .set("title", default_title(&draft.project.name));
+        if let Some(p) = purpose.map(one_line).filter(|p| !p.is_empty()) {
+            draft.project.doc.set("purpose", p);
+        }
+        if !profiles.is_empty() {
+            let mut all = draft.project.profiles();
+            for p in profiles {
+                let p = p.trim().to_lowercase();
+                if !self.profile_exists(&p) {
+                    return Err(Error::NotFound(format!("No profile named \"{p}\".")));
+                }
+                if !all.contains(&p) {
+                    all.push(p);
+                }
+            }
+            draft.project.doc.set("profiles", yaml_list(&all));
+        }
         let project = &draft.project;
         if self.path(&project.rel).exists() {
             return Err(Error::Invalid(format!(
@@ -780,4 +940,30 @@ fn yaml_list(items: &[String]) -> yaml_serde::Value {
             .map(|s| yaml_serde::Value::String(s.clone()))
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_folder_work_lives_in_is_offered() {
+        let tmp = tempfile::tempdir().expect("folder");
+        let home = tmp.path().join("home");
+        let system = [tmp.path().join("Windows")];
+        let ok = |p: &str| {
+            let at = tmp.path().join(p);
+            std::fs::create_dir_all(&at).expect("made");
+            could_be_a_project(&at, &home, &system)
+        };
+        assert!(ok("work/shop") && ok("home/shop") && ok("home/Documents/shop"));
+        assert!(!ok("home") && !ok("home/Downloads") && !ok("home/.codex/x"));
+        assert!(!ok("home/AppData/Local/x") && !ok("Windows/x"));
+        assert!(!could_be_a_project(Path::new("C:\\"), &home, &system));
+        assert!(!could_be_a_project(
+            &tmp.path().join("gone"),
+            &home,
+            &system
+        ));
+    }
 }
