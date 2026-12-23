@@ -691,7 +691,7 @@ fn by_user(by: &str) -> bool {
 }
 
 /// `YYYY-MM-DD` with a real month and day.
-fn check_date(s: &str) -> Result<String> {
+pub(crate) fn check_date(s: &str) -> Result<String> {
     let s = s.trim();
     let b = s.as_bytes();
     let ok = b.len() == 10
@@ -721,7 +721,7 @@ fn check_date(s: &str) -> Result<String> {
 }
 
 /// Today's date in UTC, `YYYY-MM-DD`.
-pub(crate) fn today() -> String {
+pub fn today() -> String {
     now_rfc3339()[..10].to_string()
 }
 

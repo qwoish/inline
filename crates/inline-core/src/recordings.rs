@@ -202,6 +202,134 @@ pub fn cut_recording(of: &Path) -> Result<PathBuf> {
         .ok_or_else(|| Error::Invalid("There are too many cuts of this one.".into()))
 }
 
+/// Where removed clips wait inside the folder, by the day they were removed.
+pub const REMOVED: &str = "Removed";
+/// How long they wait before they go to the Recycle Bin.
+pub const REMOVED_DAYS: i64 = 30;
+
+/// Another name for a clip, in the same folder. Gives its new place.
+pub fn rename_recording(of: &Path, name: &str) -> Result<PathBuf> {
+    let name = crate::util::one_line(name);
+    let name = name.trim_end_matches(['.', ' ']);
+    let name = match name.len().checked_sub(4).and_then(|at| name.get(at..)) {
+        Some(end) if end.eq_ignore_ascii_case(".mp4") => name[..name.len() - 4].trim_end(),
+        _ => name,
+    };
+    if name.is_empty() {
+        return Err(Error::Invalid("Give the recording a name.".into()));
+    }
+    if name.contains(['<', '>', ':', '"', '/', '\\', '|', '?', '*'])
+        || name.chars().any(char::is_control)
+    {
+        return Err(Error::Invalid(
+            "Windows doesn't allow < > : \" / \\ | ? * in a file's name.".into(),
+        ));
+    }
+    if name.chars().count() > 120 {
+        return Err(Error::Invalid("That name is too long.".into()));
+    }
+    let to = of.with_file_name(format!("{name}.mp4"));
+    if to == of {
+        return Ok(to);
+    }
+    // The same name with other capitals is the same file to Windows.
+    let same = to.to_string_lossy().to_lowercase() == of.to_string_lossy().to_lowercase();
+    if to.exists() && !same {
+        return Err(Error::Conflict(format!(
+            "There's already a recording called {name}."
+        )));
+    }
+    std::fs::rename(of, &to).map_err(|e| in_use(of, e))?;
+    Ok(to)
+}
+
+fn in_use(file: &Path, e: std::io::Error) -> Error {
+    match e.raw_os_error() {
+        Some(32) => {
+            Error::Invalid("Another program has it open. Close it there and try again.".into())
+        }
+        _ => Error::io(file.display(), e),
+    }
+}
+
+/// Moves a clip out of the list, to where it waits for [`REMOVED_DAYS`]. Gives where it is.
+pub fn remove_recording(of: &Path, today: &str) -> Result<PathBuf> {
+    let (Some(folder), Some(stem)) = (of.parent(), of.file_stem()) else {
+        return Err(Error::Invalid("That isn't a recording.".into()));
+    };
+    let to = folder.join(REMOVED).join(today);
+    std::fs::create_dir_all(&to).map_err(|e| Error::io(to.display(), e))?;
+    move_to_free(of, &to, &stem.to_string_lossy())
+}
+
+/// Puts a removed clip back. Gives where it is.
+pub fn restore_recording(of: &Path) -> Result<PathBuf> {
+    let folder = of.parent().and_then(Path::parent).and_then(Path::parent);
+    let (Some(folder), Some(stem)) = (folder, of.file_stem()) else {
+        return Err(Error::Invalid("That isn't a recording.".into()));
+    };
+    let back = move_to_free(of, folder, &stem.to_string_lossy())?;
+    // Only goes when nothing is left in it.
+    if let Some(day) = of.parent() {
+        let _ = std::fs::remove_dir(day);
+    }
+    Ok(back)
+}
+
+fn move_to_free(of: &Path, folder: &Path, stem: &str) -> Result<PathBuf> {
+    let to = (1..10_000)
+        .map(|n| match n {
+            1 => folder.join(format!("{stem}.mp4")),
+            n => folder.join(format!("{stem} ({n}).mp4")),
+        })
+        .find(|p| !p.exists())
+        .ok_or_else(|| Error::Invalid("There are too many of this name.".into()))?;
+    std::fs::rename(of, &to).map_err(|e| in_use(of, e))?;
+    Ok(to)
+}
+
+/// A clip that was removed and can come back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemovedRecording {
+    pub clip: Recording,
+    /// `YYYY-MM-DD`.
+    pub day: String,
+}
+
+/// The clips removed lately, the last day first.
+pub fn removed_recordings(folder: &Path) -> Vec<RemovedRecording> {
+    let mut all: Vec<RemovedRecording> = std::fs::read_dir(folder.join(REMOVED))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            Some((
+                crate::util::check_day(&e.file_name().to_string_lossy())?,
+                e.path(),
+            ))
+        })
+        .flat_map(|(day, path)| {
+            recordings(&path)
+                .into_iter()
+                .map(move |clip| RemovedRecording {
+                    clip,
+                    day: day.clone(),
+                })
+        })
+        .collect();
+    all.sort_by(|a, b| b.day.cmp(&a.day));
+    all
+}
+
+/// Of the removed clips, those that waited long enough.
+pub fn removed_too_long(folder: &Path, today: &str) -> Vec<PathBuf> {
+    removed_recordings(folder)
+        .into_iter()
+        .filter(|r| crate::util::days_between(&r.day, today).is_some_and(|d| d > REMOVED_DAYS))
+        .map(|r| r.clip.path)
+        .collect()
+}
+
 /// How long an MP4 is, in seconds, from its own header. None when it can't be told.
 pub fn mp4_seconds(path: &Path) -> Option<f64> {
     use std::io::{Read, Seek, SeekFrom};
@@ -351,6 +479,44 @@ mod tests {
         assert_eq!(mp4_seconds(&at), None);
         assert_eq!(clock_words(16.9), "0:16");
         assert_eq!(clock_words(3725.0), "1:02:05");
+    }
+
+    #[test]
+    fn a_clip_gets_another_name_and_only_a_good_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().join("Recording 2026-12-22 14.05.mp4");
+        std::fs::write(&a, b"one").unwrap();
+        std::fs::write(tmp.path().join("Taken.mp4"), b"two").unwrap();
+        for bad in ["", "  ", "a/b", "what?", "Taken", "..."] {
+            assert!(rename_recording(&a, bad).is_err(), "{bad:?}");
+        }
+        let b = rename_recording(&a, " Boss fight.mp4 ").unwrap();
+        assert!(b.ends_with("Boss fight.mp4") && b.is_file() && !a.exists());
+        let c = rename_recording(&b, "boss fight").unwrap();
+        assert_eq!(recordings(tmp.path())[0].bytes, 3);
+        assert!(c.ends_with("boss fight.mp4"));
+    }
+
+    #[test]
+    fn a_removed_clip_waits_and_comes_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let a = dir.join("Boss fight.mp4");
+        std::fs::write(&a, b"one").unwrap();
+        let gone = remove_recording(&a, "2026-11-20").unwrap();
+        assert!(recordings(dir).is_empty() && gone.is_file());
+        assert_eq!(removed_recordings(dir)[0].day, "2026-11-20");
+        assert!(removed_too_long(dir, "2026-12-20").is_empty());
+        assert_eq!(
+            removed_too_long(dir, "2026-12-21"),
+            std::slice::from_ref(&gone)
+        );
+        // One made since keeps its name.
+        std::fs::write(&a, b"other").unwrap();
+        let back = restore_recording(&gone).unwrap();
+        assert!(back.ends_with("Boss fight (2).mp4"));
+        assert!(removed_recordings(dir).is_empty());
+        assert!(!dir.join("Removed/2026-11-20").exists());
     }
 
     #[test]

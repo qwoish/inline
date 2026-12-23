@@ -967,6 +967,9 @@ impl Vault {
         ) {
             self.drop_untouched_boards();
         }
+        if matches!(done.undone_action.as_str(), "remove" | "discard") {
+            self.back_from_declined(&done.items);
+        }
         Ok(done)
     }
 

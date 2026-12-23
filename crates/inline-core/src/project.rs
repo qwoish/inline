@@ -79,6 +79,17 @@ impl Project {
     pub fn notes(&self) -> String {
         self.doc.body.trim().to_string()
     }
+    /// What an editor starts from.
+    pub fn facts(&self) -> ProjectFacts {
+        ProjectFacts {
+            notes: self.notes(),
+            account: self.account().unwrap_or_default(),
+            commit_name: self.commit_name().unwrap_or_default(),
+            commit_email: self.commit_email().unwrap_or_default(),
+            tests: self.tests().unwrap_or_default(),
+            data: self.data().unwrap_or_default(),
+        }
+    }
     pub fn expected(&self) -> Expected {
         Expected {
             account: self.account(),
@@ -94,6 +105,19 @@ pub struct ProjectEdit {
     pub purpose: String,
     pub folders: Vec<PathBuf>,
     pub profiles: Vec<String>,
+    /// The rest of the file. None leaves it as it is.
+    pub facts: Option<ProjectFacts>,
+}
+
+/// What agents are told about a project besides its name. Empty is not set.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectFacts {
+    pub notes: String,
+    pub account: String,
+    pub commit_name: String,
+    pub commit_email: String,
+    pub tests: String,
+    pub data: String,
 }
 
 /// Uncommitted settings inferred from a selected folder.
@@ -215,6 +239,13 @@ fn system_folders() -> Vec<PathBuf> {
     .filter_map(std::env::var_os)
     .map(PathBuf::from)
     .collect()
+}
+
+impl ProjectDraft {
+    /// What was found out from the folder.
+    pub fn facts(&self) -> ProjectFacts {
+        self.project.facts()
+    }
 }
 
 impl Vault {
@@ -640,6 +671,41 @@ impl Vault {
         }
         doc.set("folders", yaml_list(&folders));
         doc.set("profiles", yaml_list(&profiles));
+        if let Some(f) = edit.facts {
+            for (key, value) in [
+                ("account", &f.account),
+                ("tests", &f.tests),
+                ("data", &f.data),
+            ] {
+                let value = one_line(value);
+                doc.set(
+                    key,
+                    if value.is_empty() {
+                        "not set".into()
+                    } else {
+                        value
+                    },
+                );
+            }
+            for (key, value) in [
+                ("commit_name", &f.commit_name),
+                ("commit_email", &f.commit_email),
+            ] {
+                let value = one_line(value);
+                if value.is_empty() {
+                    doc.remove(key);
+                } else {
+                    doc.set(key, value);
+                }
+            }
+            // The same words keep the file's own spacing.
+            if f.notes.trim() != original.notes() {
+                doc.body = match f.notes.trim() {
+                    "" => String::new(),
+                    t => format!("{t}\n"),
+                };
+            }
+        }
         Ok((doc, profiles))
     }
 
@@ -825,6 +891,7 @@ impl Vault {
                 purpose: project.purpose().unwrap_or_default(),
                 folders: vec![folder],
                 profiles: project.profiles(),
+                facts: None,
             },
             repositories: self.project_repositories(&project),
             project,

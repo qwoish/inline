@@ -167,6 +167,7 @@ fn folder_first_projects_preview_then_save_multiple_folders_and_profiles() {
                 purpose: "Keep references close to ongoing work.".into(),
                 folders: vec![workspace.clone(), reference.clone()],
                 profiles: vec!["ui".into(), "me".into()],
+                ..Default::default()
             },
         )
         .unwrap();
@@ -252,6 +253,7 @@ fn project_fields_are_checked_and_repository_context_is_read_only() {
         purpose: "Store references and notes".into(),
         folders: vec![PathBuf::from(&folder)],
         profiles: vec!["ui".into()],
+        ..Default::default()
     };
     // The desktop shows its conflict choices only for this error.
     assert!(matches!(
@@ -527,6 +529,7 @@ fn multi_folder_project_merges_git_metadata_and_deduplicates_case() {
                 purpose: "Assets and code.".into(),
                 folders: vec![plain.clone(), repo.clone(), repo_upper],
                 profiles: vec!["ui".into()],
+                ..Default::default()
             },
         )
         .unwrap();

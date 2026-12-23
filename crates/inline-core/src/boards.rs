@@ -1072,7 +1072,7 @@ impl Vault {
                 })
                 .chain(std::iter::once(BoardEdit::Seen { items: seen }))
                 .collect();
-            if self.edit_board(&board.slug, edits).is_ok() {
+            if self.edit_board_as(PLACED, &board.slug, edits).is_ok() {
                 placed += previews.len();
             }
         }
@@ -1159,6 +1159,16 @@ impl Vault {
         about: Option<&str>,
         share: Option<bool>,
     ) -> Result<Board> {
+        self.new_board_as("new_board", title, about, share)
+    }
+
+    pub(crate) fn new_board_as(
+        &self,
+        action: &str,
+        title: &str,
+        about: Option<&str>,
+        share: Option<bool>,
+    ) -> Result<Board> {
         let title = one_line(title.trim());
         if title.is_empty() {
             return Err(Error::Invalid("Give the board a name.".into()));
@@ -1198,7 +1208,7 @@ impl Vault {
         let rel = format!("{BOARDS_DIR}/{slug}.{EXT}");
         self.commit_locked(
             &lock,
-            "new_board",
+            action,
             vec![],
             vec![format!("board:{id}")],
             vec![Change::write(&rel, to_bytes(&root)?).if_unchanged(None)],
@@ -1252,7 +1262,11 @@ impl Vault {
         parts.put(&mut root);
         self.commit_locked(
             &lock,
-            "edit_board",
+            if title.is_some() {
+                "rename_board"
+            } else {
+                "share_board"
+            },
             vec![],
             vec![format!("board:{}", b.id)],
             vec![Change::write(&b.rel, to_bytes(&root)?).if_unchanged(Some(sha256_hex(&bytes)))],
@@ -1406,6 +1420,15 @@ impl Vault {
     /// Applies edits to a board as one write. Pictures and websites that aren't in Inline
     /// yet are saved first, about the board's place.
     pub fn edit_board(&self, spec: &str, edits: Vec<BoardEdit>) -> Result<BoardEdited> {
+        self.edit_board_as("edit_board", spec, edits)
+    }
+
+    pub(crate) fn edit_board_as(
+        &self,
+        action: &str,
+        spec: &str,
+        edits: Vec<BoardEdit>,
+    ) -> Result<BoardEdited> {
         let slug = self.board_slug(spec)?;
         let user = self.caller_is_user();
         // Saving takes the vault lock itself, so it happens before the board's write.
@@ -1504,7 +1527,7 @@ impl Vault {
         let op = if changed {
             Some(self.commit_locked(
                 &lock,
-                "edit_board",
+                action,
                 vec![],
                 vec![format!("board:{}", before.id)],
                 vec![Change::write(&before.rel, to_bytes(&root)?)
@@ -2710,7 +2733,7 @@ impl Vault {
                 Target::Project(n) => format!("{} pictures", self.project(n)?.title()),
                 _ => unreachable!("place_pictures takes only a profile or a project"),
             };
-            let b = self.new_board(&title, Some(&about), None)?;
+            let b = self.new_board_as(PLACED, &title, Some(&about), None)?;
             let ids: Vec<String> = pictures.iter().map(|p| p.id.clone()).collect();
             let things = self.board_things_for_ids(&ids).unwrap_or_default();
             let mut edits = first_layout(&pictures, &things);
@@ -2718,7 +2741,7 @@ impl Vault {
                 return Ok(b);
             }
             edits.push(BoardEdit::Seen { items: ids });
-            return Ok(self.edit_board(&b.slug, edits)?.board);
+            return Ok(self.edit_board_as(PLACED, &b.slug, edits)?.board);
         };
         let b = self.find_board(&found.slug)?;
         // Pictures the board already has, or was given and the user took off, stay as they are.
@@ -2749,9 +2772,13 @@ impl Vault {
             return Ok(b);
         }
         edits.push(BoardEdit::Seen { items: seen });
-        Ok(self.edit_board(&b.slug, edits)?.board)
+        Ok(self.edit_board_as(PLACED, &b.slug, edits)?.board)
     }
 }
+
+/// The log's word for what Inline does to a place's board on its own when you open it, so
+/// neither History nor Ctrl+Z takes it for something you did.
+pub(crate) const PLACED: &str = "place_board";
 
 /// A new place board's first layout: each group's name, then its pictures in rows of one
 /// height, as wide as a screen, oldest first.

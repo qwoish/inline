@@ -18,6 +18,8 @@ pub struct Cuts {
     pieces: Vec<Piece>,
     /// What it was before each change, for undo.
     before: Vec<Vec<Piece>>,
+    /// What undo took back, for redo. A new change empties it.
+    after: Vec<Vec<Piece>>,
 }
 
 impl Cuts {
@@ -30,6 +32,7 @@ impl Cuts {
                 kept: true,
             }],
             before: Vec::new(),
+            after: Vec::new(),
         }
     }
 
@@ -48,6 +51,7 @@ impl Cuts {
     fn change(&mut self, to: Vec<Piece>) {
         let was = std::mem::replace(&mut self.pieces, to);
         self.before.push(was);
+        self.after.clear();
     }
 
     /// Cuts in two here. `false` when there's a cut or an end right beside it already.
@@ -84,7 +88,17 @@ impl Cuts {
     pub fn undo(&mut self) -> bool {
         match self.before.pop() {
             Some(was) => {
-                self.pieces = was;
+                self.after.push(std::mem::replace(&mut self.pieces, was));
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn redo(&mut self) -> bool {
+        match self.after.pop() {
+            Some(then) => {
+                self.before.push(std::mem::replace(&mut self.pieces, then));
                 true
             }
             None => false,
@@ -93,6 +107,10 @@ impl Cuts {
 
     pub fn can_undo(&self) -> bool {
         !self.before.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.after.is_empty()
     }
 
     /// Whether anything is left out, so there's something to save.
@@ -151,9 +169,12 @@ mod tests {
         assert!(c.undo());
         assert_eq!(c.kept(), [(0.0, 10.0)]);
         assert_eq!(c.pieces().len(), 2);
-        assert!(c.undo());
-        assert_eq!(c, Cuts::new(10.0));
+        assert!(c.redo() && c.kept() == [(5.0, 10.0)] && !c.redo());
+        assert!(c.undo() && c.undo());
+        assert_eq!(c.pieces(), Cuts::new(10.0).pieces());
         assert!(!c.undo());
+        // Something new closes the way forward.
+        assert!(c.redo() && c.undo() && c.cut(2.0) && !c.redo());
     }
 
     #[test]

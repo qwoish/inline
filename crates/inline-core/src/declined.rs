@@ -16,11 +16,12 @@ const MOST: usize = 500;
 /// How much of two texts has to be the same words for them to say the same.
 const ALIKE: f32 = 0.7;
 
-#[derive(Serialize, Deserialize)]
-struct Declined {
-    when: String,
-    profile: String,
-    text: String,
+/// Something an agent saved that the user turned down.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Declined {
+    pub when: String,
+    pub profile: String,
+    pub text: String,
 }
 
 /// Whether this name is the user's: Inline itself, or the user at the keyboard.
@@ -50,7 +51,8 @@ fn alike(a: &str, b: &str) -> bool {
 }
 
 impl Vault {
-    fn declined(&self) -> Vec<Declined> {
+    /// What the user turned down, oldest first. Agents can't save these again.
+    pub fn declined(&self) -> Vec<Declined> {
         fs::read_to_string(self.root().join(FILE))
             .unwrap_or_default()
             .lines()
@@ -70,6 +72,10 @@ impl Vault {
             profile: item.profile.clone(),
             text: one_line(&item.title_and_text()),
         });
+        let _ = self.write_declined(&all);
+    }
+
+    fn write_declined(&self, all: &[Declined]) -> std::io::Result<()> {
         let from = all.len().saturating_sub(MOST);
         let lines: String = all[from..]
             .iter()
@@ -77,8 +83,38 @@ impl Vault {
             .map(|l| l + "\n")
             .collect();
         let path = self.root().join(FILE);
-        let _ = fs::create_dir_all(self.root().join(".inline"));
-        let _ = fs::write(path, lines);
+        fs::create_dir_all(self.root().join(".inline"))?;
+        // Swapped in whole: half a file would forget what was declined.
+        let new = path.with_extension("jsonl.new");
+        fs::write(&new, lines)?;
+        fs::rename(new, path)
+    }
+
+    /// Lets agents save this again. Only for the user.
+    pub fn allow_again(&self, declined: &Declined) -> Result<()> {
+        let mut all = self.declined();
+        let before = all.len();
+        all.retain(|d| d != declined);
+        if all.len() == before {
+            return Ok(());
+        }
+        self.write_declined(&all)
+            .map_err(|e| Error::io(self.root().join(FILE).display(), e))
+    }
+
+    /// What came back with Undo isn't declined any more.
+    pub(crate) fn back_from_declined(&self, ids: &[String]) {
+        let texts: Vec<String> = ids
+            .iter()
+            .filter_map(|id| self.find_item(id).ok())
+            .map(|i| one_line(&i.title_and_text()))
+            .collect();
+        let mut all = self.declined();
+        let before = all.len();
+        all.retain(|d| !texts.contains(&d.text));
+        if all.len() != before {
+            let _ = self.write_declined(&all);
+        }
     }
 
     /// Stops an agent from saving again what the user declined, unless the user said it.
@@ -218,6 +254,24 @@ mod tests {
         assert!(you.find_item(&said.id).expect("item").needs_review());
         you.decline(&said.id).expect("declined too");
         assert!(you.find_item(&said.id).is_err());
+    }
+
+    #[test]
+    fn allowed_again_or_undone_it_can_be_saved() {
+        let tmp = tempfile::tempdir().expect("folder");
+        let you = Vault::open(tmp.path()).expect("vault").with_agent("app");
+        let agent = you.clone().with_agent("claude-code");
+        let save = || agent.add_rule(rule("Buttons that shake when you point at them.", None));
+        let id = save().expect("saved").id;
+        you.decline(&id).expect("declined");
+        assert!(save().is_err());
+        let all = you.declined();
+        assert_eq!(all.len(), 1);
+        you.allow_again(&all[0]).expect("allowed");
+        let id = save().expect("saved again").id;
+        let gone = you.decline(&id).expect("declined");
+        you.undo(gone.op.as_deref()).expect("back");
+        assert!(you.declined().is_empty(), "undone isn't declined");
     }
 
     #[test]

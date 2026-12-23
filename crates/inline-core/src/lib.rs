@@ -19,11 +19,13 @@ mod folder_links;
 mod frontmatter;
 mod gallery;
 pub mod gitconfig;
+mod history;
 pub mod install;
 mod item_cache;
 mod knock;
 mod knowledge;
 mod links;
+mod manage;
 mod markup;
 mod media;
 mod messages;
@@ -73,10 +75,12 @@ pub use clips::Clip;
 pub use content_mark::{ContentChange, ContentMark};
 pub use covers::Cover;
 pub use cuts::{Cuts, Piece};
+pub use declined::Declined;
 pub use error::{Error, Result};
 pub use frontmatter::Doc;
 pub use gallery::{Photo, PhotoKind};
 pub use gitconfig::GitEnv;
+pub use history::{HistoryEntry, HistoryKind, OwnChange};
 pub use knock::{
     KnockAgent, KnockDone, KnockLease, KnockPresence, KnockQueued, KnockQuiet, KnockStatus,
     knock_exe, knock_finished, knock_open, knock_status,
@@ -96,7 +100,7 @@ pub use my_accounts::{MyAccount, next_account_name};
 pub use notes::{
     BodyHow, BodyWrite, HomeNotes, LETTER_CHARS, NewNote, NewSaved, Note, NoteFilter, NotePart,
     NotePartEdit, NotePartKey, NoteSound, NoteSummary, NoteView, ReadBatchGuard, START_CHARS,
-    SavedKind, note_text_as_saved, wav_seconds,
+    SavedKind, note_text_as_saved, today, wav_seconds,
 };
 pub use ops::{
     AddRule, GetResult, ImageInput, ProfileSummary, Saved, StartResult, UndoResult, hook_text,
@@ -121,15 +125,17 @@ pub use previews::{
 };
 pub use profile_text::{ProfileText, ProfileTextKind};
 pub use project::{
-    MatchedBy, Project, ProjectDraft, ProjectEdit, ProjectFolders, ProjectMatch, ProjectRepository,
-    ProjectSummary,
+    MatchedBy, Project, ProjectDraft, ProjectEdit, ProjectFacts, ProjectFolders, ProjectMatch,
+    ProjectRepository, ProjectSummary,
 };
 pub use project_board::PROJECT_FRAMES;
 pub use quick_note::{QuickText, picture_words};
 pub use reach::set_share_patience;
 pub use recordings::{
-    COUNTDOWNS, FRAME_RATES, PickedApp, Recording, RecordingChoices, clock_words, cut_recording,
-    mp4_seconds, new_recording, recordings, size_words,
+    COUNTDOWNS, FRAME_RATES, PickedApp, REMOVED, REMOVED_DAYS, Recording, RecordingChoices,
+    RemovedRecording, clock_words, cut_recording, mp4_seconds, new_recording, recordings,
+    remove_recording, removed_recordings, removed_too_long, rename_recording, restore_recording,
+    size_words,
 };
 pub use render::estimate_tokens;
 pub use review::{Review, ReviewAnswer, ReviewKind, ReviewStatus, SubmitReview, Submitted};
@@ -144,7 +150,10 @@ pub use themes::{
     parse_colour, parse_theme, read_themes, theme_text, theme_warnings,
 };
 pub use unmade::{AiLabel, UnmadeFile, unmake_file};
-pub use util::{count_word, folder_contains, has_every_word, one_line, short_code, truncate};
+pub use util::{
+    count_word, folder_contains, has_every_word, new_id as new_change_id, one_line, short_code,
+    truncate,
+};
 pub use vault::{Item, Kind, Level, Profile, Vault};
 
 /// Sent to every MCP client as `instructions`, and printed by `inl setup`.

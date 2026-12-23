@@ -29,7 +29,7 @@ impl Vault {
             return Ok(false);
         }
         let title = format!("{} board", me.project(project)?.title());
-        let board = me.new_board(&title, Some(&about), None)?;
+        let board = me.new_board_as(crate::boards::PLACED, &title, Some(&about), None)?;
         let frames = PROJECT_FRAMES.iter().enumerate().map(|(i, name)| {
             let (col, row) = ((i % 2) as f64, (i / 2) as f64);
             BoardEdit::Add(
@@ -39,7 +39,7 @@ impl Vault {
                     .open(),
             )
         });
-        me.edit_board(&board.slug, frames.collect())?;
+        me.edit_board_as(crate::boards::PLACED, &board.slug, frames.collect())?;
         Ok(true)
     }
 
