@@ -7,6 +7,7 @@ It never calls an AI model and never goes online by itself.
 - [Install](#install)
 - [The first start](#the-first-start)
 - [The sidebar](#the-sidebar)
+- [Taking things back, and finding them](#taking-things-back-and-finding-them)
 - [The Quick note](#the-quick-note)
 - [Connect your AI tools](#connect-your-ai-tools)
 - [Updates](#updates)
@@ -54,8 +55,20 @@ the others. Bookmark it and it becomes a wide cover at the top of its group: fol
 - **Bookmark** a project, a profile or a plugin from its right-click menu. It goes to the top of its group and stays there
   when you fold the group.
 - **Fold** a group, or a profile with others inside it, with the arrow at its name.
+- **The Library** has Knock, Notes, Saved, Boards, Plugins and History. Settings › Appearance turns each on or off, and has the
+  bigger keys if you like those more. `Ctrl+K` finds a hidden page all the same.
 - **Hide** anything from its right-click menu. To get it back, right-click empty space in the sidebar, pick **Show
   hidden** and click it.
+
+## Taking things back, and finding them
+
+- **`Ctrl+Z`** takes back the last thing you did, wherever you are, and **`Ctrl+Shift+Z`** or `Ctrl+Y` does it again. In a note, on a
+  board, in the player and in Snip & mark up it's that page's own. It never touches what an agent did.
+- **History**, in the Library, has everything that happened, by day. Point at a line for Undo. **Deleted** has what was removed
+  or archived, with Put back, and **Declined** what you turned down.
+- **`Ctrl+F`** finds words in a note, on a board and in Saved, and a day or a time in the Clipboard.
+- **`Ctrl+Shift+T`** opens the last tab you closed. Drag a tab to move it.
+- Every key is listed in Settings › Hotkeys.
 
 ## The Quick note
 
