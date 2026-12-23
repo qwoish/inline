@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use gpui::{
     App, ClickEvent, InteractiveElement, IntoElement, ObjectFit, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img,
+    SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div,
     prelude::FluentBuilder,
 };
 
@@ -279,7 +279,7 @@ impl RenderOnce for OpenedRule {
                         el.on_click(move |ev, w, cx| f(ev, w, cx))
                     })
                     .child(
-                        img(path)
+                        crate::pictures::show(path)
                             .max_w(theme::screenshot_max_width())
                             .max_h(theme::screenshot_max_height())
                             .object_fit(ObjectFit::Contain),

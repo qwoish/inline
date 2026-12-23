@@ -8,7 +8,7 @@ use std::sync::Arc;
 use gpui::{
     AnimationExt, App, ClickEvent, ElementId, Entity, Image, InteractiveElement, IntoElement,
     ObjectFit, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
-    StyledImage, Window, div, img, prelude::FluentBuilder, svg,
+    StyledImage, Window, div, prelude::FluentBuilder, svg,
 };
 use gpui_component::input::InputState;
 use inline_core::PhotoKind;
@@ -251,7 +251,7 @@ impl RenderOnce for PhotoPanel {
                     .rounded(theme::r_row())
                     .overflow_hidden()
                     .child(
-                        img(photo.image_path.clone())
+                        crate::pictures::sharp(photo.image_path.clone())
                             .size_full()
                             .rounded(theme::r_row())
                             .object_fit(ObjectFit::Contain),
@@ -484,7 +484,7 @@ impl RenderOnce for AddPhotoCard {
                     .rounded(theme::r_ctl())
                     .overflow_hidden()
                     .child(
-                        img(self.preview)
+                        crate::pictures::pasted(self.preview)
                             .size_full()
                             .rounded(theme::r_ctl())
                             .object_fit(ObjectFit::Contain),

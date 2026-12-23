@@ -8,7 +8,7 @@ use std::sync::Arc;
 use gpui::{
     App, ClickEvent, ElementId, Entity, Image, InteractiveElement, IntoElement, ObjectFit,
     ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, StyledImage,
-    Window, div, img, prelude::FluentBuilder, svg,
+    Window, div, prelude::FluentBuilder, svg,
 };
 use gpui_component::input::InputState;
 
@@ -442,7 +442,11 @@ impl RenderOnce for CapturePanelView {
                         .when_some(self.on_clear_screenshot, |thumb, f| {
                             thumb.on_click(move |ev, window, cx| f(ev, window, cx))
                         })
-                        .child(img(shot).size_full().object_fit(ObjectFit::Cover)),
+                        .child(
+                            crate::pictures::pasted(shot)
+                                .size_full()
+                                .object_fit(ObjectFit::Cover),
+                        ),
                 )
             })
             .child(

@@ -75,6 +75,8 @@ pub(super) struct NotesUi {
     pub(super) playing: Option<PathBuf>,
     /// The open note's editor.
     pub(super) body: Option<super::note_body::BodyEditor>,
+    /// Editors of the notes you were in before, the last one last.
+    pub(super) kept: Vec<super::note_body::BodyEditor>,
     /// Counts plays, so an earlier memo's end doesn't stop a later one's button.
     plays: u64,
     pub(super) menu_open: bool,
@@ -118,6 +120,7 @@ impl NotesUi {
             _ => {}
         });
         NotesUi {
+            kept: Vec::new(),
             model: NotesModel::default(),
             view: 0,
             page: None,
@@ -510,6 +513,7 @@ impl MainWindow {
         }
         match self.vault.delete_note(&format!("id:{id}")) {
             Ok(saved) => {
+                self.notes.kept.retain(|b| b.id != id);
                 if writing {
                     self.notes.body = None;
                 }

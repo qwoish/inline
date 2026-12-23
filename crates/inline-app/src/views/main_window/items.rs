@@ -6,6 +6,7 @@ use gpui::Context;
 
 use super::MainWindow;
 use super::clips::clip_file;
+use super::places::Named;
 use super::shell::MenuPick;
 use crate::components::MenuTitle;
 use crate::first_party::recorder;
@@ -50,8 +51,22 @@ impl MainWindow {
         if !clip {
             picks.insert(picks.len().min(1), MenuPick::OnBoard);
         }
+        // A reference's words are its rule's; a saved thing and a recording have a name.
+        if clip || self.photo(id).is_none_or(|p| p.is_saved) {
+            picks.push(MenuPick::Rename);
+        }
         picks.push(MenuPick::Remove);
         picks
+    }
+
+    pub(super) fn rename_item(
+        &mut self,
+        id: &str,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let of = clip_file(id).map_or_else(|| Named::Note(id.into()), Named::Recording);
+        self.start_rename(of, window, cx);
     }
 
     pub(super) fn copy_item(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -77,7 +92,7 @@ impl MainWindow {
         }
     }
 
-    /// Takes it out of Inline, with Undo; a recording goes to the Recycle Bin.
+    /// Takes it out of Inline, with Undo; a recording waits 30 days in its folder's Removed.
     pub(super) fn remove_item(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.remove_clip(id, cx) {
             return;

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnimationExt, AnyElement, App, ElementId, IntoElement, ObjectFit, ParentElement, SharedString,
-    Styled, StyledImage, Window, div, img, prelude::FluentBuilder,
+    Styled, StyledImage, Window, div, prelude::FluentBuilder,
 };
 
 use crate::components::motion;
@@ -89,10 +89,7 @@ pub fn point_at(
         left_at: None,
     });
     let come = if wide { &cover.wide } else { &cover.pictures };
-    for p in come {
-        let at = gpui::Resource::Path(p.as_path().into());
-        let _ = cx.fetch_asset::<gpui::ImgResourceLoader>(&at);
-    }
+    crate::pictures::warm(come.iter().cloned(), cx);
     let moving = moving.clone();
     window
         .spawn(cx, async move |cx| {
@@ -122,12 +119,18 @@ fn showing(turning: Option<&Turning>, key: &str, pictures: usize) -> Option<(usi
     (n > 0).then(|| (n - 1, n % pictures, n))
 }
 
+/// None before the first turn: crossing the sidebar changes nothing under the mouse.
+fn marked_at(t: &Turning, key: &str, pictures: usize) -> Option<usize> {
+    let on = t.since.elapsed();
+    (t.key == key && t.left_at.is_none() && pictures > 1 && on >= FIRST)
+        .then(|| turned(on, pictures).0 % pictures)
+}
+
 /// Which of its pictures a pointed-at row is on, for the marks beside it.
 pub fn turning_at(moving: &SideMoves, key: &str, pictures: usize) -> Option<usize> {
     let m = moving.borrow();
     let t = m.turning.as_ref()?;
-    (t.key == key && t.left_at.is_none() && pictures > 1)
-        .then(|| turned(t.since.elapsed(), pictures).0 % pictures)
+    marked_at(t, key, pictures)
 }
 
 /// Its pictures, filling the box this is put in, which has the same corners.
@@ -140,7 +143,7 @@ fn pictures(
 ) -> Vec<AnyElement> {
     let one = |i: usize| {
         div().absolute().inset_0().child(
-            img(pictures[i].clone())
+            crate::pictures::small(pictures[i].clone())
                 .size_full()
                 .rounded(theme::r(corner))
                 .object_fit(ObjectFit::Cover),
@@ -306,6 +309,18 @@ mod tests {
         // Round: the first again, with nothing more to wait for.
         assert_eq!(turned(ms(2700), 3), (3, None));
         assert_eq!(turned(ms(90_000), 3), (3, None));
+    }
+
+    #[test]
+    fn nothing_changes_before_half_a_second() {
+        let t = |ago| Turning {
+            key: "profile:ui".into(),
+            since: Instant::now() - Duration::from_millis(ago),
+            left_at: None,
+        };
+        assert_eq!(marked_at(&t(0), "profile:ui", 4), None);
+        assert_eq!(marked_at(&t(300), "profile:ui", 4), None);
+        assert_eq!(marked_at(&t(700), "profile:ui", 4), Some(1));
     }
 
     #[test]

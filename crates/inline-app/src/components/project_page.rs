@@ -2,6 +2,8 @@
 //! profiles they read here, then how a change is proved, where it lives and who commits.
 //! What isn't set yet is said once, together, rather than as a row of "Not set" lines.
 
+use std::rc::Rc;
+
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, svg,
@@ -25,6 +27,29 @@ pub struct Hero {
     pub shape: f32,
 }
 
+/// A box's name and what it says.
+pub type HideHandler = Rc<dyn Fn(&(String, String), &mut Window, &mut App)>;
+
+/// The small Hide at a box's end.
+fn hide(
+    name: &'static str,
+    says: &str,
+    on: &Option<HideHandler>,
+    pal: Palette,
+) -> Option<impl IntoElement + use<>> {
+    let (on, what) = (on.clone()?, (name.to_string(), says.to_string()));
+    Some(
+        Link::new(
+            SharedString::from(format!("project-hide-{name}")),
+            "Hide",
+            LinkTone::Muted,
+            pal,
+        )
+        .style(theme::SMALL_MEDIUM)
+        .on_click(move |_, w, cx| on(&what, w, cx)),
+    )
+}
+
 #[derive(IntoElement)]
 pub struct ProjectOverview {
     palette: Palette,
@@ -36,9 +61,11 @@ pub struct ProjectOverview {
     on_copy: Option<StrHandler>,
     on_folder: Option<StrHandler>,
     on_hero: Option<StrHandler>,
-    /// The profiles agents read here too, as tiles, and a sentence for any that's missing.
+    /// The profiles agents read here too, as tiles.
     reads: Vec<AnyElement>,
-    missing: Option<AnyElement>,
+    /// What each hidden box said when it was hidden, by box.
+    hidden: Vec<(String, String)>,
+    on_hide: Option<HideHandler>,
 }
 
 impl ProjectOverview {
@@ -54,14 +81,26 @@ impl ProjectOverview {
             on_folder: None,
             on_hero: None,
             reads: Vec::new(),
-            missing: None,
+            hidden: Vec::new(),
+            on_hide: None,
         }
     }
 
     /// The profiles agents read here besides the project's own words.
-    pub fn reads(mut self, tiles: Vec<AnyElement>, missing: Option<AnyElement>) -> Self {
+    pub fn reads(mut self, tiles: Vec<AnyElement>) -> Self {
         self.reads = tiles;
-        self.missing = missing;
+        self
+    }
+
+    /// What's hidden here. A box that says something else by now shows again.
+    pub fn hidden(mut self, hidden: Vec<(String, String)>) -> Self {
+        self.hidden = hidden;
+        self
+    }
+
+    /// Hides a box, given its name and what it says now.
+    pub fn on_hide(mut self, f: HideHandler) -> Self {
+        self.on_hide = Some(f);
         self
     }
 
@@ -126,6 +165,9 @@ impl RenderOnce for ProjectOverview {
         let pal = self.palette;
         let hair = theme::hairline(window);
         let m = self.model;
+        let hidden = self.hidden;
+        let is_hidden = |name: &str, says: &str| hidden.iter().any(|(n, s)| n == name && s == says);
+        let on_hide = self.on_hide;
 
         // The account strip: only when the check says something.
         let strip = m.check.as_ref().and_then(|c| {
@@ -134,6 +176,10 @@ impl RenderOnce for ProjectOverview {
                 CheckState::Unknown => false,
                 CheckState::Ok | CheckState::NotSet => return None,
             };
+            let says = c.sentences.join("\n");
+            if is_hidden("account", &says) {
+                return None;
+            }
             let label = match (self.fix_open, mismatch) {
                 (true, true) => "Hide the fix",
                 (false, true) => "Show the fix",
@@ -192,7 +238,14 @@ impl RenderOnce for ProjectOverview {
                                     .text_color(if mismatch { pal.text } else { pal.muted })
                                     .child(SharedString::from(s.clone()))
                             }))
-                            .when_some(link, |el, l| el.child(div().flex().child(l))),
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(theme::s16())
+                                    .children(link)
+                                    .children(hide("account", &says, &on_hide, pal)),
+                            ),
                     )
                     .when_some(fix, |el, f| el.child(f)),
             )
@@ -408,7 +461,7 @@ impl RenderOnce for ProjectOverview {
             left.push(hero.into_any_element());
         }
         left.push(guide_part("What agents are told here", None, pal, told));
-        if !self.reads.is_empty() || self.missing.is_some() {
+        if !self.reads.is_empty() {
             let tiles = crate::components::grid(
                 self.reads,
                 theme::PAPER_CARD_PX * 0.8,
@@ -425,8 +478,7 @@ impl RenderOnce for ProjectOverview {
                     .flex()
                     .flex_col()
                     .gap(theme::s12())
-                    .child(tiles)
-                    .children(self.missing),
+                    .child(tiles),
             ));
         }
         let body_line = theme::BODY.line_px * theme::BODY.size_design() / theme::BODY.size_px;
@@ -441,7 +493,8 @@ impl RenderOnce for ProjectOverview {
         if let Some(d) = data {
             right.push(guide_part("Big files and tests", None, pal, d));
         }
-        if !unset.is_empty() {
+        let unset_says = unset.join("\n");
+        if !unset.is_empty() && !is_hidden("unset", &unset_says) {
             right.push(guide_part(
                 "Not set yet",
                 None,
@@ -469,7 +522,11 @@ impl RenderOnce for ProjectOverview {
                                     .bg(pal.line_strong),
                             )
                             .child(u)
-                    })),
+                    }))
+                    .children(
+                        hide("unset", &unset_says, &on_hide, pal)
+                            .map(|h| div().pl(theme::r(17.0)).child(h)),
+                    ),
             ));
         }
         div()

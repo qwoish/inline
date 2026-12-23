@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div,
     prelude::FluentBuilder, svg,
 };
 
@@ -131,7 +131,11 @@ impl ActionMenu {
                     .size(theme::r(PICTURE_PX))
                     .rounded(theme::r(5.0))
                     .overflow_hidden()
-                    .child(img(p).size_full().object_fit(ObjectFit::Cover))
+                    .child(
+                        crate::pictures::small(p)
+                            .size_full()
+                            .object_fit(ObjectFit::Cover),
+                    )
                     .into_any_element(),
             ),
             (None, Some(i)) => Some(
@@ -167,10 +171,17 @@ impl RenderOnce for ActionMenu {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pal = self.palette;
         let title = self.title.take();
+        // A key named after its item never runs into it: the menu grows by what it needs.
+        let wide = self.items.iter().filter_map(|i| {
+            let hint = theme::text_width(i.hint.as_deref()?, theme::TINY, window);
+            let icon = if i.icon.is_some() { 30.0 } else { 0.0 };
+            Some(theme::text_width(&i.label, theme::SMALL, window) + icon + hint + 52.0)
+        });
+        let wide = wide.fold(theme::MENU_PX, f32::max);
         let head = title.map(|t| self.head(t, window));
         let mut list = float_panel(pal, window)
             .id(ElementId::Name(self.id.clone()))
-            .w(theme::menu_width())
+            .w(theme::r(wide))
             .p(theme::menu_pad())
             .flex()
             .flex_col()

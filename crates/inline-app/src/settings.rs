@@ -114,6 +114,8 @@ pub struct AppSettings {
     pub tools_pinned: Vec<String>,
     /// The sidebar shows its places' names; hidden, it's pictures and icons alone.
     pub sidebar_names: bool,
+    /// The Library as a tile of icons with their names under them, instead of beside them.
+    pub library_keys: bool,
     /// The sidebar's groups folded away: `projects`, `profiles`, `library`.
     pub sidebar_folded: Vec<String>,
     /// The sidebar's order once you've moved something, headings among the rest (side.rs).
@@ -123,6 +125,9 @@ pub struct AppSettings {
     /// Bookmarked places, by key (`profile:ui`, `messages`, `plugin:recorder`): they lead
     /// their group in the sidebar and stay when it's folded.
     pub bookmarks: Vec<String>,
+    /// Boxes hidden on a project's page and what they said then, by `project/box`. One that
+    /// says something else shows again.
+    pub boxes_hidden: std::collections::BTreeMap<String, String>,
     /// How wide the sidebar is with its names, in px at 100%, as you dragged it.
     pub list_px: f32,
     /// How big a note reads, in px.
@@ -184,9 +189,11 @@ impl Default for AppSettings {
             knock_exe: None,
             tools_pinned: Vec::new(),
             sidebar_names: true,
+            library_keys: false,
             sidebar_folded: Vec::new(),
             sidebar_order: Vec::new(),
             sidebar_hidden: Vec::new(),
+            boxes_hidden: Default::default(),
             bookmarks: Vec::new(),
             list_px: crate::theme::LIST_PX,
             note_size: crate::theme::READ_PX,
@@ -378,6 +385,7 @@ impl AppSettings {
         kept.tabs = self.tabs.clone();
         kept.tab = self.tab;
         kept.sidebar_names = self.sidebar_names;
+        kept.boxes_hidden = self.boxes_hidden.clone();
         kept.sidebar_folded = self.sidebar_folded.clone();
         kept.sidebar_order = self.sidebar_order.clone();
         kept.sidebar_hidden = self.sidebar_hidden.clone();
@@ -695,6 +703,20 @@ pub const SETTINGS: &[SettingInfo] = &[
         "labels icons narrow",
     ),
     info(
+        "library_keys",
+        Group::Appearance,
+        "The Library",
+        "Its places with the names beside their icons, or under them as keys.",
+        "sidebar tiles keys names beside notes saved boards history",
+    ),
+    info(
+        "library_shown",
+        Group::Appearance,
+        "Shown in the Library",
+        "Click one to hide it or bring it back. Ctrl+K finds a hidden one all the same.",
+        "sidebar hide show hidden library knock notes saved boards plugins history",
+    ),
+    info(
         "motion",
         Group::Appearance,
         "Motion",
@@ -836,7 +858,9 @@ mod tests {
             tools_pinned: Vec::new(),
             sidebar_order: vec!["notes".into(), "#library".into()],
             sidebar_hidden: vec!["boards".into()],
+            boxes_hidden: [("inline/unset".into(), "Which command".into())].into(),
             sidebar_names: false,
+            library_keys: true,
             sidebar_folded: vec!["library".into()],
             bookmarks: vec!["profile:ui".into()],
             list_px: 300.0,
@@ -884,6 +908,8 @@ mod tests {
         assert_eq!(loaded.sidebar_folded, ["library"]);
         assert_eq!(loaded.sidebar_order, ["notes", "#library"]);
         assert_eq!(loaded.sidebar_hidden, ["boards"]);
+        assert!(loaded.library_keys);
+        assert_eq!(loaded.boxes_hidden["inline/unset"], "Which command");
         assert_eq!(loaded.bookmarks, ["profile:ui"]);
         assert!((loaded.list_px - 300.0).abs() < 0.001);
         assert_eq!(loaded.boards_for, ["profile:ui"]);
@@ -908,6 +934,7 @@ mod old_files {
         let flagged = AppSettings {
             appearance: Appearance::Night,
             sidebar_names: false,
+            library_keys: true,
             list_px: 9999.0,
             tabs: crate::tabs::Tabs::default().keep(),
             place: Some(KeptPlace {

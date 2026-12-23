@@ -22,6 +22,8 @@ const JPEG_QUALITY: u8 = 85;
 pub const SMALL_MAX_W: u32 = 256;
 pub const SMALL_MAX_H: u32 = 192;
 
+/// The folder of the Clipboard's copies.
+pub const TILES: &str = "tiles";
 /// A square copy's side (`ThumbCache::squares`): a sidebar cover at 200 % scaling, and more.
 const SQUARE: u32 = 160;
 /// A wide copy (`ThumbCache::wides`): the sidebar's width at 200 %, a little taller than drawn.
@@ -59,6 +61,16 @@ impl ThumbCache {
         Self {
             dir: self.dir.join("256"),
             max: (SMALL_MAX_W, SMALL_MAX_H),
+            cut: false,
+        }
+    }
+
+    /// Copies for the Clipboard's grid, no bigger than its tiles at 200 %. A folder of their
+    /// own, since they leave memory with the page (`crate::pictures`).
+    pub fn tiles(&self) -> Self {
+        Self {
+            dir: self.dir.join(TILES),
+            max: (480, 360),
             cut: false,
         }
     }

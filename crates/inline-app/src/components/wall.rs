@@ -10,7 +10,7 @@ use std::sync::{Arc, OnceLock};
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     ObjectFit, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
-    StyledImage, Window, div, img, prelude::FluentBuilder,
+    StyledImage, Window, div, prelude::FluentBuilder,
 };
 
 use crate::components::{ClickHandler, StrHandler, keyboard_target, motion};
@@ -254,12 +254,7 @@ impl Wall {
                             .inset_0()
                             .overflow_hidden()
                             .rounded(theme::r(theme::WALL_CORNER_PX))
-                            .child(
-                                img(path.clone())
-                                    .size_full()
-                                    .object_fit(ObjectFit::Cover)
-                                    .grayscale(*disliked && h < 0.5),
-                            )
+                            .child(crate::pictures::tile(path.clone(), *disliked && h < 0.5))
                             .children(marks.as_deref().and_then(|p| {
                                 crate::components::markup_stage::marks_over(
                                     p,
@@ -290,11 +285,11 @@ impl Wall {
                             })
                             .when(h > 0.0, |el| {
                                 el.children(fade().map(|f| {
-                                    div()
-                                        .absolute()
-                                        .inset_0()
-                                        .opacity(h)
-                                        .child(img(f).size_full().object_fit(ObjectFit::Fill))
+                                    div().absolute().inset_0().opacity(h).child(
+                                        crate::pictures::pasted(f)
+                                            .size_full()
+                                            .object_fit(ObjectFit::Fill),
+                                    )
                                 }))
                             }),
                     )
@@ -420,7 +415,11 @@ impl RenderOnce for Viewer {
                         div()
                             .relative()
                             .size_full()
-                            .child(img(path).size_full().object_fit(ObjectFit::Contain))
+                            .child(
+                                crate::pictures::sharp(path)
+                                    .size_full()
+                                    .object_fit(ObjectFit::Contain),
+                            )
                             .children(over),
                     ),
                 )

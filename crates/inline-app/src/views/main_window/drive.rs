@@ -28,6 +28,13 @@ enum Step {
     Paste(String),
     /// Files dropped at a point.
     Drop(f32, f32, Vec<String>),
+    /// A click, and how long until every picture on the page it opens is there. Written to
+    /// the file `INLINE_DRIVE_LOG` names, with what's decoded.
+    Timed(f32, f32),
+    /// The same for opening an address: `go:profile:ui:references`.
+    Go(String),
+    /// A word in that file, for the test to measure at.
+    Mark(String),
     /// Shift held (true) or let go, as the window sees it.
     Shift(bool),
 }
@@ -77,6 +84,9 @@ fn parse(word: &str) -> Option<Step> {
             )
         }),
         "move" => at().map(|(x, y)| Step::Press(None, x, y)),
+        "timed" => at().map(|(x, y)| Step::Timed(x, y)),
+        "go" => Some(Step::Go(rest.to_string())),
+        "mark" => Some(Step::Mark(rest.to_string())),
         "down" => at().map(|(x, y)| Step::Down(x, y)),
         "drag" => {
             let n: Vec<f32> = rest.split(',').filter_map(|v| v.parse().ok()).collect();
@@ -95,6 +105,18 @@ fn parse(word: &str) -> Option<Step> {
             Some(Step::Wheel(x, y, it.next()?.parse().ok()?))
         }
         _ => None,
+    }
+}
+
+/// A line in the file `INLINE_DRIVE_LOG` names.
+fn write_log(line: &str) {
+    use std::io::Write;
+    if let Some(log) = std::env::var_os("INLINE_DRIVE_LOG") {
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+            .and_then(|mut f| writeln!(f, "{line}"));
     }
 }
 
@@ -212,6 +234,54 @@ impl MainWindow {
                             });
                             pause(30).await;
                         }
+                    }
+                    Step::Mark(word) => write_log(&format!("mark {word}")),
+                    step @ (Step::Timed(..) | Step::Go(_)) => {
+                        let (x, y) = if let Step::Timed(x, y) = step {
+                            (x, y)
+                        } else {
+                            (0., 0.)
+                        };
+                        let to = if let Step::Go(to) = &step {
+                            to.as_str()
+                        } else {
+                            ""
+                        };
+                        if let Some(address) = crate::tabs::Address::parse(to) {
+                            let _ = this.update_in(cx, |view, window, cx| {
+                                view.open_address(&address, window, cx)
+                            });
+                        }
+                        let clicks = matches!(step, Step::Timed(..));
+                        for part in [Mouse::Move, Mouse::Down, Mouse::Up] {
+                            let _ = cx.update(|window, _| {
+                                if let Some(own) = platform::hwnd_of(window).filter(|_| clicks) {
+                                    let scale = window.scale_factor();
+                                    let at = ((x * scale) as i32, (y * scale) as i32);
+                                    platform::post_mouse_to_own(
+                                        own,
+                                        part,
+                                        Some(MouseButton::Left),
+                                        at,
+                                    );
+                                }
+                            });
+                        }
+                        let began = std::time::Instant::now();
+                        // There when it stays there: the page itself takes a frame or two.
+                        let (mut since, mut calm) = (None, 0);
+                        while calm < 8 && began.elapsed().as_secs() < 20 {
+                            pause(10).await;
+                            if crate::pictures::state().0 {
+                                since.get_or_insert(began.elapsed().as_millis());
+                                calm += 1;
+                            } else {
+                                (since, calm) = (None, 0);
+                            }
+                        }
+                        let (_, bytes, count) = crate::pictures::state();
+                        let ms = since.unwrap_or(20_000);
+                        write_log(&format!("{ms} ms {count} pictures {} MB {to}", bytes >> 20));
                     }
                     Step::Press(button, x, y) => {
                         for part in [Mouse::Move, Mouse::Down, Mouse::Up] {

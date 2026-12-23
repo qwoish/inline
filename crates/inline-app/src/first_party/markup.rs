@@ -68,6 +68,9 @@ pub struct MarkupPlugin {
     tool: usize,
     colour: usize,
     marks: Vec<Mark>,
+    /// The marks before each change, and those Undo took back.
+    before: Vec<Vec<Mark>>,
+    after: Vec<Vec<Mark>>,
     draft: Option<Mark>,
     versions: Vec<MarkupVersion>,
     /// The version whose marks are open; `None` is the original.
@@ -97,6 +100,8 @@ impl Plugin for MarkupPlugin {
             tool: 0,
             colour: 0,
             marks: Vec::new(),
+            before: Vec::new(),
+            after: Vec::new(),
             draft: None,
             versions: Vec::new(),
             viewing: None,
@@ -107,6 +112,14 @@ impl Plugin for MarkupPlugin {
             said: None,
             error: None,
             busy: false,
+        }
+    }
+
+    fn key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        match key {
+            "ctrl-z" => self.undo(cx),
+            "ctrl-shift-z" => self.redo(cx),
+            _ => false,
         }
     }
 
@@ -154,7 +167,7 @@ impl Plugin for MarkupPlugin {
             self.tool,
             MARK_COLOURS.iter().map(|c| c.to_string()).collect(),
             self.colour,
-            !self.marks.is_empty(),
+            !self.before.is_empty() || !self.marks.is_empty(),
             self.menu_open,
             self.busy,
         )
@@ -169,9 +182,7 @@ impl Plugin for MarkupPlugin {
             cx.notify();
         }))
         .on_undo(listener(cx, |this, _, _, cx| {
-            this.marks.pop();
-            this.said = None;
-            cx.notify();
+            this.undo(cx);
         }))
         .on_copy(listener(cx, |this, _, _, cx| this.copy(cx)))
         .on_menu(listener(cx, |this, _, _, cx| {
@@ -234,6 +245,8 @@ impl Plugin for MarkupPlugin {
                 cx,
                 |this, i: &usize, _, cx| {
                     this.text = None;
+                    this.before.clear();
+                    this.after.clear();
                     this.viewing = i.checked_sub(1);
                     this.marks = match this.viewing {
                         Some(v) => this
@@ -254,12 +267,43 @@ impl Plugin for MarkupPlugin {
 }
 
 impl MarkupPlugin {
+    fn add(&mut self, mark: Mark) {
+        self.before.push(self.marks.clone());
+        self.after.clear();
+        self.marks.push(mark);
+    }
+
+    /// Back one change. Marks that were there when it opened go one at a time after that.
+    fn undo(&mut self, cx: &mut Context<Self>) -> bool {
+        let was = match self.before.pop() {
+            Some(was) => was,
+            None if self.marks.is_empty() => return false,
+            None => self.marks[..self.marks.len() - 1].to_vec(),
+        };
+        self.after.push(std::mem::replace(&mut self.marks, was));
+        self.said = None;
+        cx.notify();
+        true
+    }
+
+    fn redo(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(then) = self.after.pop() else {
+            return false;
+        };
+        self.before.push(std::mem::replace(&mut self.marks, then));
+        self.said = None;
+        cx.notify();
+        true
+    }
+
     fn open(&mut self, rel: &str) {
         let Some(vault) = &self.vault else { return };
         let path = vault.root().join(rel);
         self.error = None;
         self.said = None;
         self.marks.clear();
+        self.before.clear();
+        self.after.clear();
         self.draft = None;
         self.text = None;
         self.saving = None;
@@ -391,7 +435,7 @@ impl MarkupPlugin {
         d.y2 = p.1;
         // A click without a drag leaves nothing.
         if (d.x2 - d.x1).abs() + (d.y2 - d.y1).abs() >= 4.0 {
-            self.marks.push(d);
+            self.add(d);
         }
         cx.notify();
     }
@@ -406,7 +450,7 @@ impl MarkupPlugin {
         {
             m.kind = MarkKind::Text;
             m.text = Some(words);
-            self.marks.push(m);
+            self.add(m);
         }
         cx.notify();
     }
@@ -746,7 +790,7 @@ mod tests {
         );
 
         plugin.update(vcx, |p, cx| {
-            p.marks.pop();
+            assert!(p.undo(cx) && p.redo(cx) && p.undo(cx));
             cx.notify();
         });
         assert!(plugin.read_with(vcx, |p, _| p.marks.is_empty()));

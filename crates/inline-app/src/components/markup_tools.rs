@@ -7,7 +7,7 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, Entity, InteractiveElement, IntoElement, ObjectFit,
     ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, StyledImage,
-    Window, div, img, prelude::FluentBuilder, px,
+    Window, div, prelude::FluentBuilder, px,
 };
 
 use crate::components::tool_page::read_colour;
@@ -278,7 +278,11 @@ impl RenderOnce for Versions {
                             } else {
                                 pal.line_strong
                             })
-                            .child(img(t.path).size_full().object_fit(ObjectFit::Cover)),
+                            .child(
+                                crate::pictures::small(t.path)
+                                    .size_full()
+                                    .object_fit(ObjectFit::Cover),
+                            ),
                     )
                     .child(
                         div()

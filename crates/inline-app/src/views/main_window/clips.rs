@@ -8,6 +8,7 @@ use std::time::UNIX_EPOCH;
 use gpui::{AnyElement, AppContext, Context, IntoElement, Window};
 use inline_core::{Recording, recordings, size_words};
 
+use super::places::Named;
 use super::{ActivePage, MainWindow};
 use crate::components::saved::{
     SavedDetails, saved_actions, saved_button, saved_button_kind, saved_detail_title, saved_muted,
@@ -47,7 +48,11 @@ pub(super) fn clip_address(file: &Path) -> Address {
 }
 
 fn id(clip: &Recording) -> String {
-    format!("{CLIP}{}", clip.path.display())
+    clip_id(&clip.path)
+}
+
+pub(super) fn clip_id(file: &Path) -> String {
+    format!("{CLIP}{}", file.display())
 }
 
 /// Seconds since 1970, to put clips among everything else.
@@ -70,7 +75,13 @@ impl MainWindow {
     pub(super) fn read_clips(&mut self, cx: &mut Context<Self>) {
         let thumbs = self.thumbs.clone();
         let task = cx.background_spawn(async move {
-            let all = recordings(&platform::recordings_folder());
+            let folder = platform::recordings_folder();
+            for old in inline_core::removed_too_long(&folder, &inline_core::today()) {
+                // One Windows won't take stays, and is tried again next time.
+                let _ = platform::recycle(&old);
+                let _ = old.parent().map(std::fs::remove_dir);
+            }
+            let all = recordings(&folder);
             let files: Vec<PathBuf> = all.iter().map(|r| r.path.clone()).collect();
             let stills = thumbs.ensure_all(&files);
             (all, stills)
@@ -226,25 +237,57 @@ impl MainWindow {
         self.go_to(&Address::Saved, How::Here, window, cx);
     }
 
-    /// The second click on Remove: the file goes to the Recycle Bin.
+    /// The second click on Remove: the file waits in the folder's Removed for 30 days.
     pub(super) fn remove_clip(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
         let Some(path) = clip_file(id) else {
             return false;
         };
-        let task = cx.background_spawn(async move { platform::recycle(&path) });
-        cx.spawn(async move |this, cx| {
-            let done = task.await;
-            let _ = this.update(cx, |this, cx| {
-                let said = match done {
-                    Ok(()) => "It's in the Recycle Bin.".to_string(),
-                    Err(e) => e,
-                };
-                this.push_toast(said, None, None, cx);
-                this.read_clips(cx);
-            });
-        })
-        .detach();
+        match inline_core::remove_recording(&path, &inline_core::today()) {
+            Ok(to) => {
+                let (words, op) = said_removed(&path, to, cx);
+                self.push_toast(words, Some("Undo".into()), Some(op), cx);
+            }
+            Err(e) => self.push_toast(e.to_string(), None, None, cx),
+        }
+        self.read_clips(cx);
         true
+    }
+
+    pub(super) fn rename_clip(
+        &mut self,
+        file: &Path,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let was = clip_address(file);
+        // Its player has the file open, and Windows won't rename it then.
+        let playing = self
+            .player
+            .as_ref()
+            .is_some_and(|p| p.read(cx).path() == file);
+        if playing {
+            self.player = None;
+        }
+        match inline_core::rename_recording(file, name) {
+            Ok(to) if to == file => {}
+            Ok(to) => {
+                let now = clip_address(&to);
+                let said = format!("Renamed to {}", self.title_of(&now));
+                let op = super::undo::file_done(said.clone(), file.into(), to.clone(), false, cx);
+                self.shell.tabs.moved(&was, &now);
+                if self.saved.selected_id() == Some(clip_id(file).as_str()) {
+                    self.close_saved();
+                }
+                self.push_toast(said, Some("Undo".into()), Some(op), cx);
+            }
+            Err(e) => self.push_toast(e.to_string(), None, None, cx),
+        }
+        if playing {
+            self.show_tab(window, cx);
+        }
+        self.keep_tabs();
+        self.read_clips(cx);
     }
 
     /// A clip's name and what to do with it, beside its still.
@@ -295,6 +338,15 @@ impl MainWindow {
                 }
             }),
         ));
+        let file = clip.path.clone();
+        actions.push(saved_button(
+            "rename-clip",
+            "Rename",
+            pal,
+            cx.listener(move |this, _, window, cx| {
+                this.start_rename(Named::Recording(file.clone()), window, cx)
+            }),
+        ));
         children.push(saved_actions(actions));
         children.push(saved_actions(vec![saved_button_kind(
             "remove-clip",
@@ -332,6 +384,14 @@ impl MainWindow {
             .into_any_element(),
         )
     }
+}
+
+/// What to say about a clip that was removed, and what Undo carries.
+pub(crate) fn said_removed(from: &Path, to: PathBuf, cx: &mut gpui::App) -> (String, String) {
+    let name = from.file_stem().unwrap_or_default().to_string_lossy();
+    let said = format!("Removed {name}");
+    let op = super::undo::file_done(said.clone(), from.to_path_buf(), to, true, cx);
+    (said, op)
 }
 
 /// Newest first, whatever they are.

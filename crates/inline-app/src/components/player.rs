@@ -7,10 +7,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Bounds, CursorStyle, DispatchPhase, ImageSource, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
-    ParentElement, Pixels, RenderImage, RenderOnce, SharedString, StatefulInteractiveElement,
-    Styled, StyledImage, Window, canvas, div, img, prelude::FluentBuilder, relative, svg,
+    AnyElement, App, Bounds, CursorStyle, DispatchPhase, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels,
+    RenderImage, RenderOnce, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window,
+    canvas, div, prelude::FluentBuilder, relative, svg,
 };
 use inline_core::{Piece, clock_words};
 use inline_ui::assets;
@@ -44,6 +44,7 @@ pub enum PlayerEvent {
     /// The mouse is on this piece.
     Point(Option<usize>),
     Undo,
+    Redo,
     Sound,
     CopyFrame,
 }
@@ -175,7 +176,7 @@ impl RenderOnce for PlayerPage {
                 (None, Some(picture)) => el
                     .on_click(move |_, w, cx| press(&PlayerEvent::Play, w, cx))
                     .child(
-                        img(ImageSource::Render(picture.clone()))
+                        crate::pictures::decoded(picture.clone())
                             .size_full()
                             .rounded(theme::r_panel())
                             .object_fit(ObjectFit::Fill),
@@ -309,7 +310,7 @@ fn film(
                 .overflow_hidden()
                 .when_some(s.clone(), |el, s| {
                     el.child(
-                        img(ImageSource::Render(s))
+                        crate::pictures::decoded(s)
                             .size_full()
                             .object_fit(ObjectFit::Cover),
                     )

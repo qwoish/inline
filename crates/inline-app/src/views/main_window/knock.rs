@@ -7,8 +7,8 @@ use std::path::PathBuf;
 
 use gpui::{
     AnyElement, AppContext, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img,
-    linear_color_stop, linear_gradient, prelude::FluentBuilder, svg,
+    SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, linear_color_stop,
+    linear_gradient, prelude::FluentBuilder, svg,
 };
 use gpui_component::input::{Enter, Input, InputState};
 use inline_core::{AgentRow, AgentState, Message, Wait, YOU};
@@ -238,7 +238,7 @@ impl MainWindow {
         let mut thumbs = div().flex().gap(theme::r(3.0));
         for p in pictures {
             thumbs = thumbs.child(
-                img(p)
+                crate::pictures::show(p)
                     .w(theme::r(38.0))
                     .h(theme::r(30.0))
                     .rounded(theme::r(5.0))
@@ -821,7 +821,7 @@ impl MainWindow {
                     cx.listener(move |this, _, window, cx| this.open_preview(&preview, window, cx)),
                 )
                 .child(
-                    img(file)
+                    crate::pictures::show(file)
                         .size_full()
                         .rounded(theme::r_chat_picture())
                         .object_fit(ObjectFit::Cover),

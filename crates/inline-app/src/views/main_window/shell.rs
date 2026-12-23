@@ -27,6 +27,7 @@ use crate::settings::AppSettings;
 use crate::side;
 use crate::tabs::{Address, Kind, ProfileView, Tabs};
 use crate::theme;
+use crate::window_keys::{self, WindowKey};
 
 /// How many rows Go to anything shows.
 const FOUND: usize = 40;
@@ -54,12 +55,13 @@ pub(super) struct ShellUi {
 const UNHIDE: &str = "sidebar-show:";
 
 /// The library: what belongs to no one place.
-const LIBRARY: [Address; 5] = [
+pub(super) const LIBRARY: [Address; 6] = [
     Address::Messages,
     Address::Notes,
     Address::Saved,
     Address::Boards,
     Address::Tools,
+    Address::History,
 ];
 
 impl ShellUi {
@@ -202,6 +204,7 @@ impl MainWindow {
             ActivePage::Plugin(id) => Address::Plugin(id.clone()),
             ActivePage::Tool => Address::Tool(self.tools.open.clone()?),
             ActivePage::Tools => Address::Tools,
+            ActivePage::History => Address::History,
             ActivePage::Projects => Address::Projects,
             ActivePage::Profiles => Address::Profiles,
             ActivePage::Project(n) => Address::Project(n.clone(), false),
@@ -568,6 +571,13 @@ impl MainWindow {
                 self.active_page = ActivePage::Tools;
                 cx.notify();
             }
+            Address::History => {
+                self.leave_page_state();
+                self.active_page = ActivePage::History;
+                self.read_history(cx);
+                self.scroll_handle.set_offset(Point::default());
+                cx.notify();
+            }
             // Knock's old tab: what Knock's bar knows is on the Knock page now.
             Address::Plugin(id) if id == crate::first_party::knock_tab::ID => {
                 self.open_messages(None, window, cx)
@@ -686,7 +696,7 @@ impl MainWindow {
         true
     }
 
-    fn set_side_hidden(&mut self, key: &str, on: bool, cx: &mut Context<Self>) {
+    pub(super) fn set_side_hidden(&mut self, key: &str, on: bool, cx: &mut Context<Self>) {
         self.settings.set_hidden(key, on);
         if self.settings.sidebar_hidden.is_empty() {
             self.shell.finding_hidden = false;
@@ -719,7 +729,6 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> bool {
         let key = ev.keystroke.key.as_str();
-        let mods = ev.keystroke.modifiers;
         if key == "escape" && self.tour_running() {
             self.end_tour(window, cx);
             return true;
@@ -745,23 +754,37 @@ impl MainWindow {
             cx.notify();
             return true;
         }
-        if !mods.control || mods.alt {
-            return false;
-        }
-        match key {
-            "t" if !mods.shift => self.open_go("", true, window, cx),
-            "k" if !mods.shift => self.open_go("", false, window, cx),
-            "p" if !mods.shift => self.open_go("!p ", false, window, cx),
-            "w" if !mods.shift => self.close_tab(self.shell.tabs.current(), window, cx),
-            "tab" => {
+        match window_keys::pressed(&ev.keystroke) {
+            Some(WindowKey::NewTab) => self.open_go("", true, window, cx),
+            Some(WindowKey::Go) => self.open_go("", false, window, cx),
+            Some(WindowKey::GoProfile) => self.open_go("!p ", false, window, cx),
+            Some(WindowKey::Find) => self.open_find(window, cx),
+            Some(WindowKey::CloseTab) => self.close_tab(self.shell.tabs.current(), window, cx),
+            Some(WindowKey::ReopenTab) => {
+                self.close_floats();
+                self.sync_tabs();
+                if self.ready_to_leave(window, cx) {
+                    if self.shell.tabs.reopen() {
+                        self.show_tab(window, cx);
+                    } else {
+                        self.push_toast(
+                            "No tab was closed since Inline started.".into(),
+                            None,
+                            None,
+                            cx,
+                        );
+                    }
+                }
+            }
+            Some(does @ (WindowKey::NextTab | WindowKey::TabBefore)) => {
                 self.close_floats();
                 self.sync_tabs();
                 if self.shell.tabs.all().len() > 1 && self.ready_to_leave(window, cx) {
-                    self.shell.tabs.step(!mods.shift);
+                    self.shell.tabs.step(does == WindowKey::NextTab);
                     self.show_tab(window, cx);
                 }
             }
-            "\\" if !mods.shift => self.toggle_names(window, cx),
+            Some(WindowKey::Names) => self.toggle_names(window, cx),
             _ => return false,
         }
         cx.stop_propagation();
@@ -980,12 +1003,15 @@ impl MainWindow {
         let base = self.side_groups_in(order.clone(), places.clone());
         let names = self.sidebar_names(window);
         let folded = &self.settings.sidebar_folded;
-        let tile_w = crate::components::sidebar::tile_px(self.sidebar_px(window));
+        let tiles = crate::components::sidebar::tiles_in(
+            self.sidebar_px(window),
+            self.settings.library_keys,
+        );
         let landing = self
             .shell
             .side
             .borrow_mut()
-            .land(&base, folded, names, tile_w, window, cx);
+            .land(&base, folded, names, &tiles, window, cx);
         match landing {
             Some(l) => self.side_groups_in(side::moved(&order, &held, &l.target, l.after), places),
             None => base,
@@ -1306,6 +1332,8 @@ impl MainWindow {
                     (Kind::Projects, Address::Projects),
                     (Kind::Profiles, Address::Profiles),
                     (Kind::Tools, Address::Tools),
+                    (Kind::Messages, Address::Messages),
+                    (Kind::History, Address::History),
                     (Kind::Settings, Address::Settings),
                 ]
                 .map(|(k, a)| place(k, k.label().into(), String::new(), a)),
@@ -1580,6 +1608,16 @@ impl MainWindow {
                 });
             }
         })
+        .on_tab_move({
+            let view = cx.entity().downgrade();
+            move |from, to, _, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    this.shell.tabs.shift(from, to);
+                    this.keep_tabs();
+                    cx.notify();
+                });
+            }
+        })
         .on_new_tab(cx.listener(|this, _, window, cx| this.open_go("", true, window, cx)))
         .on_go(cx.listener(|this, _, window, cx| {
             this.keyboard_focus = false;
@@ -1605,6 +1643,7 @@ impl MainWindow {
         let groups = self.side_groups(window, cx);
         let sidebar = Sidebar::new(self.theme_mode.palette(), self.shell.tabs.here().clone())
             .names(self.sidebar_names(window), self.settings.list_px)
+            .library_keys(self.settings.library_keys)
             .settings_open(self.settings_open)
             .menu_open(self.shell.menu.is_some())
             .groups(groups)
@@ -1685,52 +1724,31 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let (of, at) = self.shell.menu.clone()?;
-        // A board offers Rename, sharing and Remove, from the list and from its tab.
-        let board_of = |a: &Address| match a {
-            Address::Board(slug) => self.boards.list.iter().find(|b| &b.slug == slug),
-            _ => None,
-        };
-        let board_picks = |a: &Address| {
-            board_of(a).map_or_else(Vec::new, |b| {
-                vec![
-                    MenuPick::Rename,
-                    MenuPick::Share(!b.shared),
-                    MenuPick::Remove,
-                ]
-            })
-        };
-        // A place offers its bookmark, from the sidebar and from its tab. Home always leads.
-        let bookmark_pick = |a: &Address| {
-            a.place_key()
-                .filter(|_| *a != Address::Home)
-                .map(|k| MenuPick::Bookmark(!self.settings.bookmarked(&k)))
+        let opens = |a: &Address| {
+            let mut picks = vec![MenuPick::OpenInTab];
+            picks.extend(self.place_picks(a));
+            picks
         };
         let picks = match &of {
             MenuFor::Tab(i) => {
                 let here = self.shell.tabs.all().get(*i).map(|t| t.here().clone());
-                let mut picks = here.as_ref().map_or_else(Vec::new, board_picks);
-                picks.extend(here.as_ref().and_then(bookmark_pick));
+                let mut picks = here.as_ref().map_or_else(Vec::new, |a| self.place_picks(a));
                 picks.push(MenuPick::Close);
                 if self.shell.tabs.all().len() > 1 {
                     picks.push(MenuPick::CloseOthers);
                 }
                 picks
             }
-            MenuFor::Place(a @ Address::Board(_)) => {
-                let mut picks = vec![MenuPick::OpenInTab];
-                picks.extend(bookmark_pick(a));
-                picks.extend(board_picks(a));
+            MenuFor::Side(Some(key)) => {
+                let mut picks = Address::parse(key).as_ref().map_or_else(Vec::new, opens);
+                // Hide stands before what takes the thing itself away.
+                let at = picks
+                    .iter()
+                    .position(|p| matches!(p, MenuPick::Remove | MenuPick::Delete))
+                    .unwrap_or(picks.len());
+                picks.insert(at, MenuPick::Hide);
                 picks
             }
-            MenuFor::Side(Some(key)) => match Address::parse(key) {
-                Some(a) => {
-                    let mut picks = vec![MenuPick::OpenInTab];
-                    picks.extend(bookmark_pick(&a));
-                    picks.push(MenuPick::Hide);
-                    picks
-                }
-                None => vec![MenuPick::Hide],
-            },
             MenuFor::Side(None) => {
                 let mut picks = Vec::new();
                 if !self.settings.sidebar_hidden.is_empty() && !self.shell.finding_hidden {
@@ -1742,24 +1760,7 @@ impl MainWindow {
                 }
                 picks
             }
-            MenuFor::Place(Address::Note(id)) => {
-                let pinned = self
-                    .vault
-                    .note_list(inline_core::NoteFilter::All)
-                    .iter()
-                    .any(|n| n.pinned && n.id == *id);
-                vec![
-                    MenuPick::OpenInTab,
-                    MenuPick::Pin(!pinned),
-                    MenuPick::OnBoard,
-                    MenuPick::Delete,
-                ]
-            }
-            MenuFor::Place(a) => {
-                let mut picks = vec![MenuPick::OpenInTab];
-                picks.extend(bookmark_pick(a));
-                picks
-            }
+            MenuFor::Place(a) => opens(a),
             MenuFor::Item(id) => self.item_picks(id),
             MenuFor::Boards(_) => {
                 let n = self.boards.list.len().min(MENU_BOARDS);
@@ -1779,10 +1780,16 @@ impl MainWindow {
                 let Some(pick) = picks.get(*i).copied() else {
                     return;
                 };
-                // A sidebar row offers what its place does, and hiding.
+                // A sidebar row and a tab offer what their place does, and more.
                 let of = match &of {
                     MenuFor::Side(Some(k)) if pick != MenuPick::Hide => {
                         Address::parse(k).map_or_else(|| of.clone(), MenuFor::Place)
+                    }
+                    MenuFor::Tab(i) if !matches!(pick, MenuPick::Close | MenuPick::CloseOthers) => {
+                        match this.shell.tabs.all().get(*i) {
+                            Some(t) => MenuFor::Place(t.here().clone()),
+                            None => return,
+                        }
                     }
                     _ => of.clone(),
                 };
@@ -1808,22 +1815,10 @@ impl MainWindow {
                     }
                     (MenuFor::Item(id), MenuPick::CopyPicture) => this.copy_item(id, cx),
                     (MenuFor::Item(id), MenuPick::ShowInFolder) => this.show_item(id, cx),
+                    (MenuFor::Item(id), MenuPick::Rename) => this.rename_item(id, window, cx),
                     (MenuFor::Item(id), MenuPick::Remove) => this.remove_item(id, cx),
                     (MenuFor::Place(a), MenuPick::OpenInTab) => {
                         this.go_to(a, How::NewTab, window, cx)
-                    }
-                    (MenuFor::Place(a), MenuPick::Bookmark(on)) => this.set_bookmark(a, on, cx),
-                    (MenuFor::Tab(i), MenuPick::Bookmark(on)) => {
-                        if let Some(a) = this.shell.tabs.all().get(*i).map(|t| t.here().clone()) {
-                            this.set_bookmark(&a, on, cx);
-                        }
-                    }
-                    (MenuFor::Place(Address::Note(id)), MenuPick::Delete) => {
-                        this.delete_note(id, window, cx)
-                    }
-                    (MenuFor::Place(Address::Note(id)), MenuPick::Pin(on)) => {
-                        let r = this.vault.pin_note(&format!("id:{id}"), on);
-                        this.saved(r, cx);
                     }
                     (MenuFor::Place(Address::Note(id)) | MenuFor::Item(id), MenuPick::OnBoard) => {
                         // The boards, where the menu was.
@@ -1841,16 +1836,7 @@ impl MainWindow {
                             Err(e) => this.push_toast(e.to_string(), None, None, cx),
                         }
                     }
-                    (MenuFor::Place(Address::Board(slug)), pick) => {
-                        this.board_pick(slug, pick, window, cx)
-                    }
-                    (MenuFor::Tab(i), MenuPick::Rename | MenuPick::Share(_) | MenuPick::Remove) => {
-                        if let Some(Address::Board(slug)) =
-                            this.shell.tabs.all().get(*i).map(|t| t.here().clone())
-                        {
-                            this.board_pick(&slug, pick, window, cx);
-                        }
-                    }
+                    (MenuFor::Place(a), pick) => this.place_pick(a, pick, window, cx),
                     (MenuFor::Tab(i), MenuPick::Close) => this.close_tab(*i, window, cx),
                     (MenuFor::Tab(i), MenuPick::CloseOthers) => {
                         this.select_tab(*i, window, cx);

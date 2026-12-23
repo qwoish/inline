@@ -5,9 +5,10 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, ElementId, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement,
-    Styled, Window, WindowControlArea, canvas, div, prelude::FluentBuilder, svg,
+    AnyElement, App, AppContext, Bounds, ClickEvent, Context, ElementId, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Render, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, Window, WindowControlArea, canvas, div,
+    prelude::FluentBuilder, svg,
 };
 
 use crate::assets;
@@ -23,7 +24,20 @@ pub struct TitleBarAnchors {
     pub inbox: Cell<Option<Bounds<Pixels>>>,
     /// The inbox's count as last drawn, which its tooltip reads while it shows.
     pub inbox_count: Cell<usize>,
+    /// The tab being dragged, where it is now.
+    pub held_tab: Cell<usize>,
 }
+
+/// A tab being dragged. The row itself shows where it goes, so nothing follows the pointer.
+struct TabDrag;
+
+impl Render for TabDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
+}
+
+pub type TabMoveHandler = Rc<dyn Fn(usize, usize, &mut Window, &mut App) + 'static>;
 
 #[derive(Debug, Clone)]
 pub struct TitleBarTab {
@@ -46,6 +60,7 @@ pub fn kind_icon(kind: Kind) -> &'static str {
         Kind::Profiles => assets::PROFILES,
         Kind::Projects => assets::PROJECTS,
         Kind::Tools => assets::TOOLS,
+        Kind::History => assets::HISTORY,
         Kind::Settings => assets::SETTINGS,
     }
 }
@@ -66,6 +81,7 @@ pub struct TitleBar {
     on_tab: Option<IndexHandler>,
     on_close: Option<IndexHandler>,
     on_tab_menu: Option<TabMenuHandler>,
+    on_tab_move: Option<TabMoveHandler>,
     on_new_tab: Option<ClickHandler>,
     on_go: Option<ClickHandler>,
     inbox: Option<(usize, ClickHandler)>,
@@ -93,6 +109,7 @@ impl TitleBar {
             on_tab: None,
             on_close: None,
             on_tab_menu: None,
+            on_tab_move: None,
             on_new_tab: None,
             on_go: None,
             inbox: None,
@@ -135,6 +152,15 @@ impl TitleBar {
         f: impl Fn(usize, &MouseDownEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_tab_menu = Some(Rc::new(f));
+        self
+    }
+
+    /// A tab dragged from one place to another.
+    pub fn on_tab_move(
+        mut self,
+        f: impl Fn(usize, usize, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_tab_move = Some(Rc::new(f));
         self
     }
 
@@ -233,6 +259,27 @@ impl TitleBar {
             .on_hover(on_hover)
             .when_some(select, |el, f| {
                 el.on_click(move |_, window, cx| f(&i, window, cx))
+            })
+            .when_some(self.on_tab_move.clone(), |el, f| {
+                let (pick, held) = (self.anchors.clone(), self.anchors.clone());
+                el.on_drag(TabDrag, move |_, _, _, cx| {
+                    pick.held_tab.set(i);
+                    cx.new(|_| TabDrag)
+                })
+                .on_drag_move::<TabDrag>(move |ev, window, cx| {
+                    let (x, from) = (ev.event.position.x, held.held_tab.get());
+                    // Past the middle, in the way it's going: a wide tab and a narrow one
+                    // would swap back and forth otherwise.
+                    let past = if i > from {
+                        x >= ev.bounds.center().x
+                    } else {
+                        x <= ev.bounds.center().x
+                    };
+                    if i != from && past && x >= ev.bounds.left() && x <= ev.bounds.right() {
+                        held.held_tab.set(i);
+                        f(from, i, window, cx);
+                    }
+                })
             })
             .when_some(middle, |el, f| {
                 el.on_mouse_down(MouseButton::Middle, move |_, window, cx| f(&i, window, cx))

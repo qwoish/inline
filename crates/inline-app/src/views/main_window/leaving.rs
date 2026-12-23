@@ -23,7 +23,48 @@ pub struct Closing {
     pub keep_place: bool,
 }
 
+/// How often it's checked whether the window can be seen.
+const LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(20);
+
 impl MainWindow {
+    /// Lets go of full-size pictures while nobody can see the window. It's drawn once without
+    /// them, since what was drawn last still uses them, and again when it comes back.
+    pub(super) fn watch_out_of_sight(window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let mut away = false;
+            loop {
+                cx.background_executor().timer(LOOK_EVERY).await;
+                let seen = this.update_in(cx, |this, window, cx| {
+                    let Some(hwnd) = this.hwnd else {
+                        return true;
+                    };
+                    if platform::on_show(hwnd) {
+                        if std::mem::take(&mut this.out_of_sight) {
+                            cx.notify();
+                        }
+                        return true;
+                    }
+                    // Away twice in a row, so putting it down for a moment costs nothing.
+                    if away && !this.out_of_sight {
+                        this.out_of_sight = true;
+                        window.defer(cx, |window, cx| {
+                            window.refresh();
+                            window.draw(cx).clear();
+                            // Drawn again the moment it's back.
+                            window.refresh();
+                        });
+                    }
+                    false
+                });
+                match seen {
+                    Ok(seen) => away = !seen,
+                    Err(_) => break,
+                }
+            }
+        })
+        .detach();
+    }
+
     /// The window was told to close. True lets it.
     pub(super) fn close_asked(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.closing.to_tray {

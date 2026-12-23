@@ -16,6 +16,7 @@ mod needs;
 mod note_editor;
 mod notes_model;
 mod notices;
+mod pictures;
 mod platform;
 mod player;
 mod plugin_faces;
@@ -29,6 +30,7 @@ mod thumbs;
 mod tier2;
 mod views;
 mod watcher;
+mod window_keys;
 
 pub(crate) use inline_ui::{assets, theme};
 use std::path::PathBuf;
@@ -481,7 +483,10 @@ fn main() {
         let keep = vault.clone();
         ClipboardTracker::start(Some(Box::new(move |img: &clipboard::CapturedImage| {
             if first_party::clipboard_view::keeping() {
-                let _ = keep.keep_clip(&img.to_vec());
+                // Its small copy is made now, so the page never waits for it.
+                if let Ok(c) = keep.keep_clip(&img.to_vec()) {
+                    thumbs::ThumbCache::default().tiles().ensure_all(&[c.path]);
+                }
             }
         })))
     };

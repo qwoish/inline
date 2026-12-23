@@ -38,11 +38,14 @@ use crate::settings::{AppSettings, Appearance};
 use crate::theme::{self, ThemeMode};
 use crate::thumbs::ThumbCache;
 use crate::views::capture_window::CaptureStart;
+use crate::window_keys::{self, WindowKey};
 
 mod boards;
-mod clips;
+pub(crate) mod clips;
 mod drive;
+mod find;
 mod gallery;
+mod history;
 mod home;
 mod items;
 mod knock;
@@ -51,11 +54,13 @@ mod make;
 mod messages;
 mod note_body;
 mod notes;
+mod places;
 mod projects;
 mod saved;
 mod shell;
 mod tools;
 mod tour;
+pub(crate) mod undo;
 mod workflows;
 
 /// How many notes and saved things Inline remembers as touched last.
@@ -251,6 +256,8 @@ enum ActivePage {
     Tool,
     /// The shelf of every tool.
     Tools,
+    /// What happened, what was deleted, what was declined.
+    History,
     /// The Boards page with nothing picked, and a board by its file name.
     Boards,
     Board(String),
@@ -317,6 +324,8 @@ pub struct MainWindow {
     recording: Option<HotkeySlot>,
     event_tx: async_channel::Sender<AppEvent>,
     hwnd: Option<isize>,
+    /// In the tray or minimised for a while: drawn with small copies only (`leaving.rs`).
+    out_of_sight: bool,
     on_appearance_changed: Option<AppearanceSyncCallback>,
     on_open_capture: Option<OpenCaptureCallback>,
     sample_plugins: bool,
@@ -345,6 +354,9 @@ pub struct MainWindow {
     /// The recording that's open, while its page is.
     player: Option<Entity<crate::player::PlayerView>>,
     faces: home::FacesUi,
+    history: history::HistoryUi,
+    /// Ctrl+F's bar while it's open.
+    find: Option<find::Find>,
     clipboard_allowed: bool,
     file_picker_allowed: bool,
     project_editor: Option<projects::ProjectEditor>,
@@ -413,6 +425,11 @@ pub struct MainWindow {
     make: make::MakeUi,
     copied: bool,
     toasts: Vec<ToastItem>,
+    toast_pointed: bool,
+    /// Something being given another name.
+    renaming: Option<places::Renaming>,
+    /// Changes with a later id were made since the window opened.
+    started_at: String,
     next_toast_id: u64,
     claude_connected: bool,
     claude_connecting: bool,
@@ -508,6 +525,7 @@ impl MainWindow {
                 cx.notify();
             }
         });
+        Self::watch_out_of_sight(window, cx);
         let mut tier2_subscriptions: Vec<gpui::Subscription> = vec![tabs_watched];
         let tier2_subscriptions_more = tier2
             .running
@@ -677,6 +695,7 @@ impl MainWindow {
             recording: None,
             event_tx: init.event_tx,
             hwnd: platform::hwnd_of(window),
+            out_of_sight: false,
             on_appearance_changed,
             on_open_capture,
             sample_plugins: opts.sample_plugins,
@@ -709,6 +728,8 @@ impl MainWindow {
             clips: clips::ClipsUi::default(),
             player: None,
             faces: home::FacesUi::default(),
+            history: history::HistoryUi::default(),
+            find: None,
             clipboard_allowed: init.clipboard_allowed,
             file_picker_allowed: init.file_picker_allowed,
             project_editor: None,
@@ -767,6 +788,9 @@ impl MainWindow {
             make: Default::default(),
             copied: false,
             toasts: Vec::new(),
+            toast_pointed: false,
+            renaming: None,
+            started_at: inline_core::new_change_id(),
             next_toast_id: 1,
             claude_connected,
             claude_connecting: false,
@@ -963,18 +987,18 @@ impl MainWindow {
         .detach();
 
         if let Some(ms) = opts.undo_after_ms {
-            cx.spawn(async move |this, cx| {
+            cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(ms))
                     .await;
-                let _ = this.update(cx, |view, cx| {
+                let _ = this.update_in(cx, |view, window, cx| {
                     let last = view
                         .toasts
                         .iter()
                         .rev()
                         .find_map(|t| t.undo_op.clone().map(|op| (t.id, op)));
                     if let Some((id, op)) = last {
-                        view.handle_toast_undo(id, &op, cx);
+                        view.handle_toast_undo(id, &op, window, cx);
                     }
                 });
             })
@@ -1474,6 +1498,7 @@ impl MainWindow {
         self.place_boards_stale();
         self.refresh_tools(cx);
         self.reload_with_stamp(VaultStamp::capture(&self.vault), cx);
+        self.read_history(cx);
         // Reviews and boards live outside activity/: who waits for what is read again too.
         self.recompute_agents();
     }
@@ -1697,7 +1722,7 @@ impl MainWindow {
 
     fn inbox_count(&self) -> usize {
         self.messages_waiting()
-            + inbox_row_count(&self.home.needs, &self.inbox_rules)
+            + inbox_row_count(&self.needs_shown(), &self.inbox_rules)
             + self.tools.waiting().len()
             + usize::from(self.tools.knock_waiting.is_some())
     }
@@ -1714,7 +1739,7 @@ impl MainWindow {
             .then(|| said.pop())
             .flatten();
         let mut rows: Vec<InboxLine> = said.into_iter().map(InboxLine::Row).collect();
-        for item in &self.home.needs {
+        for item in &self.needs_shown() {
             if let NeedTarget::Rules(profile) = &item.target
                 && let Some(group) = self.inbox_rules.get(profile)
             {
@@ -2192,6 +2217,15 @@ impl MainWindow {
             appearance: self.settings.appearance,
             ui_scale: self.settings.ui_scale,
             sidebar_names: self.settings.sidebar_names,
+            library_keys: self.settings.library_keys,
+            library: shell::LIBRARY
+                .iter()
+                .map(|a| {
+                    let key = a.to_string();
+                    let shown = !self.settings.hidden(&key);
+                    (key, a.kind().label().into(), shown)
+                })
+                .collect(),
             motion: self.settings.motion,
             keep_days: self.settings.keep_days,
             earlier_after_hours: self.settings.earlier_after_hours,
@@ -2405,6 +2439,8 @@ impl MainWindow {
                     self.toggle_names(window, cx);
                 }
             }
+            Change::LibraryKeys(on) => self.settings.library_keys = on,
+            Change::Hidden(key, on) => self.set_side_hidden(&key, on, cx),
             Change::Theme { night, name } => {
                 if night {
                     self.settings.theme_night = name;
@@ -2783,15 +2819,35 @@ impl MainWindow {
         }
         cx.notify();
         cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(theme::TOAST_MS))
-                .await;
-            let _ = this.update(cx, |view, cx| {
-                view.toasts.retain(|t| t.id != id);
-                cx.notify();
-            });
+            let mut wait = theme::TOAST_MS;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(wait))
+                    .await;
+                // Pointed at, it stays, and a moment longer once you're off it.
+                let held = this.update(cx, |view, cx| {
+                    let held = view.toast_pointed;
+                    if !held {
+                        view.close_toast(id, cx);
+                    }
+                    held
+                });
+                if !matches!(held, Ok(true)) {
+                    return;
+                }
+                wait = theme::TOAST_MS / 4;
+            }
         })
         .detach();
+    }
+
+    fn close_toast(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.toasts.retain(|t| t.id != id);
+        // One that's gone can't say you left it.
+        if self.toasts.is_empty() {
+            self.toast_pointed = false;
+        }
+        cx.notify();
     }
 
     fn navigate_to(&mut self, profile_name: &str, cx: &mut Context<Self>) {
@@ -3173,7 +3229,7 @@ impl MainWindow {
 
     /// Has Windows say what agents saved since the last look, once they've been quiet a moment.
     fn tell_news(&mut self, cx: &mut Context<Self>) {
-        let now = crate::notices::waiting(&self.vault, &self.profiles_cache, &self.home.needs);
+        let now = crate::notices::waiting(&self.vault, &self.profiles_cache, &self.needs_shown());
         let (gone, new) = self.news.look(now);
         if let Some(t) = cx.try_global::<crate::notices::Teller>() {
             t.take_back(gone);
@@ -3236,22 +3292,24 @@ impl MainWindow {
         }
     }
 
-    fn handle_toast_undo(&mut self, toast_id: u64, op: &str, cx: &mut Context<Self>) {
-        self.toasts.retain(|t| t.id != toast_id);
-        if self.quit_anyway_picked(op) || self.unhide_picked(op, cx) {
+    fn handle_toast_undo(
+        &mut self,
+        toast_id: u64,
+        op: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let toast = self.toasts.iter().find(|t| t.id == toast_id).cloned();
+        self.close_toast(toast_id, cx);
+        if self.quit_anyway_picked(op)
+            || self.unhide_picked(op, cx)
+            || self.unhide_box(op, cx)
+            || self.open_picked(op, window, cx)
+        {
             return;
         }
-        match self.vault.undo(Some(op)) {
-            Ok(_) => {
-                self.reload_from_vault(cx);
-                self.push_toast("Restored".to_string(), None, None, cx);
-            }
-            Err(inline_core::Error::Conflict(msg)) => {
-                self.reload_from_vault(cx);
-                self.push_toast(msg, None, None, cx);
-            }
-            Err(e) => self.push_toast(e.to_string(), None, None, cx),
-        }
+        let again = said_again(&toast);
+        self.take_back(op, again, window, cx);
     }
 
     fn handle_remove_click(&mut self, row_id: &str, source: &RowSource, cx: &mut Context<Self>) {
@@ -3614,6 +3672,7 @@ impl MainWindow {
     fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.as_str();
         let mods = ev.keystroke.modifiers;
+        let pressed = window_keys::pressed(&ev.keystroke);
         // An open preview has the keys: Esc closes it, and nothing else reaches the page.
         if self.messages.preview.is_some() {
             if key == "escape" {
@@ -3626,9 +3685,9 @@ impl MainWindow {
             cx.notify();
             return;
         }
-        if self.renaming_board() {
+        if self.renaming.is_some() {
             if key == "escape" {
-                self.finish_board_rename(false, window, cx);
+                self.finish_rename(false, window, cx);
             }
             return;
         }
@@ -3641,10 +3700,40 @@ impl MainWindow {
             return;
         }
         if self.shell_key(ev, window, cx)
+            || self.find_key(ev, window, cx)
             || self.pen_keys(ev, window, cx)
             || self.board_key(ev, window, cx)
         {
             return;
+        }
+        if let (ActivePage::Recording(_), Some(player), false) = (
+            &self.active_page,
+            self.player.clone(),
+            self.search_open || self.inbox_open,
+        ) && mods.control
+            && player.update(cx, |p, cx| p.key(&ev.keystroke, cx))
+        {
+            cx.stop_propagation();
+            return;
+        }
+        if mods.control
+            && !mods.alt
+            && !self.search_open
+            && !self.settings_open
+            && !window.has_focused_input(cx)
+        {
+            let plugin = match pressed {
+                Some(WindowKey::Undo) => Some("ctrl-z"),
+                Some(WindowKey::Redo) => Some("ctrl-shift-z"),
+                _ => None,
+            };
+            if (plugin.is_some_and(|k| {
+                !self.inbox_open && self.shown_plugin().is_some_and(|r| r.key(k, cx))
+            })) || self.undo_key(pressed, window, cx)
+            {
+                cx.stop_propagation();
+                return;
+            }
         }
         if self.project_editor.is_some()
             && matches!(
@@ -3814,9 +3903,9 @@ impl MainWindow {
             return;
         }
 
-        if mods.control && mods.shift {
-            match key.to_ascii_lowercase().as_str() {
-                "d" => {
+        if pressed.is_some() {
+            match pressed {
+                Some(WindowKey::DayNight) => {
                     let next = match self.theme_mode {
                         ThemeMode::Day => Appearance::Night,
                         ThemeMode::Night => Appearance::Day,
@@ -3824,25 +3913,19 @@ impl MainWindow {
                     self.set_appearance(next, window, cx);
                     return;
                 }
-                "c" => {
+                Some(WindowKey::CopyForAgents) => {
                     self.copy_main_and_current(cx);
                     return;
                 }
-                "e" => {
+                Some(WindowKey::OpenFile) => {
                     self.open_external_current(cx);
                     return;
                 }
-                _ => {}
-            }
-        }
-
-        if mods.control && !mods.alt && !mods.shift {
-            match key {
-                "n" | "N" => {
+                Some(WindowKey::Capture) => {
                     self.open_capture_here(cx);
                     return;
                 }
-                "b" | "B" => {
+                Some(WindowKey::AgentView) => {
                     if matches!(
                         self.active_page,
                         ActivePage::Profile
@@ -3857,6 +3940,38 @@ impl MainWindow {
                     }
                     return;
                 }
+                Some(WindowKey::Settings) => {
+                    self.open_settings(cx);
+                    return;
+                }
+                Some(WindowKey::Bigger) => {
+                    self.step_scale(1, window, cx);
+                    return;
+                }
+                Some(WindowKey::Smaller) => {
+                    self.step_scale(-1, window, cx);
+                    return;
+                }
+                Some(WindowKey::NormalSize) => {
+                    self.set_scale(1.0, window, cx);
+                    return;
+                }
+                Some(WindowKey::Back) => {
+                    self.keyboard_focus = true;
+                    self.go_back(window, cx);
+                    return;
+                }
+                Some(WindowKey::Forward) => {
+                    self.keyboard_focus = true;
+                    self.go_forward(window, cx);
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        if mods.control && !mods.alt && !mods.shift {
+            match key {
                 "v" | "V" => {
                     if self.paste_on_board(window, cx) {
                         return;
@@ -3865,22 +3980,6 @@ impl MainWindow {
                         self.paste_saved(window, cx);
                         return;
                     }
-                }
-                "," => {
-                    self.open_settings(cx);
-                    return;
-                }
-                "=" | "+" => {
-                    self.step_scale(1, window, cx);
-                    return;
-                }
-                "-" => {
-                    self.step_scale(-1, window, cx);
-                    return;
-                }
-                "0" => {
-                    self.set_scale(1.0, window, cx);
-                    return;
                 }
                 "enter" => {
                     // Ctrl+Enter keeps the open reviewable item.
@@ -3891,17 +3990,6 @@ impl MainWindow {
                 }
                 _ => {}
             }
-        }
-
-        if mods.alt && !mods.control && key == "left" {
-            self.keyboard_focus = true;
-            self.go_back(window, cx);
-            return;
-        }
-        if mods.alt && !mods.control && key == "right" {
-            self.keyboard_focus = true;
-            self.go_forward(window, cx);
-            return;
         }
 
         // Single-key shortcuts on the profile page.
@@ -4719,13 +4807,13 @@ impl MainWindow {
         }
 
         let fix_open = self.open_fix.as_deref() == Some("project");
+        let (hide_name, shown_name) = (name.clone(), name.clone());
         let target = inline_core::Target::Project(name);
         let (hero, saved) = self.saved_about(&target);
         // What agents read here besides this: the project's own profiles, then Main.
         let reads: Vec<gpui::AnyElement> = m
             .profiles
             .iter()
-            .filter(|p| p.exists)
             .map(|p| (p.name.clone(), p.title.clone(), p.when.clone()))
             .chain(
                 self.profiles_cache
@@ -4738,24 +4826,17 @@ impl MainWindow {
                 self.place_card("project", at, title, when, cx)
             })
             .collect();
-        let missing: Vec<String> = m
-            .profiles
-            .iter()
-            .filter(|p| !p.exists)
-            .map(|p| p.name.clone())
-            .collect();
         let open_saved: StrHandler =
             Rc::new(cx.listener(|this, id: &str, _, cx| this.open_saved_tab(Some(id), cx)));
-        let missing = (!missing.is_empty()).then(|| {
-            empty_state(
-                format!("There's no profile called {}.", missing.join(" or ")),
-                pal,
-            )
-            .into_any_element()
-        });
         out.push(
             ProjectOverview::new(pal, m, hero, fix_open)
-                .reads(reads, missing)
+                .reads(reads)
+                .hidden(self.boxes_hidden(&hide_name))
+                .on_hide(Rc::new(cx.listener(
+                    move |this, b: &(String, String), _, cx| {
+                        this.hide_box(&hide_name, &b.0, &b.1, cx);
+                    },
+                )))
                 .on_toggle_fix(Box::new(cx.listener(|this, _, _, cx| {
                     this.keyboard_focus = false;
                     this.open_fix = if this.open_fix.as_deref() == Some("project") {
@@ -4786,6 +4867,21 @@ impl MainWindow {
                 .into_any_element(),
         );
         out.extend(self.render_about(&target, window, cx));
+        if !self.boxes_hidden(&shown_name).is_empty() {
+            out.push(
+                div()
+                    .mx(-theme::s12())
+                    .child(
+                        Button::new("project-show-hidden", "Show what's hidden here", pal)
+                            .kind(ButtonKind::Quiet)
+                            .keyboard()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.unhide_boxes(&shown_name, cx);
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
         if !saved.is_empty() {
             out.push(guide_part(
                 "Saved",
@@ -4851,6 +4947,8 @@ impl Focusable for MainWindow {
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::components::set_keyboard_focus(self.keyboard_focus);
+        self.out_of_sight &= self.hwnd.is_some_and(|h| !platform::on_show(h));
+        crate::pictures::drawing(window, self.out_of_sight, cx);
         if let Some(why) = self.save_problem.take() {
             cx.defer_in(window, move |this, _, cx| {
                 this.push_toast(format!("Settings couldn't be saved: {why}"), None, None, cx)
@@ -4938,6 +5036,9 @@ impl Render for MainWindow {
             ))),
 
             ActivePage::Tools => frame.wide().child(self.render_shelf(window, cx)),
+            ActivePage::History => frame
+                .wide()
+                .child(guide_column(self.render_history(window, cx))),
 
             // A place's own board takes the whole page under its cover, like a board.
             _ if self.place_shown().is_some() => frame,
@@ -5182,7 +5283,8 @@ impl Render for MainWindow {
             .border_l(theme::hairline(window))
             .border_color(pal.line);
         let float = self.shown_plugin().and_then(|r| r.float(window, cx));
-        let body = body.children(float);
+        let find = self.render_find(window, cx);
+        let body = body.children(float).children(find);
         let under_the_bar = div()
             .relative()
             .flex_1()
@@ -5265,7 +5367,7 @@ impl Render for MainWindow {
         let inbox = self.inbox_open.then(|| self.render_inbox(window, cx));
         let note_float = self.render_note_floats(window, cx);
         let shell_menu = self.render_shell_menu(window, cx);
-        let rename = self.render_board_rename(window, cx);
+        let rename = self.render_rename(window, cx);
         let plugin_over = self.shown_plugin().and_then(|r| r.over(window, cx));
         if self.plugin_over && plugin_over.is_none() {
             // Its fields are gone, so the window has the keys again.
@@ -5320,11 +5422,16 @@ impl Render for MainWindow {
             .when_some(self.render_list_drag(cx), |el, m| el.child(m))
             .when(!self.toasts.is_empty(), |el| {
                 el.child(
-                    ToastStack::new(pal, self.toasts.clone()).on_action(cx.listener(
-                        |this, payload: &(u64, String), _, cx| {
-                            this.handle_toast_undo(payload.0, &payload.1, cx);
-                        },
-                    )),
+                    ToastStack::new(pal, self.toasts.clone())
+                        .on_action(cx.listener(|this, payload: &(u64, String), window, cx| {
+                            this.handle_toast_undo(payload.0, &payload.1, window, cx);
+                        }))
+                        .on_close(cx.listener(|this, id: &u64, _, cx| {
+                            this.close_toast(*id, cx);
+                        }))
+                        .on_point(cx.listener(|this, on: &bool, _, _| {
+                            this.toast_pointed = *on;
+                        })),
                 )
             })
     }
@@ -5338,6 +5445,19 @@ fn inl_exe_for_snippets() -> PathBuf {
         .filter(|p| !setup::is_cargo_target_path(p))
         .or_else(find_stable_inl_exe)
         .unwrap_or_else(|| PathBuf::from("inl"))
+}
+
+/// What a toast's own Undo or Redo is about, from its words: `Deleted Shop.` after an Undo is
+/// said as `Undone: deleted Shop`.
+fn said_again(toast: &Option<ToastItem>) -> Option<(String, bool)> {
+    let toast = toast.as_ref()?;
+    let words = toast.message.trim_end_matches('.');
+    for (before, back) in [("Undone: ", false), ("Done again: ", true)] {
+        if let Some(what) = words.strip_prefix(before) {
+            return Some((what.into(), back));
+        }
+    }
+    Some((words.into(), true))
 }
 
 /// Lets activation detect external changes even before the watcher fires: a change-journal

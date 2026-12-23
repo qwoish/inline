@@ -9,7 +9,7 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Entity, Hsla, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, ObjectFit, ParentElement, Pixels, Point, RenderOnce, SharedString,
-    Styled, StyledImage, Window, canvas, div, img, prelude::FluentBuilder, relative,
+    Styled, StyledImage, Window, canvas, div, prelude::FluentBuilder, relative,
 };
 use gpui_component::input::InputState;
 
@@ -338,7 +338,7 @@ impl RenderOnce for ToolPage {
                     .items_center()
                     .justify_start()
                     .child(
-                        img(path)
+                        crate::pictures::show(path)
                             .max_w_full()
                             .max_h_full()
                             .rounded(theme::r_card())
@@ -359,11 +359,11 @@ impl RenderOnce for ToolPage {
                 let mut row = div().size_full().flex().flex_row();
                 for f in frames {
                     row = row.child(
-                        div()
-                            .flex_1()
-                            .h_full()
-                            .overflow_hidden()
-                            .child(img(f).size_full().object_fit(ObjectFit::Cover)),
+                        div().flex_1().h_full().overflow_hidden().child(
+                            crate::pictures::show(f)
+                                .size_full()
+                                .object_fit(ObjectFit::Cover),
+                        ),
                     );
                 }
                 let on_down = self.on_strip_down.clone();
@@ -411,7 +411,11 @@ impl RenderOnce for ToolPage {
                                 .flex()
                                 .items_center()
                                 .when_some(big, |el, p| {
-                                    el.child(img(p).size_full().object_fit(ObjectFit::Contain))
+                                    el.child(
+                                        crate::pictures::show(p)
+                                            .size_full()
+                                            .object_fit(ObjectFit::Contain),
+                                    )
                                 }),
                         )
                         .child(strip_el)
@@ -776,7 +780,7 @@ impl RenderOnce for ToolPage {
                             .flex()
                             .items_center()
                             .child(
-                                img(path.clone())
+                                crate::pictures::show(path.clone())
                                     .max_w_full()
                                     .max_h_full()
                                     .rounded(theme::r_card())

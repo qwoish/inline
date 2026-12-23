@@ -274,6 +274,13 @@ pub fn in_front(raw_hwnd: isize) -> bool {
     }
 }
 
+/// Whether anyone could see our window: not in the tray, not minimised.
+pub fn on_show(raw_hwnd: isize) -> bool {
+    let hwnd = HWND(raw_hwnd as *mut _);
+    // SAFETY: Read-only Win32 visibility queries on our own window HWND.
+    unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() }
+}
+
 /// Hides a window without destroying its DirectX swapchain (for instant Capture toggle).
 pub fn hide_window(raw_hwnd: isize) {
     let hwnd = HWND(raw_hwnd as *mut _);

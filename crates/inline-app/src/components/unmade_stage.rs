@@ -7,7 +7,7 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, ElementId, ExternalPaths, InteractiveElement, IntoElement, ObjectFit,
     ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, StyledImage,
-    Window, div, img, prelude::FluentBuilder,
+    Window, div, prelude::FluentBuilder,
 };
 
 use crate::components::{Button, ButtonKind, tooltip_view};
@@ -154,7 +154,7 @@ impl RenderOnce for UnmadeStage {
                 .into_any_element(),
             Some(InStrip { shown: Some(p), .. }) => {
                 let (w, h) = fits(p.size, (across - 2.0 * MARGIN, high - 2.0 * MARGIN));
-                img(p.path)
+                crate::pictures::show(p.path)
                     .id("unmade-picture")
                     .w(theme::r(w))
                     .h(theme::r(h))
@@ -232,7 +232,7 @@ impl RenderOnce for UnmadeStage {
                         .items_center()
                         .justify_center()
                         .child(match p.shown {
-                            Some(p) => img(p.path)
+                            Some(p) => crate::pictures::show(p.path)
                                 .size_full()
                                 .rounded(theme::r(6.0))
                                 .object_fit(ObjectFit::Cover)

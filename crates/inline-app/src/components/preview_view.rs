@@ -10,8 +10,8 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, AppContext, Bounds, Context, EventEmitter, FocusHandle, Hsla, InteractiveElement,
     IntoElement, MouseButton, ObjectFit, ParentElement, Pixels, Render, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Window, canvas, div, img,
-    prelude::FluentBuilder, px, svg,
+    StatefulInteractiveElement, Styled, StyledImage, Window, canvas, div, prelude::FluentBuilder,
+    px, svg,
 };
 use gpui_component::input::{Input, InputState};
 use inline_core::{MARK_RED, Mark, MarkKind, Message, Preview, Vault, YOU};
@@ -409,7 +409,7 @@ impl PreviewView {
                 }),
             )
             .child(
-                img(right)
+                crate::pictures::show(right)
                     .absolute()
                     .top_0()
                     .left_0()
@@ -425,7 +425,7 @@ impl PreviewView {
                     .w(px(at))
                     .overflow_hidden()
                     .child(
-                        img(left)
+                        crate::pictures::show(left)
                             .absolute()
                             .top_0()
                             .left_0()
@@ -601,7 +601,11 @@ impl PreviewView {
                             .overflow_hidden()
                             .when(on, |el| el.border_2().border_color(pal.text))
                             .when(!on, |el| el.opacity(0.75))
-                            .child(img(v.path.clone()).size_full().object_fit(ObjectFit::Cover)),
+                            .child(
+                                crate::pictures::small(v.path.clone())
+                                    .size_full()
+                                    .object_fit(ObjectFit::Cover),
+                            ),
                     )
                     .child(
                         div()

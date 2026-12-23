@@ -10,7 +10,7 @@ use std::time::Duration;
 use gpui::{
     AnyElement, AppContext, Context, Entity, EntityInputHandler, Focusable, InteractiveElement,
     IntoElement, ObjectFit, ParentElement, SharedString, StatefulInteractiveElement, Styled,
-    StyledImage, Subscription, Window, div, img, prelude::FluentBuilder,
+    StyledImage, Subscription, Window, div, prelude::FluentBuilder,
 };
 use gpui_component::input::{Input, InputEvent, InputState, Paste};
 use inline_core::{BodyHow, Error, ImageInput, NewNote, note_text_as_saved};
@@ -24,6 +24,9 @@ use crate::theme::{self, TextStyled};
 
 /// How long after the last key a note saves.
 const SAVE_AFTER: Duration = Duration::from_millis(700);
+
+/// How many notes you were in before keep their editor, for their undo.
+const KEPT: usize = 8;
 
 /// The open note's editor.
 pub(super) struct BodyEditor {
@@ -108,8 +111,27 @@ impl MainWindow {
             if self.note_body_waiting() {
                 return;
             }
-            self.notes.body = Some(self.new_body_editor(id, disk, window, cx));
-            return;
+            // One you wrote in before comes back with its own undo and where you were in it.
+            let there = self.notes.kept.iter().position(|b| b.id == id);
+            let next = match there {
+                Some(i) => {
+                    let b = self.notes.kept.remove(i);
+                    self.show_marks(&b.input, cx);
+                    b
+                }
+                None => self.new_body_editor(id, disk.clone(), window, cx),
+            };
+            if let Some(left) = self.notes.body.replace(next) {
+                self.notes.kept.push(left);
+                if self.notes.kept.len() > KEPT {
+                    self.notes.kept.remove(0);
+                }
+            }
+            if there.is_none() {
+                return;
+            }
+            // What was changed on disk meanwhile goes in below, as an edit of its own.
+            cx.notify();
         }
         let Some(b) = self.notes.body.as_mut() else {
             return;
@@ -404,7 +426,11 @@ impl MainWindow {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.open_external(Path::new(&open), cx)
                         }))
-                        .child(img(path).h_full().object_fit(ObjectFit::Contain)),
+                        .child(
+                            crate::pictures::show(path)
+                                .h_full()
+                                .object_fit(ObjectFit::Contain),
+                        ),
                 );
             }
             for (i, (label, path)) in memos.into_iter().enumerate() {

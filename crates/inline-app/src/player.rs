@@ -22,6 +22,7 @@ use crate::first_party::recorder::{ClipsMade, copy_clip};
 use crate::first_party::{allowed, say};
 use crate::platform;
 use crate::theme::{self, TextStyled};
+use crate::views::main_window::clips::said_removed;
 
 /// How often it looks for a new picture while something moves, and while nothing does.
 const MOVING: Duration = Duration::from_millis(8);
@@ -98,6 +99,17 @@ fn drawable(p: &Picture) -> Option<Arc<RenderImage>> {
     let image = image::RgbaImage::from_raw(p.width, p.height, p.bgra.clone())?;
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(image)])))
 }
+
+/// The player's keys, for Settings › Hotkeys.
+pub const KEYS: [(&str, &str); 7] = [
+    ("Play or pause", "Space"),
+    ("Cut here", "B"),
+    ("Leave out the piece you're in", "Delete"),
+    ("One picture back or on", "Left, Right"),
+    ("A bigger step", "Shift+Left, Shift+Right"),
+    ("Start or end", "Home, End"),
+    ("Sound on or off", "M"),
+];
 
 impl PlayerView {
     pub fn new(clip: Recording, cx: &mut Context<Self>) -> Self {
@@ -330,6 +342,11 @@ impl PlayerView {
                     self.pieces_changed(cx);
                 }
             }
+            PlayerEvent::Redo => {
+                if self.cuts.redo() {
+                    self.pieces_changed(cx);
+                }
+            }
             PlayerEvent::Point(i) => self.look.pointed = *i,
             PlayerEvent::Sound => {
                 self.look.quiet = !self.look.quiet;
@@ -341,14 +358,18 @@ impl PlayerView {
     }
 
     /// A key on the page. False when it means nothing here.
+    /// A key on its page. `KEYS` lists them for Settings.
     pub fn key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
         let mods = key.modifiers;
         let step = |fps: f64| if fps > 0.0 { 1.0 / fps } else { 1.0 / 30.0 };
         let by = self.player.as_ref().map_or(0.0, |p| step(p.now().fps));
         let by = if mods.shift { JUMP } else { by };
         match key.key.as_str() {
-            "z" if mods.control && !mods.shift && !mods.alt => {
+            "z" if mods.control && !mods.shift && !mods.alt && self.cuts.can_undo() => {
                 self.does(&PlayerEvent::Undo, cx);
+            }
+            "z" | "y" if mods.control && !mods.alt && self.cuts.can_redo() => {
+                self.does(&PlayerEvent::Redo, cx);
             }
             _ if mods.control || mods.alt || mods.platform => return false,
             "space" => self.does(&PlayerEvent::Play, cx),
@@ -474,7 +495,7 @@ impl PlayerView {
         cx.notify();
     }
 
-    /// The second click: the file goes to the Recycle Bin.
+    /// The second click: the file waits in the folder's Removed for 30 days.
     fn remove(&mut self, cx: &mut Context<Self>) {
         if self.sure.take().is_none() {
             self.sure = Some(Instant::now());
@@ -486,23 +507,26 @@ impl PlayerView {
         self.player = None;
         let path = self.path.clone();
         let done = cx.background_spawn(async move {
-            let mut done = Ok(());
+            let mut done = Err(inline_core::Error::Invalid(String::new()));
             for _ in 0..10 {
                 std::thread::sleep(Duration::from_millis(150));
-                done = platform::recycle(&path);
+                done = inline_core::remove_recording(&path, &inline_core::today());
                 if done.is_ok() {
                     break;
                 }
             }
-            done
+            (path, done)
         });
         cx.spawn(async move |this, cx| {
-            let done = done.await;
+            let (path, done) = done.await;
             let _ = cx.update(|cx| {
                 cx.default_global::<ClipsMade>().0 += 1;
                 match done {
-                    Ok(()) => say("It's in the Recycle Bin.".into(), None, cx),
-                    Err(e) => say(e, None, cx),
+                    Ok(to) => {
+                        let (words, op) = said_removed(&path, to, cx);
+                        say(words, Some(op), cx);
+                    }
+                    Err(e) => say(e.to_string(), None, cx),
                 }
                 let _ = this.update(cx, |_, cx| cx.emit(PlayerAsks::Removed));
             });

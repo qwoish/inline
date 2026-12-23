@@ -32,11 +32,6 @@ pub const BARE_PX: f32 = 38.0;
 pub const BARE_GAP_PX: f32 = 4.0;
 /// The line between groups when the names are hidden, with the space round it.
 pub const DIVIDER_PX: f32 = 13.0;
-/// The library's keys, an icon over its name: how many beside each other, how tall, and the
-/// room between them.
-pub const TILES_ACROSS: usize = 3;
-pub const TILE_PX: f32 = 62.0;
-pub const TILE_GAP_PX: f32 = 6.0;
 /// How far past the sidebar the mouse may go before what it holds goes back.
 const LEEWAY_PX: f32 = 80.0;
 /// This close to the end of the list it scrolls, up to this fast (design px a second).
@@ -110,20 +105,48 @@ fn takes_a_tile(row: &SideRow) -> bool {
     row.depth == 0 && matches!(row.lead, Lead::Icon(_))
 }
 
-/// How wide one of the library's keys is in a sidebar with this much room.
-pub fn tile_width(room: f32) -> f32 {
-    let n = TILES_ACROSS as f32;
-    ((room - TILE_GAP_PX * (n - 1.0)) / n).max(0.0)
+/// How the library's places stand beside each other, in design px.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tiles {
+    /// Keys with an icon over a name, three across. Otherwise an icon beside its name, two.
+    pub keys: bool,
+    pub across: usize,
+    pub width: f32,
+    pub tall: f32,
+    gap: (f32, f32),
 }
 
-/// Where the nth key stands in its block, in keys and lines.
-pub fn tile_at(n: usize) -> (usize, usize) {
-    (n % TILES_ACROSS, n / TILES_ACROSS)
-}
+impl Tiles {
+    /// In a sidebar with this much room.
+    pub fn new(keys: bool, room: f32) -> Self {
+        let (across, tall, gap) = if keys {
+            (3, 62.0, (6.0, 6.0))
+        } else {
+            (2, ROW_PX, (GAP_PX, GAP_PX))
+        };
+        let n = across as f32;
+        Self {
+            keys,
+            across,
+            width: ((room - gap.0 * (n - 1.0)) / n).max(0.0),
+            tall,
+            gap,
+        }
+    }
 
-/// How tall a block of `n` keys is, with the space after it.
-pub fn tiles_tall(n: usize) -> f32 {
-    n.div_ceil(TILES_ACROSS) as f32 * (TILE_PX + TILE_GAP_PX)
+    /// Where the nth stands in its block: from the left, and from the top.
+    pub fn spot(&self, n: usize) -> (f32, f32) {
+        let (col, line) = (n % self.across, n / self.across);
+        (
+            col as f32 * (self.width + self.gap.0),
+            line as f32 * (self.tall + self.gap.1),
+        )
+    }
+
+    /// How tall a block of `n` is, with the space after it.
+    pub fn block(&self, n: usize) -> f32 {
+        n.div_ceil(self.across) as f32 * (self.tall + self.gap.1)
+    }
 }
 
 /// Something in the list before it has a place.
@@ -148,14 +171,14 @@ pub struct Spot {
     pub left: f32,
 }
 
-/// Gives everything its place, from the top. `tile_w` is a key's width.
-fn lay(items: &[Item], tile_w: f32) -> Vec<Spot> {
+/// Gives everything its place, from the top.
+fn lay(items: &[Item], tiles: &Tiles) -> Vec<Spot> {
     let (mut top, mut n) = (0.0, 0);
     items
         .iter()
         .map(|i| {
             if !i.tile {
-                top += tiles_tall(std::mem::take(&mut n));
+                top += tiles.block(std::mem::take(&mut n));
                 top += i.tall;
                 return Spot {
                     key: i.key.clone(),
@@ -163,12 +186,12 @@ fn lay(items: &[Item], tile_w: f32) -> Vec<Spot> {
                     left: 0.0,
                 };
             }
-            let (col, line) = tile_at(n);
+            let (left, down) = tiles.spot(n);
             n += 1;
             Spot {
                 key: i.key.clone(),
-                top: top + line as f32 * (TILE_PX + TILE_GAP_PX),
-                left: col as f32 * (tile_w + TILE_GAP_PX),
+                top: top + down,
+                left,
             }
         })
         .collect()
@@ -215,9 +238,9 @@ pub fn spots(
     folded: &[String],
     names: bool,
     held: Option<&str>,
-    tile_w: f32,
+    tiles: &Tiles,
 ) -> Vec<Spot> {
-    lay(&items(groups, folded, names, held), tile_w)
+    lay(&items(groups, folded, names, held), tiles)
 }
 
 /// Whether `key` goes along when `held` is moved: a heading's rows, or the profiles inside one.
@@ -246,7 +269,7 @@ fn nearest(
     held: &str,
     along: impl Fn(&str) -> bool,
     at: (f32, f32),
-    tile_w: f32,
+    tiles: &Tiles,
 ) -> Option<Landing> {
     let mut held_item = all.iter().find(|i| i.key == held)?.clone();
     let rest: Vec<Item> = all
@@ -264,7 +287,7 @@ fn nearest(
         held_item.tile = held_item.icon && n > 0 && rest[n - 1].tiles;
         let mut with = rest.clone();
         with.insert(n, held_item.clone());
-        let there = lay(&with, tile_w).swap_remove(n);
+        let there = lay(&with, tiles).swap_remove(n);
         // Rows fill the width, so only a key's place has a left and a right.
         let aside = if held_item.tile {
             there.left - at.0
@@ -374,7 +397,7 @@ impl SideMotion {
         base: &[SideGroup],
         folded: &[String],
         names: bool,
-        tile_w: f32,
+        tiles: &Tiles,
         window: &mut Window,
         cx: &App,
     ) -> Option<Landing> {
@@ -399,7 +422,7 @@ impl SideMotion {
         self.scroll_at_the_ends(window);
         let at = self.held_at(window)?;
         let all = items(base, folded, names, Some(&key));
-        self.landing = nearest(&all, &key, |k| goes_along(base, &key, k), at, tile_w);
+        self.landing = nearest(&all, &key, |k| goes_along(base, &key, k), at, tiles);
         self.landing.clone()
     }
 
@@ -496,8 +519,15 @@ mod tests {
             .collect()
     }
 
+    /// Three across, 50 wide.
+    fn keys() -> Tiles {
+        let t = Tiles::new(true, 162.0);
+        assert_eq!((t.width, t.across), (50.0, 3));
+        t
+    }
+
     fn lands_at(all: &[Item], held: &str, at: (f32, f32)) -> (String, bool) {
-        let l = nearest(all, held, |k| is_inside(k, held), at, 50.0).unwrap();
+        let l = nearest(all, held, |k| is_inside(k, held), at, &keys()).unwrap();
         (l.target, l.after)
     }
 
@@ -520,10 +550,9 @@ mod tests {
     #[test]
     fn a_held_key_lands_beside_the_others() {
         let all = list("home #library knock notes saved boards plugins");
-        let line = TILE_PX + TILE_GAP_PX;
-        let at = |held: &str, col: f32, row: f32| {
-            lands_at(&all, held, (col * (50.0 + TILE_GAP_PX), 78.0 + row * line))
-        };
+        let line = keys().block(1);
+        let at =
+            |held: &str, col: f32, row: f32| lands_at(&all, held, (col * 56.0, 78.0 + row * line));
         // Not moved, then one to the right, one line down, and past the last one.
         assert_eq!(at("notes", 1.0, 0.0), ("saved".into(), false));
         assert_eq!(at("notes", 2.0, 0.0), ("boards".into(), false));
@@ -532,18 +561,23 @@ mod tests {
         // Up among the rows it's a row, wherever the mouse is across.
         assert_eq!(lands_at(&all, "notes", (90.0, 0.0)), ("home".into(), false));
         // Keys start a new line after three, and a row ends their block.
-        let spots = lay(&list("#library a b c d profile:x"), 50.0);
+        let spots = lay(&list("#library a b c d profile:x"), &keys());
         assert_eq!((spots[4].left, spots[4].top), (0.0, 44.0 + line));
         assert_eq!(spots[5].top, 44.0 + 2.0 * line);
-        assert_eq!(tiles_tall(0), 0.0);
-        assert_eq!(tiles_tall(4), 2.0 * line);
+        assert_eq!(keys().block(0), 0.0);
+        assert_eq!(keys().block(4), 2.0 * line);
+        // Beside their names there are two, as tall as any row.
+        let two = Tiles::new(false, 200.0);
+        assert_eq!(two.width, 99.0);
+        assert_eq!(two.spot(3), (101.0, ROW_PX + GAP_PX));
+        assert_eq!(two.block(5), 3.0 * (ROW_PX + GAP_PX));
     }
 
     #[test]
     fn a_held_group_lands_between_groups() {
         let all = list("home #projects project:x #profiles profile:a #library notes");
         let along = |k: &str| k == "notes";
-        let at = |y| nearest(&all, "#library", along, (0.0, y), 50.0).unwrap();
+        let at = |y| nearest(&all, "#library", along, (0.0, y), &keys()).unwrap();
         assert_eq!(at(0.0).target, "#projects");
         assert_eq!(at(110.0).target, "#profiles");
         let end = at(400.0);

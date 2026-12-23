@@ -9,7 +9,7 @@ use gpui::{
     App, Bounds, CursorStyle, DispatchPhase, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, Point,
     RenderOnce, ScrollDelta, ScrollWheelEvent, SharedString, Styled, StyledImage, Window, canvas,
-    div, img, prelude::FluentBuilder, px,
+    div, prelude::FluentBuilder, px,
 };
 use inline_ui::assets;
 
@@ -115,8 +115,6 @@ pub type PictureHandler = Rc<dyn Fn(&PictureEvent, &mut Window, &mut App)>;
 pub struct PicturePage {
     pub palette: Palette,
     pub path: PathBuf,
-    /// Shown until the picture itself is read.
-    pub thumb: Option<PathBuf>,
     /// The picture's own size.
     pub size: (u32, u32),
     pub zoom: Zoom,
@@ -147,7 +145,7 @@ impl RenderOnce for PicturePage {
         let bounds: Rc<Cell<Bounds<Pixels>>> = Rc::default();
 
         let layer = |path: PathBuf| {
-            img(path)
+            crate::pictures::sharp(path)
                 .absolute()
                 .left(px(left))
                 .top(px(top))
@@ -225,7 +223,8 @@ impl RenderOnce for PicturePage {
             })
             .child(watch)
             .when(room.0 > 0.0 && size.0 > 0.0, |el| {
-                el.children(self.thumb.map(layer)).child(layer(self.path))
+                // Its small copy until the picture itself is read.
+                el.child(layer(self.path))
             })
             .child(
                 div()

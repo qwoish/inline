@@ -8,7 +8,7 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, BorderStyle, Corners, Edges, ElementId, Hsla, InteractiveElement, IntoElement,
     MouseButton, ObjectFit, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement,
-    Styled, StyledImage, Window, canvas, div, img, prelude::FluentBuilder, quad, svg,
+    Styled, StyledImage, Window, canvas, div, prelude::FluentBuilder, quad, svg,
 };
 
 use crate::assets;
@@ -217,7 +217,11 @@ impl RenderOnce for ThingCard {
                             .overflow_hidden();
                         match m.picture {
                             _ if m.frame => at.bg(pal.line),
-                            Some(p) => at.child(img(p).size_full().object_fit(ObjectFit::Cover)),
+                            Some(p) => at.child(
+                                crate::pictures::small(p)
+                                    .size_full()
+                                    .object_fit(ObjectFit::Cover),
+                            ),
                             None => at.bg(pal.surface_hi),
                         }
                     }));
@@ -312,7 +316,7 @@ impl RenderOnce for ThingCard {
                                 .h_full()
                                 .overflow_hidden()
                                 .child(
-                                    img(p)
+                                    crate::pictures::small(p)
                                         .absolute()
                                         .inset_0()
                                         .size_full()
@@ -602,7 +606,7 @@ impl Faded {
             .bg(pal.surface_hi)
             .when_some(self.picture, |el, path| {
                 el.child(
-                    img(path)
+                    crate::pictures::small(path)
                         .absolute()
                         .inset_0()
                         .size_full()
@@ -857,7 +861,7 @@ fn tool_face(face: ToolFace, height: f32, pal: Palette, window: &Window) -> AnyE
         // Small, it stays clear of the name.
         // Clear of the name under it, on Home's small card too.
         ToolFace::Fan(Some(path)) => area.top(theme::s8()).h(theme::r(room - 16.0)).child(
-            img(path)
+            crate::pictures::small(path)
                 .absolute()
                 .inset_0()
                 .size_full()
@@ -936,7 +940,11 @@ fn tool_face(face: ToolFace, height: f32, pal: Palette, window: &Window) -> AnyE
                     .border(theme::seg_gap())
                     .border_color(pal.text)
                     .overflow_hidden()
-                    .child(img(path).size_full().object_fit(ObjectFit::Cover)),
+                    .child(
+                        crate::pictures::small(path)
+                            .size_full()
+                            .object_fit(ObjectFit::Cover),
+                    ),
             ),
         ToolFace::Sizes(None) => area
             .child(
@@ -985,12 +993,7 @@ pub fn filled_picture(path: PathBuf, behind: Hsla, radius_px: f32, grey: bool) -
         .absolute()
         .inset_0()
         .overflow_hidden()
-        .child(
-            img(path)
-                .size_full()
-                .object_fit(ObjectFit::Cover)
-                .grayscale(grey),
-        )
+        .child(crate::pictures::tile(path, grey))
         .child(corners(behind, radius_px))
 }
 
@@ -1033,7 +1036,7 @@ pub fn grid(
     gap_px: f32,
     fill: bool,
 ) -> AnyElement {
-    let mut cols = (((width_px + gap_px) / (min_px + gap_px)).floor() as usize).max(1);
+    let mut cols = columns(min_px, width_px, gap_px);
     if fill {
         cols = cols.min(cells.len().max(1));
     }
@@ -1057,6 +1060,15 @@ pub fn grid(
         rows = rows.child(row);
     }
     rows.into_any_element()
+}
+
+fn columns(min_px: f32, width_px: f32, gap_px: f32) -> usize {
+    (((width_px + gap_px) / (min_px + gap_px)).floor() as usize).max(1)
+}
+
+/// How wide a tile of an unfilled `grid` is, for words that are cut to it.
+pub fn grid_cell_px(min_px: f32, width_px: f32, gap_px: f32) -> f32 {
+    cell_width(width_px, gap_px, columns(min_px, width_px, gap_px))
 }
 
 /// How wide each of `cols` tiles is, so that they and their gaps fill `width_px` exactly.

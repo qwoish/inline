@@ -10,7 +10,7 @@ use gpui::{
     AnyElement, App, Bounds, ContentMask, FontWeight, Hsla, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement,
     PathBuilder, Pixels, Point, RenderOnce, SharedString, Styled, StyledImage, TextRun, Window,
-    canvas, div, fill, img, point, px,
+    canvas, div, fill, point, px,
 };
 use inline_core::{HIGHLIGHT_OPACITY, Mark, MarkKind, arrow_head, arrow_shaft_end};
 
@@ -296,7 +296,7 @@ impl RenderOnce for MarkupStage {
             // size never pushes the column wider.
             .h(px(shown_w * size.1 as f32 / size.0.max(1) as f32))
             .child(
-                img(self.image)
+                crate::pictures::show(self.image)
                     .absolute()
                     .top_0()
                     .left_0()

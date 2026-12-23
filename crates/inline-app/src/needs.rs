@@ -267,6 +267,14 @@ fn request_place(vault: &Vault, r: &Review, projects: &[Project]) -> Option<Stri
         .map(|m| m.project.title())
 }
 
+/// The first thing the account check says, with the project's name in it.
+pub fn account_sentence(title: &str, first: &str) -> String {
+    match first.strip_prefix("This repo ") {
+        Some(rest) => format!("{title} {rest}"),
+        None => format!("{title}: {}", lower_first(first)),
+    }
+}
+
 fn account_need(p: &Project, check: &AccountCheck) -> NeedItem {
     let title = p.title();
     let first = check
@@ -274,10 +282,7 @@ fn account_need(p: &Project, check: &AccountCheck) -> NeedItem {
         .first()
         .cloned()
         .unwrap_or_else(|| "The account check failed.".into());
-    let sentence = match first.strip_prefix("This repo ") {
-        Some(rest) => format!("{title} {rest}"),
-        None => format!("{title}: {}", lower_first(&first)),
-    };
+    let sentence = account_sentence(&title, &first);
     NeedItem {
         key: format!("account:{}", p.name),
         target: NeedTarget::Account(p.name.clone()),
@@ -366,13 +371,13 @@ fn first_line(body: &str) -> Option<String> {
         .map(|l| l.to_string())
 }
 
-/// A profile a project lists: its name, title and "when", or that it's missing.
+/// A profile a project lists: its name, title and "when". One that was deleted isn't listed:
+/// agents aren't given it either, and it's back when the profile is.
 #[derive(Debug, Clone)]
 pub struct ProjectProfile {
     pub name: String,
     pub title: String,
     pub when: String,
-    pub exists: bool,
 }
 
 /// The project page.
@@ -410,19 +415,13 @@ impl ProjectModel {
         let profiles = p
             .profiles()
             .into_iter()
-            .map(|n| match vault.load(&n) {
-                Ok(prof) => ProjectProfile {
+            .filter_map(|n| {
+                let prof = vault.load(&n).ok()?;
+                Some(ProjectProfile {
                     title: prof.title(),
                     when: prof.when(),
                     name: n,
-                    exists: true,
-                },
-                Err(_) => ProjectProfile {
-                    title: n.clone(),
-                    when: "There's no profile by this name.".into(),
-                    name: n,
-                    exists: false,
-                },
+                })
             })
             .collect();
         let remotes = p

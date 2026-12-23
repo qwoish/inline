@@ -3,15 +3,14 @@
 //! pick, to put them on a board, copy them, keep them as references or delete them.
 
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::{
-    AnyElement, AppContext, ClipboardItem, Context, Image, ImageFormat, InteractiveElement,
-    IntoElement, ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, prelude::FluentBuilder,
+    AnyElement, ClipboardItem, Context, Image, ImageFormat, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder,
 };
 use inline_core::{Clip, ImageInput, Vault, size_words};
 use inline_ui::plugin::{Plugin, PluginContext, PluginInfo, Top, listener};
@@ -24,12 +23,12 @@ use crate::components::clip_grid::{
 use crate::components::picture_page::{PictureEvent, PicturePage, STEP, Zoom};
 use crate::components::{Button, ButtonKind, MenuItem, PageTop, empty_state};
 use crate::theme::{self, TextStyled};
-use crate::thumbs::ThumbCache;
 
 pub const ID: &str = "clipboard";
 
-/// The most pictures the view shows; the rest stay in the folder.
-const SHOWN: usize = 90;
+/// How many pictures the page starts with, and adds with Show older. Only those near the
+/// screen are read (`pictures::clip`); this is what laying them out costs.
+const SHOWN: usize = 300;
 
 static KEEPING: AtomicBool = AtomicBool::new(false);
 
@@ -71,7 +70,10 @@ struct Big {
 pub struct ClipboardPlugin {
     vault: Option<Vault>,
     clips: Vec<Clip>,
-    thumbs: HashMap<PathBuf, PathBuf>,
+    /// A day or a time typed after Ctrl+F: only those show.
+    words: String,
+    /// How many the page shows.
+    shown: usize,
     read_at: Option<u64>,
     /// By name, in the order they were picked.
     picked: Vec<String>,
@@ -95,7 +97,8 @@ impl Plugin for ClipboardPlugin {
         Self {
             vault: Vault::open(&ctx.vault).ok().map(|v| v.with_agent("app")),
             clips: Vec::new(),
-            thumbs: HashMap::new(),
+            words: String::new(),
+            shown: SHOWN,
             read_at: None,
             picked: Vec::new(),
             selecting: false,
@@ -160,22 +163,19 @@ impl Plugin for ClipboardPlugin {
         }
         let now = chrono_today();
         let tiles: Vec<ClipTile> = self
-            .clips
-            .iter()
-            .take(SHOWN)
+            .shown_clips()
+            .take(self.shown)
             .map(|c| ClipTile {
                 name: c.name.clone(),
-                thumb: self
-                    .thumbs
-                    .get(&c.path)
-                    .cloned()
-                    .unwrap_or_else(|| c.path.clone()),
+                path: c.path.clone(),
                 when: when_label(&c.at),
                 day: day_label(&c.at, &now),
                 picked: self.picked.contains(&c.name),
             })
             .collect();
-        ClipGrid::new(pal, tiles, self.selecting, self.handler(cx)).into_any_element()
+        ClipGrid::new(pal, tiles, self.selecting, self.handler(cx))
+            .older(self.shown_clips().count().saturating_sub(self.shown))
+            .into_any_element()
     }
 
     fn float(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -212,6 +212,12 @@ impl Plugin for ClipboardPlugin {
             }
             .into_any_element(),
         )
+    }
+
+    fn find(&mut self, words: &str, cx: &mut Context<Self>) -> Option<usize> {
+        self.words = words.to_string();
+        cx.notify();
+        Some(self.shown_clips().count())
     }
 
     fn key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
@@ -271,6 +277,18 @@ fn pick(all: &[String], picked: &mut Vec<String>, name: &str, upto: bool) {
 }
 
 impl ClipboardPlugin {
+    /// The ones the page has now: all of them, or those of the day or time typed.
+    fn shown_clips(&self) -> impl Iterator<Item = &Clip> {
+        let now = chrono_today();
+        self.clips.iter().filter(move |c| {
+            self.words.is_empty()
+                || crate::components::find_bar::matches(
+                    &self.words,
+                    &format!("{} {}", day_label(&c.at, &now), when_label(&c.at)),
+                )
+        })
+    }
+
     fn handler(&self, cx: &mut Context<Self>) -> ClipHandler {
         Rc::new(listener(cx, |this, a: &ClipAction, _, cx| this.act(a, cx)))
     }
@@ -305,7 +323,7 @@ impl ClipboardPlugin {
     /// Where the big one is among those shown.
     fn place(&self) -> Option<usize> {
         let name = &self.big.as_ref()?.name;
-        self.clips.iter().take(SHOWN).position(|c| c.name == *name)
+        self.clips.iter().position(|c| c.name == *name)
     }
 
     fn look(&mut self, e: &PictureEvent, cx: &mut Context<Self>) {
@@ -335,7 +353,6 @@ impl ClipboardPlugin {
                 let to = self
                     .place()
                     .and_then(|i| if *on { Some(i + 1) } else { i.checked_sub(1) })
-                    .filter(|i| *i < SHOWN)
                     .and_then(|i| self.clips.get(i))
                     .map(|c| c.name.clone());
                 if let Some(name) = to {
@@ -410,11 +427,10 @@ impl ClipboardPlugin {
         let page = PicturePage {
             palette: pal,
             path: clip.path.clone(),
-            thumb: self.thumbs.get(&clip.path).cloned(),
             size: big.size,
             zoom: big.zoom,
             held: big.held.is_some(),
-            around: (at > 0, at + 1 < self.clips.len().min(SHOWN)),
+            around: (at > 0, at + 1 < self.clips.len()),
             room: self.room.clone(),
             on: Rc::new(move |e: &PictureEvent, w, cx| look(&ClipAction::Look(e.clone()), w, cx)),
         };
@@ -459,11 +475,11 @@ impl ClipboardPlugin {
             .0;
         if self.read_at != Some(generation) {
             self.read_at = Some(generation);
-            self.read(cx);
+            self.read();
         }
     }
 
-    fn read(&mut self, cx: &mut Context<Self>) {
+    fn read(&mut self) {
         let Some(vault) = self.vault.clone() else {
             return;
         };
@@ -473,21 +489,6 @@ impl ClipboardPlugin {
         if self.place().is_none() {
             self.big = None;
         }
-        let sources: Vec<PathBuf> = self
-            .clips
-            .iter()
-            .take(SHOWN)
-            .map(|c| c.path.clone())
-            .collect();
-        let task = cx.background_spawn(async move { ThumbCache::default().ensure_all(&sources) });
-        cx.spawn(async move |this, cx| {
-            let thumbs = task.await;
-            let _ = this.update(cx, |this, cx| {
-                this.thumbs = thumbs;
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     fn act(&mut self, action: &ClipAction, cx: &mut Context<Self>) {
@@ -511,6 +512,7 @@ impl ClipboardPlugin {
                 self.menu = None;
             }
             ClipAction::Look(e) => self.look(e, cx),
+            ClipAction::Older => self.shown += SHOWN,
             ClipAction::CloseMenu => self.menu = None,
             ClipAction::DrawOn(name) => {
                 if let Some(rel) = self
@@ -624,7 +626,7 @@ impl ClipboardPlugin {
         let all: Vec<&str> = names.iter().map(String::as_str).collect();
         match vault.remove_clips(&all) {
             Ok(op) => {
-                self.read(cx);
+                self.read();
                 say(format!("Deleted {}.", pictures(names.len())), Some(op), cx);
             }
             Err(e) => say(e.to_string(), None, cx),

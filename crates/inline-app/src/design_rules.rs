@@ -46,6 +46,32 @@ mod tests {
         );
     }
 
+    /// `gpui::img` keeps every picture it ever drew until the app closes: a day of use took
+    /// more than a gigabyte. `crate::pictures` lets go of them.
+    #[test]
+    fn pictures_go_through_the_app_that_lets_them_go() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        collect_rs_files(&src, &mut files);
+        let mut found = Vec::new();
+        for path in &files {
+            if path.ends_with("design_rules.rs") || path.ends_with("pictures.rs") {
+                continue;
+            }
+            for (i, line) in fs::read_to_string(path).unwrap().lines().enumerate() {
+                let code = strip_line_comment(line);
+                if has_call(code, "img(") || code.contains("fetch_asset") {
+                    found.push(format!("{}:{}", path.display(), i + 1));
+                }
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "use crate::pictures here:\n{}",
+            found.join("\n")
+        );
+    }
+
     /// GPUI's Windows shader divides by a shadow's blur, so one with none is never drawn. That
     /// took the edge and the light off every raised key for three days without a word.
     #[test]

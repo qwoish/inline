@@ -11,7 +11,7 @@ use gpui::{
 
 use crate::assets;
 use crate::components::picture_page::PictureEvent;
-use crate::components::things::{filled_picture, grid};
+use crate::components::things::grid;
 use crate::components::{
     ActionMenu, Button, ButtonKind, IndexHandler, MenuItem, float_panel, keyboard_target, motion,
 };
@@ -42,11 +42,13 @@ pub enum ClipAction {
     Choose(usize),
     CloseMenu,
     ClearAll,
+    /// Shows more of the older ones.
+    Older,
 }
 
 pub struct ClipTile {
     pub name: String,
-    pub thumb: PathBuf,
+    pub path: PathBuf,
     pub when: String,
     pub day: SharedString,
     pub picked: bool,
@@ -60,6 +62,8 @@ pub struct ClipGrid {
     tiles: Vec<ClipTile>,
     /// Select is on: a click picks.
     selecting: bool,
+    /// How many older ones aren't shown.
+    older: usize,
     on: ClipHandler,
 }
 
@@ -69,8 +73,14 @@ impl ClipGrid {
             palette,
             tiles,
             selecting,
+            older: 0,
             on,
         }
+    }
+
+    pub fn older(mut self, n: usize) -> Self {
+        self.older = n;
+        self
     }
 }
 
@@ -86,6 +96,12 @@ impl RenderOnce for ClipGrid {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pal = self.palette;
         let width = theme::layout_width(window) - 2.0 * theme::PAGE_EDGE_PX;
+        let older = (self.older > 0).then(|| {
+            let on = self.on.clone();
+            Button::new("clip-older", format!("Show older ({})", self.older), pal)
+                .kind(ButtonKind::Quiet)
+                .on_click(move |_, w, cx| on(&ClipAction::Older, w, cx))
+        });
         let mut days: Vec<(SharedString, Vec<AnyElement>)> = Vec::new();
         for t in self.tiles {
             let day = t.day.clone();
@@ -114,6 +130,7 @@ impl RenderOnce for ClipGrid {
                     )
                     .child(grid(cells, TILE_MIN_W_PX, width, TILE_GAP_PX, false))
             }))
+            .children(older.map(|b| div().flex().justify_center().child(b)))
             // Room for the bar over the last row.
             .child(div().h(theme::r(64.0)))
     }
@@ -239,7 +256,7 @@ fn tile(
                 .rounded(theme::r_card())
                 .bg(pal.surface_hi)
                 .overflow_hidden()
-                .child(filled_picture(t.thumb, pal.shell, theme::CARD_PX, false))
+                .child(crate::pictures::clip(t.path))
                 .children(foot)
                 .child(crate::components::things::corners(
                     pal.shell,

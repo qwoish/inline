@@ -65,6 +65,9 @@ pub enum Change {
     EarlierAfter(u32),
     Motion(Motion),
     SidebarNames(bool),
+    LibraryKeys(bool),
+    /// Hides a place of the Library, by its key, or brings it back.
+    Hidden(String, bool),
     Theme {
         night: bool,
         name: Option<String>,
@@ -120,6 +123,9 @@ pub struct SettingsViewData {
     pub appearance: Appearance,
     pub ui_scale: f32,
     pub sidebar_names: bool,
+    pub library_keys: bool,
+    /// The Library's places: key, name, and whether it shows.
+    pub library: Vec<(String, SharedString, bool)>,
     pub motion: Motion,
     pub keep_days: u32,
     pub earlier_after_hours: u32,
@@ -446,7 +452,7 @@ fn off_on(
 /// A button that sends one change.
 fn change_button(
     id: impl Into<SharedString>,
-    label: &'static str,
+    label: impl Into<SharedString>,
     pal: Palette,
     on: Option<ChangeHandler>,
     change: Change,
@@ -1024,6 +1030,37 @@ impl RenderOnce for SettingsPage {
                     on.clone(),
                     Change::SidebarNames,
                 ),
+                "library_keys" => {
+                    let now = d.library_keys;
+                    choice(
+                        "set-library-keys",
+                        pal,
+                        &[("Names beside", false), ("Keys", true)],
+                        move |v| v == now,
+                        on.clone(),
+                        Change::LibraryKeys,
+                    )
+                }
+                "library_shown" => div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .gap(theme::s8())
+                    .children(d.library.iter().map(|(key, name, shown)| {
+                        change_button(
+                            format!("set-shown-{key}"),
+                            name.clone(),
+                            pal,
+                            on.clone(),
+                            Change::Hidden(key.clone(), *shown),
+                        )
+                        .kind(if *shown {
+                            ButtonKind::Default
+                        } else {
+                            ButtonKind::Quiet
+                        })
+                    }))
+                    .into_any_element(),
                 "motion" => {
                     let now = d.motion;
                     choice(
@@ -1332,24 +1369,20 @@ fn slot_of(setting: &str) -> Option<HotkeySlot> {
     HotkeySlot::ALL.into_iter().find(|s| s.setting() == setting)
 }
 
-/// The keys that work inside Inline's window (shell.rs `shell_key`), to look up.
-const WINDOW_KEYS: [(&str, &str); 7] = [
-    ("Go to anything", "Ctrl+K"),
-    ("Run a plugin", "Ctrl+P"),
-    ("New tab", "Ctrl+T"),
-    ("Close the tab", "Ctrl+W"),
-    ("Next tab", "Ctrl+Tab"),
-    ("Tab before", "Ctrl+Shift+Tab"),
-    ("Hide the sidebar's names", "Ctrl+\\"),
-];
-
 fn window_keys(pal: Palette, window: &mut Window) -> AnyElement {
     let line = theme::hairline(window);
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .children(WINDOW_KEYS.iter().enumerate().map(|(i, (what, key))| {
+    let mut rows: Vec<AnyElement> = Vec::new();
+    let mut part = |name: Option<&'static str>, keys: Vec<(&'static str, &'static str)>| {
+        rows.extend(name.map(|n| {
+            div()
+                .pt(theme::s24())
+                .pb(theme::s4())
+                .text_token(theme::SMALL_STRONG)
+                .text_color(pal.muted)
+                .child(n)
+                .into_any_element()
+        }));
+        rows.extend(keys.into_iter().enumerate().map(|(i, (what, key))| {
             div()
                 .w_full()
                 .py(theme::s8())
@@ -1358,9 +1391,26 @@ fn window_keys(pal: Palette, window: &mut Window) -> AnyElement {
                 .gap(theme::s16())
                 .text_token(theme::SMALL_MEDIUM)
                 .when(i > 0, |el| el.border_t(line).border_color(pal.line))
-                .child(div().text_color(pal.text).child(*what))
-                .child(div().text_color(pal.muted).child(*key))
-        }))
+                .child(div().text_color(pal.text).child(what))
+                .child(div().flex_none().text_color(pal.muted).child(key))
+                .into_any_element()
+        }));
+    };
+    part(
+        None,
+        crate::window_keys::WINDOW
+            .iter()
+            .map(|l| (l.words, l.shown))
+            .collect(),
+    );
+    for (page, keys) in crate::window_keys::on_pages() {
+        part(Some(page), keys);
+    }
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .children(rows)
         .into_any_element()
 }
 

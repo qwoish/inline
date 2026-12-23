@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement, IntoElement, ObjectFit,
     ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, StyledImage,
-    Window, div, img, prelude::FluentBuilder, svg,
+    Window, div, prelude::FluentBuilder, svg,
 };
 
 use crate::assets;
@@ -388,7 +388,7 @@ impl RenderOnce for Cover {
                                 .overflow_hidden()
                                 .rounded(theme::r_card())
                                 .child(
-                                    img(path)
+                                    crate::pictures::small(path)
                                         .absolute()
                                         .inset_0()
                                         .size_full()

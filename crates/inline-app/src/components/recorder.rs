@@ -6,9 +6,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, Hsla, ImageSource, InteractiveElement, IntoElement,
-    ObjectFit, ParentElement, RenderImage, RenderOnce, SharedString, StatefulInteractiveElement,
-    Styled, StyledImage, Window, div, img, prelude::FluentBuilder, svg,
+    AnyElement, App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, ObjectFit,
+    ParentElement, RenderImage, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage, Window, div, prelude::FluentBuilder, svg,
 };
 use inline_core::{COUNTDOWNS, FRAME_RATES, PickedApp, RecordingChoices};
 use inline_ui::{assets, brands};
@@ -402,7 +402,7 @@ impl RenderOnce for RecorderPage {
             .map(|el| match (&look.no_picture, &look.picture) {
                 (Some(why), _) => el.child(note(why.clone(), pal.muted)),
                 (None, Some((picture, _))) => el.child(
-                    img(ImageSource::Render(picture.clone()))
+                    crate::pictures::decoded(picture.clone())
                         .size_full()
                         .rounded(theme::r_panel())
                         .object_fit(ObjectFit::Fill),

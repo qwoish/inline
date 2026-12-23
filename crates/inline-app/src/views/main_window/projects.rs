@@ -2,13 +2,35 @@ use std::path::PathBuf;
 
 use gpui::{AnyElement, AppContext, Context, IntoElement, PathPromptOptions, SharedString, Window};
 use gpui_component::input::InputState;
-use inline_core::{Project, ProjectDraft, ProjectEdit, ProjectRepository};
+use inline_core::{Project, ProjectDraft, ProjectEdit, ProjectFacts, ProjectRepository};
 
 use super::{ActivePage, MainWindow};
 use crate::components::saved::{
-    saved_actions, saved_button, saved_error, saved_heading, saved_input, saved_surface, saved_text,
+    saved_actions, saved_button, saved_error, saved_heading, saved_input, saved_multiline,
+    saved_surface, saved_text,
 };
 use crate::components::{Button, ButtonKind, PageHeader, back_link};
+
+type Fact = fn(&mut ProjectFacts) -> &mut String;
+
+/// What agents are told besides the name: its label, what stands in an empty field, and where
+/// it goes.
+const FACTS: [(&str, &str, Fact); 6] = [
+    ("For agents", "What every agent should know here", |f| {
+        &mut f.notes
+    }),
+    (
+        "Test command",
+        "What proves a change, such as npm test",
+        |f| &mut f.tests,
+    ),
+    ("Big files", "Where large files and test output go", |f| {
+        &mut f.data
+    }),
+    ("Account", "The account it's pushed as", |f| &mut f.account),
+    ("Commit name", "As in Git", |f| &mut f.commit_name),
+    ("Commit email", "As in Git", |f| &mut f.commit_email),
+];
 
 enum ProjectSource {
     New(Box<ProjectDraft>),
@@ -19,6 +41,8 @@ pub(super) struct ProjectEditor {
     source: ProjectSource,
     title: gpui::Entity<InputState>,
     purpose: gpui::Entity<InputState>,
+    /// The rest of the file, in the order of `FACTS`.
+    facts: Vec<gpui::Entity<InputState>>,
     folders: Vec<PathBuf>,
     profiles: Vec<String>,
     repositories: Vec<ProjectRepository>,
@@ -26,7 +50,86 @@ pub(super) struct ProjectEditor {
     conflict: bool,
 }
 
+/// What a toast's Undo carries when it brings a hidden box back.
+const BOX: &str = "box-show:";
+
 impl MainWindow {
+    /// The boxes hidden on this project's page, and what each said when it was.
+    pub(super) fn boxes_hidden(&self, project: &str) -> Vec<(String, String)> {
+        let start = format!("{project}/");
+        self.settings
+            .boxes_hidden
+            .iter()
+            .filter_map(|(k, says)| Some((k.strip_prefix(&start)?.to_string(), says.clone())))
+            .collect()
+    }
+
+    /// What waits for you, without what you hid on a project's page.
+    pub(super) fn needs_shown(&self) -> Vec<crate::needs::NeedItem> {
+        self.home
+            .needs
+            .iter()
+            .filter(|n| {
+                let crate::needs::NeedTarget::Account(name) = &n.target else {
+                    return true;
+                };
+                let Some(says) = self.settings.boxes_hidden.get(&format!("{name}/account")) else {
+                    return true;
+                };
+                let title = self
+                    .projects_cache
+                    .iter()
+                    .find(|p| p.name == *name)
+                    .map_or_else(|| name.clone(), |p| p.title());
+                let first = says.lines().next().unwrap_or_default();
+                crate::needs::account_sentence(&title, first) != n.sentence
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Hides a box until it says something else.
+    pub(super) fn hide_box(
+        &mut self,
+        project: &str,
+        name: &str,
+        says: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let key = format!("{project}/{name}");
+        self.settings
+            .boxes_hidden
+            .insert(key.clone(), says.to_string());
+        self.keep_tabs();
+        self.push_toast(
+            "Hidden. It's back when it has something else to say.".into(),
+            Some("Undo".into()),
+            Some(format!("{BOX}{key}")),
+            cx,
+        );
+    }
+
+    /// Whether this toast's Undo brings a hidden box back.
+    pub(super) fn unhide_box(&mut self, op: &str, cx: &mut Context<Self>) -> bool {
+        let Some(key) = op.strip_prefix(BOX) else {
+            return false;
+        };
+        self.settings.boxes_hidden.remove(key);
+        self.keep_tabs();
+        cx.notify();
+        true
+    }
+
+    /// Brings back every box hidden on this project's page.
+    pub(super) fn unhide_boxes(&mut self, project: &str, cx: &mut Context<Self>) {
+        let start = format!("{project}/");
+        self.settings
+            .boxes_hidden
+            .retain(|k, _| !k.starts_with(&start));
+        self.keep_tabs();
+        cx.notify();
+    }
+
     pub(super) fn browse_project_folders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.file_picker_allowed || self.project_browse_pending {
             return;
@@ -131,7 +234,13 @@ impl MainWindow {
                     title: project.title(),
                     purpose: project.purpose().unwrap_or_default(),
                     folders: project.folders().into_iter().map(PathBuf::from).collect(),
-                    profiles: project.profiles(),
+                    // One that was deleted since isn't offered, and goes when this is saved.
+                    profiles: project
+                        .profiles()
+                        .into_iter()
+                        .filter(|p| self.vault.profile_exists(p))
+                        .collect(),
+                    facts: Some(project.facts()),
                 };
                 self.project_editor = Some(ProjectEditor::new(
                     ProjectSource::Existing(project),
@@ -194,6 +303,7 @@ impl MainWindow {
             purpose: editor.purpose.read(cx).value().to_string(),
             folders: editor.folders.clone(),
             profiles: editor.profiles.clone(),
+            facts: Some(editor.facts_typed(cx)),
         };
         let result = match &editor.source {
             ProjectSource::New(draft) => self.vault.create_project(draft, input),
@@ -306,6 +416,10 @@ impl MainWindow {
                 content.push(saved_text(summary, pal));
             }
         }
+        for (i, (label, _, _)) in FACTS.iter().enumerate() {
+            let field = if i == 0 { saved_multiline } else { saved_input };
+            content.push(field(label, &editor.facts[i], pal));
+        }
         content.push(saved_heading("Associated profiles", pal));
         let entries = self
             .page
@@ -368,6 +482,18 @@ impl MainWindow {
                 ),
             );
         }
+        if let ProjectSource::Existing(project) = &editor.source {
+            let name = project.name.clone();
+            actions.push(
+                Button::new("delete-project", "Delete project", pal)
+                    .keyboard()
+                    .kind(ButtonKind::Quiet)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.delete_project(&name, window, cx)
+                    }))
+                    .into_any_element(),
+            );
+        }
         content.push(saved_actions(actions));
         Some(saved_surface(pal, content))
     }
@@ -382,6 +508,14 @@ fn append_unique<T: PartialEq>(values: &mut Vec<T>, next: Vec<T>) {
 }
 
 impl ProjectEditor {
+    fn facts_typed(&self, cx: &gpui::App) -> ProjectFacts {
+        let mut facts = ProjectFacts::default();
+        for ((_, _, put), input) in FACTS.iter().zip(&self.facts) {
+            *put(&mut facts) = input.read(cx).value().to_string();
+        }
+        facts
+    }
+
     fn new(
         source: ProjectSource,
         defaults: ProjectEdit,
@@ -399,8 +533,31 @@ impl ProjectEditor {
             state.set_value(defaults.purpose, window, cx);
             state
         });
+        // A new one has what its folder says already.
+        let mut said = defaults.facts.unwrap_or_else(|| match &source {
+            ProjectSource::New(draft) => draft.facts(),
+            ProjectSource::Existing(project) => project.facts(),
+        });
+        let facts = FACTS
+            .iter()
+            .enumerate()
+            .map(|(i, (_, hint, of))| {
+                let value = std::mem::take(of(&mut said));
+                cx.new(|cx| {
+                    let state = InputState::new(window, cx).placeholder(*hint);
+                    let mut state = if i == 0 {
+                        state.auto_grow(3, 12)
+                    } else {
+                        state
+                    };
+                    state.set_value(value, window, cx);
+                    state
+                })
+            })
+            .collect();
         Self {
             source,
+            facts,
             title,
             purpose,
             folders: defaults.folders,

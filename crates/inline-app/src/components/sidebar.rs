@@ -1,7 +1,7 @@
 //! The sidebar: one column for getting anywhere. Home at the top, then your
 //! projects and profiles, each by its own picture and name, then the library of things
 //! that belong to no one place (Knock, notes, saved things, boards, plugins) as keys with
-//! their icons, three beside each other, and Settings at the foot.
+//! their icons, two beside each other, and Settings at the foot.
 //!
 //! That's how it starts. Hold a row or a heading and drag it to put it anywhere; a
 //! right-click bookmarks it, which takes it to the top of its group, or hides it (side.rs has
@@ -24,7 +24,7 @@ use gpui::{
 
 use crate::assets;
 use crate::components::side_cover::{self as cover, Cover};
-use crate::components::side_motion::{self as moves, Landing, SideMotion};
+use crate::components::side_motion::{self as moves, Landing, SideMotion, Tiles};
 use crate::components::{
     Button, ClickHandler, icon_button, keyboard_target, motion, raised, sunk, tooltip_view,
 };
@@ -119,9 +119,20 @@ const TILE_ICON_PX: f32 = 19.0;
 const TILE_LINE_PX: f32 = 15.0;
 const TILE_PAD_PX: f32 = 2.0;
 
-/// How wide one of the library's keys is in a sidebar this wide.
-pub fn tile_px(width: f32) -> f32 {
-    moves::tile_width(width - SIDE_PAD_L - SIDE_PAD_R)
+/// One of the library's places with its name beside its icon.
+const BESIDE_PAD: f32 = 5.0;
+/// A long name may come this near the right edge.
+const BESIDE_END: f32 = 4.0;
+const BESIDE_GAP: f32 = 6.0;
+const BESIDE_ICON: f32 = 13.0;
+const BESIDE_SQUARE: f32 = 20.0;
+const BESIDE_MARK: f32 = 9.0;
+
+/// How the library stands in a sidebar this wide: as keys, or as names beside their icons.
+pub fn tiles_in(width: f32, keys: bool) -> Tiles {
+    // Beside their names they end as far from the edge as they begin.
+    let right = if keys { SIDE_PAD_R } else { SIDE_PAD_L };
+    Tiles::new(keys, width - SIDE_PAD_L - right)
 }
 
 /// How wide the sidebar is, in design px: its own width with names, or the narrow one.
@@ -227,6 +238,8 @@ pub struct SideDrag {
     wide: bool,
     /// One of the library's keys, which goes anywhere, not only up and down.
     tile: bool,
+    /// Its icon is over its name.
+    keys: bool,
     indent: f32,
     bookmarked: bool,
     names: bool,
@@ -273,9 +286,13 @@ impl Render for SideGhost {
         if d.tile
             && let Some(Lead::Icon(icon)) = d.lead
         {
-            return div().child(
+            let face = if d.keys {
                 tile_face(div(), icon, &d.title, pal.text, d.width)
-                    .w(theme::r(d.width))
+            } else {
+                beside_face(div(), icon, &d.title, pal.text, pal)
+            };
+            return div().child(
+                face.w(theme::r(d.width))
                     .h(theme::r(d.tall))
                     .bg(pal.control)
                     .shadow(pal.shadow_lifted(window)),
@@ -356,6 +373,40 @@ where
                 .w(theme::r(width - 2.0 * TILE_PAD_PX))
                 .text_center()
                 .line_clamp(2)
+                .child(SharedString::from(title.to_string())),
+        )
+}
+
+/// An icon in its raised square with the name beside it.
+fn beside_face<E>(el: E, icon: &'static str, title: &str, ink: gpui::Hsla, pal: Palette) -> E
+where
+    E: Styled + ParentElement,
+{
+    el.pl(theme::r(BESIDE_PAD))
+        .pr(theme::r(BESIDE_END))
+        .flex()
+        .items_center()
+        .gap(theme::r(BESIDE_GAP))
+        .rounded(theme::r_ctl())
+        .text_token(theme::SMALL_MEDIUM)
+        .text_color(ink)
+        .child(
+            div()
+                .flex_shrink_0()
+                .size(theme::r(BESIDE_SQUARE))
+                .rounded(theme::r(BESIDE_SQUARE * 0.27))
+                .border(theme::r(1.0))
+                .border_color(pal.line)
+                .bg(pal.surface_hi)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(svg().path(icon).size(theme::r(BESIDE_ICON)).text_color(ink)),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .whitespace_nowrap()
                 .child(SharedString::from(title.to_string())),
         )
 }
@@ -449,6 +500,8 @@ pub struct Sidebar {
     names: bool,
     /// Design px with its names showing.
     width: f32,
+    /// The library as keys, an icon over each name.
+    library_keys: bool,
     settings_open: bool,
     menu_open: bool,
     groups: Vec<SideGroup>,
@@ -476,6 +529,7 @@ impl Sidebar {
             here,
             names: true,
             width: theme::LIST_PX,
+            library_keys: false,
             settings_open: false,
             menu_open: false,
             groups: Vec::new(),
@@ -514,6 +568,15 @@ impl Sidebar {
     }
 
     /// A right-click menu is up: a name over a key would cover it.
+    pub fn library_keys(mut self, on: bool) -> Self {
+        self.library_keys = on;
+        self
+    }
+
+    fn library(&self) -> Tiles {
+        tiles_in(self.width, self.library_keys)
+    }
+
     pub fn menu_open(mut self, open: bool) -> Self {
         self.menu_open = open;
         self
@@ -662,8 +725,10 @@ impl Sidebar {
 
     /// A row with its name, or a key without it, as the names are now.
     fn entry(&self, e: Entry, window: &mut Window, cx: &mut App) -> gpui::Stateful<gpui::Div> {
-        if e.tile {
+        if e.tile && self.library_keys {
             self.tile(e, window, cx)
+        } else if e.tile {
+            self.beside(e, window, cx)
         } else if self.names {
             self.row(e, window, cx)
         } else {
@@ -681,7 +746,7 @@ impl Sidebar {
         let id = ElementId::Name(e.id.into());
         let (h, on_hover) = motion::hover(id.clone(), window, cx);
         let h = if self.holding() { 0.0 } else { h };
-        let width = tile_px(self.width);
+        let width = self.library().width;
         let title = if e.title.trim().contains(' ') {
             e.title
         } else {
@@ -700,6 +765,7 @@ impl Sidebar {
             tall: e.tall,
             wide: false,
             tile: true,
+            keys: true,
             indent: 0.0,
             bookmarked: e.bookmarked,
             names: true,
@@ -738,6 +804,68 @@ impl Sidebar {
             .shadow(pal.shadow_under_key(window))
     }
 
+    /// One of the library's places: its icon in a raised square, like a place's letter, and its
+    /// name beside it. Two stand beside each other.
+    fn beside(&self, e: Entry, window: &mut Window, cx: &mut App) -> gpui::Stateful<gpui::Div> {
+        let pal = self.palette;
+        let id = ElementId::Name(e.id.into());
+        let (h, on_hover) = motion::hover(id.clone(), window, cx);
+        let h = if self.holding() { 0.0 } else { h };
+        let width = self.library().width;
+        let icon = match &e.lead {
+            Lead::Icon(path) => *path,
+            _ => assets::TOOLS,
+        };
+        let taken = BESIDE_PAD + BESIDE_END + BESIDE_SQUARE + BESIDE_GAP + 1.0;
+        // The name comes first: a bookmark only shows where there's room left for it.
+        let fits = theme::text_width(&e.title, theme::SMALL_MEDIUM, window)
+            <= width - taken - BESIDE_MARK - 7.0;
+        let marked = e.faint || (e.bookmarked && fits);
+        let taken = taken + if marked { BESIDE_MARK + 7.0 } else { 0.0 };
+        let title = theme::cut_to(&e.title, theme::SMALL_MEDIUM, width - taken, window);
+        let ink = if e.on {
+            pal.text
+        } else {
+            theme::mix(pal.ink, pal.text, h)
+        };
+        let drag = SideDrag {
+            key: e.key,
+            title: title.clone().into(),
+            lead: Some(e.lead),
+            tall: e.tall,
+            wide: false,
+            tile: true,
+            keys: false,
+            indent: 0.0,
+            bookmarked: e.bookmarked,
+            names: true,
+            width,
+            palette: pal,
+        };
+        let el = beside_face(div().id(id), icon, &title, ink, pal);
+        let el = keyboard_target(el, pal, window)
+            .size_full()
+            .cursor_pointer()
+            .on_hover(on_hover)
+            .when(!e.on, |el| {
+                el.bg(theme::mix(pal.surface_hi.opacity(0.0), pal.surface_hi, h))
+            })
+            .when(marked, |el| {
+                let mark = if e.faint {
+                    assets::HIDE
+                } else {
+                    assets::BOOKMARK_FULL
+                };
+                let mark = small_mark(mark, theme::mix(pal.muted, pal.text, h));
+                el.child(div().flex_1())
+                    .pr(theme::r(BESIDE_PAD))
+                    .child(mark.size(theme::r(BESIDE_MARK)))
+            })
+            .when(e.faint, |el| el.opacity(FAINT + (1.0 - FAINT) * h));
+        let el = if e.faint { el } else { self.movable(el, drag) };
+        if e.on { raised(el, pal, window) } else { el }
+    }
+
     /// A block of the library's keys. While the group folds or opens, the ones that go fade
     /// and the ones that stay slide to where they'll be.
     #[allow(clippy::too_many_arguments)]
@@ -752,25 +880,19 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        let width = tile_px(self.width);
+        let shape = self.library();
+        let width = shape.width;
         let stays = |(_, shown, open): &(&SideRow, bool, f32)| *shown && *open > 0.999;
         let open = run.iter().filter(|r| !stays(r)).map(|r| r.2).next_back();
         let t = open.unwrap_or(1.0);
         let left = run.iter().filter(|r| stays(r)).count();
-        let spot = |n: usize| {
-            let (col, line) = moves::tile_at(n);
-            let across = col as f32 * (width + moves::TILE_GAP_PX);
-            (across, line as f32 * (moves::TILE_PX + moves::TILE_GAP_PX))
-        };
+        let spot = |n: usize| shape.spot(n);
         let between = |a: f32, b: f32| a + (b - a) * t;
         let mut block = div()
             .relative()
             .flex_shrink_0()
             .w_full()
-            .h(theme::r(between(
-                moves::tiles_tall(left),
-                moves::tiles_tall(run.len()),
-            )))
+            .h(theme::r(between(shape.block(left), shape.block(run.len()))))
             .when(t < 1.0, |el| el.overflow_hidden());
         let mut kept = 0;
         for (n, entry) in run.iter().enumerate() {
@@ -785,7 +907,7 @@ impl Sidebar {
                 (x, y) = (x + dx, y + dy);
             }
             let face = if held == Some(row.key.as_str()) {
-                self.gap(moves::TILE_PX, window)
+                self.gap(shape.tall, window)
             } else {
                 self.place_row(group, row, false, 0.0, window, cx)
             };
@@ -794,7 +916,7 @@ impl Sidebar {
                 .left(theme::r(x))
                 .top(theme::r(y))
                 .w(theme::r(width))
-                .h(theme::r(moves::TILE_PX))
+                .h(theme::r(shape.tall))
                 .when(!stays(entry), |el| el.opacity(t))
                 .child(face);
             // The one that was let go passes over the others on its way.
@@ -893,6 +1015,7 @@ impl Sidebar {
             tall,
             wide,
             tile: false,
+            keys: false,
             indent,
             bookmarked,
             names: true,
@@ -1091,6 +1214,7 @@ impl Sidebar {
                 tall: moves::HEAD_PX,
                 wide: false,
                 tile: false,
+                keys: false,
                 indent: 0.0,
                 bookmarked: false,
                 names: true,
@@ -1124,6 +1248,7 @@ impl Sidebar {
             tall,
             wide: false,
             tile: false,
+            keys: false,
             indent: 0.0,
             bookmarked,
             names: false,
@@ -1184,7 +1309,7 @@ impl Sidebar {
                 title: row.title.clone(),
                 depth: row.depth,
                 tall: if tile {
-                    moves::TILE_PX
+                    self.library().tall
                 } else {
                     moves::tall(row, self.names, wide)
                 },
@@ -1266,7 +1391,7 @@ impl RenderOnce for Sidebar {
         // Everything one frame further on its way to where it stands now.
         let held = self.moving.borrow().held().map(str::to_string);
         let held = held.as_deref();
-        let now = moves::spots(&groups, &self.folded, names, held, tile_px(self.width));
+        let now = moves::spots(&groups, &self.folded, names, held, &self.library());
         let off = self.moving.borrow_mut().step(&now, window, cx);
         let settling = self.moving.borrow().settling().map(str::to_string);
         let wide = moves::wide_px(&groups);

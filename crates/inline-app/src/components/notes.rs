@@ -8,7 +8,7 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, ElementId, InteractiveElement, IntoElement, ObjectFit,
     ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
-    StyledImage, Window, canvas, div, img, prelude::FluentBuilder,
+    StyledImage, Window, canvas, div, prelude::FluentBuilder,
 };
 
 use crate::components::needs_you::block_heading;
@@ -431,7 +431,7 @@ impl RenderOnce for DatedParts {
                         .tooltip(move |_, cx| tooltip_view("Open the full image", None, pal, cx))
                         .when_some(cb, |el, cb| el.on_click(move |_, w, cx| cb(&p, w, cx)))
                         .child(
-                            img(path)
+                            crate::pictures::show(path)
                                 .max_w(theme::screenshot_max_width())
                                 .max_h(theme::screenshot_max_height())
                                 .object_fit(ObjectFit::Contain),

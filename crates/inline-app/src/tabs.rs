@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 /// How many places a tab remembers behind it.
 const HISTORY: usize = 50;
 
+/// How many closed tabs can be opened again.
+const CLOSED: usize = 20;
+
 /// Which part of a profile is showing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ProfileView {
@@ -46,6 +49,8 @@ pub enum Address {
     /// A project, and whether what agents read is showing.
     Project(String, bool),
     Request(String),
+    /// What happened, what was deleted and what was declined.
+    History,
     Tools,
     Tool(String),
     /// A plugin with its own screen.
@@ -64,6 +69,7 @@ pub enum Kind {
     Profiles,
     Projects,
     Tools,
+    History,
     Settings,
 }
 
@@ -78,6 +84,7 @@ impl Kind {
             Kind::Profiles => "Profiles",
             Kind::Projects => "Projects",
             Kind::Tools => "Plugins",
+            Kind::History => "History",
             Kind::Settings => "Settings",
         }
     }
@@ -94,6 +101,7 @@ impl Address {
             Address::Profiles | Address::Profile(..) => Kind::Profiles,
             Address::Projects | Address::Project(..) => Kind::Projects,
             Address::Tools | Address::Tool(_) | Address::Plugin(_) => Kind::Tools,
+            Address::History => Kind::History,
             Address::Settings => Kind::Settings,
         }
     }
@@ -111,6 +119,7 @@ impl Address {
             | Address::Boards
             | Address::Board(_)
             | Address::Tools
+            | Address::History
             | Address::Tool(_)
             | Address::Plugin(_) => Some(self.to_string()),
             _ => None,
@@ -160,6 +169,7 @@ impl Address {
             "tools" => Address::Tools,
             "tool" => Address::Tool(named()?),
             "plugin" => Address::Plugin(named()?),
+            "history" => Address::History,
             "settings" => Address::Settings,
             _ => return None,
         })
@@ -197,6 +207,7 @@ impl fmt::Display for Address {
             Address::Tools => write!(f, "tools"),
             Address::Tool(id) => write!(f, "tool:{id}"),
             Address::Plugin(id) => write!(f, "plugin:{id}"),
+            Address::History => write!(f, "history"),
             Address::Settings => write!(f, "settings"),
         }
     }
@@ -235,6 +246,8 @@ pub struct KeptTab {
 pub struct Tabs {
     tabs: Vec<Tab>,
     current: usize,
+    /// Closed ones and where they stood, the last one last.
+    closed: Vec<(usize, Tab)>,
 }
 
 impl Default for Tabs {
@@ -242,6 +255,7 @@ impl Default for Tabs {
         Tabs {
             tabs: vec![Tab::new(Address::Home, "Home")],
             current: 0,
+            closed: Vec::new(),
         }
     }
 }
@@ -265,7 +279,11 @@ impl Tabs {
         if tabs.is_empty() {
             return Tabs::default();
         }
-        Tabs { tabs, current: at }
+        Tabs {
+            tabs,
+            current: at,
+            closed: Vec::new(),
+        }
     }
 
     pub fn keep(&self) -> Vec<KeptTab> {
@@ -361,9 +379,19 @@ impl Tabs {
         if i >= self.tabs.len() {
             return;
         }
-        self.tabs.remove(i);
+        let tab = self.tabs.remove(i);
+        self.closed.push((i, tab));
+        if self.closed.len() > CLOSED {
+            self.closed.remove(0);
+        }
+        self.settle(i);
+    }
+
+    /// After a tab went from `i`: the one in front stays in front, and there's always one.
+    fn settle(&mut self, i: usize) {
         if self.tabs.is_empty() {
-            *self = Tabs::default();
+            self.tabs = Tabs::default().tabs;
+            self.current = 0;
             return;
         }
         if self.current > i || self.current == self.tabs.len() {
@@ -373,9 +401,48 @@ impl Tabs {
 
     pub fn close_others(&mut self, i: usize) {
         if i < self.tabs.len() {
-            self.tabs = vec![self.tabs.swap_remove(i)];
+            let kept = self.tabs.remove(i);
+            for (n, tab) in std::mem::replace(&mut self.tabs, vec![kept])
+                .into_iter()
+                .enumerate()
+            {
+                self.closed.push((n + usize::from(n >= i), tab));
+            }
+            let extra = self.closed.len().saturating_sub(CLOSED);
+            self.closed.drain(..extra);
             self.current = 0;
         }
+    }
+
+    /// Opens the tab closed last again, with its way back, where it stood. One whose place is
+    /// open in another tab by now brings that one forward. `false` when none was closed.
+    pub fn reopen(&mut self) -> bool {
+        let Some((i, tab)) = self.closed.pop() else {
+            return false;
+        };
+        if let Some(there) = self.find(tab.here()) {
+            self.current = there;
+            return true;
+        }
+        let i = i.min(self.tabs.len());
+        self.tabs.insert(i, tab);
+        self.current = i;
+        true
+    }
+
+    /// Puts a tab in another place in the row. The one in front stays in front.
+    pub fn shift(&mut self, from: usize, to: usize) {
+        if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
+            return;
+        }
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.current = match self.current {
+            c if c == from => to,
+            c if from < c && c <= to => c - 1,
+            c if to <= c && c < from => c + 1,
+            c => c,
+        };
     }
 
     /// Goes back in the current tab, and says where to.
@@ -413,8 +480,18 @@ impl Tabs {
         }
     }
 
+    /// A place goes by another address now, such as a renamed recording.
+    pub fn moved(&mut self, from: &Address, to: &Address) {
+        for tab in &mut self.tabs {
+            for a in tab.history.iter_mut().filter(|a| a.same_place(from)) {
+                *a = to.clone();
+            }
+        }
+    }
+
     /// Takes a place that's gone, such as a removed note, out of every tab.
     pub fn forget(&mut self, address: &Address) {
+        self.closed.retain(|(_, t)| !t.here().same_place(address));
         for i in (0..self.tabs.len()).rev() {
             let tab = &mut self.tabs[i];
             let at = tab.at;
@@ -425,7 +502,8 @@ impl Tabs {
             let gone = tab.here().same_place(address);
             tab.history.retain(|a| !a.same_place(address));
             if tab.history.is_empty() {
-                self.close(i);
+                self.tabs.remove(i);
+                self.settle(i);
             } else {
                 tab.at = (at - before)
                     .saturating_sub(usize::from(gone))
@@ -445,6 +523,52 @@ mod tests {
 
     fn places(t: &Tabs) -> Vec<String> {
         t.all().iter().map(|t| t.here().to_string()).collect()
+    }
+
+    #[test]
+    fn closed_tabs_come_back_in_order_with_their_way_back() {
+        let mut t = Tabs::default();
+        t.open(note("a"), "A", true);
+        t.visit(note("b"));
+        t.open(Address::Saved, "Saved", false);
+        assert!(!t.reopen(), "nothing was closed yet");
+        t.close(1);
+        t.close(1);
+        assert_eq!(places(&t), ["home"]);
+        assert!(t.reopen());
+        assert_eq!(places(&t), ["home", "saved"]);
+        assert!(t.reopen());
+        assert_eq!(places(&t), ["home", "note:b", "saved"]);
+        assert_eq!(t.back(), Some(note("a")));
+        t.close_others(1);
+        assert_eq!(t.all().len(), 1);
+        assert!(t.reopen() && t.reopen());
+        assert_eq!(places(&t), ["home", "note:a", "saved"]);
+        // One that's gone doesn't come back, and closing the last leaves Home.
+        t.close(1);
+        t.forget(&note("a"));
+        assert!(!t.reopen());
+        t.close(0);
+        t.close(0);
+        assert_eq!(places(&t), ["home"]);
+        assert!(t.reopen());
+        assert_eq!(t.here(), &Address::Saved);
+    }
+
+    #[test]
+    fn a_dragged_tab_moves_and_the_one_in_front_stays_in_front() {
+        let mut t = Tabs::default();
+        for n in ["a", "b", "c"] {
+            t.open(note(n), n, false);
+        }
+        t.select(2);
+        t.shift(0, 3);
+        assert_eq!(places(&t), ["note:a", "note:b", "note:c", "home"]);
+        assert_eq!(t.here(), &note("b"));
+        t.shift(1, 0);
+        assert_eq!((t.current(), t.here()), (0, &note("b")));
+        t.shift(3, 9);
+        assert_eq!(t.all().len(), 4);
     }
 
     #[test]
@@ -472,6 +596,7 @@ mod tests {
             Address::Notes,
             note("01ABC"),
             Address::Saved,
+            Address::History,
             Address::Profile("ui/web".into(), ProfileView::Guide),
             Address::Profile("ui".into(), ProfileView::References),
             Address::Profile("ui".into(), ProfileView::Workflows),

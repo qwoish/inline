@@ -12,6 +12,7 @@ use inline_core::{ImageInput, NewSaved, Note, NotePart, Profile, Saved, SavedKin
 
 use super::clips::{clip_address, clip_file};
 use super::{ActivePage, MainWindow};
+use crate::components::find_bar::matches;
 use crate::components::saved::{
     SavedDetails, saved_actions, saved_button, saved_button_kind, saved_compact,
     saved_detail_title, saved_error, saved_muted, saved_pasted_preview, saved_picture, saved_row,
@@ -32,6 +33,8 @@ pub(super) struct SavedUi {
     pub index: usize,
     /// Only what's about this profile or project, by its name on the page.
     about: Option<String>,
+    /// Only what these words are in: typed after Ctrl+F.
+    pub words: String,
     selected: Option<String>,
     editor: Option<SavedEditor>,
     /// Forms put away with edits in them, kept until you go back to one or discard it.
@@ -266,6 +269,21 @@ fn covers_now(
             (place, PlaceCover { count, pictures })
         })
         .collect()
+}
+
+/// Everything a saved thing says, to find it by.
+fn all_words(e: &SavedEntryView) -> String {
+    let mut all = format!(
+        "{}\n{}\n{}",
+        e.note.title(),
+        e.about_heading.1,
+        e.note.saved_url().unwrap_or_default()
+    );
+    for p in &e.parts {
+        all.push('\n');
+        all.push_str(&p.text);
+    }
+    all
 }
 
 impl MainWindow {
@@ -512,15 +530,14 @@ impl MainWindow {
             self.home.saved = self.vault.saved_items();
             self.rebuild_saved_entries();
         }
-        for e in self.saved.entries.iter().take(WARM) {
-            if let (Some(t), Some(orig)) = (&e.thumb_path, &e.first_image)
-                && t != orig
-            {
-                let _ = cx.fetch_asset::<gpui::ImgResourceLoader>(&gpui::Resource::Path(
-                    t.as_path().into(),
-                ));
-            }
-        }
+        let small: Vec<PathBuf> = self
+            .saved
+            .entries
+            .iter()
+            .take(WARM)
+            .filter_map(|e| e.thumb_path.clone())
+            .collect();
+        crate::pictures::warm(small, cx);
     }
 
     pub(super) fn ensure_saved_thumbs(&mut self, cx: &mut Context<Self>) {
@@ -601,6 +618,7 @@ impl MainWindow {
                 _ => true,
             })
             .filter(|e| about.is_none_or(|a| &e.about_heading.1 == a))
+            .filter(|e| self.saved.words.is_empty() || matches(&self.saved.words, &all_words(e)))
             .collect();
         shown.sort_by(|a, b| b.note.id.cmp(&a.note.id));
         shown
@@ -615,6 +633,13 @@ impl MainWindow {
             0 if self.saved.about.is_none() => self.clip_tiles(),
             _ => Vec::new(),
         };
+        let clips: Vec<(u64, WallTile)> = clips
+            .into_iter()
+            .filter(|(_, t)| match &t.face {
+                TileFace::Picture { words, .. } => matches(&self.saved.words, words),
+                _ => true,
+            })
+            .collect();
         if clips.is_empty() {
             return saved.into_iter().map(saved_tile).collect();
         }
@@ -1212,7 +1237,9 @@ impl MainWindow {
         if tiles.is_empty() && self.saved.editor.is_none() {
             out.push(
                 at_the_edges(empty_state(
-                    if recordings {
+                    if !self.saved.words.is_empty() {
+                        "Nothing here has those words. Try fewer."
+                    } else if recordings {
                         "Nothing here yet. What you record with the Recorder shows up here."
                     } else {
                         "Nothing here yet. Drop a picture, paste a picture or a link with Ctrl+V, or use Add."

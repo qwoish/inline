@@ -21,9 +21,8 @@ use gpui::{
     AnyElement, AppContext, Bounds, Context, CursorStyle, DispatchPhase, Entity, EventEmitter,
     ExternalPaths, FontWeight, Hsla, InteractiveElement, IntoElement, Keystroke, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, Point, Render,
-    RenderImage, Resource, RetainAllImageCache, ScrollDelta, ScrollWheelEvent, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, canvas, div, img, point,
-    prelude::FluentBuilder, px, svg,
+    RenderImage, ScrollDelta, ScrollWheelEvent, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage, Subscription, Window, canvas, div, point, prelude::FluentBuilder, px, svg,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use inline_core::{
@@ -244,6 +243,7 @@ impl Tool {
         (Tool::Text, "Text", "T", assets::TOOL_TEXT),
     ];
 
+    /// The key that picks it, as Settings lists it.
     fn for_key(key: &str) -> Option<Tool> {
         Some(match key {
             "v" => Tool::Select,
@@ -257,6 +257,14 @@ impl Tool {
             _ => return None,
         })
     }
+}
+
+/// The tools and their keys, for Settings › Hotkeys.
+pub fn tool_keys() -> Vec<(&'static str, &'static str)> {
+    Tool::ALL
+        .iter()
+        .map(|(_, name, key, _)| (*name, *key))
+        .collect()
 }
 
 /// What the words being written belong to.
@@ -300,11 +308,23 @@ enum Undo {
     Marks { path: PathBuf, was: Vec<Mark> },
 }
 
+/// What a saved change is kept for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Keep {
+    /// Something new: Ctrl+Z takes it back, and what was undone before is gone for good.
+    Undo,
+    /// It was an undo: Ctrl+Shift+Z does it again.
+    Redo,
+    /// It was a redo: Ctrl+Z takes it back once more.
+    Again,
+    Nothing,
+}
+
 /// Edits waiting to be saved.
 struct Job {
     edits: Vec<BoardEdit>,
-    /// Keep their undo.
-    record: bool,
+    /// Where their undo goes.
+    record: Keep,
     /// Select what they make.
     select: bool,
 }
@@ -390,6 +410,7 @@ pub struct BoardView {
     queue: VecDeque<Job>,
     writing: bool,
     undo: Vec<Undo>,
+    redo: Vec<Undo>,
     /// Marks saved so far, and the newest one written: a save overtaken by a newer one skips
     /// its write, so the newest marks always win.
     marks_saved: u64,
@@ -399,7 +420,6 @@ pub struct BoardView {
     /// Arrow-key nudges wait a moment, then save as one edit.
     nudge: Option<(u64, Spots)>,
     nudges: u64,
-    images: Entity<RetainAllImageCache>,
     admitted: HashSet<PathBuf>,
     copies: HashMap<PathBuf, Copies>,
     copies_asked: HashSet<PathBuf>,
@@ -472,12 +492,12 @@ impl BoardView {
             queue: VecDeque::new(),
             writing: false,
             undo: Vec::new(),
+            redo: Vec::new(),
             marks_saved: 0,
             marks_written: Arc::default(),
             stale: false,
             nudge: None,
             nudges: 0,
-            images: RetainAllImageCache::new(cx),
             admitted: HashSet::new(),
             copies: HashMap::new(),
             copies_asked: HashSet::new(),
@@ -540,7 +560,6 @@ impl BoardView {
         if self.admitted.is_empty() && self.crops.is_empty() {
             return;
         }
-        self.images.update(cx, |c, cx| c.clear(window, cx));
         self.admitted.clear();
         for (_, cut) in self.crops.drain() {
             let _ = window.drop_image(cut);
@@ -568,7 +587,7 @@ impl BoardView {
         if self.hidden {
             self.hidden = false;
             // Pictures it let go of load again first; ones it kept show at once.
-            if self.admitted.is_empty() {
+            if !self.admitted.iter().any(|p| crate::pictures::ready(p)) {
                 self.reveal = Some(Reveal::now());
             }
             cx.notify();
@@ -725,18 +744,19 @@ impl BoardView {
 
     /// Saves edits after the ones already waiting. `record` keeps their undo.
     fn save(&mut self, edits: Vec<BoardEdit>, record: bool, cx: &mut Context<Self>) {
-        self.queue_job(edits, record, false, cx);
+        let keep = if record { Keep::Undo } else { Keep::Nothing };
+        self.queue_job(edits, keep, false, cx);
     }
 
     /// Saves edits that make something, and selects what they made.
     fn save_and_select(&mut self, edits: Vec<BoardEdit>, cx: &mut Context<Self>) {
-        self.queue_job(edits, true, true, cx);
+        self.queue_job(edits, Keep::Undo, true, cx);
     }
 
     fn queue_job(
         &mut self,
         edits: Vec<BoardEdit>,
-        record: bool,
+        record: Keep,
         select: bool,
         cx: &mut Context<Self>,
     ) {
@@ -788,14 +808,23 @@ impl BoardView {
     fn saved_job(
         &mut self,
         done: inline_core::Result<inline_core::BoardEdited>,
-        record: bool,
+        record: Keep,
         select: bool,
         cx: &mut Context<Self>,
     ) {
         match done {
             Ok(done) => {
-                if record && !done.undo.is_empty() {
-                    self.undo.push(Undo::Edits(done.undo));
+                if !done.undo.is_empty() {
+                    let back = Undo::Edits(done.undo);
+                    match record {
+                        Keep::Undo => {
+                            self.undo.push(back);
+                            self.redo.clear();
+                        }
+                        Keep::Redo => self.redo.push(back),
+                        Keep::Again => self.undo.push(back),
+                        Keep::Nothing => {}
+                    }
                 }
                 for s in done.skipped {
                     cx.emit(BoardEvent::Say(s));
@@ -843,14 +872,42 @@ impl BoardView {
     pub fn undo(&mut self, cx: &mut Context<Self>) {
         self.flush_nudge(cx);
         match self.undo.pop() {
-            Some(Undo::Edits(edits)) => {
-                self.optimistic(&edits);
-                self.save(edits, false, cx);
-            }
-            Some(Undo::Marks { path, was }) => self.save_marks(path, was, None, cx),
+            Some(step) => self.take_back(step, Keep::Redo, cx),
             None => cx.emit(BoardEvent::Say("Nothing to undo on this board.".into())),
         }
         cx.notify();
+    }
+
+    pub fn redo(&mut self, cx: &mut Context<Self>) {
+        self.flush_nudge(cx);
+        match self.redo.pop() {
+            Some(step) => self.take_back(step, Keep::Again, cx),
+            None => cx.emit(BoardEvent::Say("Nothing to redo on this board.".into())),
+        }
+        cx.notify();
+    }
+
+    fn take_back(&mut self, step: Undo, keep: Keep, cx: &mut Context<Self>) {
+        match step {
+            Undo::Edits(edits) => {
+                self.optimistic(&edits);
+                self.queue_job(edits, keep, false, cx);
+            }
+            Undo::Marks { path, was } => {
+                let now = crate::marks::of(&path)
+                    .map(|m| m.marks.clone())
+                    .unwrap_or_default();
+                let back = Undo::Marks {
+                    path: path.clone(),
+                    was: now,
+                };
+                match keep {
+                    Keep::Redo => self.redo.push(back),
+                    _ => self.undo.push(back),
+                }
+                self.save_marks(path, was, None, cx);
+            }
+        }
     }
 
     /// Shows edits that only move things before they're saved.
@@ -942,6 +999,66 @@ impl BoardView {
             },
         };
         self.moved = false;
+        cx.notify();
+    }
+
+    /// What matches these words, in reading order: words, names, sites, notes and frames.
+    pub fn find(&self, words: &str) -> Vec<String> {
+        let Some(b) = self.board.as_ref().filter(|_| !words.is_empty()) else {
+            return vec![];
+        };
+        let words: Vec<String> = words
+            .to_lowercase()
+            .split_whitespace()
+            .map(str::to_string)
+            .collect();
+        let mut found: Vec<&BoardNode> = b
+            .nodes
+            .iter()
+            .filter(|n| {
+                let mut all = n.text.clone();
+                if let Some(t) = n.item.as_ref().and_then(|i| self.things.get(i)) {
+                    all.push_str(&format!("\n{}\n{}", t.title, t.words));
+                }
+                let id = n.item.as_ref().or(n.preview.as_ref());
+                if let Some(e) = id.and_then(|i| self.excerpts.get(i)) {
+                    all.push_str(&format!("\n{e}"));
+                }
+                if let Some((name, under)) = n.preview.as_ref().and_then(|p| self.previews.get(p)) {
+                    all.push_str(&format!("\n{name}\n{under}"));
+                }
+                if let Some(u) = &n.url {
+                    all.push_str(&format!("\n{u}"));
+                }
+                let all = all.to_lowercase();
+                words.iter().all(|w| all.contains(w))
+            })
+            .collect();
+        found.sort_by_key(|n| (n.y, n.x));
+        found.into_iter().map(|n| n.id.clone()).collect()
+    }
+
+    /// Picks something and brings it to the middle, close enough to read.
+    pub fn show_node(&mut self, id: &str, window: &Window, cx: &mut Context<Self>) {
+        let Some(r) = self.board.as_ref().and_then(|b| b.node(id)).map(Rect::of) else {
+            return;
+        };
+        self.sel = vec![id.to_string()];
+        self.edge = None;
+        if let Some(b) = self.last {
+            let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+            let unit = unit_px(window);
+            let most = (w * 0.8 / (r.w.max(1.0) * unit)).min(h * 0.7 / (r.h.max(1.0) * unit));
+            let z = self.view.z.max(0.7).min(most).clamp(0.05, 4.0);
+            let (cx0, cy0) = r.centre();
+            let k = z * unit;
+            self.view = View {
+                x: w / 2.0 - cx0 * k,
+                y: h / 2.0 - cy0 * k,
+                z,
+            };
+            self.moved = true;
+        }
         cx.notify();
     }
 
@@ -1795,6 +1912,7 @@ impl BoardView {
                 path: path.clone(),
                 was,
             });
+            self.redo.clear();
         }
         let vault = self.vault.clone();
         self.marks_saved += 1;
@@ -1899,6 +2017,10 @@ impl BoardView {
         }
         if m.control && !m.alt && key == "z" && !m.shift {
             self.undo(cx);
+            return true;
+        }
+        if m.control && !m.alt && ((key == "z" && m.shift) || (key == "y" && !m.shift)) {
+            self.redo(cx);
             return true;
         }
         if m.control && !m.alt && !m.shift && key == "c" {
@@ -2268,7 +2390,11 @@ impl BoardView {
             .bg(self.pal.surface_hi);
         Some(match picture {
             Some(pic) => ghost
-                .child(img(pic).size_full().object_fit(ObjectFit::Cover))
+                .child(
+                    crate::pictures::show(pic)
+                        .size_full()
+                        .object_fit(ObjectFit::Cover),
+                )
                 .into_any_element(),
             None => ghost
                 .p(theme::r(10.0))
@@ -2432,13 +2558,12 @@ impl BoardView {
             // The nearest picture always gets in, however big.
             let full = used >= PICTURE_BUDGET;
             if !full && (admitted || loading < LOADING_AT_ONCE) {
-                let res = Resource::Path(path.as_path().into());
-                let got = self.images.update(cx, |c, cx| c.load(&res, window, cx));
+                let got = crate::pictures::load(&path, window, cx);
                 self.admitted.insert(path.clone());
                 touched.insert(path.clone());
                 match got {
                     Some(Ok(image)) => {
-                        used += decoded_bytes(&image);
+                        used += crate::pictures::decoded_bytes(&image);
                         ready.insert(path, image);
                         continue;
                     }
@@ -2457,30 +2582,20 @@ impl BoardView {
             if !had && loading >= LOADING_AT_ONCE {
                 continue;
             }
-            let res = Resource::Path(small.as_path().into());
-            let got = self.images.update(cx, |c, cx| c.load(&res, window, cx));
+            let got = crate::pictures::load(&small, window, cx);
             self.admitted.insert(small.clone());
             touched.insert(small.clone());
             match got {
                 Some(Ok(image)) => {
-                    used += decoded_bytes(&image);
+                    used += crate::pictures::decoded_bytes(&image);
                     ready.insert(path, image);
                 }
                 Some(Err(_)) => {}
                 None => loading += 1,
             }
         }
-        let gone: Vec<PathBuf> = self.admitted.difference(&touched).cloned().collect();
-        if !gone.is_empty() {
-            self.images.update(cx, |c, cx| {
-                for p in &gone {
-                    c.remove(&Resource::Path(p.as_path().into()), window, cx);
-                }
-            });
-            for p in gone {
-                self.admitted.remove(&p);
-            }
-        }
+        // What it no longer asks for goes by itself (`crate::pictures`).
+        self.admitted = touched;
         ready
     }
 }
@@ -2562,16 +2677,6 @@ fn crop(image: &RenderImage, cut: [u32; 4]) -> Option<RenderImage> {
     }
     let part = image::RgbaImage::from_raw(w as u32, h as u32, part)?;
     Some(RenderImage::new(vec![image::Frame::new(part)]))
-}
-
-/// What a decoded picture takes in memory, every frame of a GIF included.
-fn decoded_bytes(image: &RenderImage) -> usize {
-    (0..image.frame_count())
-        .map(|i| {
-            let s = image.size(i);
-            s.width.0.max(0) as usize * s.height.0.max(0) as usize * 4
-        })
-        .sum()
 }
 
 /// What a picture still loading will take: its copy's largest size, or a guess for an
@@ -2677,7 +2782,7 @@ impl BoardView {
                 let image = shown.get(&n.id).and_then(|p| pictures.get(p)).cloned();
                 let body = match image {
                     // An id lets GPUI keep a GIF's place in its frames, so it plays.
-                    Some(image) => img(image)
+                    Some(image) => crate::pictures::decoded(image)
                         .id(SharedString::from(format!("board-picture-{}", n.id)))
                         .size_full()
                         .object_fit(ObjectFit::Cover)
@@ -3800,7 +3905,7 @@ impl BoardView {
                 .cursor_pointer()
                 .when_some(picture, |el, p| {
                     el.child(
-                        img(p)
+                        crate::pictures::show(p)
                             .w_full()
                             .h(theme::r(104.0))
                             .rounded(theme::r(8.0))
@@ -3985,7 +4090,7 @@ mod tests {
         // Our save comes back, with the board as it was when we wrote.
         view.update(cx, |b, cx| {
             b.writing = false;
-            b.saved_job(ours, true, false, cx);
+            b.saved_job(ours, Keep::Undo, false, cx);
             b.pump(cx);
         });
         cx.run_until_parked();
