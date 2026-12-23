@@ -5175,6 +5175,8 @@ impl Render for MainWindow {
         let page_list = self.render_page_list(window, cx);
 
         let frame = PageFrame::new(self.scroll_handle.clone());
+        // A plugin's page that takes the whole window and scrolls inside.
+        let mut filled = None;
         let content = match &self.active_page {
             ActivePage::Board(_) => frame,
             ActivePage::Boards => frame
@@ -5266,7 +5268,12 @@ impl Render for MainWindow {
                     .tier2
                     .iter()
                     .find(|r| r.info().id == plugin_id.as_str());
+                let fills = running.is_some_and(|r| r.fills());
                 match running.map(|r| (r.info().name, r.wide(), r.page(window, cx))) {
+                    Some((_, _, Ok(page))) if fills => {
+                        filled = Some(page);
+                        frame
+                    }
                     Some((_, false, Ok(page))) => frame.child(page),
                     Some((_, true, Ok(page))) => frame.wide().child(
                         div()
@@ -5365,6 +5372,13 @@ impl Render for MainWindow {
                 .w_full()
                 .flex()
                 .child(self.render_note_page(window, cx))
+                .into_any_element()
+        } else if let Some(page) = filled {
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(page)
                 .into_any_element()
         } else if matches!(self.active_page, ActivePage::Recording(_)) {
             // As big as the window lets it: nothing here scrolls.

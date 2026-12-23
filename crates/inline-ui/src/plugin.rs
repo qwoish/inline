@@ -59,6 +59,10 @@ pub trait Plugin: Sized + 'static {
     fn wide() -> bool {
         false
     }
+    /// Whether its page takes what's left of the window and scrolls by itself, inside.
+    fn fills() -> bool {
+        false
+    }
     /// What stands over the whole window, such as a box to fill in. While it does, the window's
     /// own keys rest and Esc calls [`Plugin::close_over`].
     fn over(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -135,6 +139,7 @@ pub trait Running {
     fn key(&self, key: &str, cx: &mut App) -> bool;
     fn find(&self, words: &str, cx: &mut App) -> Option<usize>;
     fn wide(&self) -> bool;
+    fn fills(&self) -> bool;
     fn dropped(&self, files: &[PathBuf], cx: &mut App) -> bool;
     fn unsaved(&self, cx: &App) -> Option<String>;
     /// Calls `f` whenever the plugin redraws (`cx.notify()`), so the host redraws with it.
@@ -232,6 +237,10 @@ impl<P: Plugin> Running for Started<P> {
 
     fn wide(&self) -> bool {
         P::wide()
+    }
+
+    fn fills(&self) -> bool {
+        P::fills()
     }
 
     fn dropped(&self, files: &[PathBuf], cx: &mut App) -> bool {

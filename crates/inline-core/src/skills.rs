@@ -38,8 +38,8 @@ const PLACES: [(&str, &[&str]); 7] = [
 const GROUPS: [(&str, &str); 10] = [
     (
         "Design",
-        "design* ui ux hig interface* layout* typography landing canvas palette hallmark \
-         impeccable minimalist accessibility a11y wcag figma visual*",
+        "design redesign* ui ux hig interface* layout* typography landing canvas palette hallmark \
+         impeccable accessibility a11y wcag figma visual*",
     ),
     (
         "Video and motion",
@@ -52,14 +52,14 @@ const GROUPS: [(&str, &str); 10] = [
     ),
     (
         "Code",
-        "code* codebase engineer* senior api database* sql tdd test* testing git monorepo pr \
+        "code* codebase coding minimalist engineer* senior api database* sql tdd test* testing git monorepo pr \
          review* debug* dependency migration refactor* performance ci cd security pentest \
          changelog* release* saas* stripe browser* playwright* frontend backend fullstack rag ml \
          tech stack architect* incident* runbook* secrets env worktree coverage bug*",
     ),
     (
         "Agents and prompts",
-        "agent* prompt* skill* mcp llm* claude cursor* hook* rule* subagent* memory zenflow* zen \
+        "agent* prompt* skill* grill* mcp llm* claude cursor* hook* rule* subagent* memory zenflow* zen \
          fable* karpathy context loop goal autopilot orchestrat* handoff self eval* workflow*",
     ),
     (
@@ -87,10 +87,21 @@ const GROUPS: [(&str, &str); 10] = [
         "business* advisor* ceo cfo cto coo cmo cro* chro cpo ciso caio cdo cco gc vpe board* \
          founder* executive* sales revenue* finance financial pricing* deal* commercial* product* \
          company customer* strateg* c-level level meeting* roadmap* scrum jira* confluence* \
-         atlassian* procurement* vendor* rfp* contract* market okr* org culture* partnership* \
+         atlassian* procurement* vendor* rfp* contract* market okr* org inbox* experiment* culture* partnership* \
          hiring interview* grants operations ops",
     ),
 ];
+
+/// Their names, in the order they're shown.
+pub const SKILL_GROUPS: [&str; 10] = {
+    let mut out = [""; 10];
+    let mut i = 0;
+    while i < 10 {
+        out[i] = GROUPS[i].0;
+        i += 1;
+    }
+    out
+};
 
 /// Where a skill nothing says anything about goes.
 pub const UNSORTED: &str = "Unsorted";
@@ -129,6 +140,19 @@ impl Skill {
         at.unwrap_or_default()
     }
 
+    /// What its file says, without the head tools read.
+    pub fn body(&self) -> Result<String> {
+        let path = self.file();
+        let bytes = fs::read(&path).map_err(|e| Error::io(path.display(), e))?;
+        let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
+        let text = text.trim_start_matches('\u{feff}');
+        let body = text
+            .strip_prefix("---\n")
+            .and_then(|t| t.split_once("\n---"))
+            .map_or(text, |(_, rest)| rest.trim_start_matches('-'));
+        Ok(body.trim().to_string())
+    }
+
     /// The tools that have it without being told.
     pub fn read_by(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
@@ -140,22 +164,78 @@ impl Skill {
         out
     }
 
-    /// How well it answers what was typed: more is better, nothing when a word is missing.
-    pub fn fits(&self, typed: &str) -> Option<usize> {
+    /// How much each of these words says about it: most in its name, nothing when it isn't
+    /// there. A word counts where one starts with it, so `ui` doesn't find `build`.
+    fn answers(&self, words: &[String]) -> Vec<f32> {
         let name = self.name.to_lowercase();
         let rest = format!("{} {} {}", self.says, self.group, self.note).to_lowercase();
-        let mut score = 0;
-        for w in typed.to_lowercase().split_whitespace() {
-            score += match () {
-                _ if name == w => 8,
-                _ if name.starts_with(w) => 5,
-                _ if name.contains(w) => 4,
-                _ if rest.contains(w) => 1,
-                _ => return None,
-            };
-        }
-        Some(score)
+        let starts = |text: &str, w: &str| {
+            text.split(|c: char| !c.is_alphanumeric())
+                .any(|t| t.starts_with(w))
+        };
+        let of = |w: &String| match () {
+            _ if name == *w => 5.0,
+            _ if starts(&name, w) || (w.len() > 3 && name.contains(w.as_str())) => 3.0,
+            _ if starts(&rest, w) => 1.0,
+            _ => 0.0,
+        };
+        words.iter().map(of).collect()
     }
+}
+
+/// Words people type around what they mean.
+const FILLER: &str = "a an and are be better can check create do for from get give good help how i in is \
+                      it look looks make me more my need of on or please some something that the \
+                      this to use want when with";
+
+/// The skills that answer what was typed, best first, by their place in `all`. Those with
+/// every word; when none has them all, the closest, where a rare word says more than one that
+/// half of them have. Nothing typed is them all.
+pub fn find_skills(all: &[Skill], typed: &str) -> Vec<usize> {
+    let typed = typed.to_lowercase();
+    let mut words: Vec<String> = typed
+        .split(|c: char| !(c.is_alphanumeric() || c == '-'))
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect();
+    if words
+        .iter()
+        .any(|w| !FILLER.split_whitespace().any(|f| f == w))
+    {
+        words.retain(|w| !FILLER.split_whitespace().any(|f| f == w));
+    }
+    // `videos` is after `video` too.
+    for w in &mut words {
+        if w.len() > 4 && w.ends_with('s') && !w.ends_with("ss") {
+            w.pop();
+        }
+    }
+    if words.is_empty() {
+        return (0..all.len()).collect();
+    }
+    let hits: Vec<Vec<f32>> = all.iter().map(|s| s.answers(&words)).collect();
+    let weight = |w: usize| {
+        let with = hits.iter().filter(|h| h[w] > 0.0).count();
+        (all.len() as f32 / with.max(1) as f32).ln() + 0.1
+    };
+    let weights: Vec<f32> = (0..words.len()).map(weight).collect();
+    let every = |h: &Vec<f32>| h.iter().all(|x| *x > 0.0);
+    let some_have_every = hits.iter().any(every);
+    let mut found: Vec<(usize, f32)> = hits
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| !some_have_every || every(h))
+        .map(|(i, h)| {
+            let score: f32 = h.iter().zip(&weights).map(|(x, w)| x * w).sum();
+            // One you linked yourself is likelier the one you mean.
+            let yours = if all[i].profiles.is_empty() { 1.0 } else { 2.0 };
+            (i, score * yours)
+        })
+        .collect();
+    let best = found.iter().map(|f| f.1).fold(0.0, f32::max);
+    found.retain(|f| f.1 > 0.0 && (some_have_every || f.1 >= best * 0.4));
+    found.sort_by(|a, b| b.1.total_cmp(&a.1));
+    found.into_iter().map(|f| f.0).collect()
 }
 
 /// What to change about a skill. What's `None` stays.
@@ -528,7 +608,9 @@ mod tests {
         assert_eq!((s.places.len(), s.differs, s.sorted), (2, true, false));
         assert!(s.says.starts_with("Checks a zq"));
         assert!(mine.iter().any(|s| s.name == "zq-other"));
-        assert!(s.fits("zq check").is_some() && s.fits("zq horse").is_none());
+        assert_eq!(s.body().unwrap(), "Hello");
+        assert_eq!(find_skills(&mine, "how do i make zq checks").len(), 1);
+        assert!(find_skills(&mine, "zebra").is_empty());
 
         v.new_profile("zq-kind", "Screens", None, &[]).unwrap();
         let before = v.load_profile("zq-kind").unwrap();

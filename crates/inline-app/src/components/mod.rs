@@ -42,6 +42,7 @@ pub mod settings_page;
 pub mod side_cover;
 pub mod side_motion;
 pub mod sidebar;
+pub mod skill_shelf;
 pub mod spells;
 pub mod things;
 pub mod title_bar;

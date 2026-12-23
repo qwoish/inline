@@ -36,6 +36,8 @@ pub enum ToolFace {
     Recording(Option<PathBuf>, String),
     /// A picture with a label that's struck out.
     Struck(Option<PathBuf>, &'static str),
+    /// Names under one another, fainter toward the last.
+    Names(Vec<String>),
     /// What it does, in words.
     Words(String),
 }
@@ -973,6 +975,20 @@ fn tool_face(face: ToolFace, height: f32, pal: Palette, window: &Window) -> AnyE
                     .bg(theme::mix(pal.surface, pal.control_hi, i as f32 / 4.0))
             }),
         )),
+        ToolFace::Names(names) => middle().children(names.into_iter().enumerate().map(|(i, n)| {
+            div()
+                .max_w_full()
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .opacity(1.0 - i as f32 * 0.24)
+                .text_token(if i == 0 {
+                    theme::LEAD_STRONG
+                } else {
+                    theme::BODY
+                })
+                .text_color(pal.text)
+                .child(SharedString::from(n))
+        })),
         ToolFace::Words(words) => middle().child(
             div()
                 .text_token(theme::BODY)

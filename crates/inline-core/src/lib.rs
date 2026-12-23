@@ -148,7 +148,7 @@ pub use seed::SeedAddition;
 pub use services::{SERVICES, Service, host, service_of, services_like};
 pub use setup_file::{SetupFile, SetupFileOptions, SetupFilePlan};
 pub use shown::{SHOW_DIR, Shown};
-pub use skills::{Skill, SkillEdit, SkillPlace, UNSORTED};
+pub use skills::{SKILL_GROUPS, Skill, SkillEdit, SkillPlace, UNSORTED, find_skills};
 pub use spellbook::{STARTER_SPELLS, Spell};
 pub use store::{BOARD_HISTORY_KEEP, FileChange, LogEntry, RecoveryReport};
 pub use themes::{

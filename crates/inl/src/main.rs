@@ -424,6 +424,9 @@ enum WordCmd {
         #[arg(long = "picture")]
         pictures: Vec<PathBuf>,
     },
+    /// Learn many at once, from a JSON file: [{"word", "means", "tags": [], "pictures": []}].
+    /// Pictures are paths, from the file's folder. One `inl undo` takes them all back.
+    Import { file: PathBuf },
     /// Take a word out, by its id or as it's written. `inl undo` brings it back.
     Remove { word: String },
 }
@@ -2295,6 +2298,35 @@ fn word(v: Vault, cmd: WordCmd, json: bool) -> Result<(), Error> {
             }
             println!("{} {}", saved.message, saved.id);
         }
+        WordCmd::Import { file } => {
+            #[derive(serde::Deserialize)]
+            struct Line {
+                word: String,
+                #[serde(default)]
+                means: String,
+                #[serde(default)]
+                tags: Vec<String>,
+                #[serde(default)]
+                pictures: Vec<PathBuf>,
+            }
+            let text = std::fs::read_to_string(&file)
+                .map_err(|e| Error::Invalid(format!("Can't read {}: {e}", file.display())))?;
+            let lines: Vec<Line> = serde_json::from_str(&text)
+                .map_err(|e| Error::Invalid(format!("Can't read {}: {e}", file.display())))?;
+            let beside = file.parent().unwrap_or(std::path::Path::new(""));
+            let n = lines.len();
+            let words = lines
+                .into_iter()
+                .map(|l| {
+                    let mut s = inline_core::Spell::new(l.word, l.means);
+                    s.tags = l.tags;
+                    let pictures = l.pictures.iter().map(|p| ImageInput::Path(beside.join(p)));
+                    (s, pictures.collect())
+                })
+                .collect();
+            let op = v.learn_words(words)?;
+            println!("{n} words are in the Spellbook. Undo with: inl undo {op}");
+        }
         WordCmd::Remove { word } => {
             let s = v.spell(&word)?;
             let op = v.remove_spell(&s.id)?;
@@ -2315,17 +2347,18 @@ fn skill(v: Vault, cmd: SkillCmd, json: bool) -> Result<(), Error> {
             let all = v.skills()?;
             let total = all.len();
             let is = |g: &str, s: &str| g.eq_ignore_ascii_case(s);
-            let mut found: Vec<_> = all
+            let all: Vec<_> = all
                 .into_iter()
                 .filter(|s| group.as_ref().is_none_or(|g| is(g, &s.group)))
                 .filter(|s| {
                     let p = profile.as_ref();
                     p.is_none_or(|p| s.profiles.iter().any(|x| is(p, x)))
                 })
-                .filter_map(|s| Some((s.fits(&query)?, s)))
                 .collect();
-            found.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
-            let found: Vec<_> = found.into_iter().map(|(_, s)| s).collect();
+            let found: Vec<_> = inline_core::find_skills(&all, &query)
+                .into_iter()
+                .map(|i| &all[i])
+                .collect();
             if json {
                 return print_json(&found);
             }

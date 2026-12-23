@@ -11,6 +11,7 @@ pub mod clipboard_view;
 pub mod knock_tab;
 pub mod markup;
 pub mod recorder;
+pub mod skills;
 pub mod unmade;
 pub mod voice;
 

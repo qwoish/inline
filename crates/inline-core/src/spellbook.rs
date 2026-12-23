@@ -158,7 +158,40 @@ impl Vault {
     /// there already takes what it means now. Returns what `undo` takes.
     /// From an agent, one that's there keeps what it means.
     pub fn save_spells(&self, spells: Vec<Spell>) -> Result<String> {
-        let mut spells = spells;
+        self.save_with_pictures(spells.into_iter().map(|s| (s, Vec::new())).collect())
+    }
+
+    /// Learns many words at once, each with its pictures: one change, that one `undo` takes
+    /// back. A word that has pictures already keeps those and gets no more, so the same list
+    /// twice adds nothing.
+    pub fn learn_words(&self, words: Vec<(Spell, Vec<ImageInput>)>) -> Result<String> {
+        self.save_with_pictures(words)
+    }
+
+    fn save_with_pictures(&self, words: Vec<(Spell, Vec<ImageInput>)>) -> Result<String> {
+        let had: Vec<String> = self
+            .spells()?
+            .into_iter()
+            .filter(|s| !s.pictures.is_empty())
+            .map(|s| s.word.to_lowercase())
+            .collect();
+        let mut files = Vec::new();
+        let mut spells = Vec::new();
+        let mut shown = Vec::new();
+        for (s, pictures) in words {
+            let word = one_line(s.word.trim()).to_lowercase();
+            let mut names = Vec::new();
+            if !had.contains(&word) {
+                for p in &pictures {
+                    let (bytes, ext) = p.load()?;
+                    let name = format!("{}.{ext}", crate::util::new_id());
+                    files.push(Change::write(format!("{PICTURES}/{name}"), bytes));
+                    names.push(name);
+                }
+            }
+            shown.push((word, names));
+            spells.push(s);
+        }
         for s in &mut spells {
             s.word = one_line(s.word.trim());
             s.means = one_line(s.means.trim());
@@ -173,7 +206,7 @@ impl Vault {
             all => format!("{} words", crate::util::count_word(all.len())),
         };
         let by = (!self.caller_is_user()).then(|| self.agent().to_string());
-        self.change_spells("save_spell", &name, vec![], |all| {
+        self.change_spells("save_spell", &name, files, |all| {
             for mut s in spells {
                 let at = all.iter().position(|o| {
                     if s.id.is_empty() {
@@ -211,6 +244,11 @@ impl Vault {
                             s.word
                         )));
                     }
+                }
+            }
+            for (word, names) in shown {
+                if let Some(s) = all.iter_mut().find(|s| s.word.to_lowercase() == word) {
+                    s.pictures.extend(names);
                 }
             }
             Ok(())
@@ -407,6 +445,41 @@ mod tests {
     fn dot() -> ImageInput {
         let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
         ImageInput::from_arg(png).unwrap()
+    }
+
+    #[test]
+    fn many_words_are_learned_and_taken_back_in_one_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = Vault::open(dir.path()).unwrap().with_agent("app");
+        v.save_spells(vec![Spell::new("Bokeh", "Mine")]).unwrap();
+        let list = || {
+            vec![
+                (Spell::new("bokeh", "Blurred lights"), vec![dot()]),
+                (
+                    Spell::new("Gobo", "A shape in front of a light"),
+                    vec![dot()],
+                ),
+                (Spell::new("Hit stop", "A tiny freeze on impact"), vec![]),
+            ]
+        };
+        let agent = Vault::open(dir.path()).unwrap().with_agent("WORDS-1");
+        let op = agent.learn_words(list()).unwrap();
+        let words = |v: &Vault| -> Vec<(String, String, usize)> {
+            let of = |s: Spell| (s.word.clone(), s.means.clone(), v.spell_pictures(&s).len());
+            v.spells().unwrap().into_iter().map(of).collect()
+        };
+        let all = words(&v);
+        // What you wrote stays yours; the picture comes along.
+        assert_eq!(all[0].1, "Mine");
+        assert_eq!(all.iter().map(|w| w.2).collect::<Vec<_>>(), [1, 1, 0]);
+
+        // The same list again adds nothing.
+        agent.learn_words(list()).unwrap();
+        assert_eq!(words(&v), all);
+        let last = v.undo(None).unwrap();
+        drop(last);
+        v.undo(Some(&op)).unwrap();
+        assert_eq!(words(&v), [("Bokeh".to_string(), "Mine".to_string(), 0)]);
     }
 
     #[test]

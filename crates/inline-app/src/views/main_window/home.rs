@@ -394,7 +394,7 @@ impl MainWindow {
     }
 
     fn plugin_face(&self, id: &str) -> (ToolFace, String) {
-        use crate::first_party::{accounts, clipboard_view, markup, recorder, unmade};
+        use crate::first_party::{accounts, clipboard_view, markup, recorder, skills, unmade};
         let with = |face, about: &str| (face, about.to_string());
         let shown = &self.faces.shown;
         match id {
@@ -407,6 +407,10 @@ impl MainWindow {
                         .collect(),
                 ),
                 "Which account you have where",
+            ),
+            skills::ID if !shown.skills.is_empty() => with(
+                ToolFace::Names(shown.skills.clone()),
+                "What your AI tools can do, sorted",
             ),
             markup::ID => with(
                 ToolFace::Snip(self.newest_saved_picture().or(shown.dunes.clone())),

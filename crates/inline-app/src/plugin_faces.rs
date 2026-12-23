@@ -13,6 +13,8 @@ use crate::thumbs::ThumbCache;
 pub struct Faces {
     /// Up to three.
     pub accounts: Vec<MyAccount>,
+    /// The names of some skills: the ones linked to profiles first.
+    pub skills: Vec<String>,
     /// The last three pictures copied, fanned out like photos: one picture, see-through
     /// round them.
     pub copies: Option<PathBuf>,
@@ -55,6 +57,7 @@ impl Faces {
                 .into_iter()
                 .take(3)
                 .collect(),
+            skills: some_skills(vault),
             copies: fanned(thumbs, &copied),
             recording,
             length,
@@ -62,6 +65,13 @@ impl Faces {
             dunes,
         }
     }
+}
+
+/// Up to four names for the Skills card.
+fn some_skills(vault: &Vault) -> Vec<String> {
+    let mut all = vault.skills().unwrap_or_default();
+    all.sort_by_key(|s| (s.profiles.is_empty(), s.group != "Design"));
+    all.into_iter().take(4).map(|s| s.name).collect()
 }
 
 /// The fan's size, and a card's in it, at 200 % scaling and a bit.

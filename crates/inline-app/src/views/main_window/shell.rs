@@ -2156,8 +2156,9 @@ impl MainWindow {
 
 /// The icon a place goes by where it has no picture.
 fn place_icon(a: &Address) -> &'static str {
-    use crate::first_party::{accounts, clipboard_view, markup, recorder};
+    use crate::first_party::{accounts, clipboard_view, markup, recorder, skills};
     match a {
+        Address::Plugin(id) if id == skills::ID => assets::STAR,
         Address::Plugin(id) if id == accounts::ID => assets::PERSON,
         Address::Plugin(id) if id == recorder::ID => assets::PLAY,
         Address::Plugin(id) if id == markup::ID => assets::TOOL_PEN,

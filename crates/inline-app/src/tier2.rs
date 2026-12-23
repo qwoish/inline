@@ -20,6 +20,7 @@ pub fn registrations() -> Vec<Registration> {
         inline_ui::plugin::registration::<crate::first_party::clipboard_view::ClipboardPlugin>(),
         inline_ui::plugin::registration::<crate::first_party::knock_tab::KnockPlugin>(),
         inline_ui::plugin::registration::<crate::first_party::recorder::RecorderPlugin>(),
+        inline_ui::plugin::registration::<crate::first_party::skills::SkillsPlugin>(),
         inline_ui::plugin::registration::<crate::first_party::unmade::UnmadePlugin>(),
         inline_ui::plugin::registration::<crate::first_party::voice::VoicePlugin>(),
     ];
@@ -126,6 +127,7 @@ mod tests {
             crate::first_party::knock_tab::ID,
             crate::first_party::markup::ID,
             crate::first_party::recorder::ID,
+            crate::first_party::skills::ID,
             crate::first_party::unmade::ID,
             crate::first_party::voice::ID,
         ];
@@ -141,6 +143,8 @@ mod tests {
     fn every_built_plugin_starts_and_draws() {
         let tmp = tempfile::tempdir().unwrap();
         let mut cx = TestAppContext::single();
+        // What a page with a text field needs, as in `main`.
+        cx.update(gpui_component::init);
         let mut plugins = Vec::new();
         for r in super::registrations() {
             let id = r.info.id;
