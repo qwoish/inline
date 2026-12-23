@@ -4,6 +4,14 @@
 /// A version, and what's new in it.
 pub const WHATS_NEW: &[(&str, &[&str])] = &[
     (
+        "0.23.0",
+        &[
+            "Skills, in Plugins: every skill on your PC, sorted. Say what you need help with, link one to a profile, or copy a line that tells an agent to use it.",
+            "Take several pictures out at once: hold Ctrl, click the ones you want, and drag one into any app. The bar at the foot says so now, and the Spellbook's pictures come out too.",
+            "Agents can add a whole list of words to the Spellbook in one go, and one undo takes it back.",
+        ],
+    ),
+    (
         "0.22.0",
         &[
             "The Spellbook is a wall of pictures now, and a dictionary when you'd rather read. Every word has its own page: drop or paste pictures on it, and copy it with a click.",

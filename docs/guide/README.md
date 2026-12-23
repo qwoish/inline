@@ -119,7 +119,7 @@ want it again: save it as *god rays*, with a picture.
 **Wall** shows the pictures, **Dictionary** the words A to Z. Type in the field to find one; Enter adds it when it isn't there. Click a word
 for its own page: **Copy** puts it on your clipboard, and a picture you drop or paste there belongs to it. Drop a picture on the wall to
 start a new word with it. In Saved and References, a right-click offers **Put in the Spellbook**. Agents can save words for you, with pictures and tags, and look yours up
-(`inl word add "god rays" --means "…" --tag light --picture rays.png`). If you don't want it, turn it off in Settings › Appearance.
+(`inl word add "god rays" --means "…" --tag light --picture rays.png`, or a whole list with `inl word import words.json`). If you don't want it, turn it off in Settings › Appearance.
 
 ## An orchestrator for a project
 
@@ -130,9 +130,14 @@ chat in that project's folder takes the name and goes on as the same one. It wri
 
 ## Skills
 
-Skills are folders your AI tools read by themselves, and each tool only sees its own. Inline finds them all and sorts them into groups.
-An agent can look through them (`inl skill list video`) and put one with a profile (`inl skill set impeccable --link ui`): every agent that loads
-that profile is then told about it, whatever tool it runs in. Inline never changes the skills themselves.
+Skills are folders your AI tools read by themselves, and each tool only sees its own. **Plugins › Skills** has all of them, sorted into groups.
+
+- **Find one** by saying what you need, such as *make a video*. The best answer comes first.
+- **Link it to a profile** with **+ Profile**: every agent that loads that profile is then told about it, whatever tool it runs in.
+- **Copy** gives you a line to paste to an agent, so it uses that skill now.
+- **Use it for** is a note in your own words, which agents read too. **Group** moves it, or makes a group of your own.
+
+Inline never changes the skills themselves. Agents can do all of this with `inl skill` (`inl skill list video`, `inl skill set impeccable --link ui`).
 
 ## Boards
 
@@ -201,9 +206,16 @@ They're under Plugins; Settings › Plugins turns each off.
   point at it to pause, stop or change any of that.
   - **Playing and cutting:** click a clip in Saved › Recordings. Space plays. Drag the red line, press `B` to cut there, point at
     a piece and click **Drop**, then **Save as new video**. The first video stays as it is.
+- **Skills:** every skill your AI tools have, see [Skills](#skills).
 - **Clipboard:** the pictures you copied. Click one to see it big: the wheel zooms, dragging moves it, `←` and `→` go to the next. Press
   `Select` at the top (or hold `Shift` or `Ctrl`) to pick several, then copy them together, put them on a board or keep them
   as references from the bar at the foot.
+
+## Drag pictures into another app
+
+Drag a picture out of the Clipboard, Saved, References, the Spellbook or a board, into a chat, a browser or a folder. For several, hold
+`Ctrl` and click each one (or `Shift` for a row of them), then drag any of them: they all come along. Clipboard keeps the screenshots you
+take while you play, so that's the place to pick them from. The other app gets copies, with what you drew on them, and nothing leaves Inline.
 
 ## Updates
 
