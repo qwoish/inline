@@ -30,7 +30,7 @@ use windows::Win32::System::Threading::{
     AttachThreadInput, CreateMutexW, GetCurrentThreadId, OpenProcess,
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU,
     VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SNAPSHOT,
@@ -1478,6 +1478,157 @@ pub fn place_note(raw_hwnd: isize, at: Option<(i32, i32)>, size: (f32, f32), foc
     }
     if focus {
         bring_to_front(hwnd);
+    }
+}
+
+/// Shows the Ghost over everything at its size (px at 100%), without taking the keyboard: at
+/// `at`, or in the middle of the mouse's display. `through` lets clicks reach what's under it.
+/// Call it outside a GPUI update, like [`show_capture_on_cursor_monitor`].
+pub fn place_ghost(raw_hwnd: isize, at: Option<(i32, i32)>, size: (f32, f32), through: bool) {
+    use windows::Win32::Foundation::COLORREF;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_STYLE, LWA_ALPHA, SWP_FRAMECHANGED, SetLayeredWindowAttributes, WS_EX_LAYERED,
+        WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_POPUP,
+    };
+    let hwnd = HWND(raw_hwnd as *mut _);
+    // SAFETY: Styling, placing and showing our own window on a monitor Windows names.
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let passes = (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) as isize;
+        let quiet = ex | (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0) as isize;
+        let new = match through {
+            true => quiet | passes,
+            false => quiet & !passes,
+        };
+        if new != ex {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new);
+            // No frame of any kind: the window is what's drawn in it.
+            SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP.0 as isize);
+            if through {
+                // A layered window isn't drawn before it's told how solid it is.
+                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+            }
+        }
+        let at = corner_of(raw_hwnd).or(at);
+        let mut p = POINT::default();
+        match at {
+            Some((x, y)) => p = POINT { x, y },
+            None => {
+                let _ = GetCursorPos(&mut p);
+            }
+        }
+        let monitor = MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
+        let Some(work) = work_area(monitor) else {
+            return;
+        };
+        if MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) != monitor {
+            // There first, so the window has that monitor's scale when it's measured.
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                work.left,
+                work.top,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+        let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+        let (w, h) = (
+            (size.0 * scale).round() as i32,
+            (size.1 * scale).round() as i32,
+        );
+        let (left, top) = at.unwrap_or((
+            (work.left + work.right - w) / 2,
+            (work.top + work.bottom - h) / 2,
+        ));
+        let place = RECT {
+            left,
+            top,
+            right: left + w,
+            bottom: top + h,
+        };
+        let r = fit_rect(place, work, 0, true);
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            r.left,
+            r.top,
+            r.right - r.left,
+            r.bottom - r.top,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
+        );
+    }
+}
+
+/// The size of the display's free part a window of ours is on, or the mouse, in px at 100%.
+pub fn room_on_display(raw_hwnd: Option<isize>) -> (f32, f32) {
+    // SAFETY: Read-only queries into values of our own.
+    unsafe {
+        let monitor = match raw_hwnd.filter(|h| corner_of(*h).is_some()) {
+            Some(h) => MonitorFromWindow(HWND(h as *mut _), MONITOR_DEFAULTTONEAREST),
+            None => {
+                let mut p = POINT::default();
+                let _ = GetCursorPos(&mut p);
+                MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST)
+            }
+        };
+        let (mut x, mut y) = (96, 96);
+        let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+        let k = x.max(96) as f32 / 96.0;
+        work_area(monitor).map_or((1920.0, 1040.0), |w| {
+            ((w.right - w.left) as f32 / k, (w.bottom - w.top) as f32 / k)
+        })
+    }
+}
+
+/// Runs one of Windows' own tools as administrator and waits for it. Windows asks you first;
+/// `false` when you said no. It can wait as long as you do, so call it in the background.
+pub fn run_as_admin(program: &str, told: &str) -> Result<bool, String> {
+    use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED};
+    use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+    use windows::Win32::UI::Shell::SEE_MASK_NOCLOSEPROCESS;
+    use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+    const LONGEST_MS: u32 = 20_000;
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+    let file = windows::core::HSTRING::from(format!("{root}\\System32\\{program}"));
+    let told = windows::core::HSTRING::from(told);
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI,
+        lpVerb: windows::core::w!("runas"),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(told.as_ptr()),
+        nShow: SW_HIDE.0,
+        ..Default::default()
+    };
+    // SAFETY: The strings outlive the call. The handle Windows gives is ours and closed here.
+    unsafe {
+        if let Err(e) = ShellExecuteExW(&mut info) {
+            if e.code() == ERROR_CANCELLED.to_hresult() {
+                return Ok(false);
+            }
+            return Err(format!("Windows couldn't do that: {}", e.message()));
+        }
+        if info.hProcess.is_invalid() {
+            return Ok(true);
+        }
+        WaitForSingleObject(info.hProcess, LONGEST_MS);
+        let mut code = 0;
+        let read = GetExitCodeProcess(info.hProcess, &mut code);
+        let _ = CloseHandle(info.hProcess);
+        match (read, code) {
+            (Ok(()), 0) => Ok(true),
+            _ => Err("Windows didn't change it.".into()),
+        }
+    }
+}
+
+/// Opens Windows' own list of startup apps, in its Settings.
+pub fn open_startup_settings() -> Result<(), String> {
+    match shell_open("ms-settings:startupapps") {
+        true => Ok(()),
+        false => Err("Windows couldn't open its Settings.".into()),
     }
 }
 

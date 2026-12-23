@@ -804,6 +804,18 @@ fn main() {
                     AppEvent::HotkeyPressed(HotkeySlot::Pause) => {
                         let _ = cx.update(first_party::recorder::pause_hotkey);
                     }
+                    AppEvent::HotkeyPressed(HotkeySlot::Colour) => {
+                        let _ = cx.update(first_party::colours::hotkey);
+                    }
+                    AppEvent::HotkeyPressed(HotkeySlot::Ghost) => {
+                        // With nothing to show yet, its page is where that starts.
+                        if cx.update(first_party::ghost::hotkey).is_ok_and(|has| !has) {
+                            place.show();
+                            on_main(main_window, cx, |m, window, cx| {
+                                m.hotkey_page(HotkeySlot::Ghost, window, cx)
+                            });
+                        }
+                    }
                     AppEvent::SnipReady { start } => {
                         if let Some(cap_h) = capture_window {
                             let _ = cx.update(|cx| {
@@ -841,7 +853,12 @@ fn main() {
                     }
                     AppEvent::NoticeAnswered(said) => {
                         let answer = notices::Answer::read(&said);
-                        if matches!(answer, notices::Answer::Look | notices::Answer::Open(_)) {
+                        if matches!(
+                            answer,
+                            notices::Answer::Look
+                                | notices::Answer::Open(_)
+                                | notices::Answer::Go(_)
+                        ) {
                             place.show();
                         }
                         on_main(main_window, cx, |m, window, cx| {
@@ -954,6 +971,8 @@ fn follow_test_events(path: PathBuf, tx: async_channel::Sender<AppEvent>) {
                     "knock" => AppEvent::HotkeyPressed(HotkeySlot::Knock),
                     "inbox" => AppEvent::HotkeyPressed(HotkeySlot::Inbox),
                     "clipboard" => AppEvent::HotkeyPressed(HotkeySlot::Clipboard),
+                    "colour" => AppEvent::HotkeyPressed(HotkeySlot::Colour),
+                    "ghost" => AppEvent::HotkeyPressed(HotkeySlot::Ghost),
                     "open" => AppEvent::TrayOpen,
                     "capture" => AppEvent::TrayCapture,
                     "settings" => AppEvent::TraySettings,

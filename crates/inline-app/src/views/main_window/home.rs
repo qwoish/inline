@@ -394,7 +394,9 @@ impl MainWindow {
     }
 
     fn plugin_face(&self, id: &str) -> (ToolFace, String) {
-        use crate::first_party::{accounts, clipboard_view, markup, recorder, skills, unmade};
+        use crate::first_party::{
+            accounts, clipboard_view, colours, ghost, markup, pc, recorder, skills, unmade,
+        };
         let with = |face, about: &str| (face, about.to_string());
         let shown = &self.faces.shown;
         match id {
@@ -423,6 +425,22 @@ impl MainWindow {
             recorder::ID => with(
                 ToolFace::Recording(shown.recording.clone(), shown.length.clone()),
                 "Your screen, without the apps you hide",
+            ),
+            pc::ID => with(
+                ToolFace::Switches(vec![
+                    ("Game launcher", false),
+                    ("Updater", true),
+                    ("Chat app", false),
+                ]),
+                "What starts with your PC",
+            ),
+            colours::ID if !shown.colours.is_empty() => with(
+                ToolFace::Swatches(shown.colours.clone()),
+                "Copy any colour you see",
+            ),
+            ghost::ID => with(
+                ToolFace::Ghost(shown.dunes.clone()),
+                "A see-through picture or script on top",
             ),
             unmade::ID => with(
                 ToolFace::Struck(shown.arch.clone(), "made with AI"),

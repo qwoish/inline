@@ -102,6 +102,7 @@ impl MainWindow {
         if let Err(e) = crate::first_party::recorder::stop_now(cx) {
             self.push_toast(format!("The recording wasn't saved: {e}"), None, None, cx);
         }
+        crate::first_party::ghost::put_away(cx);
         crate::player::stop_saving(cx);
         let mut waiting = !self.ready_to_leave(window, cx);
         if !waiting && let Some(said) = self.not_kept(cx) {

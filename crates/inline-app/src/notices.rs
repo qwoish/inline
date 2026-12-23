@@ -15,6 +15,8 @@ use crate::needs::{NeedItem, NeedTarget};
 pub const QUIET: std::time::Duration = std::time::Duration::from_secs(3);
 /// What a reminder's key starts with.
 const REMIND: &str = "remind:";
+/// And the key of one that opens a page.
+const GO: &str = "go:";
 /// How long Later puts a reminder off.
 const LATER_MINUTES: u64 = 60;
 /// More than this many at once are said together.
@@ -265,6 +267,8 @@ pub enum Answer {
     Later(Vec<String>),
     /// A reminder was pressed: show its note.
     Open(String),
+    /// One about a page was pressed: show that page, by its address.
+    Go(String),
     /// It was pressed, not one of its answers: show Inline and its Inbox.
     Look,
 }
@@ -279,6 +283,7 @@ impl Answer {
             Some("decline") => Answer::Decline(keys),
             Some("done") => Answer::Done(keys),
             Some("later") => Answer::Later(keys),
+            Some("go") if !keys.is_empty() => Answer::Go(keys[0].clone()),
             Some("open") if !keys.is_empty() => {
                 let key = &keys[0];
                 Answer::Open(key.strip_prefix(REMIND).unwrap_or(key).to_string())
@@ -298,7 +303,7 @@ pub fn answer(vault: &Vault, answer: &Answer) -> Vec<String> {
             let when = crate::notes_model::moment_in(LATER_MINUTES);
             return remind_again(vault, k, Some(&when));
         }
-        Answer::Look | Answer::Open(_) => return Vec::new(),
+        Answer::Look | Answer::Open(_) | Answer::Go(_) => return Vec::new(),
     };
     let mut wrong = Vec::new();
     for key in keys {
@@ -365,6 +370,18 @@ fn file_url(p: &std::path::Path) -> String {
 }
 
 impl Notice {
+    /// One that says something about this PC and opens a page.
+    pub fn going(address: &str, title: String, text: String) -> Self {
+        Self {
+            about: vec![format!("{GO}{address}")],
+            title,
+            text,
+            from: String::new(),
+            picture: None,
+            buttons: Vec::new(),
+        }
+    }
+
     /// Whether it's one you asked for yourself.
     pub fn is_reminder(&self) -> bool {
         self.about.iter().all(|k| k.starts_with(REMIND))
@@ -374,6 +391,7 @@ impl Notice {
     pub fn xml(&self) -> String {
         let open = match self.about.as_slice() {
             [key] if key.starts_with(REMIND) => format!("open {}", escaped(key)),
+            [key] if key.starts_with(GO) => format!("go {}", escaped(&key[GO.len()..])),
             _ => "look".to_string(),
         };
         let mut x = format!("<toast launch=\"{open}\"><visual><binding template=\"ToastGeneric\">");

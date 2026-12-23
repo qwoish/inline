@@ -8,8 +8,11 @@ use gpui::{App, Global};
 
 pub mod accounts;
 pub mod clipboard_view;
+pub mod colours;
+pub mod ghost;
 pub mod knock_tab;
 pub mod markup;
+pub mod pc;
 pub mod recorder;
 pub mod skills;
 pub mod unmade;
@@ -33,6 +36,15 @@ pub fn allowed(cx: &App) -> Allowed {
         screen: false,
     })
 }
+
+/// The keys that do something from any app, for the pages that name them.
+#[derive(Default, Clone, PartialEq)]
+pub struct Keys {
+    pub colour: Option<String>,
+    pub ghost: Option<String>,
+}
+
+impl Global for Keys {}
 
 /// A page one plugin asks the window to open, with a picture for Snip & mark up.
 #[derive(Default)]

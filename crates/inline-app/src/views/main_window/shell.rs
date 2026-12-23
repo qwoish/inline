@@ -442,6 +442,10 @@ impl MainWindow {
                 let at = Address::Plugin(crate::first_party::clipboard_view::ID.into());
                 self.go_to(&at, How::Here, window, cx);
             }
+            HotkeySlot::Ghost => {
+                let at = Address::Plugin(crate::first_party::ghost::ID.into());
+                self.go_to(&at, How::Here, window, cx);
+            }
             HotkeySlot::Inbox => {
                 self.close_floats();
                 self.inbox_open = true;
@@ -2156,8 +2160,13 @@ impl MainWindow {
 
 /// The icon a place goes by where it has no picture.
 fn place_icon(a: &Address) -> &'static str {
-    use crate::first_party::{accounts, clipboard_view, markup, recorder, skills};
+    use crate::first_party::{
+        accounts, clipboard_view, colours, ghost, markup, pc, recorder, skills,
+    };
     match a {
+        Address::Plugin(id) if id == pc::ID => assets::SCREEN,
+        Address::Plugin(id) if id == colours::ID => assets::DROP,
+        Address::Plugin(id) if id == ghost::ID => assets::GHOST,
         Address::Plugin(id) if id == skills::ID => assets::STAR,
         Address::Plugin(id) if id == accounts::ID => assets::PERSON,
         Address::Plugin(id) if id == recorder::ID => assets::PLAY,

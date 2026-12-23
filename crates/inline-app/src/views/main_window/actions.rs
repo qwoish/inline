@@ -65,6 +65,18 @@ const ACTS: &[Row] = &[
         Act::Slot(HotkeySlot::Record),
     ),
     (
+        "Pick a colour off the screen",
+        "color picker eyedropper hex loupe",
+        Kind::Tools,
+        Act::Slot(HotkeySlot::Colour),
+    ),
+    (
+        "Show the Ghost, or put it away",
+        "overlay teleprompter see-through picture script",
+        Kind::Tools,
+        Act::Slot(HotkeySlot::Ghost),
+    ),
+    (
         "Quick note",
         "write box jot",
         Kind::Notes,

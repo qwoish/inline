@@ -981,6 +981,8 @@ impl MainWindow {
             crate::first_party::voice::stop(self.vault.clone(), cache, cx);
         } else if id == crate::first_party::recorder::ID {
             crate::first_party::recorder::turned_off(cx);
+        } else if id == crate::first_party::ghost::ID {
+            crate::first_party::ghost::put_away(cx);
         } else if id == crate::first_party::knock_tab::ID {
             cx.set_global(crate::first_party::knock_tab::KnockPath(None));
             cx.set_global(crate::first_party::knock_tab::KnockWaiting(None));
@@ -1011,7 +1013,8 @@ impl MainWindow {
             }
             self.persist_settings();
             // Its key is free for other apps while it's off.
-            if id == crate::first_party::recorder::ID {
+            use crate::first_party::{colours, ghost, recorder};
+            if [recorder::ID, colours::ID, ghost::ID].contains(&id) {
                 self.resume_hotkeys();
             }
             // One that crashed stays stopped until Inline starts again.

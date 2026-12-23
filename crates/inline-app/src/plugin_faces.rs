@@ -25,7 +25,18 @@ pub struct Faces {
     /// What a cleaned picture and a snip show until there's one of yours.
     pub arch: Option<PathBuf>,
     pub dunes: Option<PathBuf>,
+    /// The last colours you picked, or some of our own.
+    pub colours: Vec<[u8; 3]>,
 }
+
+/// The dunes' own colours, until you've picked some.
+const DUNES: [[u8; 3]; 5] = [
+    [0x2F, 0x3B, 0x4C],
+    [0x7A, 0x6A, 0x5D],
+    [0xB9, 0x8B, 0x5E],
+    [0xD9, 0xB3, 0x82],
+    [0xEF, 0xDD, 0xC0],
+];
 
 impl Faces {
     /// Slow: reads the vault and the Videos folder, and makes pictures that aren't there yet.
@@ -61,9 +72,20 @@ impl Faces {
             copies: fanned(thumbs, &copied),
             recording,
             length,
+            colours: some_colours(vault),
             arch: own("arch.webp", assets::PICTURE_ARCH),
             dunes,
         }
+    }
+}
+
+/// Five for the Colours card.
+fn some_colours(vault: &Vault) -> Vec<[u8; 3]> {
+    let mine = vault.colours().unwrap_or_default();
+    let mine: Vec<[u8; 3]> = mine.iter().take(5).map(|c| c.parts()).collect();
+    match mine.len() {
+        0..3 => DUNES.into(),
+        _ => mine,
     }
 }
 

@@ -53,6 +53,7 @@ mod items;
 mod knock;
 mod lead;
 mod leaving;
+mod lookout;
 mod make;
 mod messages;
 mod note_body;
@@ -1091,6 +1092,8 @@ impl MainWindow {
             }
         })
         .detach();
+
+        this.start_lookout(cx);
 
         if opts.bench_4c {
             this.run_bench_4c(load_elapsed, window, cx);
@@ -3330,6 +3333,10 @@ impl MainWindow {
             self.open_note(id, window, cx);
             return;
         }
+        if let crate::notices::Answer::Go(address) = &answer {
+            crate::first_party::open_place(address.clone(), cx);
+            return;
+        }
         if answer == crate::notices::Answer::Look {
             self.inbox_open = true;
             cx.notify();
@@ -5144,6 +5151,15 @@ impl Render for MainWindow {
             cx.set_global(crate::first_party::recorder::RecordKey(
                 self.settings.hotkey_for(HotkeySlot::Record),
             ));
+        }
+        if matches!(self.active_page, ActivePage::Plugin(_)) {
+            let keys = crate::first_party::Keys {
+                colour: self.settings.hotkey_for(HotkeySlot::Colour),
+                ghost: self.settings.hotkey_for(HotkeySlot::Ghost),
+            };
+            if cx.try_global() != Some(&keys) {
+                cx.set_global(keys);
+            }
         }
         if self.active_page == ActivePage::Saved {
             self.read_new_clips(cx);

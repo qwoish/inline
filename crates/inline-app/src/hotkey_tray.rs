@@ -51,10 +51,14 @@ pub enum HotkeySlot {
     Inbox,
     /// Opens the Clipboard's page.
     Clipboard,
+    /// Takes a colour off the screen.
+    Colour,
+    /// Shows the Ghost, or puts it away.
+    Ghost,
 }
 
 /// How many hotkeys there are.
-pub const SLOTS: usize = 10;
+pub const SLOTS: usize = 12;
 
 impl HotkeySlot {
     pub const ALL: [HotkeySlot; SLOTS] = [
@@ -68,6 +72,8 @@ impl HotkeySlot {
         HotkeySlot::Knock,
         HotkeySlot::Inbox,
         HotkeySlot::Clipboard,
+        HotkeySlot::Colour,
+        HotkeySlot::Ghost,
     ];
 
     /// Its setting's id.
@@ -83,6 +89,8 @@ impl HotkeySlot {
             HotkeySlot::Knock => "knock_hotkey",
             HotkeySlot::Inbox => "inbox_hotkey",
             HotkeySlot::Clipboard => "clipboard_hotkey",
+            HotkeySlot::Colour => "colour_hotkey",
+            HotkeySlot::Ghost => "ghost_hotkey",
         }
     }
 
@@ -99,6 +107,8 @@ impl HotkeySlot {
             HotkeySlot::Knock => "opens Knock",
             HotkeySlot::Inbox => "opens the Inbox",
             HotkeySlot::Clipboard => "opens the Clipboard",
+            HotkeySlot::Colour => "picks a colour",
+            HotkeySlot::Ghost => "shows the Ghost",
         }
     }
 

@@ -38,6 +38,12 @@ pub enum ToolFace {
     Struck(Option<PathBuf>, &'static str),
     /// Names under one another, fainter toward the last.
     Names(Vec<String>),
+    /// Keys with a switch on each.
+    Switches(Vec<(&'static str, bool)>),
+    /// A strip of colours.
+    Swatches(Vec<[u8; 3]>),
+    /// A picture you see through, over a sheet of something else.
+    Ghost(Option<PathBuf>),
     /// What it does, in words.
     Words(String),
 }
@@ -989,6 +995,98 @@ fn tool_face(face: ToolFace, height: f32, pal: Palette, window: &Window) -> AnyE
                 .text_color(pal.text)
                 .child(SharedString::from(n))
         })),
+        ToolFace::Switches(keys) => {
+            let small = height < 200.0;
+            let (tall, step, first) = match small {
+                true => (38.0, 45.0, 14.0),
+                false => (44.0, 53.0, 26.0),
+            };
+            let most = if small { 2 } else { 3 };
+            area.children(
+                keys.into_iter()
+                    .take(most)
+                    .enumerate()
+                    .map(|(i, (name, on))| {
+                        div()
+                            .absolute()
+                            .left(at(0.14))
+                            .w(at(0.72))
+                            .top(theme::r(first + step * i as f32))
+                            .h(theme::r(tall))
+                            .px(theme::s16())
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .rounded(theme::r(10.0))
+                            .bg(pal.raised_big())
+                            .shadow(pal.shadow_raised(window))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_token(theme::BODY_MEDIUM)
+                                    .text_color(if on { pal.text } else { pal.muted })
+                                    .child(name),
+                            )
+                            .child(crate::components::Toggle::new(
+                                format!("face-switch-{name}"),
+                                on,
+                                pal,
+                            ))
+                    }),
+            )
+        }
+        ToolFace::Swatches(all) => {
+            let n = all.len();
+            let round = theme::r(10.0);
+            area.child(
+                div()
+                    .absolute()
+                    .left(at(0.12))
+                    .w(at(0.76))
+                    .top(at(0.24))
+                    .h(at(0.46))
+                    .p(theme::r(6.0))
+                    .rounded(theme::r(15.0))
+                    .bg(pal.raised_big())
+                    .shadow(pal.shadow_raised(window))
+                    .flex()
+                    .children(all.into_iter().enumerate().map(|(i, rgb)| {
+                        let [r, g, b] = rgb.map(|v| f32::from(v) / 255.0);
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .bg(gpui::Rgba { r, g, b, a: 1.0 })
+                            .when(i == 0, |el| el.rounded_l(round))
+                            .when(i + 1 == n, |el| el.rounded_r(round))
+                    })),
+            )
+        }
+        ToolFace::Ghost(picture) => area
+            .child(
+                sheet(false)
+                    .left(at(0.1))
+                    .top(at(0.13))
+                    .w(at(0.58))
+                    .h(at(0.58)),
+            )
+            .children(picture.map(|p| {
+                div()
+                    .absolute()
+                    .left(at(0.32))
+                    .top(at(0.27))
+                    .w(at(0.58))
+                    .h(at(0.58))
+                    .rounded(theme::r_ctl())
+                    .overflow_hidden()
+                    .opacity(0.6)
+                    .child(
+                        crate::pictures::small(p)
+                            .size_full()
+                            .rounded(theme::r_ctl())
+                            .object_fit(ObjectFit::Cover),
+                    )
+            })),
         ToolFace::Words(words) => middle().child(
             div()
                 .text_token(theme::BODY)

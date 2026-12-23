@@ -4,6 +4,15 @@
 /// A version, and what's new in it.
 pub const WHATS_NEW: &[(&str, &[&str])] = &[
     (
+        "0.24.0",
+        &[
+            "PC Inspector, in Plugins: everything that starts with your PC, also what Windows' own list leaves out. Switch things off there, and see what uses your memory.",
+            "Ghost: a see-through picture over any app to draw or build from, or a script that scrolls by itself while you record. Ctrl+Alt+O shows it and puts it away.",
+            "Colours: Ctrl+Alt+P, then click any colour on your screen. It's copied and kept, and you can give it to a project so its agents use it.",
+            "Skills says when a skill is new or has changed, and what's inside each one.",
+        ],
+    ),
+    (
         "0.23.0",
         &[
             "Skills, in Plugins: every skill on your PC, sorted. Say what you need help with, link one to a profile, or copy a line that tells an agent to use it.",

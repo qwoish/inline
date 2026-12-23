@@ -11,6 +11,9 @@ use crate::theme::ThemeMode;
 pub const DEFAULT_HOTKEY: &str = "Ctrl+Alt+Space";
 pub const DEFAULT_RECORD_HOTKEY: &str = "Ctrl+Alt+R";
 pub const DEFAULT_NOTE_HOTKEY: &str = "Ctrl+Alt+N";
+pub const DEFAULT_COLOUR_HOTKEY: &str = "Ctrl+Alt+P";
+/// O as in over: Ctrl+Alt+G is a much used key in Photoshop.
+pub const DEFAULT_GHOST_HOTKEY: &str = "Ctrl+Alt+O";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -274,9 +277,21 @@ impl AppSettings {
             HotkeySlot::Note => Some(self.note_hotkey.clone()),
             HotkeySlot::Pause if !on(crate::first_party::recorder::ID) => None,
             HotkeySlot::Clipboard if !on(crate::first_party::clipboard_view::ID) => None,
-            _ => self.hotkeys.get(slot.setting()).cloned(),
+            HotkeySlot::Colour if !on(crate::first_party::colours::ID) => None,
+            HotkeySlot::Ghost if !on(crate::first_party::ghost::ID) => None,
+            _ => (self.hotkeys.get(slot.setting()).cloned())
+                .or_else(|| Self::comes_with(slot).map(String::from)),
         }
         .filter(|k| !k.trim().is_empty())
+    }
+
+    /// The key one of the later hotkeys has until you change it.
+    fn comes_with(slot: HotkeySlot) -> Option<&'static str> {
+        match slot {
+            HotkeySlot::Colour => Some(DEFAULT_COLOUR_HOTKEY),
+            HotkeySlot::Ghost => Some(DEFAULT_GHOST_HOTKEY),
+            _ => None,
+        }
     }
 
     /// Keeps a key for a hotkey, or turns it off. Show always has one.
@@ -288,7 +303,9 @@ impl AppSettings {
             HotkeySlot::Note => self.note_hotkey = key.unwrap_or_default(),
             _ => {
                 self.hotkeys.remove(slot.setting());
-                if let Some(key) = key {
+                // Off is written down for one that comes with a key.
+                let off = Self::comes_with(slot).map(|_| String::new());
+                if let Some(key) = key.or(off) {
                     self.hotkeys.insert(slot.setting().into(), key);
                 }
             }
@@ -713,6 +730,20 @@ pub const SETTINGS: &[SettingInfo] = &[
         "copy paste history shortcut keyboard key hotkey",
     ),
     info(
+        "colour_hotkey",
+        Group::Hotkeys,
+        "Pick a colour",
+        "Click any colour you see to copy it. It's kept in Colours.",
+        "color picker eyedropper hex shortcut keyboard key hotkey",
+    ),
+    info(
+        "ghost_hotkey",
+        Group::Hotkeys,
+        "Ghost",
+        "Shows your see-through picture or script over everything, and puts it away.",
+        "overlay teleprompter reference trace shortcut keyboard key hotkey",
+    ),
+    info(
         "window_keys",
         Group::Hotkeys,
         "While you're in Inline",
@@ -1032,6 +1063,15 @@ mod tests {
         assert_eq!(loaded.hotkey_for(HotkeySlot::Note), None);
         assert_eq!(loaded.hotkey_for(HotkeySlot::Knock).as_deref(), Some("F14"));
         assert_eq!(loaded.hotkey_for(HotkeySlot::Inbox), None);
+        // One that comes with a key can be off, and stays off.
+        let mut two = loaded.clone();
+        assert_eq!(
+            two.hotkey_for(HotkeySlot::Ghost).as_deref(),
+            Some("Ctrl+Alt+O")
+        );
+        two.set_hotkey(HotkeySlot::Ghost, None);
+        two.save(&path).unwrap();
+        assert_eq!(AppSettings::load(&path).hotkey_for(HotkeySlot::Ghost), None);
         // Every hotkey has its row in Settings.
         for slot in HotkeySlot::ALL {
             assert!(SETTINGS.iter().any(|i| i.id == slot.setting()));

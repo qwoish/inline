@@ -2,23 +2,29 @@
 //! linked to the profiles it belongs to. What it knows is in
 //! inline-core's `skills.rs`; the skills' own folders are only read.
 
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Mutex;
 
 use gpui::{
     AnyElement, AppContext, ClipboardItem, Context, Entity, IntoElement, ScrollHandle,
     SharedString, UniformListScrollHandle, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
-use inline_core::{SKILL_GROUPS, Skill, SkillEdit, UNSORTED, Vault, find_skills};
+use inline_core::{
+    SKILL_GROUPS, Skill, SkillEdit, SkillInside, SkillMemory, SkillNews, UNSORTED, Vault,
+    find_skills,
+};
 use inline_ui::plugin::{Plugin, PluginContext, PluginInfo, Top, background, listener};
 
 use super::clipboard_view::VaultGeneration;
 use super::{allowed, open_place, say};
 use crate::assets;
 use crate::components::notes::Anchor;
+use crate::components::shelves::room_for;
 use crate::components::skill_shelf::{
-    OpenSkill, Shelf, SkillEvent, SkillHandler, SkillRow, SkillShelf, room_for, skill_count,
-    skill_find, skill_none,
+    OpenSkill, Shelf, SkillEvent, SkillHandler, SkillRow, SkillShelf, skill_count, skill_find,
+    skill_none,
 };
 use crate::components::{
     ActionMenu, FloatAlign, IndexHandler, MenuItem, dismiss_layer, float_at, name_panel,
@@ -28,6 +34,32 @@ use crate::theme;
 pub const ID: &str = "skills";
 /// How much of a skill's file the page shows; some are a book.
 const BODY_CHARS: usize = 6000;
+
+/// Only one at a time changes what's remembered: the page, or the look in the background.
+static REMEMBERING: Mutex<()> = Mutex::new(());
+
+/// Changes what's remembered about the skills, and keeps it.
+fn remember<R>(cache: &Path, f: impl FnOnce(&mut SkillMemory) -> R) -> (R, SkillMemory) {
+    let _one = REMEMBERING.lock();
+    let file = cache.join("seen.json");
+    let was = SkillMemory::read(&file);
+    let mut now = was.clone();
+    let out = f(&mut now);
+    if now != was {
+        // Nothing of yours is in it: without it, the next look learns them again.
+        let _ = now.save(&file);
+    }
+    (out, now)
+}
+
+/// The names of skills that are new since the last look. Reads their files: call it in the
+/// background.
+pub fn look(vault: &Vault, cache: &Path) -> Vec<String> {
+    match vault.skills() {
+        Ok(all) => remember(cache, |m| m.look(&all)).0,
+        Err(_) => Vec::new(),
+    }
+}
 
 /// The menu that's open, with what each of its rows does.
 enum Menu {
@@ -53,6 +85,11 @@ struct Open {
 
 pub struct SkillsPlugin {
     vault: Option<Vault>,
+    cache: PathBuf,
+    /// Which are new or changed.
+    memory: SkillMemory,
+    /// What's in the open one's folder, once it's counted.
+    inside: Option<(String, SkillInside)>,
     all: Vec<Skill>,
     /// They were read at least once.
     ready: bool,
@@ -89,6 +126,9 @@ impl Plugin for SkillsPlugin {
     fn new(ctx: PluginContext, _cx: &mut Context<Self>) -> Self {
         Self {
             vault: Vault::open(&ctx.vault).ok().map(|v| v.with_agent("app")),
+            cache: ctx.cache,
+            memory: SkillMemory::default(),
+            inside: None,
             all: Vec::new(),
             ready: false,
             reading: false,
@@ -177,6 +217,13 @@ impl Plugin for SkillsPlugin {
                     .iter()
                     .map(|p| (p.clone(), self.profile_title(p)))
                     .collect(),
+                news: self.memory.news(&skill.name).map(|n| match n {
+                    SkillNews::New => "New since you last looked",
+                    SkillNews::Changed => "Changed since you last looked",
+                }),
+                inside: (self.inside.as_ref())
+                    .filter(|(name, _)| *name == skill.name)
+                    .map(|(_, i)| (i.words(), i.unusual())),
                 skill,
                 body: o.body.clone(),
                 more: o.more,
@@ -311,6 +358,7 @@ impl SkillsPlugin {
         };
         self.read_at = Some(generation);
         self.reading = true;
+        let cache = self.cache.clone();
         let work = move || {
             let profiles = vault
                 .profile_names()
@@ -321,12 +369,15 @@ impl SkillsPlugin {
                     Some((n, p.title()))
                 })
                 .collect();
-            (vault.skills().map_err(|e| e.to_string()), profiles)
+            let all = vault.skills().map_err(|e| e.to_string());
+            let memory = (all.as_ref().ok()).map(|all| remember(&cache, |m| m.look(all)).1);
+            (all, profiles, memory)
         };
-        background(cx, work, |this, (all, profiles), cx| {
+        background(cx, work, |this, (all, profiles, memory), cx| {
             this.reading = false;
             this.ready = true;
             this.profiles = profiles;
+            this.memory = memory.unwrap_or_default();
             match all {
                 Ok(all) => {
                     this.trouble = None;
@@ -372,22 +423,34 @@ impl SkillsPlugin {
     /// What can be shown, each with how many it has of what's looked for.
     fn shelves(&self) -> Vec<(Shelf, usize)> {
         let mut out = vec![Shelf::Linked, Shelf::All];
+        if self.memory.any_news() {
+            out.insert(0, Shelf::News);
+        }
         out.extend(self.groups().into_iter().map(Shelf::Group));
         out.into_iter()
             .map(|s| {
                 let n = self
                     .found
                     .iter()
-                    .filter(|i| s.holds(&self.all[**i]))
+                    .filter(|i| self.on_shelf(&s, &self.all[**i]))
                     .count();
                 (s, n)
             })
             .collect()
     }
 
+    fn on_shelf(&self, shelf: &Shelf, s: &Skill) -> bool {
+        match shelf {
+            Shelf::News => self.memory.news(&s.name).is_some(),
+            shelf => shelf.holds(s),
+        }
+    }
+
     /// What's showing: what you chose, else the ones you linked, else the first group.
     fn shelf(&self) -> Shelf {
-        if let Some(s) = &self.shelf {
+        if let Some(s) = &self.shelf
+            && (*s != Shelf::News || self.memory.any_news())
+        {
             return s.clone();
         }
         if self.all.iter().any(|s| !s.profiles.is_empty()) {
@@ -408,7 +471,7 @@ impl SkillsPlugin {
             self.found
                 .iter()
                 .map(|i| &self.all[*i])
-                .filter(|s| shelf.holds(s))
+                .filter(|s| self.on_shelf(&shelf, s))
                 .map(|s| {
                     let titles: Vec<String> =
                         s.profiles.iter().map(|p| self.profile_title(p)).collect();
@@ -421,6 +484,10 @@ impl SkillsPlugin {
                         name: s.name.clone(),
                         says,
                         linked: titles.join(", "),
+                        news: self.memory.news(&s.name).map(|n| match n {
+                            SkillNews::New => "New",
+                            SkillNews::Changed => "Changed",
+                        }),
                     }
                 })
                 .collect(),
@@ -454,6 +521,15 @@ impl SkillsPlugin {
             Err(e) => (e.to_string(), false),
         };
         let was = s.note.clone();
+        let counted = s.clone();
+        background(
+            cx,
+            move || (counted.name.clone(), counted.inside()),
+            |this, inside, cx| {
+                this.inside = Some(inside);
+                cx.notify();
+            },
+        );
         let note = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(SharedString::from("In your words, for agents"))
@@ -533,6 +609,14 @@ impl SkillsPlugin {
             (SkillEvent::ShelfMenu, _) => {
                 let all = self.shelves().into_iter().map(|(s, _)| s).collect();
                 self.menu = Some(Menu::Shelf(all));
+            }
+            (SkillEvent::Seen(one), _) => {
+                self.memory = remember(&self.cache, |m| m.seen(one.as_deref())).1;
+                if one.is_none() {
+                    self.shelf = None;
+                    self.open = None;
+                }
+                self.lay_out(cx);
             }
             (_, None) => {}
             (SkillEvent::Close, _) => {

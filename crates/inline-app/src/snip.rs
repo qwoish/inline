@@ -18,7 +18,8 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, ReleaseCapture, SetCapture, VK_ESCAPE, VK_RETURN, VK_SHIFT,
+    GetAsyncKeyState, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_DOWN, VK_ESCAPE, VK_LEFT,
+    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, w};
@@ -34,6 +35,15 @@ const CLICK_PX: i32 = 4;
 const INK: u32 = 0x00F4_F4F4;
 const PILL: u32 = 0x002C_2C2C;
 const HINT: &str = "Drag for a part.  Click a window.  Enter for the whole screen.  Esc to stop.";
+const HINT_COLOUR: &str = "Click a colour to copy it.  Arrows move by a pixel.  Esc to stop.";
+/// The loupe: this many pixels across, each this big, with this much round them.
+const SEEN: i32 = 11;
+const CELL: f32 = 12.0;
+const FRAME: f32 = 6.0;
+/// The line under them with the colour and its name.
+const NAMED: f32 = 34.0;
+/// How long the loupe says it's copied before it goes.
+const SAYS_MS: u32 = 420;
 /// When nothing opens after a snip unless you ask for it.
 const HINT_NOTE: &str = "Drag for a part.  Click a window.  Enter for the whole screen.  Hold Shift to write about it.  Esc to stop.";
 
@@ -81,6 +91,25 @@ pub fn open(options: Options, done: impl FnOnce(Snip) + Send + 'static) -> bool 
     started.is_ok()
 }
 
+/// Puts a loupe over the screen to click one colour with. `done` runs on its thread with red,
+/// green and blue, or nothing when you left. False when a snip is already up.
+pub fn open_loupe(done: impl FnOnce(Option<[u8; 3]>) + Send + 'static) -> bool {
+    if OPEN.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    let started = std::thread::Builder::new()
+        .name("loupe".into())
+        .spawn(move || {
+            let part = Stage::new(true).and_then(pick).flatten();
+            OPEN.store(false, Ordering::SeqCst);
+            done(part.and_then(|(_, _, rgb)| rgb.first_chunk().copied()));
+        });
+    if started.is_err() {
+        OPEN.store(false, Ordering::SeqCst);
+    }
+    started.is_ok()
+}
+
 fn run(options: &Options) -> Snip {
     if options.wait_a_frame {
         // SAFETY: Waits until what was just hidden is off the screen.
@@ -89,7 +118,7 @@ fn run(options: &Options) -> Snip {
             let _ = DwmFlush();
         }
     }
-    let Some(mut stage) = Stage::new() else {
+    let Some(mut stage) = Stage::new(false) else {
         return Snip::CannotSee;
     };
     if options.offer_note {
@@ -324,6 +353,9 @@ struct Stage {
     area: RECT,
     /// What the hint at the top says.
     says: &'static str,
+    /// Looking for one colour: nothing is dimmed, and a loupe goes with the mouse.
+    loupe: bool,
+    copied: bool,
     bright: Sheet,
     dim: Sheet,
     back: Sheet,
@@ -342,14 +374,19 @@ struct Stage {
 }
 
 impl Stage {
-    fn new() -> Option<Self> {
+    fn new(loupe: bool) -> Option<Self> {
         let (area, bright, displays, windows) = match std::env::var_os(TEST_SCREEN) {
             Some(file) => test_screen(PathBuf::from(file))?,
             None => the_screen()?,
         };
         let (w, h) = (bright.w, bright.h);
         let mut bright = bright;
-        let mut dim = Sheet::new(w, h)?;
+        // The loupe dims nothing.
+        let mut dim = if loupe {
+            Sheet::new(1, 1)
+        } else {
+            Sheet::new(w, h)
+        }?;
         for (to, from) in dim.pixels().iter_mut().zip(bright.pixels().iter()) {
             // A little under half as bright.
             *to = ((from >> 1) & 0x007F_7F7F) - ((from >> 4) & 0x000F_0F0F);
@@ -364,7 +401,9 @@ impl Stage {
         mouse.y -= area.top;
         let mut stage = Self {
             area,
-            says: HINT,
+            says: if loupe { HINT_COLOUR } else { HINT },
+            loupe,
+            copied: false,
             bright,
             dim,
             back,
@@ -401,6 +440,18 @@ impl Stage {
 
     /// The window a click takes, or the display where there's none.
     fn under_mouse(&self) -> RECT {
+        if self.loupe {
+            let (x, y) = (
+                self.mouse.x.min(self.back.w - 1),
+                self.mouse.y.min(self.back.h - 1),
+            );
+            return RECT {
+                left: x,
+                top: y,
+                right: x + 1,
+                bottom: y + 1,
+            };
+        }
         let screen = self.display().map_or(self.all(), |d| d.area);
         self.windows
             .iter()
@@ -409,9 +460,10 @@ impl Stage {
     }
 
     fn dragging(&self) -> bool {
-        self.from.is_some_and(|f| {
-            (f.x - self.mouse.x).abs() >= CLICK_PX || (f.y - self.mouse.y).abs() >= CLICK_PX
-        })
+        !self.loupe
+            && self.from.is_some_and(|f| {
+                (f.x - self.mouse.x).abs() >= CLICK_PX || (f.y - self.mouse.y).abs() >= CLICK_PX
+            })
     }
 
     /// The mouse is here now. Gives the part to draw again.
@@ -424,7 +476,7 @@ impl Stage {
             Some(from) if self.dragging() => between(from, self.mouse),
             _ => self.under_mouse(),
         };
-        if lit == self.lit {
+        if lit == self.lit || self.copied {
             return None;
         }
         self.lit = lit;
@@ -466,8 +518,126 @@ impl Stage {
         }
     }
 
+    /// Where the loupe is: beside the mouse, on the side where there's room.
+    fn loupe_at(&self) -> RECT {
+        let k = self.scale();
+        let cells = SEEN * (CELL * k).round() as i32;
+        let w = cells + 2 * (FRAME * k) as i32;
+        let h = w + ((NAMED - FRAME) * k) as i32;
+        let gap = (22.0 * k) as i32;
+        let edge = self.display().map_or(self.all(), |d| d.area);
+        let beside = |at: i32, size: i32, end: i32| match at + gap + size <= end {
+            true => at + gap,
+            false => at - gap - size,
+        };
+        let left = beside(self.lit.left, w, edge.right).max(edge.left);
+        let top = beside(self.lit.top, h, edge.bottom).max(edge.top);
+        RECT {
+            left,
+            top,
+            right: left + w,
+            bottom: top + h,
+        }
+    }
+
+    /// The pixels round the mouse, big, with the one it's on ringed and named.
+    fn draw_loupe(&mut self) {
+        let k = self.scale();
+        let at = self.loupe_at();
+        self.back.pill(at, 12.0 * k, PILL);
+        let cell = (CELL * k).round() as i32;
+        let pad = (FRAME * k) as i32;
+        let (bw, bh) = (self.bright.w, self.bright.h);
+        let (w, h) = (self.back.w, self.back.h);
+        let (mx, my) = (self.lit.left, self.lit.top);
+        let from = self.bright.pixels().as_ptr();
+        let to = self.back.pixels();
+        let side = SEEN * cell;
+        let round = 7.0 * k;
+        let half = side as f32 / 2.0;
+        for y in 0..side {
+            for x in 0..side {
+                let (tx, ty) = (at.left + pad + x, at.top + pad + y);
+                if !(0..w).contains(&tx) || !(0..h).contains(&ty) {
+                    continue;
+                }
+                let (cx, cy) = (x / cell - SEEN / 2, y / cell - SEEN / 2);
+                let (sx, sy) = (mx + cx, my + cy);
+                let colour = if (0..bw).contains(&sx) && (0..bh).contains(&sy) {
+                    // SAFETY: Inside the picture of the screen, which lives as long as `self`
+                    // and isn't drawn on.
+                    unsafe { *from.add((sy * bw + sx) as usize) }
+                } else {
+                    0x0014_1414
+                };
+                // The one it's on has a light ring in a dark one, to be seen on any colour.
+                let (ix, iy) = (x % cell, y % cell);
+                let from_edge = ix.min(iy).min(cell - 1 - ix).min(cell - 1 - iy);
+                let line = k.round().max(1.0) as i32;
+                let colour = match (cx, cy) == (0, 0) {
+                    true if from_edge < line => 0x0010_1010,
+                    true if from_edge < 2 * line => 0x00FF_FFFF,
+                    _ => colour & 0x00FF_FFFF,
+                };
+                let dx = ((x as f32 + 0.5 - half).abs() - half + round).max(0.0);
+                let dy = ((y as f32 + 0.5 - half).abs() - half + round).max(0.0);
+                let cover = (round - dx.hypot(dy) + 0.5).clamp(0.0, 1.0);
+                let p = &mut to[(ty * w + tx) as usize];
+                *p = blend(*p, colour, cover);
+            }
+        }
+        let Some((_, _, rgb)) = self.cut(self.lit) else {
+            return;
+        };
+        let hex = format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
+        let line = RECT {
+            top: at.top + pad + side,
+            ..at
+        };
+        let font = font(13.0 * k);
+        if self.copied {
+            self.back.words(&format!("Copied {hex}"), line, font);
+        } else {
+            let dot = (14.0 * k) as i32;
+            let words = self.back.width_of(&hex, font);
+            let gap = (8.0 * k) as i32;
+            let left = (line.left + line.right - dot - gap - words) / 2;
+            let top = (line.top + line.bottom - dot) / 2;
+            let own = u32::from(rgb[0]) << 16 | u32::from(rgb[1]) << 8 | u32::from(rgb[2]);
+            let swatch = RECT {
+                left,
+                top,
+                right: left + dot,
+                bottom: top + dot,
+            };
+            // A dark colour would vanish on the dark line without a rim.
+            let rim = k.round().max(1.0) as i32;
+            let outer = RECT {
+                left: swatch.left - rim,
+                top: swatch.top - rim,
+                right: swatch.right + rim,
+                bottom: swatch.bottom + rim,
+            };
+            self.back.pill(outer, 5.0 * k, 0x006A_6A6A);
+            self.back.pill(swatch, 4.0 * k, own);
+            let beside = RECT {
+                left: left + dot + gap,
+                right: left + dot + gap + words + 2,
+                ..line
+            };
+            self.back.words(&hex, beside, font);
+        }
+        // SAFETY: The font was made above and nothing holds it any more.
+        unsafe {
+            let _ = DeleteObject(font.into());
+        }
+    }
+
     /// All that's drawn round the bright part.
     fn reach(&self) -> RECT {
+        if self.loupe {
+            return around(&self.loupe_at(), &self.hint_at());
+        }
         let edge = (4.0 * self.scale()) as i32;
         let lit = RECT {
             left: self.lit.left - edge,
@@ -479,6 +649,18 @@ impl Stage {
     }
 
     fn draw(&mut self, part: RECT) {
+        if self.loupe {
+            self.back.copy(&self.bright, &part);
+            let font = font(13.0 * self.scale());
+            self.hint(font, self.scale());
+            // SAFETY: The font was made above and nothing holds it any more.
+            unsafe {
+                let _ = DeleteObject(font.into());
+            }
+            self.draw_loupe();
+            self.drawn = self.reach();
+            return;
+        }
         self.back.copy(&self.dim, &part);
         // A window over nearly the whole display stays dim until you drag, or nothing would show
         // that a snip has begun.
@@ -524,21 +706,28 @@ impl Stage {
         }
     }
 
-    /// What you can do, at the top of the display the mouse is on, until you start.
-    fn hint(&mut self, font: HFONT, k: f32) {
-        let Some(area) = self.display().map(|d| d.area) else {
-            return;
-        };
+    fn hint_at(&self) -> RECT {
+        let k = self.scale();
+        let area = self.display().map_or(self.all(), |d| d.area);
+        let font = font(13.0 * k);
         let w = self.back.width_of(self.says, font) + (32.0 * k) as i32;
-        let h = (34.0 * k) as i32;
+        // SAFETY: The font was made above and nothing holds it any more.
+        unsafe {
+            let _ = DeleteObject(font.into());
+        }
         let left = (area.left + area.right - w) / 2;
         let top = area.top + (28.0 * k) as i32;
-        let at = RECT {
+        RECT {
             left,
             top,
             right: left + w,
-            bottom: top + h,
-        };
+            bottom: top + (34.0 * k) as i32,
+        }
+    }
+
+    /// What you can do, at the top of the display the mouse is on, until you start.
+    fn hint(&mut self, font: HFONT, k: f32) {
+        let at = self.hint_at();
         self.back.pill(at, 9.0 * k, PILL);
         self.back.words(self.says, at, font);
     }
@@ -821,6 +1010,37 @@ fn finish(hwnd: HWND, part: Option<RECT>) {
     }
 }
 
+/// The way an arrow key points.
+fn arrow(key: usize) -> Option<(i32, i32)> {
+    match VIRTUAL_KEY(key as u16) {
+        VK_LEFT => Some((-1, 0)),
+        VK_RIGHT => Some((1, 0)),
+        VK_UP => Some((0, -1)),
+        VK_DOWN => Some((0, 1)),
+        _ => None,
+    }
+}
+
+/// Ends it with this part. The loupe says first that the colour is copied.
+fn take(hwnd: HWND, part: Option<RECT>) {
+    let says = STAGE.with(|s| {
+        let mut s = s.borrow_mut();
+        let s = s.as_mut().filter(|s| s.loupe && !s.copied)?;
+        s.copied = true;
+        let at = s.reach();
+        s.draw(at);
+        Some(at)
+    });
+    let Some(at) = says else {
+        return finish(hwnd, part);
+    };
+    // SAFETY: Draws our own window again and has it told when the time is over.
+    unsafe {
+        let _ = InvalidateRect(Some(hwnd), Some(&at), false);
+        let _ = SetTimer(Some(hwnd), 1, SAYS_MS, None);
+    }
+}
+
 // Unsafe because Windows calls it as the window's procedure with raw arguments; it only reads
 // them. Nothing that sends a message back here runs while the stage is borrowed.
 unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -894,7 +1114,24 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                     }
                 });
                 if part.is_some() {
-                    finish(hwnd, part);
+                    take(hwnd, part);
+                }
+                LRESULT(0)
+            }
+            WM_TIMER => {
+                let mut part = None;
+                with(&mut |s| part = Some(s.lit));
+                finish(hwnd, part);
+                LRESULT(0)
+            }
+            WM_KEYDOWN if arrow(wp.0).is_some() => {
+                let mut loupe = false;
+                with(&mut |s| loupe = s.loupe);
+                let mut p = POINT::default();
+                if let Some((x, y)) = arrow(wp.0).filter(|_| loupe)
+                    && GetCursorPos(&mut p).is_ok()
+                {
+                    let _ = SetCursorPos(p.x + x, p.y + y);
                 }
                 LRESULT(0)
             }
@@ -908,8 +1145,13 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             }
             WM_KEYDOWN if wp.0 == VK_RETURN.0 as usize => {
                 let mut part = None;
-                with(&mut |s| part = s.display().map(|d| d.area));
-                finish(hwnd, part);
+                with(&mut |s| {
+                    part = match s.loupe {
+                        true => Some(s.lit),
+                        false => s.display().map(|d| d.area),
+                    }
+                });
+                take(hwnd, part);
                 LRESULT(0)
             }
             _ => DefWindowProcW(hwnd, msg, wp, lp),
@@ -921,6 +1163,30 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_loupe_takes_the_pixel_the_mouse_is_on() {
+        let (_dir, mut s) = stage();
+        s.loupe = true;
+        s.says = "Pick";
+        s.mouse_to(120, 33);
+        assert_eq!(s.cut(s.lit).unwrap(), (1, 1, vec![120, 33, 7]));
+        // The pixel is in the middle of the loupe, ringed.
+        let at = s.loupe_at();
+        assert!(at.left > 120 && at.right <= 400);
+        let mid = |r: &RECT| (r.left + r.right) / 2;
+        let (x, y) = (mid(&at), at.top + 6 + 66);
+        let w = s.back.w;
+        assert_eq!(
+            s.back.pixels()[(y * w + x) as usize] & 0xFF_FFFF,
+            0x0078_2107
+        );
+        // The last corner has a pixel too, and the loupe goes to the other side.
+        s.mouse_to(4000, 4000);
+        assert_eq!(s.cut(s.lit).unwrap().2, [143, 199, 7]);
+        assert!(s.loupe_at().right < 400);
+        assert_eq!(arrow(VK_LEFT.0.into()), Some((-1, 0)));
+    }
+
     fn stage() -> (tempfile::TempDir, Stage) {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("screen.png");
@@ -931,6 +1197,8 @@ mod tests {
         let stage = Stage {
             area,
             says: HINT,
+            loupe: false,
+            copied: false,
             dim: Sheet::new(400, 200).unwrap(),
             back: Sheet::new(400, 200).unwrap(),
             bright,
