@@ -65,6 +65,7 @@ A profile with references shows one of them as its cover, and a project shows wh
 the others. Bookmark it and it becomes a wide cover at the top of its group: fold the group, and only those stay.
 
 - **Move** anything: hold it with the left button and drag. A heading takes what's under it along.
+- **Open one in a tab** by dragging it up onto the tabs. It lands between the two you hold it over.
 - **Bookmark** a project, a profile or a plugin from its right-click menu. It goes to the top of its group and stays there
   when you fold the group.
 - **Fold** a group, or a profile with others inside it, with the arrow at its name.
@@ -113,8 +114,25 @@ Inline runs or sits in the tray. One that came while Inline was closed is said w
 ## The Spellbook
 
 A place in the Library for words that help you ask for things, each with what it means. You see light falling through trees and
-want it again: save it as *god rays*, with a picture. Agents can save words for you, with pictures and tags, and look yours up
-(`inl word add "god rays" --means "…" --tag light --picture rays.png`). Click one to copy it. If you don't want it, turn it off in Settings › Appearance.
+want it again: save it as *god rays*, with a picture.
+
+**Wall** shows the pictures, **Dictionary** the words A to Z. Type in the field to find one; Enter adds it when it isn't there. Click a word
+for its own page: **Copy** puts it on your clipboard, and a picture you drop or paste there belongs to it. Drop a picture on the wall to
+start a new word with it. In Saved and References, a right-click offers **Put in the Spellbook**. Agents can save words for you, with pictures and tags, and look yours up
+(`inl word add "god rays" --means "…" --tag light --picture rays.png`). If you don't want it, turn it off in Settings › Appearance.
+
+## An orchestrator for a project
+
+If you have one agent you talk a whole project through with, give it a name: **Orchestrator** at the top right of the project's page. The next
+chat in that project's folder takes the name and goes on as the same one. It writes its own rules and says which files it keeps true, in
+`knowledge/LEAD.md` in the project; click its name to see them, what it's on, and how old each file is. Agents can do it too:
+`inl project lead Jev`.
+
+## Skills
+
+Skills are folders your AI tools read by themselves, and each tool only sees its own. Inline finds them all and sorts them into groups.
+An agent can look through them (`inl skill list video`) and put one with a profile (`inl skill set impeccable --link ui`): every agent that loads
+that profile is then told about it, whatever tool it runs in. Inline never changes the skills themselves.
 
 ## Boards
 
