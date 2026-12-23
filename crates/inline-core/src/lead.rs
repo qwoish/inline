@@ -104,7 +104,8 @@ fn rules_in(text: &str) -> Vec<String> {
     let is_rules = |l: &str| l.starts_with('#') && l.to_lowercase().contains("rules");
     let some = text.lines().any(is_rules);
     let mut out = Vec::new();
-    let (mut code, mut here) = (false, !some);
+    let plain = |s: &str| one_line(&s.replace("**", "").replace('`', ""));
+    let (mut code, mut here, mut going) = (false, !some, false);
     for line in text.lines() {
         if some && !code && line.starts_with('#') {
             here = is_rules(line);
@@ -117,8 +118,16 @@ fn rules_in(text: &str) -> Vec<String> {
             continue;
         }
         let t = line.trim_start();
-        // What a list has inside it belongs to the line above.
-        if code || line.len() - t.len() > 1 {
+        if code || t.is_empty() {
+            going = false;
+            continue;
+        }
+        // A rule goes on over the next lines; a list inside it is left out.
+        if line.len() - t.len() > 1 {
+            going &= !["- ", "* "].iter().any(|m| t.starts_with(m));
+            if let (true, Some(last)) = (going, out.last_mut()) {
+                *last = one_line(&format!("{last} {}", plain(t)));
+            }
             continue;
         }
         let number = t.trim_start_matches(|c: char| c.is_ascii_digit());
@@ -127,10 +136,13 @@ fn rules_in(text: &str) -> Vec<String> {
             .or_else(|| t.strip_prefix("* "))
             .or_else(|| (number.len() < t.len()).then(|| number.strip_prefix(". "))?);
         if let Some(s) = said {
-            let s = one_line(&s.replace("**", "").replace('`', ""));
-            if !s.is_empty() {
+            let s = plain(s);
+            going = !s.is_empty();
+            if going {
                 out.push(s);
             }
+        } else {
+            going = false;
         }
     }
     out
@@ -277,6 +289,8 @@ mod tests {
         .unwrap();
         fs::write(work.path().join("knowledge/STATUS.md"), "now").unwrap();
         assert_eq!(rules_in("- a\n## My rules\n- b\n## Files\n- c"), ["b"]);
+        let wrapped = "- One that\n  goes on.\n  - inside\n    of it\n- Two\n\n  apart";
+        assert_eq!(rules_in(wrapped), ["One that goes on.", "Two"]);
         let p = app.project(&made.id).unwrap();
         let desk = app.lead_desk(&p).unwrap();
         assert_eq!(desk.name, "Jev");
