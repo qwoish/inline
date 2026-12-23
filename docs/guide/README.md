@@ -9,6 +9,8 @@ It never calls an AI model and never goes online by itself.
 - [The sidebar](#the-sidebar)
 - [Taking things back, and finding them](#taking-things-back-and-finding-them)
 - [The Quick note](#the-quick-note)
+- [Notes](#notes)
+- [Boards](#boards)
 - [Connect your AI tools](#connect-your-ai-tools)
 - [Updates](#updates)
 - [A portable copy](#a-portable-copy)
@@ -55,7 +57,10 @@ the others. Bookmark it and it becomes a wide cover at the top of its group: fol
 - **Bookmark** a project, a profile or a plugin from its right-click menu. It goes to the top of its group and stays there
   when you fold the group.
 - **Fold** a group, or a profile with others inside it, with the arrow at its name.
-- **The Library** has Knock, Notes, Saved, Boards, Plugins and History. Settings › Appearance turns each on or off, and has the
+- **Your own categories:** the **+** at the sidebar's foot makes one, and you name it. Its **+** makes a board, a note, a
+  profile or a project in it, or finds something you have. You can also right-click anything and pick **Put in a category**. Removing a
+  category leaves what's in it where it was.
+- **The Library** has Knock, Notes, Saved, Boards, Spellbook, Plugins and History. Settings › Appearance turns each on or off, and has the
   bigger keys if you like those more. `Ctrl+K` finds a hidden page all the same.
 - **Hide** anything from its right-click menu. To get it back, right-click empty space in the sidebar, pick **Show
   hidden** and click it.
@@ -69,6 +74,8 @@ the others. Bookmark it and it becomes a wide cover at the top of its group: fol
 - **`Ctrl+F`** finds words in a note, on a board and in Saved, and a day or a time in the Clipboard.
 - **`Ctrl+Shift+T`** opens the last tab you closed. Drag a tab to move it.
 - Every key is listed in Settings › Hotkeys.
+
+`Ctrl+K` also does things: type "snip", "backup", "new board" or the name of any setting.
 
 ## The Quick note
 
@@ -87,6 +94,28 @@ a recording. The keys that work inside Inline are listed under them.
 
 A note shows what you wrote without Markdown's marks: bold is bold and a heading is big, with no `#` or `**`. The eye in the
 bar above the page shows the marks again, and Settings › Notes keeps them that way.
+
+**Remind me…** in a note's `…` menu brings it back on a day and at a time. Windows says so, with **Done** and **In an hour**, while
+Inline runs or sits in the tray. One that came while Inline was closed is said when it starts.
+
+## The Spellbook
+
+A place in the Library for words that help you ask for things, each with what it means. Start with a dozen that come with it, or
+add your own. Click one to copy it. If you don't want it, turn it off in Settings › Appearance.
+
+## Boards
+
+- **Select** with `Ctrl+A`, or by dragging over open ground. The middle button, or Space with a drag, moves the board.
+- **Right-click** what you selected to copy, duplicate, line up, tidy into rows, bring to the front, send to the back or lock it.
+- **`Ctrl+C`** copies one picture as itself and more than one as a single sharp picture. On another board, `Ctrl+V` puts down the
+  things themselves. **Copy as files** gives every picture on its own.
+- **Bigger words:** pull a corner of the text, press `Ctrl+Shift+>`, or type a number beside S, M, L and XL.
+- **Crop** a picture from its right-click menu. The original stays whole.
+- **References**, in the bar at the foot, opens your profiles' pictures and Saved at the side. Drag them on one by one, or put them
+  all on.
+- **Drag a picture out** of the window into another app. From Saved, References and the Clipboard that works too.
+- **A profile's own boards** are on its **Boards** tab. Make one there, from **Add**, or with a right-click on the profile.
+- **Edit** on a picture, or **Draw on it**, opens it on your board Drawings, with the pen ready.
 
 ## Connect your AI tools
 
@@ -118,7 +147,7 @@ From then on:
   project is for; say no, or nothing, and it isn't asked again. `inl project draft <folder>` makes it one later.
 - **A new project comes with a board**, with frames for references, designs, work in progress and documents. Agents put what
   they want you to see there, and can open a tab for you behind the one you're on (`inl show board:<name>`).
-- **Copying from a board:** click a picture and press `Ctrl+C`, then paste it anywhere. Select several and they all come along.
+- **Copying from a board:** click a picture and press `Ctrl+C`, then paste it anywhere. Several come along as one picture.
 - **Anything has a short id**, such as `#7k2m`. A picture's **Copy #7k2m** button, on a board or opened, copies it; tell an
   agent "use #7k2m for the loading screen" and it opens that one. Copying a private picture's id shares it, and **Keep
   private** takes that back.
@@ -195,6 +224,9 @@ A copy is a zip of the vault without its undo history (`.inline\history`), made 
 ask: **Settings › Your files › Make a copy now**, or `inl snapshot` in a terminal (`--into <folder>` for somewhere
 else, `--keep <n>` for how many to keep). The newest three are kept. To go back to one, quit Inline, move your vault
 folder aside, and unzip the copy in its place.
+
+**A copy every week**, in the same place in Settings, makes another one in a folder you pick, such as one on another drive. The
+newest four are kept, in a folder named *Inline weekly copies*. When the drive is out, it's made once it's back.
 
 ## Set up someone else's Inline
 
