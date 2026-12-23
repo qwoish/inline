@@ -101,11 +101,11 @@ fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             "save",
-            "Save durable knowledge: a memory (one fact), a reference (with a one-line summary), a new profile (needs when), a note, a website, a picture, or a letter to the next agents in a project or profile (needs about). A memory or reference in a profile is for every project; what's about one project goes in its knowledge folder. Never secrets or personal data.",
+            "Save durable knowledge: a memory (one fact), a reference (with a one-line summary), a new profile (needs when), a note, a website, a picture, a letter to the next agents in a project or profile (needs about), or a word for the user's Spellbook (title: the word, body: what it does, file: a picture of it). A memory or reference in a profile is for every project; what's about one project goes in its knowledge folder. Never secrets or personal data.",
             schema(json!({
                 "type": "object",
                 "properties": {
-                    "kind": {"type": "string", "enum": ["memory", "reference", "profile", "note", "letter", "website", "picture"]},
+                    "kind": {"type": "string", "enum": ["memory", "reference", "profile", "note", "letter", "website", "picture", "word"]},
                     "profile": {"type": "string", "description": "Memory, reference: where to save. Profile: the new profile's name (ui/roblox for a child)."},
                     "title": {"type": "string", "description": "The fact, the reference title, or the profile, note or letter title."},
                     "body": {"type": "string"},
@@ -118,6 +118,7 @@ fn tools() -> Vec<Tool> {
                     "url": {"type": "string", "description": "Website: HTTP or HTTPS address."},
                     "file": {"type": "string", "description": "Reference, note, letter, picture (required), website (optional screenshot): an image file path, or base64 image data. A reference also takes a video file of a minute at most."},
                     "image": {"type": "string", "description": "Alias for file on picture or website."},
+                    "tags": {"type": "array", "items": {"type": "string"}, "description": "Word: what kind it is, such as light."},
                     "source": {"type": "string", "description": "Reference: the URL it came from, if from the web."}
                 },
                 "required": ["kind"]
@@ -506,6 +507,24 @@ impl Server {
             "save" => {
                 let v = vault()?;
                 let kind = need(args, "kind")?;
+                if kind == "word" {
+                    let mut s = inline_core::Spell::new(
+                        need(args, "title")?,
+                        arg(args, "body").unwrap_or_default(),
+                    );
+                    if let Some(Value::Array(tags)) = args.get("tags") {
+                        s.tags = tags
+                            .iter()
+                            .filter_map(|t| t.as_str().map(str::to_string))
+                            .collect();
+                    }
+                    let picture = arg(args, "file")
+                        .or_else(|| arg(args, "image"))
+                        .map(|f| ImageInput::from_arg(&f))
+                        .transpose()?;
+                    let saved = v.learn_word(s, picture.as_slice())?;
+                    return text(format!("{} Id {}.", saved.message, saved.id));
+                }
                 if kind == "website" || kind == "picture" {
                     let image = arg(args, "file")
                         .or_else(|| arg(args, "image"))
@@ -575,7 +594,7 @@ impl Server {
                     )?,
                     other => {
                         return Err(inline_core::Error::Invalid(format!(
-                            "Unknown kind \"{other}\": use memory, reference, profile, note, letter, website or picture."
+                            "Unknown kind \"{other}\": use memory, reference, profile, note, letter, website, picture or word."
                         )));
                     }
                 };

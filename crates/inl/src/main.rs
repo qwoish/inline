@@ -71,6 +71,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: RuleCmd,
     },
+    /// The Spellbook: words the user keeps for asking for things, with pictures of them.
+    Word {
+        #[command(subcommand)]
+        cmd: WordCmd,
+    },
     /// Save a memory, reference, website or picture.
     Save {
         kind: Option<SaveKind>,
@@ -394,6 +399,27 @@ enum GalleryCmd {
         #[arg(long)]
         said: String,
     },
+}
+
+#[derive(Subcommand)]
+enum WordCmd {
+    /// Every word, or the ones with these words in them.
+    List { query: Vec<String> },
+    /// Keep a word: "volumetric god rays" --means "Beams of light in the air" --picture forest.png
+    Add {
+        word: String,
+        /// What it does, in a line.
+        #[arg(long)]
+        means: Option<String>,
+        /// What kind of word it is, such as light. Give it again for another.
+        #[arg(long = "tag")]
+        tags: Vec<String>,
+        /// A picture of it. Give it again for another.
+        #[arg(long = "picture")]
+        pictures: Vec<PathBuf>,
+    },
+    /// Take a word out, by its id or as it's written. `inl undo` brings it back.
+    Remove { word: String },
 }
 
 #[derive(Subcommand)]
@@ -919,6 +945,7 @@ fn run(cli: Cli) -> Result<i32, Error> {
             }
         }
         Cmd::Gallery { cmd } => return gallery(open()?, cmd, json),
+        Cmd::Word { cmd } => word(open()?, cmd, json)?,
         Cmd::Rule {
             cmd:
                 RuleCmd::Add {
@@ -2140,6 +2167,52 @@ fn old_link(folder: Option<&str>) -> Error {
     Error::Invalid(format!(
         "Folder links now live in project files, and inline.toml is only read. Run `inl project draft {folder}`, then list the profiles under profiles: in the file it writes. (inl link add links items, see inl link --help.)"
     ))
+}
+
+fn word(v: Vault, cmd: WordCmd, json: bool) -> Result<(), Error> {
+    match cmd {
+        WordCmd::List { query } => {
+            let query = query.join(" ");
+            let mut all = v.spells()?;
+            all.retain(|s| s.matches(&query));
+            if json {
+                return print_json(&all);
+            }
+            if all.is_empty() {
+                println!("No words.");
+            }
+            for s in all {
+                let n = v.spell_pictures(&s).len();
+                let pictures = match n {
+                    0 => String::new(),
+                    1 => " (a picture)".into(),
+                    n => format!(" ({n} pictures)"),
+                };
+                println!("- {}: {}{pictures} [{}]", s.word, s.means, s.id);
+            }
+        }
+        WordCmd::Add {
+            word,
+            means,
+            tags,
+            pictures,
+        } => {
+            let mut s = inline_core::Spell::new(word, means.unwrap_or_default());
+            s.tags = tags;
+            let pictures: Vec<_> = pictures.into_iter().map(ImageInput::Path).collect();
+            let saved = v.learn_word(s, &pictures)?;
+            if json {
+                return print_json(&saved);
+            }
+            println!("{} {}", saved.message, saved.id);
+        }
+        WordCmd::Remove { word } => {
+            let s = v.spell(&word)?;
+            let op = v.remove_spell(&s.id)?;
+            println!("Removed {}. Undo with: inl undo {op}", s.word);
+        }
+    }
+    Ok(())
 }
 
 fn gallery(v: Vault, cmd: GalleryCmd, json: bool) -> Result<i32, Error> {

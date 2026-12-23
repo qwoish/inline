@@ -371,6 +371,21 @@ impl Vault {
                 scored.push((in_title, count, order, c.hit));
             }
         }
+        // Words belong to no profile, so a search in one leaves them out.
+        for s in self.spells().unwrap_or_default() {
+            if scope.is_some() || !s.matches(query) {
+                continue;
+            }
+            let title = s.word.to_lowercase();
+            let in_title = terms.iter().filter(|w| title.contains(w.as_str())).count() as u32;
+            let hit = Hit {
+                profile: "loose".into(),
+                section: "Spellbook".into(),
+                id: Some(s.id),
+                text: truncate(&format!("{}: {}", s.word, s.means), 160),
+            };
+            scored.push((in_title, 1, usize::MAX, hit));
+        }
         // Shared notes and letters. Private notes never reach agents.
         let order = usize::MAX;
         for n in self.agent_notes() {

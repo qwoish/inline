@@ -475,10 +475,12 @@ impl Vault {
             }
             Ok(Holder::Project(_) | Holder::Profile(..)) => return Err(not_found()),
             // Work an agent showed on a board has a short id too.
-            Err(e @ Error::NotFound(_)) => match self.preview_got(&shown) {
-                Some(found) => return found,
-                None => return Err(e),
-            },
+            Err(e @ Error::NotFound(_)) => {
+                match self.preview_got(&shown).or_else(|| self.spell_got(&shown)) {
+                    Some(found) => return found,
+                    None => return Err(e),
+                }
+            }
             Err(e) => return Err(e),
         };
         if !self.visible(&item.profile) {
