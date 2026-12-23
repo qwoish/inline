@@ -21,11 +21,7 @@ impl Vault {
         // The frames are the user's, whoever's agent set the project up, so none removes them.
         let me = self.clone().with_agent("app");
         let about = format!("project:{project}");
-        if me
-            .boards()
-            .iter()
-            .any(|b| b.about.as_deref() == Some(about.as_str()))
-        {
+        if me.boards().iter().any(|b| b.is_place_board(&about)) {
             return Ok(false);
         }
         let title = format!("{} board", me.project(project)?.title());

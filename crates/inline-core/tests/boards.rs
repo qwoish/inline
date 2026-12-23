@@ -6,7 +6,7 @@ use std::thread;
 use std::time::Instant;
 
 use inline_core::{
-    Align, BoardEdit, Dash, End, Fill, Font, ImageInput, Ink, NewNode, NewSaved, NodeKind,
+    Align, BoardEdit, Dash, End, Fill, Font, ImageInput, Ink, NewNode, NewSaved, NodeKind, Target,
     TextSize, Vault, What, Width,
 };
 
@@ -911,6 +911,7 @@ fn how_a_shape_is_drawn_is_kept_in_the_file_only_where_it_differs() {
         size: TextSize::Xl,
         align: Align::Right,
         head: true,
+        highlight: false,
     };
     let r = v
         .edit_board(
@@ -1120,4 +1121,416 @@ fn the_next_shapes_start_is_kept_with_the_board_and_only_the_app_sets_it() {
             )
             .is_err()
     );
+}
+
+/// Words can be any size: the four names stay names, a number is a number, and a frame's
+/// name has its own usual size.
+#[test]
+fn words_take_a_number_for_their_size() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = user(tmp.path());
+    let b = v.new_board("Big", None, None).unwrap();
+    let t = add(&v, "big", What::Text("large".into()), 0.0, 0.0);
+    let f = add(&v, "big", What::Frame("Lighting".into()), 400.0, 0.0);
+    let sized = |id: &str, size| {
+        let ink = v.find_board("big").unwrap().node(id).unwrap().ink.clone();
+        BoardEdit::Ink {
+            id: id.into(),
+            ink: Ink { size, ..ink },
+        }
+    };
+    let raw = || -> serde_json::Value {
+        serde_json::from_slice(&fs::read(tmp.path().join(&b.rel)).unwrap()).unwrap()
+    };
+    let size_of = |id: &str| {
+        raw()["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == id)
+            .unwrap()["inline"]["size"]
+            .clone()
+    };
+    assert!(size_of(&f).is_null(), "a new frame says nothing");
+    assert_eq!(
+        v.find_board("big")
+            .unwrap()
+            .node(&f)
+            .unwrap()
+            .ink
+            .size
+            .units(),
+        17.0
+    );
+
+    let r = v
+        .edit_board(
+            "big",
+            vec![
+                sized(&t, TextSize::of(100.0)),
+                sized(&f, TextSize::of(20.0)),
+            ],
+        )
+        .unwrap();
+    assert_eq!(size_of(&t), 100);
+    assert_eq!(size_of(&f), "m", "a frame says it when its name is M");
+    assert_eq!(r.board.node(&f).unwrap().ink.size, TextSize::M);
+    assert!(r.board.node(&t).unwrap().big);
+    // Back again, from the edit's own undo.
+    v.edit_board("big", r.undo).unwrap();
+    assert!(size_of(&t).is_null() && size_of(&f).is_null());
+
+    // A size with a name keeps it, so an older Inline reads it.
+    v.edit_board("big", vec![sized(&t, TextSize::of(28.2))])
+        .unwrap();
+    assert_eq!(size_of(&t), "l");
+    assert_eq!(TextSize::parse("48"), Some(TextSize::Units(48)));
+    assert_eq!(TextSize::parse("xl"), Some(TextSize::Xl));
+    assert_eq!(TextSize::parse("huge"), None);
+    assert_eq!(TextSize::of(1e9).units(), TextSize::MOST as f32);
+    // Stepping always moves, up and down.
+    let mut s = TextSize::of(6.0);
+    for _ in 0..30 {
+        let up = s.step(true);
+        assert!(up.units() > s.units());
+        s = up;
+    }
+    assert_eq!(TextSize::of(6.0).step(false).units(), 6.0);
+}
+
+#[test]
+fn things_go_over_and_under_and_undo_puts_the_order_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = user(tmp.path());
+    v.new_board("Stack", None, None).unwrap();
+    let ids: Vec<String> = ["a", "b", "c"]
+        .into_iter()
+        .map(|t| add(&v, "stack", What::Box(t.into()), 0.0, 0.0))
+        .collect();
+    let f = add(&v, "stack", What::Frame("F".into()), 0.0, 0.0);
+    let order = || -> Vec<String> {
+        v.find_board("stack")
+            .unwrap()
+            .nodes
+            .into_iter()
+            .map(|n| n.id)
+            .collect()
+    };
+    let was = order();
+    assert_eq!(was[0], f, "a frame is under everything");
+    let r = v
+        .edit_board(
+            "stack",
+            vec![BoardEdit::Order {
+                ids: vec![ids[0].clone(), f.clone()],
+                front: true,
+            }],
+        )
+        .unwrap();
+    assert_eq!(order(), [&f, &ids[1], &ids[2], &ids[0]].map(String::clone));
+    let r = v.edit_board("stack", r.undo).unwrap();
+    assert_eq!(order(), was);
+    v.edit_board("stack", r.undo).unwrap();
+    assert_eq!(order().last(), Some(&ids[0]), "and again");
+    v.edit_board(
+        "stack",
+        vec![BoardEdit::Order {
+            ids: vec![ids[0].clone()],
+            front: false,
+        }],
+    )
+    .unwrap();
+    assert_eq!(order()[..2], [f, ids[0].clone()]);
+}
+
+#[test]
+fn a_crop_and_a_lock_are_kept_and_undone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = user(tmp.path());
+    let b = v.new_board("Crop", None, Some(true)).unwrap();
+    let item = picture(&v, "P", true);
+    let p = add(&v, "crop", What::Item(item), 0.0, 0.0);
+    let r = v
+        .edit_board(
+            "crop",
+            vec![
+                BoardEdit::Crop {
+                    id: p.clone(),
+                    crop: Some([0.25, 0.1, 0.5, 5.0]),
+                },
+                BoardEdit::Lock {
+                    id: p.clone(),
+                    on: true,
+                },
+            ],
+        )
+        .unwrap();
+    let n = r.board.node(&p).unwrap();
+    assert_eq!(
+        n.crop,
+        Some([0.25, 0.1, 0.5, 0.9]),
+        "it stops at the picture's edge"
+    );
+    assert!(n.locked);
+    let said = v.board_text("crop").unwrap();
+    assert!(
+        said.contains(", locked") && said.contains("50% wide"),
+        "{said}"
+    );
+    let r = v.edit_board("crop", r.undo).unwrap();
+    let n = r.board.node(&p).unwrap();
+    assert!(!n.locked && n.crop.is_none());
+    let raw = fs::read_to_string(tmp.path().join(&b.rel)).unwrap();
+    assert!(!raw.contains("crop\"") && !raw.contains("lock"), "{raw}");
+    // Only pictures have something to crop.
+    let t = add(&v, "crop", What::Text("x".into()), 0.0, 0.0);
+    assert!(
+        v.edit_board(
+            "crop",
+            vec![BoardEdit::Crop {
+                id: t,
+                crop: Some([0.0, 0.0, 0.5, 0.5])
+            }]
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn copies_go_on_another_board_with_their_arrows_and_come_off_in_one_undo() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = user(tmp.path());
+    v.new_board("One", None, None).unwrap();
+    v.new_board("Two", None, None).unwrap();
+    let a = add(&v, "one", What::Box("a".into()), 100.0, 100.0);
+    let z = add(&v, "one", What::Text("z".into()), 500.0, 100.0);
+    let far = add(&v, "one", What::Circle("far".into()), 900.0, 900.0);
+    let f = add(&v, "one", What::Frame("F".into()), 50.0, 50.0);
+    let connect = |from, to| BoardEdit::Connect {
+        from,
+        to,
+        label: Some("so".into()),
+        ink: None,
+    };
+    let r = v
+        .edit_board(
+            "one",
+            vec![
+                connect(End::Node(a.clone()), End::Node(z.clone())),
+                connect(End::Node(a.clone()), End::Node(far.clone())),
+                connect(End::Node(a.clone()), End::Point(0, 0)),
+            ],
+        )
+        .unwrap();
+    let loose = r.ids[2].clone().unwrap();
+    let copy = v.copy_from_board("one", &[a.clone(), z, f, loose]).unwrap();
+    assert_eq!(copy.len(), 4);
+    // Over something that's there already.
+    add(&v, "two", What::Box("under".into()), 0.0, 0.0);
+    let r = v
+        .edit_board(
+            "two",
+            vec![BoardEdit::Paste {
+                copy: copy.clone(),
+                dx: 1000.0,
+                dy: -20.0,
+            }],
+        )
+        .unwrap();
+    assert_eq!(r.made.len(), 4);
+    assert_eq!(r.board.nodes.len(), 5);
+    assert_eq!(
+        r.board.nodes[0].kind,
+        NodeKind::Frame,
+        "frames stay under everything"
+    );
+    assert_eq!(
+        r.board.edges.len(),
+        1,
+        "the arrow to something left behind stays behind"
+    );
+    let two = &r.board;
+    let copied = two.nodes.iter().find(|n| n.text == "a").unwrap();
+    assert_eq!((copied.x, copied.y), (1100, 80));
+    assert_ne!(copied.id, a);
+    assert_eq!(two.edges[0].from, copied.id);
+    assert_eq!(two.edges[0].label, "so");
+    let arrow = two
+        .nodes
+        .iter()
+        .find(|n| n.kind == NodeKind::Arrow)
+        .unwrap();
+    assert_eq!(
+        arrow.ends,
+        Some((End::Node(copied.id.clone()), End::Point(1000, -20)))
+    );
+    // One undo takes all of it off, and redo brings it back.
+    let r = v.edit_board("two", r.undo).unwrap();
+    assert_eq!(r.board.nodes.len(), 1);
+    assert!(r.board.edges.is_empty());
+    let r = v.edit_board("two", r.undo).unwrap();
+    assert_eq!((r.board.nodes.len(), r.board.edges.len()), (5, 1));
+    // Agents don't copy the user's things.
+    assert!(agent(tmp.path()).copy_from_board("one", &[a]).is_err());
+}
+
+#[test]
+fn an_agent_changes_locks_and_orders_only_what_it_added() {
+    use inline_core::BoardChange;
+    let tmp = tempfile::tempdir().unwrap();
+    let v = user(tmp.path());
+    v.new_board("Shared", None, Some(true)).unwrap();
+    let mine = add(&v, "shared", What::Box("yours".into()), 0.0, 0.0);
+    let a = agent(tmp.path());
+    let f = a
+        .edit_board(
+            "shared",
+            vec![BoardEdit::Add(NewNode::new(What::Frame("Plan".into())))],
+        )
+        .unwrap()
+        .ids[0]
+        .clone()
+        .unwrap();
+    let r = a
+        .change_on_board(
+            "shared",
+            &f,
+            BoardChange {
+                text: Some("Plan B".into()),
+                text_size: Some("60".into()),
+                size: Some((900.0, 700.0)),
+                lock: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let n = r.board.node(&f).unwrap();
+    assert_eq!(
+        (n.text.as_str(), n.ink.size.units(), n.w),
+        ("Plan B", 60.0, 900)
+    );
+    // Locked: its own agent unlocks it first, and may do both at once.
+    let to = |lock| BoardChange {
+        at: Some((5.0, 6.0)),
+        lock,
+        ..Default::default()
+    };
+    assert!(a.change_on_board("shared", &f, to(None)).is_err());
+    assert!(a.change_on_board("shared", &f, to(Some(false))).is_ok());
+    for c in [
+        BoardChange {
+            front: Some(true),
+            ..Default::default()
+        },
+        BoardChange {
+            lock: Some(true),
+            ..Default::default()
+        },
+        to(None),
+        BoardChange {
+            text_size: Some("90".into()),
+            ..Default::default()
+        },
+    ] {
+        assert!(
+            a.change_on_board("shared", &mine, c).is_err(),
+            "it's the user's"
+        );
+    }
+    assert!(
+        a.change_on_board("shared", &f, BoardChange::default())
+            .is_err()
+    );
+}
+
+fn reference(v: &Vault, profile: &str, title: &str) -> String {
+    let image = Some(ImageInput::Bytes(PNG.to_vec()));
+    v.save_reference(profile, title, None, None, image, None)
+        .unwrap()
+        .id
+}
+
+#[test]
+fn a_profile_has_boards_beside_the_one_its_pictures_are_on() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = user(tmp.path());
+    v.new_profile("glass", "Glass things.", None, &[]).unwrap();
+    let target = Target::Profile("glass".into());
+    // Named so it sorts first: it's still not the one the pictures go to.
+    let ideas = v.new_board_beside("A first idea", "profile:glass").unwrap();
+    assert!(ideas.beside);
+    reference(&v, "glass", "A window");
+    let own = v.place_board(&target).unwrap();
+    assert_ne!(own.slug, ideas.slug);
+    assert!(!own.beside);
+    assert_eq!(own.item_ids().len(), 1);
+    assert_eq!(v.place_board(&target).unwrap().slug, own.slug);
+    assert!(v.find_board(&ideas.slug).unwrap().nodes.is_empty());
+    assert!(
+        agent(tmp.path())
+            .new_board_beside("Mine", "profile:glass")
+            .is_err()
+    );
+}
+
+#[test]
+fn a_picture_to_draw_on_goes_on_drawings_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = user(tmp.path());
+    let id = picture(&v, "A door", false);
+    let first = v.draw_on_item(&id).unwrap();
+    assert_eq!(v.draw_on_item(&id).unwrap(), first);
+    let other = v.draw_on_item(&picture(&v, "A wall", false)).unwrap();
+    assert_eq!(other.0, first.0);
+    assert_ne!(other.1, first.1);
+    assert_eq!(v.find_board(&first.0).unwrap().nodes.len(), 2);
+    assert!(v.draw_on_item("01NOTHERE").is_err());
+}
+
+#[test]
+fn picked_things_go_on_a_board_and_away_in_one_undo_each() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = user(tmp.path());
+    for p in ["glass", "steel"] {
+        v.new_profile(p, "Things.", None, &[]).unwrap();
+    }
+    let refs = [reference(&v, "glass", "One"), reference(&v, "glass", "Two")];
+    let saved = picture(&v, "Three", false);
+    let shelves = v.shelves();
+    let count = |t: &str| {
+        shelves
+            .iter()
+            .find(|s| s.title == t)
+            .map(|s| s.things.len())
+    };
+    assert_eq!(
+        (count("Glass references"), count("Steel references")),
+        (Some(2), None)
+    );
+    assert_eq!(count("Saved"), Some(1));
+    assert!(agent(tmp.path()).shelves().is_empty());
+
+    let board = v.new_board("Wall", None, None).unwrap().slug;
+    let mut ids = refs.to_vec();
+    ids.push(saved.clone());
+    v.picked_to_board(&ids, &board).unwrap();
+    assert_eq!(v.find_board(&board).unwrap().nodes.len(), 3);
+    // What's there already isn't put on again.
+    let again = v.edits_for_picked(&ids, &board).unwrap();
+    assert!(again.is_empty(), "{again:?}");
+    v.undo(None).unwrap();
+    assert!(v.find_board(&board).unwrap().nodes.is_empty());
+
+    v.move_items(&refs, "steel").unwrap();
+    assert_eq!(v.load("steel").unwrap().references.len(), 2);
+    v.undo(None).unwrap();
+    assert_eq!(v.load("glass").unwrap().references.len(), 2);
+
+    v.remove_picked(std::slice::from_ref(&saved), &refs)
+        .unwrap();
+    assert!(v.load("glass").unwrap().references.is_empty());
+    assert!(v.find_note(&format!("id:{saved}")).unwrap().is_archived());
+    v.undo(None).unwrap();
+    assert_eq!(v.load("glass").unwrap().references.len(), 2);
+    assert!(!v.find_note(&format!("id:{saved}")).unwrap().is_archived());
 }

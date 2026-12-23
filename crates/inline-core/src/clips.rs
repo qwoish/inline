@@ -114,31 +114,127 @@ impl Vault {
     /// copy goes, and they stand in rows under what's on the board already. The board's own
     /// change can be undone at once.
     pub fn clips_to_board(&self, names: &[&str], board: &str) -> Result<BoardEdited> {
+        let on = self.find_board(board)?;
+        let mut add = Vec::new();
+        for name in names {
+            let c = clip(self, name)
+                .ok_or_else(|| Error::NotFound(format!("There's no kept image called {name}.")))?;
+            let size = crate::markup::image_size(&c.path).ok();
+            add.push((self.save_clip(&c)?.id, size));
+        }
+        self.rows_on_board(&on, add)
+    }
+
+    /// The board pictures are drawn on, made the first time.
+    fn drawings(&self) -> Result<crate::Board> {
+        const NAME: &str = "Drawings";
+        let found = self
+            .boards()
+            .into_iter()
+            .find(|b| b.about.is_none() && b.title.eq_ignore_ascii_case(NAME));
+        match found {
+            Some(b) => self.find_board(&b.slug),
+            None => self.new_board(NAME, None, None),
+        }
+    }
+
+    /// Puts a picture that's in Inline on the board Drawings, once, to draw on it there.
+    /// Says which board and which thing on it.
+    pub fn draw_on_item(&self, id: &str) -> Result<(String, String)> {
+        let on = self.drawings()?;
+        let is = |n: &&crate::BoardNode| {
+            let item = n.item.as_deref();
+            item.is_some_and(|i| i.eq_ignore_ascii_case(id))
+        };
+        if let Some(n) = on.nodes.iter().find(is) {
+            return Ok((on.slug.clone(), n.id.clone()));
+        }
+        let done = self.picked_to_board(&[id.to_string()], &on.slug)?;
+        let node = done.ids.into_iter().flatten().next();
+        node.map(|n| (on.slug, n))
+            .ok_or_else(|| Error::NotFound("That picture isn't there any more.".into()))
+    }
+
+    /// The same with a copied picture, which is kept in Saved the first time.
+    pub fn draw_on_clip(&self, name: &str) -> Result<(String, String)> {
+        let c = clip(self, name)
+            .ok_or_else(|| Error::NotFound(format!("There's no kept image called {name}.")))?;
+        let on = self.drawings()?;
+        let title = c.title();
+        let known = self
+            .board_things(&on)
+            .into_values()
+            .find(|t| t.title == title);
+        let id = match known {
+            Some(t) => t.id,
+            None => self.save_clip(&c)?.id,
+        };
+        self.draw_on_item(&id)
+    }
+
+    /// Puts things that are in Inline on a board, in rows under what's on it, as one change.
+    /// What's on it already is left out.
+    pub fn picked_to_board(&self, ids: &[String], board: &str) -> Result<BoardEdited> {
+        let edits = self.edits_for_picked(ids, board)?;
+        self.edit_board(&self.find_board(board)?.slug, edits)
+    }
+
+    /// The edits that would do it, for a board that's open to make them itself.
+    pub fn edits_for_picked(&self, ids: &[String], board: &str) -> Result<Vec<BoardEdit>> {
+        let on = self.find_board(board)?;
+        let there = on.item_ids();
+        let add: Vec<String> = ids
+            .iter()
+            .filter(|i| !there.iter().any(|t| t.eq_ignore_ascii_case(i)))
+            .cloned()
+            .collect();
+        let things = self.things(&add);
+        let add = add
+            .into_iter()
+            .map(|id| {
+                let size = things
+                    .get(&id.to_ascii_uppercase())
+                    .filter(|t| t.url.is_none() && !t.note)
+                    .and_then(|t| crate::markup::image_size(t.path.as_ref()?).ok());
+                (id, size)
+            })
+            .collect();
+        Ok(Self::rows_under(&on, add))
+    }
+
+    fn rows_on_board(
+        &self,
+        on: &crate::Board,
+        add: Vec<(String, Option<(u32, u32)>)>,
+    ) -> Result<BoardEdited> {
+        self.edit_board(&on.slug, Self::rows_under(on, add))
+    }
+
+    /// Items with their pictures' sizes, in rows of one height under what's on the board. One
+    /// with no picture keeps its own size.
+    fn rows_under(on: &crate::Board, add: Vec<(String, Option<(u32, u32)>)>) -> Vec<BoardEdit> {
         const HIGH: f64 = 240.0;
         const ROW: f64 = 1200.0;
         const GAP: f64 = 24.0;
-        let on = self.find_board(board)?;
         let left = on.nodes.iter().map(|n| n.x).min().unwrap_or(0) as f64;
         let under = on.nodes.iter().map(|n| n.bottom()).max();
         let (mut x, mut y) = (left, under.map_or(0.0, |b| b as f64 + 50.0));
         let mut adds = Vec::new();
-        for name in names {
-            let c = clip(self, name)
-                .ok_or_else(|| Error::NotFound(format!("There's no kept image called {name}.")))?;
-            let (w, h) = crate::markup::image_size(&c.path).unwrap_or((4, 3));
-            let wide = (HIGH * w.max(1) as f64 / h.max(1) as f64).clamp(80.0, 640.0);
-            let saved = self.save_clip(&c)?;
-            if x > left && x + wide > left + ROW {
+        for (id, size) in add {
+            let (w, h) = size.map_or((300.0, 96.0), |(w, h)| {
+                let (w, h) = (w.max(1) as f64, h.max(1) as f64);
+                let wide = (HIGH * w / h).clamp(80.0, 640.0);
+                (wide, wide * h / w)
+            });
+            if x > left && x + w > left + ROW {
                 (x, y) = (left, y + HIGH + GAP);
             }
             adds.push(BoardEdit::Add(
-                NewNode::new(What::Item(saved.id))
-                    .at(x, y)
-                    .size(wide, wide * h.max(1) as f64 / w.max(1) as f64),
+                NewNode::new(What::Item(id)).at(x, y).size(w, h),
             ));
-            x += wide + GAP;
+            x += w + GAP;
         }
-        self.edit_board(&on.slug, adds)
+        adds
     }
 
     /// Keeps a copied picture in Saved, named by when it was copied.

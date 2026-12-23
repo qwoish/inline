@@ -800,6 +800,23 @@ fn a_reminder_is_set_and_cleared() {
     assert!(v.notes_due_on("2027-01-04").is_empty());
     assert_eq!(v.notes_due_on("2027-01-05").len(), 1);
     assert!(v.set_note_remind(&id, Some("2027-02-30")).is_err());
+    // With a time, it comes at that time; by a day alone, on the day.
+    v.set_note_remind(&id, Some("2027-01-05 18:30")).unwrap();
+    assert!(v.notes_due_on("2027-01-05 18:29").is_empty());
+    assert_eq!(v.notes_due_on("2027-01-05 18:30").len(), 1);
+    assert_eq!(v.notes_due_on("2027-01-05").len(), 1);
+    assert_eq!(
+        v.next_reminder("2027-01-01 09:00").unwrap(),
+        "2027-01-05 18:30"
+    );
+    assert_eq!(v.next_reminder("2027-01-05 18:30"), None);
+    assert!(v.set_note_remind(&id, Some("2027-01-05 25:00")).is_err());
+    let shown = v.note_show(&id).unwrap().summary;
+    assert_eq!(
+        shown.remind.as_deref(),
+        Some("2027-01-05"),
+        "older versions read the day"
+    );
     let cleared = v.set_note_remind(&id, None).unwrap();
     assert_eq!(cleared.message, "Reminder cleared.");
     assert!(v.notes_due_on("2099-01-01").is_empty());

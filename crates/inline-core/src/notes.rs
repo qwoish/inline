@@ -188,6 +188,14 @@ impl Note {
     pub fn remind(&self) -> Option<String> {
         self.doc.get_str("remind").map(|r| r.trim().to_string())
     }
+    /// `HH:MM` on that day, by the user's own clock, when a time was asked for too.
+    pub fn remind_at(&self) -> Option<String> {
+        self.doc.get_str("remind_at").map(|r| r.trim().to_string())
+    }
+    /// The day, or the day and the time: `2026-12-20` or `2026-12-20 18:30`.
+    pub fn reminds(&self) -> Option<String> {
+        joined(self.remind()?, self.remind_at())
+    }
     pub fn acked_by(&self) -> Option<String> {
         self.doc.get_str("acked_by")
     }
@@ -359,6 +367,9 @@ pub struct NoteSummary {
     pub pinned: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remind: Option<String>,
+    /// The time that day, when there is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remind_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub acked_by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -366,6 +377,13 @@ pub struct NoteSummary {
     /// "Private", "Shared with agents", "Letter, waiting" or "Letter, acknowledged by …".
     pub state: String,
     pub path: String,
+}
+
+impl NoteSummary {
+    /// When it comes back: the day, or the day and the time.
+    pub fn reminds(&self) -> Option<String> {
+        joined(self.remind.clone()?, self.remind_at.clone())
+    }
 }
 
 /// A whole note for `inl note show`.
@@ -691,6 +709,45 @@ fn by_user(by: &str) -> bool {
 }
 
 /// `YYYY-MM-DD` with a real month and day.
+fn joined(day: String, time: Option<String>) -> Option<String> {
+    Some(match time {
+        Some(t) => format!("{day} {t}"),
+        None => day,
+    })
+}
+
+/// Whether a reminder has come by `now`, a day or a day and a time. By a day alone, whatever
+/// is on it has.
+fn has_come(reminds: &str, now: &str) -> bool {
+    if now.len() <= 10 {
+        reminds.get(..10).unwrap_or(reminds) <= now
+    } else {
+        reminds <= now
+    }
+}
+
+/// `YYYY-MM-DD`, or that and `HH:MM`.
+fn check_when(s: &str) -> Result<(String, Option<String>)> {
+    let (day, time) = match s.trim().split_once([' ', 'T']) {
+        Some((d, t)) => (d, Some(t.trim())),
+        None => (s, None),
+    };
+    let day = check_date(day)?;
+    let time = time
+        .map(|t| {
+            let (h, m) = t.split_once(':').unwrap_or((t, ""));
+            let two = |s: &str| (s.len() == 2).then(|| s.parse::<u8>().ok()).flatten();
+            match (two(h), two(m)) {
+                (Some(0..=23), Some(0..=59)) => Ok(t.to_string()),
+                _ => Err(Error::Invalid(format!(
+                    "\"{t}\" isn't a time. Use HH:MM, such as 18:30."
+                ))),
+            }
+        })
+        .transpose()?;
+    Ok((day, time))
+}
+
 pub(crate) fn check_date(s: &str) -> Result<String> {
     let s = s.trim();
     let b = s.as_bytes();
@@ -1247,7 +1304,7 @@ impl Vault {
                 "A letter goes to agents in a project or a profile: give project:<name> or profile:<name> as what it's about.".into(),
             ));
         }
-        let remind = input.remind.as_deref().map(check_date).transpose()?;
+        let remind = input.remind.as_deref().map(check_when).transpose()?;
         let title = input
             .title
             .as_deref()
@@ -1311,7 +1368,8 @@ impl Vault {
         if input.share {
             doc.set("share", "agents");
         }
-        doc.set_opt("remind", remind.as_deref());
+        doc.set_opt("remind", remind.as_ref().map(|(d, _)| d.as_str()));
+        doc.set_opt("remind_at", remind.as_ref().and_then(|(_, t)| t.as_deref()));
         doc.set("created", now_rfc3339());
         doc.set("by", self.agent().to_string());
         doc.body = format!("{text}\n");
@@ -1728,7 +1786,8 @@ impl Vault {
         Ok(self.note_saved(&n, Some(op), format!("Renamed it {title}.")))
     }
 
-    /// Sets the day a note comes back to the user (`YYYY-MM-DD`), or clears it with None.
+    /// Sets when a note comes back to the user, `YYYY-MM-DD` or `YYYY-MM-DD HH:MM` by their
+    /// own clock, or clears it with None.
     pub fn set_note_remind(&self, spec: &str, remind: Option<&str>) -> Result<Saved> {
         let lock = self.write_lock()?;
         let mut n = self.find_note(spec)?;
@@ -1736,14 +1795,18 @@ impl Vault {
         let remind = remind
             .map(str::trim)
             .filter(|r| !r.is_empty())
-            .map(check_date)
+            .map(check_when)
             .transpose()?;
-        if n.remind() == remind {
+        if remind.clone().and_then(|(d, t)| joined(d, t)) == n.reminds() {
             return Ok(self.note_saved(&n, None, "Nothing to change.".into()));
         }
         match &remind {
-            Some(r) => n.doc.set("remind", r.clone()),
+            Some((day, _)) => n.doc.set("remind", day.clone()),
             None => n.doc.remove("remind"),
+        }
+        match remind.as_ref().and_then(|(_, t)| t.clone()) {
+            Some(t) => n.doc.set("remind_at", t),
+            None => n.doc.remove("remind_at"),
         }
         let op = self.commit_locked(
             &lock,
@@ -1757,7 +1820,8 @@ impl Vault {
             None,
         )?;
         let msg = match &remind {
-            Some(r) => format!("It comes back to you on {r}."),
+            Some((day, Some(t))) => format!("It comes back to you on {day} at {t}."),
+            Some((day, None)) => format!("It comes back to you on {day}."),
             None => "Reminder cleared.".to_string(),
         };
         Ok(self.note_saved(&n, Some(op), msg))
@@ -1875,6 +1939,7 @@ impl Vault {
             archived: n.is_archived(),
             pinned: n.is_pinned(),
             remind: n.remind(),
+            remind_at: n.remind_at(),
             acked_by: n.acked_by(),
             acked_at: n.acked_at(),
             state,
@@ -1957,15 +2022,27 @@ impl Vault {
         self.notes_due_on(&today())
     }
 
-    /// Notes whose `remind` date is `today` (`YYYY-MM-DD`) or earlier. The app passes
-    /// the local date; files and `inl` keep UTC.
+    /// Notes whose reminder is on `today` (`YYYY-MM-DD`) or earlier. With a time after it
+    /// (`YYYY-MM-DD HH:MM`), a reminder at a time comes at that time. The app passes the
+    /// local ones; files and `inl` keep UTC.
     pub fn notes_due_on(&self, today: &str) -> Vec<NoteSummary> {
         let notes = self.notes_by_meta(|m| (m.flags & META_FLAG_REMIND) != 0).0;
         let filtered: Vec<Note> = notes
             .into_iter()
-            .filter(|n| !n.is_archived() && n.remind().is_some_and(|r| r.as_str() <= today))
+            .filter(|n| !n.is_archived() && n.reminds().is_some_and(|r| has_come(&r, today)))
             .collect();
         self.summaries(&filtered)
+    }
+
+    /// When the next reminder after `now` comes.
+    pub fn next_reminder(&self, now: &str) -> Option<String> {
+        self.notes_by_meta(|m| (m.flags & META_FLAG_REMIND) != 0)
+            .0
+            .into_iter()
+            .filter(|n| !n.is_archived())
+            .filter_map(|n| n.reminds())
+            .filter(|r| !has_come(r, now))
+            .min()
     }
 
     /// A whole note, with its links checked and its backlinks.
@@ -1994,7 +2071,7 @@ impl Vault {
             if note.is_archived() {
                 continue;
             }
-            if note.remind().is_some_and(|date| date.as_str() <= today) {
+            if note.reminds().is_some_and(|r| has_come(&r, today)) {
                 due.push(note.clone());
             }
             if note.is_letter() && note.is_proposed() {

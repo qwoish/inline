@@ -54,6 +54,7 @@ mod services;
 pub mod setup;
 mod setup_file;
 mod shown;
+mod spellbook;
 mod store;
 mod themes;
 mod unmade;
@@ -67,9 +68,9 @@ pub use agents::{
     agent_reply_target, agents_overview, first_sentence,
 };
 pub use boards::{
-    Align, BOARDS_DIR, Board, BoardEdge, BoardEdit, BoardEdited, BoardNode, BoardSummary, Dash,
-    End, Fill, Font, Ink, NewNode, NodeKind, PlacePicture, TextSize, Thing, TrayEntry, What, Width,
-    free_spot, thing_size,
+    Align, BOARDS_DIR, Board, BoardChange, BoardCopy, BoardEdge, BoardEdit, BoardEdited, BoardNode,
+    BoardSummary, Crop, Dash, End, Fill, Font, Ink, NewNode, NodeKind, PlacePicture, Shelf,
+    TextSize, Thing, TrayEntry, What, Width, free_spot, text_size_arg, thing_size,
 };
 pub use clips::Clip;
 pub use content_mark::{ContentChange, ContentMark};
@@ -144,6 +145,7 @@ pub use seed::SeedAddition;
 pub use services::{SERVICES, Service, host, service_of, services_like};
 pub use setup_file::{SetupFile, SetupFileOptions, SetupFilePlan};
 pub use shown::{SHOW_DIR, Shown};
+pub use spellbook::{STARTER_SPELLS, Spell};
 pub use store::{BOARD_HISTORY_KEEP, FileChange, LogEntry, RecoveryReport};
 pub use themes::{
     EXAMPLE_THEMES, THEME_COLOURS, Theme, ThemeEntry, all_themes, contrast, make_theme_file,

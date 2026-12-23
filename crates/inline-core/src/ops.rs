@@ -1002,25 +1002,7 @@ impl Vault {
         let lock = self.write_lock()?;
         let (item, related) = self.item_with_screenshot(id)?;
         let items = related.iter().map(|i| i.id.clone()).collect();
-        let mut changes = Vec::new();
-        for i in &related {
-            let original = self.current_doc_bytes(&i.rel, &i.doc)?;
-            if let Some(file) = i.doc.get_str("image")
-                && !file.contains(['/', '\\'])
-                && !file.contains("..")
-                && let Some((dir, _)) = i.rel.rsplit_once('/')
-            {
-                let img_rel = format!("{dir}/{file}");
-                let img_sha = fs::read(self.path(&img_rel))
-                    .ok()
-                    .map(|b| crate::store::sha256_hex(&b));
-                changes.push(Change::delete(img_rel).if_unchanged(img_sha));
-            }
-            changes.push(
-                Change::delete(i.rel.clone())
-                    .if_unchanged(Some(crate::store::sha256_hex(original.as_bytes()))),
-            );
-        }
+        let changes = self.removals(&related)?;
         let title = self
             .load(&item.profile)
             .map(|p| p.title())
@@ -1038,6 +1020,80 @@ impl Vault {
         }
         let msg = format!("Removed from {title}.");
         Ok(self.reviewed(&item, op, msg))
+    }
+
+    /// Several things at once, as one change, so one Undo brings them all back: `notes` are
+    /// put away (Saved's pictures and websites), `items` leave their profiles.
+    pub fn remove_picked(&self, notes: &[String], items: &[String]) -> Result<String> {
+        let lock = self.write_lock()?;
+        let (mut changes, mut ids, mut profiles) = (Vec::new(), Vec::new(), Vec::new());
+        for id in notes {
+            let mut n = self.find_note(&format!("id:{id}"))?;
+            if n.is_archived() || ids.contains(&n.id) {
+                continue;
+            }
+            let original = self.current_doc_bytes(&n.rel, &n.doc)?;
+            n.doc.set("archived", now_rfc3339());
+            changes.push(
+                Change::write(n.rel.clone(), n.doc.to_text()?)
+                    .if_unchanged(Some(crate::store::sha256_hex(original.as_bytes()))),
+            );
+            ids.push(n.id);
+        }
+        let mut declined = Vec::new();
+        for id in items {
+            let (item, related) = self.item_with_screenshot(id)?;
+            // A rule and its picture can both be picked; they go together once.
+            let new: Vec<Item> = related
+                .into_iter()
+                .filter(|i| !ids.contains(&i.id))
+                .collect();
+            changes.extend(self.removals(&new)?);
+            ids.extend(new.into_iter().map(|i| i.id));
+            if !profiles.contains(&item.profile) {
+                profiles.push(item.profile.clone());
+            }
+            if item.needs_review() {
+                declined.push(item);
+            }
+        }
+        if changes.is_empty() {
+            return Err(Error::Invalid("Pick something first.".into()));
+        }
+        let action = if items.is_empty() {
+            "archive_note"
+        } else {
+            "remove"
+        };
+        let op = self.commit_locked(&lock, action, profiles, ids, changes, None)?;
+        for item in &declined {
+            self.note_declined(item);
+        }
+        Ok(op)
+    }
+
+    /// Taking these items out, with the pictures that are only theirs.
+    fn removals(&self, items: &[Item]) -> Result<Vec<Change>> {
+        let mut changes = Vec::new();
+        for i in items {
+            let original = self.current_doc_bytes(&i.rel, &i.doc)?;
+            if let Some(file) = i.doc.get_str("image")
+                && !file.contains(['/', '\\'])
+                && !file.contains("..")
+                && let Some((dir, _)) = i.rel.rsplit_once('/')
+            {
+                let img_rel = format!("{dir}/{file}");
+                let img_sha = fs::read(self.path(&img_rel))
+                    .ok()
+                    .map(|b| crate::store::sha256_hex(&b));
+                changes.push(Change::delete(img_rel).if_unchanged(img_sha));
+            }
+            changes.push(
+                Change::delete(i.rel.clone())
+                    .if_unchanged(Some(crate::store::sha256_hex(original.as_bytes()))),
+            );
+        }
+        Ok(changes)
     }
 
     /// Edits an item's primary text in place, preserving all other frontmatter keys and order.
@@ -1117,13 +1173,40 @@ impl Vault {
 
     /// Moves an item (and its attached screenshot, if any) to another profile.
     pub fn move_item(&self, id: &str, target_profile: &str) -> Result<Saved> {
+        self.move_items(&[id.to_string()], target_profile)
+    }
+
+    /// Several items to one profile, as one change. Gives the last one that moved.
+    pub fn move_items(&self, ids: &[String], target_profile: &str) -> Result<Saved> {
         let lock = self.write_lock()?;
         let target_name = check_profile_name(target_profile)?;
         let target = self.load(&target_name)?;
-        let (item, related) = self.item_with_screenshot(id)?;
-        if item.profile == target.name {
-            return Err(Error::Invalid(format!("Already in {}.", target.title())));
+        let mut moving: Vec<Item> = Vec::new();
+        let mut last = None;
+        for id in ids {
+            let (item, related) = self.item_with_screenshot(id)?;
+            if item.profile == target.name {
+                return Err(Error::Invalid(format!("Already in {}.", target.title())));
+            }
+            moving.extend(
+                related
+                    .into_iter()
+                    .filter(|i| !moving.iter().any(|m| m.id == i.id))
+                    .collect::<Vec<_>>(),
+            );
+            last = Some(item);
         }
+        let Some(item) = last else {
+            return Err(Error::Invalid("Pick something first.".into()));
+        };
+        let related = moving;
+        let mut touched: Vec<String> = Vec::new();
+        for i in &related {
+            if !touched.contains(&i.profile) {
+                touched.push(i.profile.clone());
+            }
+        }
+        touched.push(target.name.clone());
         let target_dir = Vault::profile_rel(&target.name);
         let mut names = Names::new(self);
         let mut changes = Vec::new();
@@ -1171,14 +1254,7 @@ impl Vault {
             }
         }
 
-        let op = self.commit_locked(
-            &lock,
-            "move",
-            vec![item.profile.clone(), target.name.clone()],
-            items,
-            changes,
-            None,
-        )?;
+        let op = self.commit_locked(&lock, "move", touched, items, changes, None)?;
         let target_title = target.title();
         Ok(Saved {
             kind: match item.kind {

@@ -325,6 +325,38 @@ enum BoardCmd {
         /// A title for a picture or website saved on the way.
         #[arg(long)]
         title: Option<String>,
+        /// How large its words are: s, m, l, xl or a number (m is 20).
+        #[arg(long)]
+        text_size: Option<String>,
+    },
+    /// Change something on a board. Agents change only what they added.
+    Change {
+        board: String,
+        id: String,
+        /// Move it: x,y on the board.
+        #[arg(long, allow_hyphen_values = true)]
+        at: Option<String>,
+        /// How big: width,height.
+        #[arg(long)]
+        size: Option<String>,
+        /// Its words, or a frame's name.
+        #[arg(long)]
+        text: Option<String>,
+        /// How large its words are: s, m, l, xl or a number (m is 20).
+        #[arg(long)]
+        text_size: Option<String>,
+        /// Over everything else.
+        #[arg(long, conflicts_with = "back")]
+        front: bool,
+        /// Under everything else.
+        #[arg(long)]
+        back: bool,
+        /// It stays where it is.
+        #[arg(long, conflicts_with = "unlock")]
+        lock: bool,
+        /// It can be moved again.
+        #[arg(long)]
+        unlock: bool,
     },
     /// Join two things on a board with an arrow.
     Connect {
@@ -450,7 +482,7 @@ enum NoteCmd {
         /// Let agents find and read it.
         #[arg(long)]
         share: bool,
-        /// A date (YYYY-MM-DD) when it should come back to you.
+        /// A date (YYYY-MM-DD, or with a time: "YYYY-MM-DD 18:30") when it should come back to you.
         #[arg(long)]
         remind: Option<String>,
         /// An image file.
@@ -500,7 +532,8 @@ enum NoteCmd {
         #[arg(long)]
         off: bool,
     },
-    /// Set the day a note comes back to you (YYYY-MM-DD), or clear it with --clear.
+    /// Set when a note comes back to you (YYYY-MM-DD, or "YYYY-MM-DD 18:30"), or clear it
+    /// with --clear.
     Remind {
         id: String,
         #[arg(required_unless_present = "clear")]
@@ -1488,7 +1521,7 @@ fn note_line(n: &NoteSummary) {
         Some(a) => parts.push(format!("About {a}.")),
         None => parts.push("Loose.".into()),
     }
-    if let Some(r) = &n.remind {
+    if let Some(r) = n.reminds() {
         parts.push(format!("Remind {r}."));
     }
     println!("    {}", parts.join(" "));
@@ -1771,6 +1804,7 @@ fn board(v: Vault, cmd: BoardCmd, json: bool) -> Result<i32, Error> {
             at,
             size,
             title,
+            text_size,
         } => {
             let what = match (id, image, url, frame, shape) {
                 (Some(id), None, None, None, None) => What::Item(id),
@@ -1803,9 +1837,38 @@ fn board(v: Vault, cmd: BoardCmd, json: bool) -> Result<i32, Error> {
             }
             n.frame = inside;
             n.title = title;
+            if let Some(s) = text_size {
+                n.ink = Some(inline_core::Ink {
+                    size: inline_core::text_size_arg(&s)?,
+                    ..Default::default()
+                });
+            }
             let r = v.edit_board(&board, vec![BoardEdit::Add(n)])?;
             let id = r.ids.first().cloned().flatten().unwrap_or_default();
             return board_edited(&r, json, &format!("Added {id} to {}.", r.board.title));
+        }
+        BoardCmd::Change {
+            board,
+            id,
+            at,
+            size,
+            text,
+            text_size,
+            front,
+            back,
+            lock,
+            unlock,
+        } => {
+            let change = inline_core::BoardChange {
+                at: pair(at.as_deref(), "--at")?,
+                size: pair(size.as_deref(), "--size")?,
+                text,
+                text_size,
+                front: (front || back).then_some(front),
+                lock: (lock || unlock).then_some(lock),
+            };
+            let r = v.change_on_board(&board, &id, change)?;
+            return board_edited(&r, json, &format!("Changed {id} on {}.", r.board.title));
         }
         BoardCmd::Connect {
             board,
@@ -1935,7 +1998,7 @@ fn note(v: Vault, cmd: NoteCmd, json: bool) -> Result<i32, Error> {
             if s.letter && s.acked_by.is_some() {
                 println!("Re-send it with: inl note resend {}", s.id);
             }
-            if let Some(r) = &s.remind {
+            if let Some(r) = s.reminds() {
                 println!("Remind: {r}");
             }
             match (&n.by, &n.created) {

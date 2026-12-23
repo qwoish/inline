@@ -113,7 +113,7 @@ fn tools() -> Vec<Tool> {
                     "when": {"type": "string", "description": "Profile: when agents should load it."},
                     "about": {"type": "string", "description": "Note, letter, website, picture: project:<name>, profile:<name> or id:<id>. A letter needs a project or profile."},
                     "share": {"type": "boolean", "description": "Let agents find it. Notes default to private; websites and pictures saved by agents default to shared unless share is false."},
-                    "remind": {"type": "string", "description": "Note: a date (YYYY-MM-DD) when it comes back to the user."},
+                    "remind": {"type": "string", "description": "Note: when it comes back to the user, YYYY-MM-DD or YYYY-MM-DD HH:MM in their local time."},
                     "url": {"type": "string", "description": "Website: HTTP or HTTPS address."},
                     "file": {"type": "string", "description": "Reference, note, letter, picture (required), website (optional screenshot): an image file path, or base64 image data."},
                     "image": {"type": "string", "description": "Alias for file on picture or website."},
@@ -159,9 +159,9 @@ fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             "remind",
-            "Save a shared note that appears in the user's Inbox on the given date.",
+            "Save a shared note that appears in the user's Inbox at the given date, or date and time.",
             schema(json!({"type":"object","properties":{
-                "date":{"type":"string","description":"YYYY-MM-DD"},
+                "date":{"type":"string","description":"YYYY-MM-DD, or YYYY-MM-DD HH:MM in the user's local time"},
                 "text":{"type":"string"},
                 "about":{"type":"string"}
             },"required":["date","text"]})),
@@ -190,23 +190,26 @@ fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             "board",
-            "Boards the user lays pictures, notes and words out on. list, show (a board in words), new, add, connect or remove. What you add waits in To place until the user puts it on the board, unless it goes in a frame you made. Never move or remove what the user placed.",
+            "Boards the user lays pictures, notes and words out on. list, show (a board in words), new, add, change, connect or remove. What you add waits in To place until the user puts it on the board, unless it goes in a frame you made. Never move, change or remove what the user placed.",
             schema(json!({
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["list", "show", "new", "add", "connect", "remove"]},
+                    "action": {"type": "string", "enum": ["list", "show", "new", "add", "change", "connect", "remove"]},
                     "board": {"type": "string", "description": "The board's name from list, or its id."},
                     "title": {"type": "string", "description": "new: the board's name. add: a title for a picture or website saved on the way."},
                     "about": {"type": "string", "description": "new: profile:<name> or project:<name>."},
-                    "id": {"type": "string", "description": "add: a saved picture, website or note, or a reference, by id. remove: the thing or arrow on the board."},
+                    "id": {"type": "string", "description": "add: a saved picture, website or note, or a reference, by id. change, remove: the thing or arrow on the board."},
                     "image": {"type": "string", "description": "add: an image file path, or base64 image data, saved first about the board's place."},
                     "url": {"type": "string", "description": "add: a website."},
-                    "text": {"type": "string", "description": "add: words, or a shape's words."},
+                    "text": {"type": "string", "description": "add, change: words, or a shape's words."},
                     "frame": {"type": "string", "description": "add: a frame with this name."},
                     "shape": {"type": "string", "enum": ["box", "circle", "diamond"]},
                     "in": {"type": "string", "description": "add: put it in this frame you made (its id)."},
-                    "at": {"type": "string", "description": "add: x,y on the board."},
-                    "size": {"type": "string", "description": "add: width,height."},
+                    "at": {"type": "string", "description": "add, change: x,y on the board."},
+                    "size": {"type": "string", "description": "add, change: width,height."},
+                    "text_size": {"type": "string", "description": "add, change: s, m, l, xl or a number (m is 20)."},
+                    "order": {"type": "string", "enum": ["front", "back"], "description": "change: over or under everything else."},
+                    "lock": {"type": "boolean", "description": "change: it stays where it is."},
                     "from": {"type": "string", "description": "connect: the id of one thing."},
                     "to": {"type": "string", "description": "connect: the id of the other."},
                     "label": {"type": "string", "description": "connect: words on the arrow."}
@@ -857,9 +860,31 @@ impl Server {
                         }
                         n.frame = arg(args, "in");
                         n.title = arg(args, "title");
+                        if let Some(s) = arg(args, "text_size") {
+                            n.ink = Some(inline_core::Ink {
+                                size: inline_core::text_size_arg(&s)?,
+                                ..Default::default()
+                            });
+                        }
                         let r = v.edit_board(&board, vec![BoardEdit::Add(n)])?;
                         let id = r.ids.first().cloned().flatten().unwrap_or_default();
                         text(board_said(&r, format!("Added {id} to {}.", r.board.title)))
+                    }
+                    "change" => {
+                        let id = need(args, "id")?;
+                        let change = inline_core::BoardChange {
+                            at: pair_arg(args, "at")?,
+                            size: pair_arg(args, "size")?,
+                            text: arg(args, "text"),
+                            text_size: arg(args, "text_size"),
+                            front: arg(args, "order").map(|o| o == "front"),
+                            lock: bool_arg(args, "lock")?,
+                        };
+                        let r = v.change_on_board(&need(args, "board")?, &id, change)?;
+                        text(board_said(
+                            &r,
+                            format!("Changed {id} on {}.", r.board.title),
+                        ))
                     }
                     "connect" => {
                         let r = v.edit_board(
@@ -889,7 +914,7 @@ impl Server {
                         ))
                     }
                     other => Err(inline_core::Error::Invalid(format!(
-                        "A board's action is list, show, new, add, connect or remove, not {other}."
+                        "A board's action is list, show, new, add, change, connect or remove, not {other}."
                     ))),
                 }
             }

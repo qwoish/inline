@@ -165,26 +165,96 @@ pub enum Font {
     Sans,
 }
 
-/// How large words are: S, M, L or XL.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
-#[serde(rename_all = "lowercase")]
+/// How large words are: S, M, L, XL, or any number of board units. The four names stay in
+/// the file, so an Inline from before the numbers reads them; it reads a number as M.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TextSize {
     S,
     #[default]
     M,
     L,
     Xl,
+    /// Never one of the four above: [`TextSize::of`] gives those their names.
+    Units(u16),
 }
 
 impl TextSize {
-    /// The words' size in board units, Excalidraw's 16, 20, 28 and 36.
+    /// The smallest and the largest words can be, in board units.
+    pub const LEAST: u16 = 6;
+    pub const MOST: u16 = 4000;
+    /// A frame's name, unless you give it a size.
+    pub const FRAME: TextSize = TextSize::Units(17);
+
+    /// The words' size in board units; the names are Excalidraw's 16, 20, 28 and 36.
     pub fn units(self) -> f32 {
         match self {
             TextSize::S => 16.0,
             TextSize::M => 20.0,
             TextSize::L => 28.0,
             TextSize::Xl => 36.0,
+            TextSize::Units(n) => n as f32,
         }
+    }
+
+    /// The size nearest to so many board units, by its name where it has one.
+    pub fn of(units: f32) -> TextSize {
+        let n = if units.is_finite() { units } else { 20.0 };
+        match (n.round()).clamp(Self::LEAST as f32, Self::MOST as f32) as u16 {
+            16 => TextSize::S,
+            20 => TextSize::M,
+            28 => TextSize::L,
+            36 => TextSize::Xl,
+            n => TextSize::Units(n),
+        }
+    }
+
+    /// A size as someone writes it: `s`, `m`, `l`, `xl` or a number.
+    pub fn parse(s: &str) -> Option<TextSize> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "s" => Some(TextSize::S),
+            "m" => Some(TextSize::M),
+            "l" => Some(TextSize::L),
+            "xl" => Some(TextSize::Xl),
+            n => n
+                .parse::<f32>()
+                .ok()
+                .filter(|n| n.is_finite() && *n > 0.0)
+                .map(TextSize::of),
+        }
+    }
+
+    /// The next size up or down: a tenth, and at least one unit.
+    pub fn step(self, up: bool) -> TextSize {
+        let n = self.units();
+        let by = (n * 0.1).round().max(1.0);
+        TextSize::of(if up { n + by } else { n - by })
+    }
+
+    fn json(self) -> Value {
+        match self {
+            TextSize::S => json!("s"),
+            TextSize::M => json!("m"),
+            TextSize::L => json!("l"),
+            TextSize::Xl => json!("xl"),
+            TextSize::Units(n) => json!(n),
+        }
+    }
+
+    fn from_json(v: &Value) -> Option<TextSize> {
+        match v {
+            Value::String(s) => TextSize::parse(s),
+            Value::Number(n) => n
+                .as_f64()
+                .filter(|n| *n > 0.0)
+                .map(|n| TextSize::of(n as f32)),
+            _ => None,
+        }
+    }
+}
+
+impl Serialize for TextSize {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        self.json().serialize(s)
     }
 }
 
@@ -222,6 +292,8 @@ pub struct Ink {
     pub align: Align,
     /// A line or arrow ends in a head.
     pub head: bool,
+    /// A pen stroke is a highlighter's: wide, and you see through it.
+    pub highlight: bool,
 }
 
 impl Default for Ink {
@@ -238,6 +310,7 @@ impl Default for Ink {
             size: TextSize::M,
             align: Align::Left,
             head: true,
+            highlight: false,
         }
     }
 }
@@ -256,12 +329,10 @@ impl Ink {
         if edge {
             ink.head = str_of(o, "toEnd").as_deref() != Some("none");
         } else {
-            ink.size = match inline_str(o, "size").as_deref() {
-                Some("s") => TextSize::S,
-                Some("l") => TextSize::L,
-                Some("xl") => TextSize::Xl,
-                _ => TextSize::M,
-            };
+            ink.size = inline_of(o)
+                .and_then(|i| i.get("size"))
+                .and_then(TextSize::from_json)
+                .unwrap_or(usual_size(o));
         }
         let Some(i) = inline_of(o)
             .and_then(|i| i.get("ink"))
@@ -305,6 +376,7 @@ impl Ink {
         };
         if !edge {
             ink.head = i.get("head").and_then(Value::as_bool).unwrap_or(true);
+            ink.highlight = i.get("highlight").and_then(Value::as_bool) == Some(true);
         }
         ink
     }
@@ -357,16 +429,57 @@ impl Ink {
             if !self.head {
                 i.insert("head".into(), json!(false));
             }
-            let size = match self.size {
-                TextSize::S => Some("s"),
-                TextSize::M => None,
-                TextSize::L => Some("l"),
-                TextSize::Xl => Some("xl"),
-            };
-            set_inline(o, "size", size.map(|s| json!(s)));
+            if self.highlight {
+                i.insert("highlight".into(), json!(true));
+            }
+            let size = (self.size != usual_size(o)).then(|| self.size.json());
+            set_inline(o, "size", size);
         }
         set_inline(o, "ink", (!i.is_empty()).then_some(Value::Object(i)));
     }
+}
+
+/// The size words have when the file doesn't say: a frame's name is smaller than text.
+fn usual_size(o: &Map<String, Value>) -> TextSize {
+    if o.get("type").and_then(Value::as_str) == Some("group") {
+        TextSize::FRAME
+    } else {
+        TextSize::M
+    }
+}
+
+/// The part of a picture a node shows: left, top, width and height, as parts of the whole
+/// picture from 0 to 1. The picture itself stays as it is.
+pub type Crop = [f32; 4];
+
+fn crop_json(c: &Crop) -> Value {
+    Value::Array(
+        c.iter()
+            .map(|v| json!(((*v as f64) * 10_000.0).round() / 10_000.0))
+            .collect(),
+    )
+}
+
+/// A crop that's a real part of the picture, or None: nothing, everything and nonsense
+/// all show the whole of it.
+fn sound_crop(c: Crop) -> Option<Crop> {
+    if c.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let (x, y) = (c[0].clamp(0.0, 0.99), c[1].clamp(0.0, 0.99));
+    let (w, h) = (c[2].min(1.0 - x), c[3].min(1.0 - y));
+    let whole = x < 0.001 && y < 0.001 && w > 0.999 && h > 0.999;
+    (w >= 0.01 && h >= 0.01 && !whole).then_some([x, y, w, h])
+}
+
+fn read_crop(o: &Map<String, Value>) -> Option<Crop> {
+    let a = inline_of(o)?.get("crop")?.as_array()?;
+    let v: Vec<f32> = a
+        .iter()
+        .filter_map(Value::as_f64)
+        .map(|v| v as f32)
+        .collect();
+    sound_crop(v.try_into().ok()?)
 }
 
 /// A pen stroke's points, relative to its node's corner, in board units: kept as a flat
@@ -470,6 +583,12 @@ pub struct BoardNode {
     /// A pen stroke's points, relative to the node's corner. Agents don't get them.
     #[serde(skip)]
     pub points: Vec<(f32, f32)>,
+    /// Stays where it is until you unlock it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
+    /// The part of its picture it shows. None is all of it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crop: Option<Crop>,
 }
 
 impl BoardNode {
@@ -527,6 +646,9 @@ pub struct Board {
     /// `profile:<name>` or `project:<name>`, for a board that belongs to a place.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub about: Option<String>,
+    /// One more board for that place, besides the one its pictures are sent to.
+    #[serde(skip)]
+    pub beside: bool,
     /// Agents may read it and add to it.
     pub shared: bool,
     /// Lowest first: the order of `nodes` is the stacking order.
@@ -542,6 +664,13 @@ pub struct Board {
     pub next: Ink,
     #[serde(skip)]
     pub modified: Option<SystemTime>,
+}
+
+impl BoardSummary {
+    /// Whether it's the board this place's pictures are sent to, or could be.
+    pub fn is_place_board(&self, about: &str) -> bool {
+        !self.beside && self.about.as_deref() == Some(about)
+    }
 }
 
 impl Board {
@@ -582,6 +711,9 @@ pub struct BoardSummary {
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub about: Option<String>,
+    /// One more board for that place, besides the one its pictures are sent to.
+    #[serde(skip)]
+    pub beside: bool,
     pub shared: bool,
     pub items: usize,
     pub waiting: usize,
@@ -743,6 +875,144 @@ pub enum BoardEdit {
     Next {
         ink: Ink,
     },
+    /// Over or under everything else, keeping the order these have among themselves.
+    Order {
+        ids: Vec<String>,
+        front: bool,
+    },
+    /// The whole stacking order, lowest first, for undo. Nodes it doesn't name go on top.
+    Restack {
+        ids: Vec<String>,
+    },
+    /// Stays where it is, or can be moved again.
+    Lock {
+        id: String,
+        on: bool,
+    },
+    /// The part of a picture that shows; None is all of it.
+    Crop {
+        id: String,
+        crop: Option<Crop>,
+    },
+    /// Copies of things, moved by so much, on top of the rest. They're the user's own: who
+    /// added the original isn't copied. For the user.
+    Paste {
+        copy: BoardCopy,
+        dx: f64,
+        dy: f64,
+    },
+}
+
+/// Things taken off a board to be put on one again ([`BoardEdit::Paste`]), arrows between
+/// them included.
+#[derive(Debug, Clone, Default)]
+pub struct BoardCopy {
+    nodes: Vec<Value>,
+    edges: Vec<Value>,
+}
+
+/// One thing an agent, or you in a terminal, changes about something on a board, by its id
+/// (`inl board change` and the board tool's `change`). What's None stays.
+#[derive(Debug, Clone, Default)]
+pub struct BoardChange {
+    pub at: Option<(f64, f64)>,
+    pub size: Option<(f64, f64)>,
+    pub text: Option<String>,
+    /// `s`, `m`, `l`, `xl` or a number.
+    pub text_size: Option<String>,
+    /// Over everything (true) or under it.
+    pub front: Option<bool>,
+    pub lock: Option<bool>,
+}
+
+impl Vault {
+    /// Changes something on a board. Agents change only what they added.
+    pub fn change_on_board(&self, spec: &str, id: &str, c: BoardChange) -> Result<BoardEdited> {
+        let mut edits = Vec::new();
+        let id = id.trim().to_string();
+        // Unlocking comes first and locking last, so both go with other changes.
+        if c.lock == Some(false) {
+            edits.push(BoardEdit::Lock {
+                id: id.clone(),
+                on: false,
+            });
+        }
+        if c.at.is_some() || c.size.is_some() {
+            edits.push(BoardEdit::Place {
+                id: id.clone(),
+                x: c.at.map(|p| p.0),
+                y: c.at.map(|p| p.1),
+                w: c.size.map(|p| p.0),
+                h: c.size.map(|p| p.1),
+            });
+        }
+        if let Some(text) = c.text {
+            edits.push(BoardEdit::Words {
+                id: id.clone(),
+                text,
+            });
+        }
+        if let Some(s) = &c.text_size {
+            let size = text_size_arg(s)?;
+            let b = self.find_board(spec)?;
+            let Some(n) = b.node(&id) else {
+                return Err(Error::NotFound(format!(
+                    "There's nothing with the id {id} on this board."
+                )));
+            };
+            if !n.kind.takes_words() {
+                return Err(Error::Invalid(format!(
+                    "A {} has no words of its own on a board.",
+                    n.kind.word()
+                )));
+            }
+            edits.push(BoardEdit::Ink {
+                id: id.clone(),
+                ink: Ink {
+                    size,
+                    ..n.ink.clone()
+                },
+            });
+        }
+        if let Some(front) = c.front {
+            edits.push(BoardEdit::Order {
+                ids: vec![id.clone()],
+                front,
+            });
+        }
+        if c.lock == Some(true) {
+            edits.push(BoardEdit::Lock { id, on: true });
+        }
+        if edits.is_empty() {
+            return Err(Error::Invalid(
+                "Say what to change: at, size, text, text size, front, back, lock or unlock."
+                    .into(),
+            ));
+        }
+        self.edit_board(spec, edits)
+    }
+}
+
+/// A text size as someone wrote it, or what's allowed.
+pub fn text_size_arg(s: &str) -> Result<TextSize> {
+    TextSize::parse(s)
+        .ok_or_else(|| Error::Invalid("A text size is s, m, l, xl or a number, like 48.".into()))
+}
+
+impl BoardCopy {
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+    /// The smallest box around it: left, top, right, bottom.
+    pub fn bounds(&self) -> Option<(i64, i64, i64, i64)> {
+        self.nodes.iter().filter_map(read_node).fold(None, |b, n| {
+            let (l, t, r, m) = b.unwrap_or((n.x, n.y, n.right(), n.bottom()));
+            Some((l.min(n.x), t.min(n.y), r.max(n.right()), m.max(n.bottom())))
+        })
+    }
 }
 
 /// What one call to [`Vault::edit_board`] did.
@@ -751,6 +1021,9 @@ pub struct BoardEdited {
     pub board: Board,
     /// For each edit: the id it made (an added node or arrow), if any.
     pub ids: Vec<Option<String>>,
+    /// The things a paste made, lowest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub made: Vec<String>,
     /// Edits that did nothing, and why: "n3 was already removed".
     pub skipped: Vec<String>,
     /// Edits that went to To place instead of the board.
@@ -869,7 +1142,7 @@ fn read_node(v: &Value) -> Option<BoardNode> {
                 .and_then(Value::as_bool)
                 == Some(true),
         color: str_of(o, "color"),
-        big: matches!(inline_str(o, "size").as_deref(), Some("l" | "xl")),
+        big: kind != NodeKind::Frame && Ink::read(o, false).size.units() >= 28.0,
         ends,
         ink: Ink::read(o, false),
         points: if kind == NodeKind::Drawing {
@@ -877,6 +1150,11 @@ fn read_node(v: &Value) -> Option<BoardNode> {
         } else {
             Vec::new()
         },
+        locked: inline_of(o)
+            .and_then(|i| i.get("lock"))
+            .and_then(Value::as_bool)
+            == Some(true),
+        crop: read_crop(o),
     })
 }
 
@@ -924,6 +1202,7 @@ fn read_board(slug: &str, root: &Value, modified: Option<SystemTime>) -> Board {
         id: str_of(meta, "id").unwrap_or_else(|| slug.to_string()),
         title: str_of(meta, "title").unwrap_or_else(|| slug.replace('-', " ")),
         about: str_of(meta, "about"),
+        beside: meta.get("beside").and_then(Value::as_bool) == Some(true),
         shared: str_of(meta, "share").as_deref() == Some("agents"),
         nodes: arr("nodes").iter().filter_map(read_node).collect(),
         edges: arr("edges").iter().filter_map(read_edge).collect(),
@@ -1029,7 +1308,7 @@ impl Vault {
             let found = self
                 .boards()
                 .into_iter()
-                .filter(|b| b.about.as_deref() == Some(about.as_str()))
+                .filter(|b| b.is_place_board(&about))
                 .min_by(|a, b| a.slug.cmp(&b.slug));
             // A board that can't be read or written doesn't stop the other projects'.
             let board = match found {
@@ -1079,7 +1358,7 @@ impl Vault {
         Ok(placed)
     }
 
-    fn caller_is_user(&self) -> bool {
+    pub(crate) fn caller_is_user(&self) -> bool {
         is_user(self.agent())
     }
 
@@ -1097,6 +1376,7 @@ impl Vault {
                 id: b.id,
                 title: b.title,
                 about: b.about,
+                beside: b.beside,
                 shared: b.shared,
                 items: b.nodes.len(),
                 waiting: b.tray.len(),
@@ -1159,7 +1439,18 @@ impl Vault {
         about: Option<&str>,
         share: Option<bool>,
     ) -> Result<Board> {
-        self.new_board_as("new_board", title, about, share)
+        self.make_board("new_board", title, about, share, false)
+    }
+
+    /// One more board for a profile or a project: the place's pictures aren't sent to it.
+    /// For the user.
+    pub fn new_board_beside(&self, title: &str, about: &str) -> Result<Board> {
+        if !self.caller_is_user() {
+            return Err(Error::Invalid(
+                "Only the user makes a place more boards this way.".into(),
+            ));
+        }
+        self.make_board("new_board", title, Some(about), None, true)
     }
 
     pub(crate) fn new_board_as(
@@ -1168,6 +1459,17 @@ impl Vault {
         title: &str,
         about: Option<&str>,
         share: Option<bool>,
+    ) -> Result<Board> {
+        self.make_board(action, title, about, share, false)
+    }
+
+    fn make_board(
+        &self,
+        action: &str,
+        title: &str,
+        about: Option<&str>,
+        share: Option<bool>,
+        beside: bool,
     ) -> Result<Board> {
         let title = one_line(title.trim());
         if title.is_empty() {
@@ -1199,6 +1501,9 @@ impl Vault {
         meta.insert("title".into(), json!(title));
         if let Some(a) = &about {
             meta.insert("about".into(), json!(a));
+        }
+        if beside {
+            meta.insert("beside".into(), json!(true));
         }
         meta.insert(
             "share".into(),
@@ -1368,6 +1673,11 @@ impl Vault {
             .map(|n| n.id.clone())
     }
 
+    /// What these items are, by id in capitals. One that can't be found is left out.
+    pub(crate) fn things(&self, ids: &[String]) -> HashMap<String, Thing> {
+        self.board_things_for_ids(ids).unwrap_or_default()
+    }
+
     /// What these items are, as `board_things` finds them.
     fn board_things_for_ids(&self, ids: &[String]) -> Option<HashMap<String, Thing>> {
         let probe = Board {
@@ -1376,6 +1686,7 @@ impl Vault {
             id: String::new(),
             title: String::new(),
             about: None,
+            beside: false,
             shared: false,
             nodes: Vec::new(),
             edges: Vec::new(),
@@ -1469,6 +1780,7 @@ impl Vault {
                 parts: Parts::take(&mut probe_root),
                 things: self.board_things_for(&b, &rest),
                 skipped: Vec::new(),
+                made: Vec::new(),
                 undo: Vec::new(),
                 to_place: 0,
                 changed: false,
@@ -1506,6 +1818,7 @@ impl Vault {
             parts: Parts::take(&mut root),
             things,
             skipped: Vec::new(),
+            made: Vec::new(),
             undo: Vec::new(),
             to_place: 0,
             changed: false,
@@ -1517,6 +1830,7 @@ impl Vault {
         let Editor {
             parts,
             skipped,
+            made,
             mut undo,
             to_place,
             changed,
@@ -1542,6 +1856,7 @@ impl Vault {
         Ok(BoardEdited {
             board,
             ids,
+            made,
             skipped,
             to_place,
             undo,
@@ -1609,6 +1924,41 @@ impl Vault {
             }
             other => Ok(other),
         }
+    }
+
+    /// These things as they are on the board, to put on this or another board. An arrow
+    /// between two of them comes along; a loose arrow's end on something that doesn't come
+    /// stays where that was. For the user.
+    pub fn copy_from_board(&self, spec: &str, ids: &[String]) -> Result<BoardCopy> {
+        if !self.caller_is_user() {
+            return Err(Error::Invalid("Copying is the user's.".into()));
+        }
+        let slug = self.board_slug(spec)?;
+        let (b, mut root, _) = self.read_board_file(&slug)?;
+        let Parts { nodes, edges, .. } = Parts::take(&mut root);
+        let wanted = |id: &str| ids.iter().any(|i| i == id);
+        let mut out = BoardCopy::default();
+        for mut v in nodes {
+            let Some(n) = read_node(&v).filter(|n| wanted(&n.id)) else {
+                continue;
+            };
+            if let (Some((a, z)), Some(o)) = (&n.ends, v.as_object_mut()) {
+                for (key, end) in [("from", a), ("to", z)] {
+                    if let Some(gone) = end.node().filter(|i| !wanted(i))
+                        && let Some(g) = b.node(gone)
+                    {
+                        let at = End::Point(g.x + g.w / 2, g.y + g.h / 2);
+                        set_inline(o, key, Some(at.to_json()));
+                    }
+                }
+            }
+            out.nodes.push(v);
+        }
+        out.edges = edges
+            .into_iter()
+            .filter(|v| read_edge(v).is_some_and(|e| wanted(&e.from) && wanted(&e.to)))
+            .collect();
+        Ok(out)
     }
 
     /// The board as agents read it, in words.
@@ -1760,6 +2110,7 @@ struct Editor<'a> {
     parts: Parts,
     things: HashMap<String, Thing>,
     skipped: Vec<String>,
+    made: Vec<String>,
     undo: Vec<BoardEdit>,
     to_place: usize,
     changed: bool,
@@ -1787,6 +2138,7 @@ impl Editor<'_> {
             id: String::new(),
             title: String::new(),
             about: None,
+            beside: false,
             shared: false,
             nodes: self.nodes(),
             edges: Vec::new(),
@@ -1866,6 +2218,18 @@ impl Editor<'_> {
         )))
     }
 
+    /// As above, and not while it's locked. The user's app says that itself, before it asks.
+    fn refuse_to_change(&self, n: &BoardNode) -> Result<()> {
+        let what = format!("{} {}", n.kind.word(), n.id);
+        self.refuse_unless_mine(&n.by, &what)?;
+        if n.locked && !self.user {
+            return Err(Error::Invalid(format!(
+                "{what} is locked. Unlock it first."
+            )));
+        }
+        Ok(())
+    }
+
     fn gone(&mut self, id: &str) -> Result<Option<String>> {
         self.skipped.push(format!("{id} was already removed."));
         Ok(None)
@@ -1891,6 +2255,11 @@ impl Editor<'_> {
             BoardEdit::BackToTray { entry } => self.back_to_tray(entry),
             BoardEdit::Seen { items } => self.set_seen(items),
             BoardEdit::Next { ink } => self.set_next(ink),
+            BoardEdit::Order { ids, front } => self.order(&ids, front),
+            BoardEdit::Restack { ids } => self.restack(&ids),
+            BoardEdit::Lock { id, on } => self.lock(&id, on),
+            BoardEdit::Crop { id, crop } => self.crop(&id, crop),
+            BoardEdit::Paste { copy, dx, dy } => self.paste(copy, dx, dy),
             BoardEdit::Wait { item } => match self.thing(&item).map(|t| t.id.clone()) {
                 Some(id) => self.wait_in_tray(&id),
                 None => Err(Error::NotFound(format!(
@@ -2044,7 +2413,17 @@ impl Editor<'_> {
                 node.insert("type".into(), json!("text"));
                 node.insert("text".into(), json!(s));
                 (w, h) = match &n.what {
-                    What::Text(s) => (240, 28 * s.lines().count().max(1) as i64 + 8),
+                    What::Text(s) => {
+                        let size = n.ink.as_ref().map_or(TextSize::M, |i| i.size).units();
+                        let longest = s.lines().map(|l| l.chars().count()).max().unwrap_or(0);
+                        let lines = s.lines().count().max(1) as f32;
+                        let w = if size > TextSize::M.units() {
+                            (longest as f32 * size * 0.56 + 8.0).clamp(240.0, size * 24.0)
+                        } else {
+                            240.0
+                        };
+                        (w.round() as i64, (size * 1.4 * lines).round() as i64 + 8)
+                    }
                     What::Box(_) => (200, 120),
                     _ => (160, 160),
                 };
@@ -2207,7 +2586,7 @@ impl Editor<'_> {
         let Some((i, n)) = self.find_node(id) else {
             return self.gone(id);
         };
-        self.refuse_unless_mine(&n.by, &format!("{} {id}", n.kind.word()))?;
+        self.refuse_to_change(&n)?;
         let [x, y, w, h] = to;
         let next = (
             x.map_or(n.x, round),
@@ -2270,7 +2649,7 @@ impl Editor<'_> {
         let Some((i, n)) = self.find_node(id) else {
             return self.gone(id);
         };
-        self.refuse_unless_mine(&n.by, &format!("{} {id}", n.kind.word()))?;
+        self.refuse_to_change(&n)?;
         let key = match n.kind {
             NodeKind::Frame => "label",
             NodeKind::Text
@@ -2313,13 +2692,16 @@ impl Editor<'_> {
         let Some((i, n)) = self.find_node(id) else {
             return self.gone(id);
         };
-        self.refuse_unless_mine(&n.by, &format!("{} {id}", n.kind.word()))?;
+        self.refuse_to_change(&n)?;
         if big.is_none_or(|b| b == n.big) && color.as_ref().is_none_or(|c| *c == n.color) {
             return Ok(None);
         }
         if let Some(o) = self.node_mut(i) {
             if let Some(b) = big {
-                set_inline(o, "size", b.then(|| json!("l")));
+                // Words that are larger than L stay as large as they are.
+                if b != n.big {
+                    set_inline(o, "size", b.then(|| json!("l")));
+                }
             }
             match &color {
                 Some(Some(c)) => {
@@ -2359,7 +2741,7 @@ impl Editor<'_> {
         let Some((i, n)) = self.find_node(id) else {
             return self.gone(id);
         };
-        self.refuse_unless_mine(&n.by, &format!("{} {id}", n.kind.word()))?;
+        self.refuse_to_change(&n)?;
         if n.ink == ink {
             return Ok(None);
         }
@@ -2371,6 +2753,185 @@ impl Editor<'_> {
             ink: n.ink,
         });
         self.changed = true;
+        Ok(None)
+    }
+
+    /// The ids of every node, lowest first.
+    fn stacking(&self) -> Vec<String> {
+        self.parts
+            .nodes
+            .iter()
+            .filter_map(id_of)
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Frames stay under everything that isn't one, so a frame brought forward is over the
+    /// other frames only.
+    fn order(&mut self, ids: &[String], front: bool) -> Result<Option<String>> {
+        for id in ids {
+            let Some((_, n)) = self.find_node(id) else {
+                return self.gone(id);
+            };
+            self.refuse_unless_mine(&n.by, &format!("{} {id}", n.kind.word()))?;
+        }
+        let was = self.stacking();
+        let is_frame = |v: &Value| v.get("type").and_then(Value::as_str) == Some("group");
+        let (mut frames, mut rest): (Vec<Value>, Vec<Value>) =
+            std::mem::take(&mut self.parts.nodes)
+                .into_iter()
+                .partition(is_frame);
+        for part in [&mut frames, &mut rest] {
+            let (moved, stay): (Vec<Value>, Vec<Value>) = std::mem::take(part)
+                .into_iter()
+                .partition(|v| id_of(v).is_some_and(|i| ids.iter().any(|x| x == i)));
+            *part = if front {
+                stay.into_iter().chain(moved).collect()
+            } else {
+                moved.into_iter().chain(stay).collect()
+            };
+        }
+        frames.append(&mut rest);
+        self.parts.nodes = frames;
+        if self.stacking() != was {
+            self.undo.push(BoardEdit::Restack { ids: was });
+            self.changed = true;
+        }
+        Ok(None)
+    }
+
+    fn restack(&mut self, ids: &[String]) -> Result<Option<String>> {
+        if !self.user {
+            return Err(Error::Invalid(
+                "Only the user's own undo puts things back.".into(),
+            ));
+        }
+        let was = self.stacking();
+        let place: HashMap<&str, usize> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (id.as_str(), i))
+            .collect();
+        self.parts.nodes.sort_by_key(|v| {
+            id_of(v)
+                .and_then(|i| place.get(i).copied())
+                .unwrap_or(usize::MAX)
+        });
+        if self.stacking() != was {
+            self.undo.push(BoardEdit::Restack { ids: was });
+            self.changed = true;
+        }
+        Ok(None)
+    }
+
+    fn lock(&mut self, id: &str, on: bool) -> Result<Option<String>> {
+        let Some((i, n)) = self.find_node(id) else {
+            return self.gone(id);
+        };
+        self.refuse_unless_mine(&n.by, &format!("{} {id}", n.kind.word()))?;
+        if n.locked == on {
+            return Ok(None);
+        }
+        if let Some(o) = self.node_mut(i) {
+            set_inline(o, "lock", on.then_some(json!(true)));
+        }
+        self.undo.push(BoardEdit::Lock {
+            id: id.into(),
+            on: !on,
+        });
+        self.changed = true;
+        Ok(None)
+    }
+
+    fn crop(&mut self, id: &str, crop: Option<Crop>) -> Result<Option<String>> {
+        let Some((i, n)) = self.find_node(id) else {
+            return self.gone(id);
+        };
+        self.refuse_to_change(&n)?;
+        if n.kind != NodeKind::Picture {
+            return Err(Error::Invalid("Only a picture can be cropped.".into()));
+        }
+        let crop = crop.and_then(sound_crop);
+        if crop == n.crop {
+            return Ok(None);
+        }
+        if let Some(o) = self.node_mut(i) {
+            set_inline(o, "crop", crop.as_ref().map(crop_json));
+        }
+        self.undo.push(BoardEdit::Crop {
+            id: id.into(),
+            crop: n.crop,
+        });
+        self.changed = true;
+        Ok(None)
+    }
+
+    fn paste(&mut self, copy: BoardCopy, dx: f64, dy: f64) -> Result<Option<String>> {
+        if !self.user {
+            return Err(Error::Invalid(
+                "Agents add things one by one; copying is the user's.".into(),
+            ));
+        }
+        let (dx, dy) = (round(dx), round(dy));
+        let mut taken = self.taken();
+        let mut new_ids: HashMap<String, String> = HashMap::new();
+        for id in copy.nodes.iter().chain(&copy.edges).filter_map(id_of) {
+            let new = short_id(&taken);
+            taken.insert(new.clone());
+            new_ids.insert(id.to_owned(), new);
+        }
+        let mut frames = Vec::new();
+        for mut v in copy.nodes {
+            let Some(n) = read_node(&v) else { continue };
+            let (Some(o), Some(id)) = (v.as_object_mut(), new_ids.get(&n.id)) else {
+                continue;
+            };
+            o.insert("id".into(), json!(id));
+            o.insert("x".into(), json!(n.x + dx));
+            o.insert("y".into(), json!(n.y + dy));
+            set_inline(o, "by", None);
+            set_inline(o, "lock", None);
+            if let Some((a, z)) = &n.ends {
+                let moved = |e: &End| match e {
+                    End::Point(x, y) => End::Point(x + dx, y + dy),
+                    // `copy_from_board` keeps only ends that came along.
+                    End::Node(i) => End::Node(new_ids.get(i).cloned().unwrap_or(i.clone())),
+                };
+                set_inline(o, "from", Some(moved(a).to_json()));
+                set_inline(o, "to", Some(moved(z).to_json()));
+            }
+            self.made.push(id.clone());
+            self.undo.push(BoardEdit::Remove { id: id.clone() });
+            if n.kind == NodeKind::Frame {
+                frames.push(v);
+            } else {
+                self.parts.nodes.push(v);
+            }
+        }
+        // Frames sit under everything.
+        let at = self
+            .parts
+            .nodes
+            .iter()
+            .position(|v| v.get("type").and_then(Value::as_str) != Some("group"))
+            .unwrap_or(self.parts.nodes.len());
+        self.parts.nodes.splice(at..at, frames);
+        for mut v in copy.edges {
+            let Some(e) = read_edge(&v) else { continue };
+            let (Some(id), Some(from), Some(to)) =
+                (new_ids.get(&e.id), new_ids.get(&e.from), new_ids.get(&e.to))
+            else {
+                continue;
+            };
+            if let Some(o) = v.as_object_mut() {
+                o.insert("id".into(), json!(id));
+                o.insert("fromNode".into(), json!(from));
+                o.insert("toNode".into(), json!(to));
+                set_inline(o, "by", None);
+            }
+            self.parts.edges.push(v);
+        }
+        self.changed |= !self.made.is_empty();
         Ok(None)
     }
 
@@ -2424,7 +2985,7 @@ impl Editor<'_> {
         let Some((i, n)) = self.find_node(id) else {
             return self.gone(id);
         };
-        self.refuse_unless_mine(&n.by, &format!("{} {id}", n.kind.word()))?;
+        self.refuse_to_change(&n)?;
         let mut nodes = vec![(i, self.parts.nodes.remove(i))];
         // Arrows to it go too. A loose arrow from it keeps its other end and stays.
         let mut gone = Vec::new();
@@ -2666,6 +3227,72 @@ impl Editor<'_> {
     }
 }
 
+/// What a board can take from at its side: a place's pictures, or Saved.
+#[derive(Debug, Clone)]
+pub struct Shelf {
+    pub title: String,
+    /// `profile:<name>` or `project:<name>`. None: Saved.
+    pub about: Option<String>,
+    /// Newest first.
+    pub things: Vec<Thing>,
+}
+
+impl Vault {
+    /// Every profile and project that has pictures, then Saved. For the user.
+    pub fn shelves(&self) -> Vec<Shelf> {
+        if !self.caller_is_user() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let profiles = self.profile_names().unwrap_or_default();
+        let places = profiles
+            .into_iter()
+            .filter_map(|n| {
+                let title = format!("{} references", self.load(&n).ok()?.title());
+                Some((Target::Profile(n), title))
+            })
+            .chain(self.projects().0.into_iter().map(|p| {
+                let title = format!("{} pictures", p.title());
+                (Target::Project(p.name), title)
+            }));
+        for (target, title) in places {
+            let ids: Vec<String> = self
+                .place_pictures(&target)
+                .unwrap_or_default()
+                .into_iter()
+                .rev()
+                .map(|p| p.id)
+                .collect();
+            let things = self.shelf_things(ids);
+            if !things.is_empty() {
+                out.push(Shelf {
+                    title,
+                    about: Some(target.to_string()),
+                    things,
+                });
+            }
+        }
+        let mut saved = self.saved_items();
+        saved.sort_by_key(|n| std::cmp::Reverse(n.created()));
+        let things = self.shelf_things(saved.into_iter().map(|n| n.id).collect());
+        if !things.is_empty() {
+            out.push(Shelf {
+                title: "Saved".into(),
+                about: None,
+                things,
+            });
+        }
+        out
+    }
+
+    fn shelf_things(&self, ids: Vec<String>) -> Vec<Thing> {
+        let mut found = self.things(&ids);
+        ids.iter()
+            .filter_map(|i| found.remove(&i.to_ascii_uppercase()))
+            .collect()
+    }
+}
+
 /// One picture that belongs to a profile or project, and the group a grid shows it in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlacePicture {
@@ -2725,7 +3352,7 @@ impl Vault {
         let found = self
             .boards()
             .into_iter()
-            .filter(|b| b.about.as_deref() == Some(about.as_str()))
+            .filter(|b| b.is_place_board(&about))
             .min_by(|a, b| a.slug.cmp(&b.slug));
         let Some(found) = found else {
             let title = match target {
@@ -2974,6 +3601,29 @@ fn render_text(v: &Vault, b: &Board, things: &HashMap<String, Thing>) -> String 
             );
             if n.open {
                 line.push_str(", open");
+            }
+            if n.locked {
+                line.push_str(", locked");
+            }
+            if let Some([x, y, w, h]) = n.crop {
+                let pc = |v: f32| (v * 100.0).round();
+                line.push_str(&format!(
+                    ", shows only the part from {}%,{}% that is {}% wide and {}% tall",
+                    pc(x),
+                    pc(y),
+                    pc(w),
+                    pc(h)
+                ));
+            }
+            if n.kind.takes_words() && !n.text.trim().is_empty() {
+                let usual = if n.kind == NodeKind::Frame {
+                    TextSize::FRAME
+                } else {
+                    TextSize::M
+                };
+                if n.ink.size != usual {
+                    line.push_str(&format!(", words {} high", n.ink.size.units()));
+                }
             }
             if n.kind == NodeKind::Frame {
                 let inside: Vec<&str> = b

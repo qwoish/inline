@@ -239,7 +239,7 @@ impl Vault {
             | "delete_profile" => "Deleted",
             "archive_note" if self.archived_before(e, op) => "Brought back",
             "archive_note" => "Archived",
-            "remove" | "remove_profile_text" | "remove_account" => "Removed",
+            "remove" | "remove_profile_text" | "remove_account" | "remove_spell" => "Removed",
             "discard" => "Declined",
             "keep" => "Accepted",
             "move" => "Moved",
@@ -408,6 +408,9 @@ impl Vault {
                 .first()
                 .and_then(|i| i.strip_prefix("plugin:"))
                 .map_or_else(|| "a plugin".into(), crate::vault::default_title);
+        } else if f.path == crate::spellbook::FILE {
+            let word = e.items.first().and_then(|i| i.strip_prefix("spell:"));
+            thing.title = word.unwrap_or("the Spellbook").into();
         } else if e.action.ends_with("_account") {
             thing.kind = HistoryKind::Account;
             thing.title = "an account".into();
