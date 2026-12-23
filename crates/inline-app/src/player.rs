@@ -95,7 +95,7 @@ pub struct PlayerView {
 impl EventEmitter<PlayerAsks> for PlayerView {}
 
 /// Pixels as the window wants them.
-fn drawable(p: &Picture) -> Option<Arc<RenderImage>> {
+pub(crate) fn drawable(p: &Picture) -> Option<Arc<RenderImage>> {
     let image = image::RgbaImage::from_raw(p.width, p.height, p.bgra.clone())?;
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(image)])))
 }

@@ -4,6 +4,15 @@
 /// A version, and what's new in it.
 pub const WHATS_NEW: &[(&str, &[&str])] = &[
     (
+        "0.20.0",
+        &[
+            "Describe your references: open one and say what you like about it, or tap a word such as Shape or Light. Describe on the References tab takes you through them one by one.",
+            "Agents now see every reference in a profile, with your own words first.",
+            "Clips as references: drop a video of a minute or less on a profile. It plays when you open it, and agents read its frames with their times.",
+            "Drop many pictures at once and add them as references.",
+        ],
+    ),
+    (
         "0.19.0",
         &[
             "Boards: select everything with Ctrl+A, then line up, space out, lock, copy between boards, or copy it all as one picture. Text grows from its corner, and dragging open ground selects.",

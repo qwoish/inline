@@ -34,6 +34,10 @@ pub struct PhotoEntry {
     pub user_said: Option<String>,
     pub text: String,
     pub detail: Option<String>,
+    /// The parts of a reference it was picked for.
+    pub look_at: Vec<String>,
+    /// The video its picture shows the frames of.
+    pub clip: Option<PathBuf>,
     /// Full-resolution image path (for the photo panel and external viewer).
     pub image_path: PathBuf,
     /// Cached thumbnail path (or `image_path` until built) for the gallery grid.
@@ -54,6 +58,8 @@ impl PhotoEntry {
             user_said: p.user_said,
             text: p.text,
             detail: p.detail,
+            look_at: p.look_at,
+            clip: p.clip,
             image_path: p.image_path,
             thumb_path,
             is_rule: p.is_rule,

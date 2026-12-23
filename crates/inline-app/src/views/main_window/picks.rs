@@ -129,6 +129,10 @@ impl MainWindow {
         }
     }
 
+    pub(super) fn picking_now(&self) -> bool {
+        self.picks.on
+    }
+
     /// The button that starts and ends it, as on the Clipboard's page.
     pub(super) fn select_button(&self, cx: &mut Context<Self>) -> Button {
         Button::new(

@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, Entity, Image, InteractiveElement, IntoElement,
-    ObjectFit, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
-    StyledImage, Window, div, prelude::FluentBuilder,
+    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder,
 };
 use gpui_component::input::{Input, InputState};
 
@@ -271,12 +271,7 @@ pub fn saved_pasted_preview(preview: Arc<Image>, pal: Palette) -> AnyElement {
         .flex()
         .items_center()
         .justify_center()
-        .child(
-            crate::pictures::pasted(preview)
-                .size_full()
-                .rounded(theme::r_row())
-                .object_fit(ObjectFit::Contain),
-        )
+        .child(crate::pictures::whole(crate::pictures::pasted(preview)).rounded(theme::r_row()))
         .into_any_element()
 }
 
@@ -497,10 +492,8 @@ impl RenderOnce for SavedPicture {
                     .items_center()
                     .justify_center()
                     .child(
-                        crate::pictures::sharp(self.path)
-                            .size_full()
-                            .rounded(theme::r_row())
-                            .object_fit(ObjectFit::Contain),
+                        crate::pictures::whole(crate::pictures::sharp(self.path))
+                            .rounded(theme::r_row()),
                     ),
             )
     }

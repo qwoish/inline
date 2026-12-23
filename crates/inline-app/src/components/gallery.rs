@@ -7,10 +7,10 @@ use std::sync::Arc;
 
 use gpui::{
     AnimationExt, App, ClickEvent, ElementId, Entity, Image, InteractiveElement, IntoElement,
-    ObjectFit, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
-    StyledImage, Window, div, prelude::FluentBuilder, svg,
+    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, svg,
 };
-use gpui_component::input::InputState;
+use gpui_component::input::{Enter, Input, InputState};
 use inline_core::PhotoKind;
 
 use crate::assets;
@@ -105,6 +105,150 @@ pub struct PhotoPanel {
     on_toggle_move: Option<ClickHandler>,
     on_move_to: Option<StrHandler>,
     on_remove: Option<ClickHandler>,
+    describe: Option<DescribeBox>,
+}
+
+/// What a reference can be picked for, for a tap instead of a sentence.
+pub const PARTS: [&str; 9] = [
+    "Shape", "Colours", "Layout", "Light", "Material", "Detail", "Pose", "Movement", "Mood",
+];
+
+type Does = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// The user's own words about a reference: a line to write on and parts to tap.
+pub struct DescribeBox {
+    pub input: Entity<InputState>,
+    pub parts: Vec<String>,
+    /// Going through them one after another; how many are left after this one.
+    pub left: Option<usize>,
+    pub on_part: StrHandler,
+    pub on_save: Does,
+    pub on_skip: Does,
+}
+
+impl DescribeBox {
+    fn render(self, pal: Palette, window: &mut Window) -> impl IntoElement {
+        let line = theme::hairline(window);
+        // Parts written by hand in the file stay, and can be taken off here.
+        let own = self
+            .parts
+            .iter()
+            .filter(|p| !PARTS.contains(&p.as_str()))
+            .cloned();
+        let all: Vec<String> = PARTS.iter().map(|p| p.to_string()).chain(own).collect();
+        let parts = all.into_iter().enumerate().map(|(i, part)| {
+            let on = self.on_part.clone();
+            let label = part.clone();
+            Button::new(
+                ElementId::NamedInteger("describe-part".into(), i as u64),
+                label,
+                pal,
+            )
+            // Off it's a plain word, on it stands up, as in the app's other switches.
+            .kind(if self.parts.contains(&part) {
+                ButtonKind::Default
+            } else {
+                ButtonKind::Quiet
+            })
+            .on_click(move |_, w, cx| on(&part, w, cx))
+        });
+        let (enter, save, skip) = (self.on_save.clone(), self.on_save, self.on_skip);
+        let breaks = self.input.clone();
+        let next = self.left.is_some_and(|n| n > 0);
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(theme::s12())
+            .child(
+                div()
+                    .text_token(theme::BODY_MEDIUM)
+                    .text_color(pal.text)
+                    .child("What do you like about it?"),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .px(theme::ctl_pad_x())
+                    .py(theme::input_pad_y())
+                    .rounded(theme::r_ctl())
+                    .bg(pal.well)
+                    .border(line)
+                    .border_color(pal.line_strong)
+                    .text_token(theme::BODY)
+                    .text_color(pal.text)
+                    // Enter saves; Shift+Enter breaks the line.
+                    .capture_action(move |a: &Enter, window, cx| {
+                        if !a.secondary {
+                            cx.stop_propagation();
+                            enter(window, cx);
+                        }
+                    })
+                    .capture_key_down(move |ev, window, cx| {
+                        let k = &ev.keystroke;
+                        if k.key == "enter" && k.modifiers.shift && !k.modifiers.control {
+                            breaks.update(cx, |s, cx| s.insert("\n", window, cx));
+                            cx.stop_propagation();
+                        }
+                    })
+                    .child(
+                        Input::new(&self.input)
+                            .appearance(false)
+                            .bordered(false)
+                            .focus_bordered(false)
+                            .p_0()
+                            .text_token(theme::BODY),
+                    ),
+            )
+            .child(
+                div()
+                    .text_token(theme::SMALL)
+                    .text_color(pal.muted)
+                    .child("Or tap what fits"),
+            )
+            .child(
+                div()
+                    .mt(-theme::s4())
+                    .flex()
+                    .flex_wrap()
+                    .gap(theme::s4())
+                    .children(parts),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(theme::s8())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_token(theme::SMALL)
+                            .text_color(pal.muted)
+                            .children(self.left.map(|n| match n {
+                                0 => "The last one".to_string(),
+                                n => format!("{n} more after this"),
+                            })),
+                    )
+                    .when(self.left.is_some(), |el| {
+                        el.child(
+                            Button::new("describe-skip", "Skip", pal)
+                                .kind(ButtonKind::Quiet)
+                                .on_click(move |_, w, cx| skip(w, cx)),
+                        )
+                    })
+                    .child(
+                        Button::new(
+                            "describe-save",
+                            if next { "Save, next" } else { "Save" },
+                            pal,
+                        )
+                        .kind(ButtonKind::Main)
+                        .on_click(move |_, w, cx| save(w, cx)),
+                    ),
+            )
+    }
 }
 
 macro_rules! panel_handler {
@@ -140,7 +284,14 @@ impl PhotoPanel {
             on_toggle_move: None,
             on_move_to: None,
             on_remove: None,
+            describe: None,
         }
+    }
+
+    /// Room for the user's own words, on a reference.
+    pub fn describe(mut self, box_: Option<DescribeBox>) -> Self {
+        self.describe = box_;
+        self
     }
 
     pub fn can_step(mut self, can: bool) -> Self {
@@ -251,10 +402,8 @@ impl RenderOnce for PhotoPanel {
                     .rounded(theme::r_row())
                     .overflow_hidden()
                     .child(
-                        crate::pictures::sharp(photo.image_path.clone())
-                            .size_full()
-                            .rounded(theme::r_row())
-                            .object_fit(ObjectFit::Contain),
+                        crate::pictures::whole(crate::pictures::sharp(photo.image_path.clone()))
+                            .rounded(theme::r_row()),
                     )
                     .children(crate::components::markup_stage::marks_over(
                         &photo.image_path,
@@ -263,7 +412,9 @@ impl RenderOnce for PhotoPanel {
             );
 
         // User's words large in quotes, then the rule it belongs to (without echoing identical text).
-        let (headline, subline) = match &photo.user_said {
+        // Where the words are written they aren't said twice: its name stands over them.
+        let said = photo.user_said.as_ref().filter(|_| self.describe.is_none());
+        let (headline, subline) = match said {
             Some(said) => {
                 let quote = format!("\u{201c}{said}\u{201d}");
                 let rule_line = if photo.text.trim().is_empty()
@@ -344,6 +495,8 @@ impl RenderOnce for PhotoPanel {
             row
         });
 
+        let describe = self.describe.map(|d| d.render(pal, window));
+
         let footer = div()
             .w_full()
             .when(!self.narrow, |el| el.mt_auto())
@@ -379,6 +532,7 @@ impl RenderOnce for PhotoPanel {
                         .child(SharedString::from(sub)),
                 )
             })
+            .children(describe)
             .child(footer);
 
         if self.narrow {
@@ -413,7 +567,7 @@ impl RenderOnce for PhotoPanel {
 pub struct AddPhotoCard {
     palette: Palette,
     preview: Arc<Image>,
-    liked: bool,
+    kind: PhotoKind,
     input: Entity<InputState>,
     error: Option<String>,
     on_kind: Option<IndexHandler>,
@@ -425,13 +579,13 @@ impl AddPhotoCard {
     pub fn new(
         palette: Palette,
         preview: Arc<Image>,
-        liked: bool,
+        kind: PhotoKind,
         input: Entity<InputState>,
     ) -> Self {
         Self {
             palette,
             preview,
-            liked,
+            kind,
             input,
             error: None,
             on_kind: None,
@@ -484,17 +638,18 @@ impl RenderOnce for AddPhotoCard {
                     .rounded(theme::r_ctl())
                     .overflow_hidden()
                     .child(
-                        crate::pictures::pasted(self.preview)
-                            .size_full()
-                            .rounded(theme::r_ctl())
-                            .object_fit(ObjectFit::Contain),
+                        crate::pictures::whole(crate::pictures::pasted(self.preview))
+                            .rounded(theme::r_ctl()),
                     ),
             );
 
         let mut seg = Segmented::new(
             "add-photo-kind",
-            vec!["Disliked".into(), "Liked".into()],
-            usize::from(self.liked),
+            vec!["Disliked".into(), "Liked".into(), "Reference".into()],
+            PhotoKind::ORDER
+                .iter()
+                .position(|k| *k == self.kind)
+                .unwrap_or(0),
             pal,
         );
         if let Some(cb) = self.on_kind {

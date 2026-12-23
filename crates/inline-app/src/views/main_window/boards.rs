@@ -1133,6 +1133,8 @@ impl MainWindow {
         }
         if let Some(board) = self.front_board() {
             board.update(cx, |b, cx| b.put_files(paths, Some(at), window, cx));
+        } else if matches!(self.active_page, ActivePage::Profile | ActivePage::Gallery) {
+            self.add_files(&paths, window, cx);
         }
     }
 

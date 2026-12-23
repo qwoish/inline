@@ -450,6 +450,7 @@ impl Wall {
 pub struct Viewer {
     palette: Palette,
     picture: Option<PathBuf>,
+    clip: Option<gpui::AnyView>,
     panel: AnyElement,
     on_close: ClickHandler,
 }
@@ -464,9 +465,16 @@ impl Viewer {
         Self {
             palette,
             picture,
+            clip: None,
             panel,
             on_close,
         }
+    }
+
+    /// A clip that plays above the picture of its frames.
+    pub fn clip(mut self, clip: Option<gpui::AnyView>) -> Self {
+        self.clip = clip;
+        self
     }
 }
 
@@ -475,6 +483,7 @@ impl RenderOnce for Viewer {
         let pal = self.palette;
         let close = Rc::new(self.on_close);
         let alone = self.picture.is_none();
+        let clip = self.clip;
         div()
             .id("viewer")
             .absolute()
@@ -491,17 +500,26 @@ impl RenderOnce for Viewer {
                     crate::components::markup_stage::Fit::Contain,
                 );
                 el.child(
-                    div().flex_1().min_w_0().h_full().p(theme::s32()).child(
-                        div()
-                            .relative()
-                            .size_full()
-                            .child(
-                                crate::pictures::sharp(path)
-                                    .size_full()
-                                    .object_fit(ObjectFit::Contain),
-                            )
-                            .children(over),
-                    ),
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .p(theme::s32())
+                        .flex()
+                        .flex_col()
+                        .gap(theme::s16())
+                        .when_some(clip, |el, clip| {
+                            el.child(div().w_full().flex_1().min_h_0().child(clip))
+                        })
+                        .child(
+                            div()
+                                .relative()
+                                .w_full()
+                                .flex_1()
+                                .min_h_0()
+                                .child(crate::pictures::whole(crate::pictures::sharp(path)))
+                                .children(over),
+                        ),
                 )
             })
             .child(

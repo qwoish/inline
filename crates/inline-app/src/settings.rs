@@ -968,7 +968,7 @@ mod tests {
             weekly_copy: true,
             weekly_folder: Some(r"E:\Backups".into()),
             weekly_copied: 1_766_327_000,
-            version_seen: "0.19.0".into(),
+            version_seen: "0.20.0".into(),
         };
         s.save(&path).unwrap();
         let loaded = AppSettings::load(&path);
@@ -989,7 +989,7 @@ mod tests {
         assert_eq!(loaded.update_checked, 1_766_327_405);
         assert!(loaded.weekly_copy && loaded.weekly_copied == 1_766_327_000);
         assert_eq!(loaded.weekly_folder.as_deref(), Some(r"E:\Backups"));
-        assert_eq!(loaded.version_seen, "0.19.0");
+        assert_eq!(loaded.version_seen, "0.20.0");
         assert!(!loaded.attach_copied && !loaded.notices);
         assert_eq!((loaded.keep_days, loaded.earlier_after_hours), (0, 24));
         assert_eq!(loaded.motion, Motion::Less);

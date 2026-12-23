@@ -7,15 +7,18 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AppContext, Context, Entity, ExternalPaths, IntoElement, ParentElement, Styled, Subscription,
-    Window, div,
+    Window, div, prelude::FluentBuilder,
 };
 use gpui_component::input::{InputEvent, InputState};
-use inline_core::{ImageInput, secrets};
+use inline_core::{ImageInput, NewReference, PhotoKind, is_clip, secrets};
 
 use super::{ActivePage, MainWindow};
+use crate::clip_view::ClipView;
 use crate::clipboard::{CapturedImage, ClipboardTracker};
+use crate::components::gallery::DescribeBox;
 use crate::components::{
-    AddPhotoCard, PhotoPanel, StrHandler, TileFace, Viewer, Wall, WallTile, guide_part, guide_width,
+    AddPhotoCard, Button, PhotoPanel, StrHandler, TileFace, Viewer, Wall, WallTile, guide_part,
+    guide_width,
 };
 use crate::model::PhotoEntry;
 use crate::platform;
@@ -30,12 +33,24 @@ pub(super) struct GalleryUi {
     pub(super) add_image: Option<CapturedImage>,
     /// Additional images queued when several image files are dropped at once.
     add_queue: Vec<PathBuf>,
-    pub(super) add_liked: bool,
+    pub(super) add_kind: PhotoKind,
+    /// What a dropped file is called, for a reference's name.
+    add_name: Option<String>,
     pub(super) add_input: Entity<InputState>,
     pub(super) add_error: Option<String>,
     /// Remembers which profile sub-view the user came to Agent view from so `Ctrl+B` returns there.
     pub(super) return_to_gallery: bool,
     pub(super) return_to_workflows: bool,
+    /// The open reference the words below are about.
+    said_for: Option<String>,
+    said_input: Entity<InputState>,
+    parts: Vec<String>,
+    /// How both were when it opened, to know whether there's something to save.
+    said_was: (String, Vec<String>),
+    /// Going through the references that have no words yet.
+    describing: bool,
+    /// The open reference's clip.
+    clip: Option<Entity<ClipView>>,
     thumb_gen: u64,
     _subs: Vec<Subscription>,
 }
@@ -66,11 +81,22 @@ impl GalleryUi {
             confirm_remove: false,
             add_image: None,
             add_queue: Vec::new(),
-            add_liked: false,
+            add_kind: PhotoKind::Disliked,
+            add_name: None,
             add_input,
             add_error: None,
             return_to_gallery: false,
             return_to_workflows: false,
+            said_for: None,
+            said_input: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .auto_grow(3, 8)
+                    .placeholder("In your words. Short is fine.")
+            }),
+            parts: Vec::new(),
+            said_was: Default::default(),
+            describing: false,
+            clip: None,
             thumb_gen: 0,
             _subs: vec![sub],
         }
@@ -312,7 +338,8 @@ impl MainWindow {
         self.gallery.move_picker_open = false;
         self.gallery.confirm_remove = false;
         self.gallery.add_image = Some(image);
-        self.gallery.add_liked = false;
+        self.gallery.add_kind = PhotoKind::Disliked;
+        self.gallery.add_name = None;
         self.gallery.add_error = None;
         self.gallery.add_input.update(cx, |s, cx| {
             s.set_value("", window, cx);
@@ -320,6 +347,242 @@ impl MainWindow {
         });
         self.scroll_handle.set_offset(gpui::Point::default());
         cx.notify();
+    }
+
+    /// Files for this profile: pictures open the card one after another, clips are kept as
+    /// references. False when there's neither.
+    pub(super) fn add_files(
+        &mut self,
+        files: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let clips: Vec<PathBuf> = files.iter().filter(|p| is_clip(p)).cloned().collect();
+        let mut pictures = files.iter().filter(|p| is_image_file(p)).cloned();
+        let first = pictures.find_map(|p| Some((ClipboardTracker::from_file(&p)?, p)));
+        if clips.is_empty() && first.is_none() {
+            return false;
+        }
+        if let Some((image, path)) = first {
+            let rest: Vec<PathBuf> = pictures.collect();
+            self.begin_add_photo(image, window, cx);
+            // Several at once are references far more often than several dislikes.
+            if !rest.is_empty() {
+                self.gallery.add_kind = PhotoKind::Reference;
+            }
+            self.gallery.add_name = Some(name_of(&path));
+            self.gallery.add_queue = rest;
+        }
+        if !clips.is_empty() {
+            self.add_clips(clips, window, cx);
+        }
+        true
+    }
+
+    /// Reading a clip takes a moment, so it's done aside; the last one opens for its words.
+    fn add_clips(&mut self, clips: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let (vault, profile) = (self.vault.clone(), self.page.profile_name.clone());
+        let title = self.page.title.clone();
+        self.push_toast("Reading the clip\u{2026}".into(), None, None, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            for path in clips {
+                let new = NewReference {
+                    profile: profile.clone(),
+                    title: name_of(&path),
+                    file: Some(ImageInput::Path(path)),
+                    ..Default::default()
+                };
+                let vault = vault.clone();
+                let made = cx
+                    .background_executor()
+                    .spawn(async move { vault.add_reference(new) })
+                    .await;
+                let _ = this.update_in(cx, |view, _, cx| match made {
+                    Ok(saved) => {
+                        view.reload_from_vault(cx);
+                        view.push_toast(
+                            format!("Added to {title}"),
+                            saved.op.as_ref().map(|_| "Undo".to_string()),
+                            saved.op,
+                            cx,
+                        );
+                        if view.page.profile_name == profile
+                            && matches!(view.active_page, ActivePage::Profile | ActivePage::Gallery)
+                            && view.gallery.add_image.is_none()
+                        {
+                            view.active_page = ActivePage::Gallery;
+                            view.ensure_gallery_thumbs(cx);
+                            view.select_photo(&saved.id, cx);
+                        }
+                    }
+                    Err(e) => view.push_toast(e.to_string(), None, None, cx),
+                });
+            }
+        })
+        .detach();
+    }
+
+    // ---- The user's words about a reference ----------------------------------------------
+
+    /// Runs with each drawing: a reference that was opened brings its words and its clip, and
+    /// one that was left keeps what was written, however it was left.
+    pub(super) fn sync_describe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = self
+            .selected_photo()
+            .filter(|p| p.kind == PhotoKind::Reference && !p.is_saved);
+        let id = now.as_ref().map(|p| p.id.clone());
+        if id == self.gallery.said_for {
+            // Undone, or changed by an agent, while it's open: show what's saved now, unless
+            // something new was being written.
+            if let Some(p) = now {
+                let saved = (p.user_said.unwrap_or_default(), p.look_at);
+                if saved != self.gallery.said_was && self.words_to_keep(cx).is_none() {
+                    let input = self.gallery.said_input.clone();
+                    input.update(cx, |s, cx| s.set_value(saved.0.clone(), window, cx));
+                    self.gallery.parts = saved.1.clone();
+                    self.gallery.said_was = saved;
+                }
+            }
+            return;
+        }
+        if let Some(was) = self.gallery.said_for.take()
+            && let Some((said, parts)) = self.words_to_keep(cx)
+        {
+            cx.defer_in(window, move |this, _, cx| {
+                this.keep_words(&was, &said, &parts, cx);
+            });
+        }
+        self.gallery.said_for = id;
+        self.gallery.clip = None;
+        let Some(photo) = now else {
+            self.gallery.describing = false;
+            return;
+        };
+        let said = photo.user_said.unwrap_or_default();
+        self.gallery.parts = photo.look_at.clone();
+        self.gallery.said_was = (said.clone(), photo.look_at);
+        let focus = self.gallery.describing;
+        self.gallery.said_input.update(cx, |s, cx| {
+            s.set_value(said, window, cx);
+            if focus {
+                s.focus(window, cx);
+            }
+        });
+        self.gallery.clip = photo.clip.map(|path| cx.new(|cx| ClipView::new(&path, cx)));
+    }
+
+    /// The words and parts as they stand, when they aren't what's saved.
+    fn words_to_keep(&self, cx: &Context<Self>) -> Option<(String, Vec<String>)> {
+        let text = self.gallery.said_input.read(cx).value().to_string();
+        let said = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let now = (said, self.gallery.parts.clone());
+        (now != self.gallery.said_was).then_some(now)
+    }
+
+    fn keep_words(
+        &mut self,
+        id: &str,
+        said: &str,
+        parts: &[String],
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match self.vault.describe_reference(id, said, parts) {
+            Ok(saved) => {
+                self.reload_from_vault(cx);
+                self.push_toast(
+                    "Saved your words".into(),
+                    saved.op.as_ref().map(|_| "Undo".to_string()),
+                    saved.op,
+                    cx,
+                );
+                true
+            }
+            // Removed while its words were open.
+            Err(inline_core::Error::NotFound(_)) => true,
+            Err(e) => {
+                self.push_toast(e.to_string(), None, None, cx);
+                false
+            }
+        }
+    }
+
+    /// References with no words yet, after `id` when it's given.
+    fn undescribed(&self, id: Option<&str>) -> Vec<String> {
+        let photos = &self.page.photos;
+        let from = id.and_then(|id| photos.iter().position(|p| p.id == id));
+        photos
+            .iter()
+            .skip(from.map_or(0, |i| i + 1))
+            .filter(|p| p.kind == PhotoKind::Reference && !p.is_saved)
+            .filter(|p| p.user_said.is_none() && p.look_at.is_empty())
+            .map(|p| p.id.clone())
+            .collect()
+    }
+
+    /// Opens the first reference that has no words yet, or the first of all.
+    fn start_describing(&mut self, cx: &mut Context<Self>) {
+        let first = self.undescribed(None).into_iter().next().or_else(|| {
+            let mut all = self.page.photos.iter();
+            all.find(|p| p.kind == PhotoKind::Reference && !p.is_saved)
+                .map(|p| p.id.clone())
+        });
+        if let Some(id) = first {
+            self.gallery.describing = true;
+            self.select_photo(&id, cx);
+        }
+    }
+
+    fn save_words(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.gallery.said_for.clone() else {
+            return;
+        };
+        if let Some((said, parts)) = self.words_to_keep(cx) {
+            if !self.keep_words(&id, &said, &parts, cx) {
+                return;
+            }
+            self.gallery.said_was = (said, parts);
+        }
+        if self.gallery.describing {
+            self.describe_next(cx);
+        }
+        cx.notify();
+    }
+
+    fn describe_next(&mut self, cx: &mut Context<Self>) {
+        let here = self.gallery.said_for.clone();
+        match self.undescribed(here.as_deref()).into_iter().next() {
+            Some(id) => self.select_photo(&id, cx),
+            None => self.close_photo_panel(cx),
+        }
+    }
+
+    fn describe_box(&self, cx: &mut Context<Self>) -> Option<DescribeBox> {
+        let id = self.gallery.said_for.as_deref()?;
+        if self.gallery.selected_id.as_deref() != Some(id) {
+            return None;
+        }
+        let me = cx.entity();
+        let (save, skip) = (me.clone(), me);
+        Some(DescribeBox {
+            input: self.gallery.said_input.clone(),
+            parts: self.gallery.parts.clone(),
+            left: self
+                .gallery
+                .describing
+                .then(|| self.undescribed(Some(id)).len()),
+            on_part: Rc::new(cx.listener(|this, part: &str, _, cx| {
+                let parts = &mut this.gallery.parts;
+                match parts.iter().position(|p| p == part) {
+                    Some(i) => {
+                        parts.remove(i);
+                    }
+                    None => parts.push(part.to_string()),
+                }
+                cx.notify();
+            })),
+            on_save: Rc::new(move |_, cx| save.update(cx, |this, cx| this.save_words(cx))),
+            on_skip: Rc::new(move |_, cx| skip.update(cx, |this, cx| this.describe_next(cx))),
+        })
     }
 
     pub(super) fn browse_profile_photo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -330,20 +593,13 @@ impl MainWindow {
         let reply = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,
-            multiple: false,
-            prompt: Some("Choose a profile picture".into()),
+            multiple: true,
+            prompt: Some("Choose pictures or clips".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = reply.await else {
                 return;
             };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let image = cx
-                .background_executor()
-                .spawn(async move { ClipboardTracker::from_file(&path) })
-                .await;
             let _ = this.update_in(cx, |view, window, cx| {
                 if view.page.profile_name != profile
                     || view.gallery.add_image.is_some()
@@ -357,7 +613,7 @@ impl MainWindow {
                 {
                     return;
                 }
-                if let Some(image) = image {
+                if paths.iter().any(|p| is_image_file(p) || is_clip(p)) {
                     if matches!(
                         view.active_page,
                         ActivePage::AgentView | ActivePage::Workflows
@@ -368,9 +624,9 @@ impl MainWindow {
                             ActivePage::Profile
                         };
                     }
-                    view.begin_add_photo(image, window, cx);
+                    view.add_files(&paths, window, cx);
                 } else {
-                    view.push_toast("Choose a supported image file.".into(), None, None, cx);
+                    view.push_toast("Choose a picture or a clip.".into(), None, None, cx);
                 }
             });
         })
@@ -396,20 +652,10 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(self.active_page, ActivePage::Profile | ActivePage::Gallery) {
-            let images: Vec<PathBuf> = paths
-                .paths()
-                .iter()
-                .filter(|p| is_image_file(p))
-                .cloned()
-                .collect();
-            if !images.is_empty()
-                && let Some(first) = ClipboardTracker::from_file(&images[0])
-            {
-                self.gallery.add_queue = images.into_iter().skip(1).collect();
-                self.begin_add_photo(first, window, cx);
-                return;
-            }
+        if matches!(self.active_page, ActivePage::Profile | ActivePage::Gallery)
+            && self.add_files(paths.paths(), window, cx)
+        {
+            return;
         }
         if self.drop_on_plugin(paths.paths(), cx) {
             return;
@@ -438,7 +684,8 @@ impl MainWindow {
             return;
         };
         let words = self.gallery.add_input.read(cx).value().trim().to_string();
-        if words.is_empty() {
+        let reference = self.gallery.add_kind == PhotoKind::Reference;
+        if words.is_empty() && !reference {
             self.gallery.add_error = Some("Say what you liked or disliked about it.".into());
             cx.notify();
             return;
@@ -452,12 +699,25 @@ impl MainWindow {
         }
         let profile = self.page.profile_name.clone();
         let title = self.page.title.clone();
-        match self.vault.add_photo(
-            &profile,
-            self.gallery.add_liked,
-            ImageInput::Bytes(img.to_vec()),
-            &words,
-        ) {
+        let image = ImageInput::Bytes(img.to_vec());
+        let saved = if reference {
+            let name = self.gallery.add_name.clone().or_else(|| {
+                let short = inline_core::truncate(&words, 60);
+                (!short.is_empty()).then_some(short)
+            });
+            self.vault.add_reference(NewReference {
+                profile,
+                title: name.unwrap_or_else(|| "Picture".into()),
+                summary: (!words.is_empty()).then(|| words.clone()),
+                file: Some(image),
+                user_said: Some(words),
+                ..Default::default()
+            })
+        } else {
+            let liked = self.gallery.add_kind == PhotoKind::Liked;
+            self.vault.add_photo(&profile, liked, image, &words)
+        };
+        match saved {
             Ok(saved) => {
                 self.gallery.add_image = None;
                 self.gallery.add_error = None;
@@ -477,7 +737,10 @@ impl MainWindow {
                     (!self.gallery.add_queue.is_empty()).then(|| self.gallery.add_queue.remove(0))
                     && let Some(next_img) = ClipboardTracker::from_file(&next_path)
                 {
+                    let kind = self.gallery.add_kind;
                     self.begin_add_photo(next_img, window, cx);
+                    self.gallery.add_kind = kind;
+                    self.gallery.add_name = Some(name_of(&next_path));
                 } else {
                     self.focus_handle.focus(window);
                 }
@@ -498,12 +761,12 @@ impl MainWindow {
             AddPhotoCard::new(
                 pal,
                 img.preview(),
-                self.gallery.add_liked,
+                self.gallery.add_kind,
                 self.gallery.add_input.clone(),
             )
             .error(self.gallery.add_error.clone())
             .on_kind(cx.listener(|this, i: &usize, _, cx| {
-                this.gallery.add_liked = *i == 1;
+                this.gallery.add_kind = *PhotoKind::ORDER.get(*i).unwrap_or(&PhotoKind::Disliked);
                 cx.notify();
             }))
             .on_cancel(cx.listener(|this, _, window, cx| this.cancel_add_photo(window, cx)))
@@ -533,7 +796,7 @@ impl MainWindow {
                 .map(|p| WallTile {
                     id: p.id.clone(),
                     face: TileFace::Picture {
-                        plays: false,
+                        plays: p.clip.is_some(),
                         path: p.thumb_path.clone(),
                         shape: crate::thumbs::shape(&p.thumb_path),
                         said: p.user_said.is_some(),
@@ -562,13 +825,19 @@ impl MainWindow {
                         .on_menu(self.item_menu_handler(cx))
                         .picking(self.picking(cx)),
                 );
-                // Select sits across from the first heading, over nothing else.
-                let select = out.is_empty().then(|| {
+                // Select sits across from the first heading, over nothing else; Describe
+                // across from the references.
+                let first = out.is_empty();
+                let describes = kind == PhotoKind::Reference && !self.picking_now();
+                let select = (first || describes).then(|| {
                     div()
                         .absolute()
                         .top(theme::r(-4.0))
                         .right_0()
-                        .child(self.select_button(cx))
+                        .flex()
+                        .gap(theme::s8())
+                        .when(describes, |el| el.child(self.describe_button(cx)))
+                        .when(first, |el| el.child(self.select_button(cx)))
                 });
                 out.push(
                     div()
@@ -581,6 +850,16 @@ impl MainWindow {
             }
         }
         out
+    }
+
+    fn describe_button(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("wall-describe", "Describe", self.theme_mode.palette())
+            .icon(crate::assets::TOOL_PEN)
+            .keyboard()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.keyboard_focus = false;
+                this.start_describing(cx);
+            }))
     }
 
     /// The open picture over the page, with what it says beside it.
@@ -596,6 +875,7 @@ impl MainWindow {
         } else {
             self.open_saved_image()
         };
+        let clip = self.gallery.clip.clone().filter(|_| on_gallery);
         Some(
             Viewer::new(
                 self.theme_mode.palette(),
@@ -608,6 +888,7 @@ impl MainWindow {
                     cx.notify();
                 })),
             )
+            .clip(clip.map(Into::into))
             .into_any_element(),
         )
     }
@@ -638,6 +919,7 @@ impl MainWindow {
                 .can_step(can_step)
                 .confirming_remove(self.gallery.confirm_remove)
                 .move_targets(move_targets)
+                .describe(self.describe_box(cx))
                 .on_prev(cx.listener(|this, _, _, cx| {
                     this.keyboard_focus = false;
                     this.step_photo(-1, cx);
@@ -672,6 +954,18 @@ impl MainWindow {
                 }))
                 .into_any_element(),
         )
+    }
+}
+
+/// A file's name as a title: `hand_ref-03.png` is `Hand ref 03`.
+fn name_of(path: &Path) -> String {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let words = stem.replace(['_', '-'], " ");
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut letters = words.chars();
+    match letters.next() {
+        Some(first) => first.to_uppercase().chain(letters).collect(),
+        None => "Picture".into(),
     }
 }
 

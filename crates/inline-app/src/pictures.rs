@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, Asset, Bounds, ContentMask, Corners, EntityId, Image, ImageAssetLoader, ImageCacheError,
-    Img, IntoElement, ObjectFit, Pixels, RenderImage, Resource, Styled, Task, Window, WindowId,
-    canvas, img,
+    Img, IntoElement, ObjectFit, Pixels, RenderImage, Resource, Styled, StyledImage, Task, Window,
+    WindowId, canvas, img,
 };
 
 use crate::thumbs::ThumbCache;
@@ -173,6 +173,17 @@ pub fn sharp(full: impl Into<PathBuf>) -> Img {
             },
         },
     )
+}
+
+/// Shows all of it, as big as its parent lets it be. The parent has to be `relative`: only laid
+/// over its room does a picture taller than that stay inside, since in the flow its own shape
+/// wins over a height of 100 %.
+pub fn whole(picture: Img) -> Img {
+    picture
+        .absolute()
+        .inset_0()
+        .size_full()
+        .object_fit(ObjectFit::Contain)
 }
 
 /// One that's decoded already, and kept by whoever decoded it: a frame of a film, a cut.

@@ -1061,7 +1061,9 @@ impl MainWindow {
                 this.build_gallery_thumbs_sync();
             }
             this.begin_add_photo(img, window, cx);
-            this.gallery.add_liked = opts.start_paste_liked;
+            if opts.start_paste_liked {
+                this.gallery.add_kind = inline_core::PhotoKind::Liked;
+            }
             if let Some(ref words) = opts.start_paste_words {
                 this.gallery
                     .add_input
@@ -5098,6 +5100,7 @@ impl Render for MainWindow {
         if self.place_shown().is_some() {
             cx.defer_in(window, |this, window, cx| this.ask_place_board(window, cx));
         }
+        self.sync_describe(window, cx);
         self.note_stopped_plugins(cx);
         if let Some(said) = crate::first_party::voice::take_said(cx) {
             self.push_toast(said, None, None, cx);

@@ -3,6 +3,7 @@
 //! Inline's desktop app (editing, Review, Remove, Search, Capture, Tray, Settings,
 //! live vault watching, single instance, start at login).
 
+mod clip_view;
 mod clipboard;
 mod components;
 mod design_rules;
