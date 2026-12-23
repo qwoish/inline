@@ -519,8 +519,10 @@ pub fn r_seg() -> Rems {
 pub fn r_seg_track() -> Rems {
     r(10.0)
 }
+/// A control's corner, in design px.
+pub const CTL_R_PX: f32 = 8.0;
 pub fn r_ctl() -> Rems {
-    r(8.0)
+    r(CTL_R_PX)
 }
 pub fn r_row() -> Rems {
     r(10.0)

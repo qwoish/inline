@@ -1342,16 +1342,14 @@ impl Element for TextElement {
         }
 
         // Paint selections
+        // INLINE: what was found stays marked while another window has the keys, and the one
+        // it's at stands out from the rest.
+        let secondary_selection = cx.theme().selection.saturation(0.1);
+        for (path, is_active) in prepaint.search_match_paths.iter() {
+            let part = if *is_active { 1.0 } else { 0.45 };
+            window.paint_path(path.clone(), cx.theme().selection.opacity(part));
+        }
         if window.is_window_active() {
-            let secondary_selection = cx.theme().selection.saturation(0.1);
-            for (path, is_active) in prepaint.search_match_paths.iter() {
-                window.paint_path(path.clone(), secondary_selection);
-
-                if *is_active {
-                    window.paint_path(path.clone(), cx.theme().selection);
-                }
-            }
-
             if let Some(path) = prepaint.selection_path.take() {
                 window.paint_path(path, cx.theme().selection);
             }

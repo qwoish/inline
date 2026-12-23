@@ -174,10 +174,96 @@ pub(super) struct SearchPanel {
     input_width: Pixels,
 
     open: bool,
+    // INLINE: the words come from the app's own bar, so nothing is drawn here.
+    quiet: bool,
     _subscriptions: Vec<Subscription>,
 }
 
 impl InputState {
+    // INLINE: finding from a bar of the app's own. Marks what matches, goes to the first one
+    // at or after what's on screen, and says which it is and how many there are.
+    pub fn find(
+        &mut self,
+        words: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (usize, usize) {
+        let panel = match self.search_panel.as_ref() {
+            Some(panel) => panel.clone(),
+            None => SearchPanel::new(cx.entity(), window, cx),
+        };
+        let text = self.text.clone();
+        let from = self
+            .last_layout
+            .as_ref()
+            .map_or(0, |l| l.visible_range_offset.start);
+        let (at, n) = panel.update(cx, |this, _| {
+            this.quiet = true;
+            this.open = true;
+            this.matcher.update(&text);
+            this.matcher.update_query(words, true);
+            this.matcher.update_cursor_by_offset(from);
+            let at = this.matcher.current_match_ix;
+            (
+                this.matcher.matched_ranges.get(at).cloned(),
+                this.matcher.len(),
+            )
+        });
+        self.search_panel = Some(panel.clone());
+        cx.notify();
+        match at {
+            Some(range) => {
+                self.scroll_to(range.end, None, cx);
+                (panel.read(cx).matcher.current_match_ix + 1, n)
+            }
+            None => (0, 0),
+        }
+    }
+
+    // INLINE: to the next one, or the one before, round the ends.
+    pub fn find_step(&mut self, on: bool, cx: &mut Context<Self>) -> (usize, usize) {
+        let Some(panel) = self.search_panel.clone() else {
+            return (0, 0);
+        };
+        let (range, at, n) = panel.update(cx, |this, _| {
+            let range = if on {
+                this.matcher.next()
+            } else {
+                this.matcher.next_back()
+            };
+            (range, this.matcher.current_match_ix, this.matcher.len())
+        });
+        let Some(range) = range else {
+            return (0, 0);
+        };
+        let way = if on {
+            MoveDirection::Down
+        } else {
+            MoveDirection::Up
+        };
+        self.scroll_to(range.end, Some(way), cx);
+        cx.notify();
+        (at + 1, n)
+    }
+
+    // INLINE: finding is over: the marks go, and the one it was at is selected, ready to write
+    // over.
+    pub fn find_end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = self.search_panel.take() else {
+            return;
+        };
+        let at = {
+            let m = &panel.read(cx).matcher;
+            m.matched_ranges.get(m.current_match_ix).cloned()
+        };
+        if let Some(range) = at.filter(|r| r.end <= self.text.len()) {
+            self.selected_range = range.into();
+            self.selection_reversed = false;
+        }
+        self.focus(window, cx);
+        cx.notify();
+    }
+
     /// Update the search matcher when text changes.
     pub(super) fn update_search(&mut self, cx: &mut App) {
         let Some(search_panel) = self.search_panel.as_ref() else {
@@ -197,6 +283,8 @@ impl InputState {
         cx: &mut Context<Self>,
     ) {
         if !self.searchable {
+            // INLINE: the app has its own Ctrl+F.
+            cx.propagate();
             return;
         }
 
@@ -245,6 +333,7 @@ impl SearchPanel {
                 replace_mode: false,
                 matcher: SearchMatcher::new(),
                 open: true,
+                quiet: false,
                 input_width: Pixels::ZERO,
                 _subscriptions,
             }
@@ -403,7 +492,7 @@ impl Focusable for SearchPanel {
 
 impl Render for SearchPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.open {
+        if !self.open || self.quiet {
             return Empty.into_any_element();
         }
 

@@ -76,6 +76,8 @@ const ICON_LOCK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0
 const ICON_AGENTS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="7" r="2.5"/><path fill="black" d="M2.75 15.5a4.75 4.25 0 0 1 9.5 0z"/><path d="M12.5 4.75a2.5 2.5 0 0 1 0 4.5M14.25 12a4.5 4.25 0 0 1 3 3.5"/></svg>"##;
 const ICON_TRASH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.75h12M8 5.75V4a.75.75 0 0 1 .75-.75h2.5A.75.75 0 0 1 12 4v1.75M5.5 5.75l.65 9.5a1.5 1.5 0 0 0 1.5 1.4h4.7a1.5 1.5 0 0 0 1.5-1.4l.65-9.5"/></svg>"##;
 const ICON_RESET: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.25 9a6 6 0 1 1 .5 4"/><path d="M3.5 5.25 4.25 9l3.75-.75"/></svg>"##;
+// A clock running backwards.
+const ICON_HISTORY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 10a6.5 6.5 0 1 0 2-4.7L3.5 7"/><path d="M3.5 3.5V7H7"/><path d="M10 6.6V10l2.4 1.6"/></svg>"##;
 const ICON_BOOKMARK_FULL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="black" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.25 3.5h7.5a1 1 0 0 1 1 1v12l-4.75-3.25-4.75 3.25v-12a1 1 0 0 1 1-1z"/></svg>"##;
 // A board's own, from the agreed mock.
 const ICON_BOARDS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3.5" width="14" height="13" rx="2.75"/><rect x="5.75" y="6.25" width="4.25" height="3.25" rx=".75"/><path d="M7.875 9.5v3.25h3.375"/><circle fill="black" cx="13.25" cy="12.75" r="1.6"/></svg>"##;
@@ -142,6 +144,7 @@ pub const RESET: &str = "icons/reset.svg";
 pub const BOOKMARK_FULL: &str = "icons/bookmark-full.svg";
 pub const PROFILES: &str = "icons/profiles.svg";
 pub const PROJECTS: &str = "icons/projects.svg";
+pub const HISTORY: &str = "icons/history.svg";
 pub const TOOLS: &str = "icons/tools.svg";
 pub const SETTINGS: &str = "icons/settings.svg";
 pub const PLUS: &str = "icons/plus.svg";
@@ -226,6 +229,7 @@ impl AssetSource for InlineAssets {
             BOOKMARK_FULL => Some(ICON_BOOKMARK_FULL),
             PROFILES => Some(ICON_PROFILES),
             PROJECTS => Some(ICON_PROJECTS),
+            HISTORY => Some(ICON_HISTORY),
             TOOLS => Some(ICON_TOOLS),
             SETTINGS => Some(ICON_SETTINGS),
             PLUS => Some(ICON_PLUS),
@@ -299,6 +303,7 @@ impl AssetSource for InlineAssets {
             BOOKMARK_FULL.into(),
             PROFILES.into(),
             PROJECTS.into(),
+            HISTORY.into(),
             TOOLS.into(),
             SETTINGS.into(),
             PLUS.into(),

@@ -4,11 +4,11 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnimationExt, App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled,
-    Window, div, prelude::FluentBuilder,
+    AnimationExt, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 
-use crate::components::{Link, LinkTone, float::float_panel, motion};
+use crate::components::{Link, LinkTone, float::float_panel, icon_button, motion};
 use crate::theme::{self, Palette, TextStyled};
 
 #[derive(Debug, Clone)]
@@ -19,6 +19,8 @@ pub struct ToastItem {
     pub undo_op: Option<String>,
 }
 
+type CloseHandler = Rc<dyn Fn(&u64, &mut Window, &mut App) + 'static>;
+type PointHandler = Rc<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
 type ActionHandler = Rc<dyn Fn(&(u64, String), &mut Window, &mut App) + 'static>;
 
 #[derive(IntoElement)]
@@ -26,6 +28,8 @@ pub struct ToastStack {
     palette: Palette,
     items: Vec<ToastItem>,
     on_action: Option<ActionHandler>,
+    on_close: Option<CloseHandler>,
+    on_point: Option<PointHandler>,
 }
 
 impl ToastStack {
@@ -34,7 +38,20 @@ impl ToastStack {
             palette,
             items,
             on_action: None,
+            on_close: None,
+            on_point: None,
         }
+    }
+
+    pub fn on_close(mut self, f: impl Fn(&u64, &mut Window, &mut App) + 'static) -> Self {
+        self.on_close = Some(Rc::new(f));
+        self
+    }
+
+    /// The mouse is on one of them, or left.
+    pub fn on_point(mut self, f: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_point = Some(Rc::new(f));
+        self
     }
 
     pub fn on_action(
@@ -63,9 +80,30 @@ impl RenderOnce for ToastStack {
             let toast_id = item.id;
             let on_action = self.on_action.clone();
             let action = item.action_label.clone().zip(item.undo_op.clone());
+            let close = self.on_close.clone().map(|cb| {
+                icon_button(
+                    ElementId::NamedInteger("toast-close".into(), toast_id),
+                    crate::assets::CLOSE,
+                    pal,
+                    window,
+                    cx,
+                )
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    cb(&toast_id, window, cx);
+                })
+            });
+            let on_point = self.on_point.clone();
+            let has_close = close.is_some();
             let card = float_panel(pal, window)
+                .id(ElementId::NamedInteger("toast".into(), toast_id))
+                .occlude()
+                .when_some(on_point, |el, cb| {
+                    el.on_hover(move |on, window, cx| cb(on, window, cx))
+                })
                 .h(theme::toast_height())
-                .px(theme::s20())
+                .pl(theme::s20())
+                .pr(if has_close { theme::s8() } else { theme::s20() })
                 .flex()
                 .items_center()
                 .gap(theme::s20())
@@ -89,6 +127,7 @@ impl RenderOnce for ToastStack {
                         }),
                     )
                 })
+                .when_some(close, |el, x| el.child(x))
                 .with_animation(
                     ElementId::NamedInteger("toast-anim".into(), toast_id),
                     motion::animation(theme::T_FLOAT_MS, cx),

@@ -71,10 +71,15 @@ pub trait Plugin: Sized + 'static {
         None
     }
     /// A key pressed on its page while nothing else has it, by its name: `escape`, `delete`. Of the ones with
-    /// Ctrl it gets only `ctrl-c`.
+    /// Ctrl it gets only `ctrl-c`, `ctrl-z` and `ctrl-shift-z` (which Ctrl+Y is too).
     /// `false` when it has no use for it.
     fn key(&mut self, _key: &str, _cx: &mut Context<Self>) -> bool {
         false
+    }
+    /// What was typed after Ctrl+F on its page: show only what matches, everything again when
+    /// it's empty, and say how many there are. `None` when there's nothing to find on it.
+    fn find(&mut self, _words: &str, _cx: &mut Context<Self>) -> Option<usize> {
+        None
     }
     /// Files dropped on its page. `false` when it has no use for them.
     fn dropped(&mut self, _files: &[PathBuf], _cx: &mut Context<Self>) -> bool {
@@ -128,6 +133,7 @@ pub trait Running {
     fn close_over(&self, cx: &mut App);
     fn float(&self, window: &mut Window, cx: &mut App) -> Option<AnyElement>;
     fn key(&self, key: &str, cx: &mut App) -> bool;
+    fn find(&self, words: &str, cx: &mut App) -> Option<usize>;
     fn wide(&self) -> bool;
     fn dropped(&self, files: &[PathBuf], cx: &mut App) -> bool;
     fn unsaved(&self, cx: &App) -> Option<String>;
@@ -202,6 +208,16 @@ impl<P: Plugin> Running for Started<P> {
         }
         self.entity
             .update(cx, |p, cx| contain(id, || p.key(key, cx)))
+            .unwrap_or_default()
+    }
+
+    fn find(&self, words: &str, cx: &mut App) -> Option<usize> {
+        let id = P::info().id;
+        if stopped(id).is_some() {
+            return None;
+        }
+        self.entity
+            .update(cx, |p, cx| contain(id, || p.find(words, cx)))
             .unwrap_or_default()
     }
 
