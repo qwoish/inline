@@ -382,6 +382,7 @@ impl RenderOnce for ClipBar {
             .menu
             .map(|(_, items)| clip_menu(items, &on, pal, window));
         let has_menu = menu.is_some();
+        let roomy = theme::layout_width(window) > 860.0;
         let bar = float_panel(pal, window)
             .id("clip-bar")
             .occlude()
@@ -401,6 +402,19 @@ impl RenderOnce for ClipBar {
                         n => format!("{n} picked"),
                     })),
             )
+            // Said where it's needed: nothing else on the page shows that you can.
+            .when(self.picked > 0 && roomy, |el| {
+                el.child(
+                    div()
+                        .mr(theme::s12())
+                        .whitespace_nowrap()
+                        .text_color(pal.muted)
+                        .child(match self.picked {
+                            1 => "Drag it into any app",
+                            _ => "Drag one and they all come along",
+                        }),
+                )
+            })
             .when(self.picked > 0, |el| {
                 el.when(self.board, |el| {
                     el.child(button(

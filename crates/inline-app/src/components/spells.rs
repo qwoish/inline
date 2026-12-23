@@ -2,7 +2,7 @@
 //! word and what it does under it, or as a dictionary with one word on a line. And the parts
 //! of a word's own page.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -19,6 +19,7 @@ use crate::components::things::filled_picture;
 use crate::components::{
     Button, How, icon_button, keyboard_target, motion, plain_input, raised, tooltip_view,
 };
+use crate::drag_out::DragsOut;
 use crate::pictures;
 use crate::theme::{self, Palette, TextStyled};
 
@@ -322,7 +323,9 @@ impl SpellWall {
             &self.on,
         );
         match face.pictures.first() {
+            // Dragged, its picture goes out to a chat or a folder.
             Some((path, shape)) => el
+                .drags_out(one(path, &face.word))
                 .flex()
                 .flex_col()
                 .child(
@@ -367,6 +370,12 @@ impl SpellWall {
     }
 }
 
+/// One picture to drag out, called after its word.
+fn one(path: &Path, word: &str) -> impl Fn() -> Vec<(PathBuf, String)> + 'static {
+    let file = (path.to_path_buf(), word.to_string());
+    move || vec![file.clone()]
+}
+
 /// The thin line around a picture, a little stronger under the mouse.
 fn edge(pal: Palette, h: f32, window: &Window) -> Div {
     div()
@@ -407,6 +416,7 @@ impl RenderOnce for SpellList {
                 .take(beside)
                 .map(|(path, _)| {
                     div()
+                        .drags_out(one(path, &face.word))
                         .relative()
                         .flex_shrink_0()
                         .w(theme::r(BESIDE_PX.0))
@@ -768,6 +778,10 @@ impl RenderOnce for SpellPictures {
             let height = (room * shape).min(LARGE_PX);
             let whole = shape * room > LARGE_PX * 1.12 || matches!(p, SpellPicture::Waiting(_));
             menu(div().id("spell-large"), at)
+                .map(|el| match p {
+                    SpellPicture::File(path, _) => el.drags_out(one(path, "Picture")),
+                    SpellPicture::Waiting(_) => el,
+                })
                 .relative()
                 .w_full()
                 .h(theme::r(height))
@@ -810,6 +824,7 @@ impl RenderOnce for SpellPictures {
             .on_click(move |_, w, cx| pick(&i, w, cx));
             others = others.child(match p {
                 SpellPicture::File(path, _) => el
+                    .drags_out(one(path, "Picture"))
                     .child(filled_picture(path.clone(), pal.shell, CORNER_PX, false))
                     .child(edge(pal, 0.0, window)),
                 SpellPicture::Waiting(_) => el.child(
