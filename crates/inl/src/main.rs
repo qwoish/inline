@@ -76,6 +76,12 @@ enum Cmd {
         #[command(subcommand)]
         cmd: WordCmd,
     },
+    /// The skills on this PC, whatever tool's folder they're in: sort them, and link them to
+    /// the profiles they belong to.
+    Skill {
+        #[command(subcommand)]
+        cmd: SkillCmd,
+    },
     /// Save a memory, reference, website or picture.
     Save {
         kind: Option<SaveKind>,
@@ -423,6 +429,38 @@ enum WordCmd {
 }
 
 #[derive(Subcommand)]
+enum SkillCmd {
+    /// The skills that answer these words, best first. Without words, how many each group has.
+    List {
+        query: Vec<String>,
+        /// Only this group.
+        #[arg(long)]
+        group: Option<String>,
+        /// Only those linked to this profile.
+        #[arg(long)]
+        profile: Option<String>,
+    },
+    /// What one is for, where it is, and which tools read it by themselves.
+    Show { name: String },
+    /// Change what Inline says about skills. Their own files stay as they are.
+    Set {
+        #[arg(required = true)]
+        names: Vec<String>,
+        /// The group they stand in. Empty quotes give them back to Inline's own sorting.
+        #[arg(long)]
+        group: Option<String>,
+        /// When to use it, in a line: agents read this in place of the skill's own words.
+        #[arg(long)]
+        note: Option<String>,
+        /// Name it to every agent that loads this profile. Give it again for another.
+        #[arg(long = "link")]
+        link: Vec<String>,
+        #[arg(long = "unlink")]
+        unlink: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
 enum RuleCmd {
     /// Add a rule. With --user-said it is live at once; without, it waits for review.
     Add {
@@ -607,6 +645,18 @@ enum ProjectCmd {
     },
     /// The user doesn't want this folder as a project: agents there don't ask again.
     Skip { folder: PathBuf },
+    /// Name the project's orchestrator: the agent the user talks the whole project through
+    /// with. It keeps that name from chat to chat. Leave the name out to see who it is.
+    Lead {
+        /// Its name, as the user calls it. Empty quotes take it off.
+        name: Option<String>,
+        /// The project. Default: the one this folder is in.
+        #[arg(long)]
+        project: Option<String>,
+        /// The file with its own rules, when it isn't knowledge/LEAD.md.
+        #[arg(long)]
+        page: Option<PathBuf>,
+    },
     /// Every project.
     List,
     /// A project as agents receive it, with its account check.
@@ -946,6 +996,7 @@ fn run(cli: Cli) -> Result<i32, Error> {
         }
         Cmd::Gallery { cmd } => return gallery(open()?, cmd, json),
         Cmd::Word { cmd } => word(open()?, cmd, json)?,
+        Cmd::Skill { cmd } => skill(open()?, cmd, json)?,
         Cmd::Rule {
             cmd:
                 RuleCmd::Add {
@@ -1278,6 +1329,44 @@ fn run(cli: Cli) -> Result<i32, Error> {
                     print_json(&saved)?;
                 } else {
                     println!("{}", saved.message);
+                }
+            }
+            ProjectCmd::Lead {
+                name,
+                project,
+                page,
+            } => {
+                let v = open()?;
+                let project = match project {
+                    Some(p) => p,
+                    None => match v.match_project(v.cwd()) {
+                        Some(m) => m.project.name,
+                        None => {
+                            return Err(inline_core::Error::NotFound(
+                                "This folder isn't in a project. Say which with --project.".into(),
+                            ));
+                        }
+                    },
+                };
+                if let Some(name) = &name {
+                    v.set_lead(&project, name, page.as_deref())?;
+                }
+                match v.lead_desk(&v.project(&project)?) {
+                    None => {
+                        println!("{project} has no orchestrator. Name one: inl project lead <name>")
+                    }
+                    Some(d) => {
+                        println!("{project}'s orchestrator is {}.", d.name);
+                        match &d.page {
+                            Some(p) => println!("Its page: {}", p.display()),
+                            None => println!(
+                                "It has no page yet. Write knowledge/LEAD.md in the project's folder: how it works here, the rules it keeps, the files it looks after."
+                            ),
+                        }
+                        for f in &d.files {
+                            println!("Keeps {}", f.path.display());
+                        }
+                    }
                 }
             }
             ProjectCmd::List => {
@@ -2213,6 +2302,101 @@ fn word(v: Vault, cmd: WordCmd, json: bool) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+fn skill(v: Vault, cmd: SkillCmd, json: bool) -> Result<(), Error> {
+    match cmd {
+        SkillCmd::List {
+            query,
+            group,
+            profile,
+        } => {
+            let query = query.join(" ");
+            let all = v.skills()?;
+            let total = all.len();
+            let is = |g: &str, s: &str| g.eq_ignore_ascii_case(s);
+            let mut found: Vec<_> = all
+                .into_iter()
+                .filter(|s| group.as_ref().is_none_or(|g| is(g, &s.group)))
+                .filter(|s| {
+                    let p = profile.as_ref();
+                    p.is_none_or(|p| s.profiles.iter().any(|x| is(p, x)))
+                })
+                .filter_map(|s| Some((s.fits(&query)?, s)))
+                .collect();
+            found.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+            let found: Vec<_> = found.into_iter().map(|(_, s)| s).collect();
+            if json {
+                return print_json(&found);
+            }
+            if found.is_empty() {
+                println!("No skills.");
+            } else if query.is_empty() && group.is_none() && profile.is_none() {
+                let mut groups = std::collections::BTreeMap::<&str, usize>::new();
+                for s in &found {
+                    *groups.entry(&s.group).or_default() += 1;
+                }
+                for (g, n) in groups {
+                    println!("- {g}: {n}");
+                }
+                println!("{total} skills. Look with: inl skill list <words>, or --group <group>");
+            } else {
+                for s in &found {
+                    let says = inline_core::first_sentence(&s.says).unwrap_or_default();
+                    println!("- {}: {} [{}]", s.name, clip_line(&says), s.group);
+                }
+            }
+        }
+        SkillCmd::Show { name } => {
+            let s = v.skill(&name)?;
+            if json {
+                return print_json(&s);
+            }
+            println!("{}: {}", s.name, s.says);
+            println!("Group: {}", s.group);
+            if !s.note.is_empty() {
+                println!("Note: {}", s.note);
+            }
+            if !s.profiles.is_empty() {
+                println!("Linked to: {}", s.profiles.join(", "));
+            }
+            for p in &s.places {
+                let by = match p.read_by.is_empty() {
+                    true => String::new(),
+                    false => format!(" (read by {})", p.read_by.join(", ")),
+                };
+                println!("{}{by}", p.folder.join("SKILL.md").display());
+            }
+            if s.differs {
+                println!("These aren't the same: one is a different version.");
+            }
+        }
+        SkillCmd::Set {
+            names,
+            group,
+            note,
+            link,
+            unlink,
+        } => {
+            let edit = inline_core::SkillEdit {
+                group,
+                note,
+                link,
+                unlink,
+            };
+            let op = v.edit_skills(&names, &edit)?;
+            println!("Changed {}. Undo with: inl undo {op}", names.join(", "));
+        }
+    }
+    Ok(())
+}
+
+/// One line of a list, short enough to scan.
+fn clip_line(s: &str) -> String {
+    match s.char_indices().nth(140) {
+        Some((i, _)) => format!("{}…", s[..i].trim_end()),
+        None => s.to_string(),
+    }
 }
 
 fn gallery(v: Vault, cmd: GalleryCmd, json: bool) -> Result<i32, Error> {

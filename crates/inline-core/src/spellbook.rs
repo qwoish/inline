@@ -301,6 +301,24 @@ impl Vault {
         })
     }
 
+    /// Makes one of a word's pictures the one it's shown by, by its place among
+    /// [`Vault::spell_pictures`].
+    pub fn front_spell_picture(&self, id: &str, at: usize) -> Result<String> {
+        let s = self.spell(id)?;
+        let first = self
+            .picture_files(&s)
+            .nth(at)
+            .ok_or_else(|| Error::NotFound("That picture isn't there any more.".into()))?;
+        let name = first.rsplit('/').next().unwrap_or_default().to_string();
+        self.change_spells("save_spell", &s.word, vec![], |all| {
+            if let Some(mine) = all.iter_mut().find(|o| o.id == s.id) {
+                mine.pictures.retain(|p| *p != name);
+                mine.pictures.insert(0, name);
+            }
+            Ok(())
+        })
+    }
+
     /// Takes one picture off a word, by its place among [`Vault::spell_pictures`].
     pub fn remove_spell_picture(&self, id: &str, at: usize) -> Result<String> {
         let s = self.spell(id)?;
@@ -405,12 +423,19 @@ mod tests {
             .unwrap();
         assert_eq!(v.spell("god rays").unwrap().pictures.len(), 2);
 
+        let was = v.spell("god rays").unwrap().pictures;
+        v.front_spell_picture(&s.id, 1).unwrap();
+        let now = v.spell("god rays").unwrap().pictures;
+        assert_eq!((&now[0], &now[1]), (&was[1], &was[0]));
+
         v.remove_spell_picture(&s.id, 0).unwrap();
         let s = v.spell(&s.id).unwrap();
         let left = v.spell_pictures(&s);
         assert_eq!(left.len(), 1);
         let op = v.remove_spell(&s.id).unwrap();
         assert!(!left[0].exists());
+        let said = v.history(false, 1).unwrap();
+        assert_eq!((&*said[0].did, &*said[0].title), ("Removed", "God rays"));
         v.undo(Some(&op)).unwrap();
         assert!(left[0].exists());
 

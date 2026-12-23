@@ -191,6 +191,14 @@ impl Vault {
         if self.agent_session(&me).is_ok() {
             return self.agent_doing(doing);
         }
+        // A project's orchestrator keeps its name from chat to chat, as it is.
+        let lead = self.lead_called(word);
+        if let Some(name) = &lead
+            && self.agent_session(name).is_ok()
+        {
+            let same = self.clone().with_agent(name.as_str());
+            return same.agent_doing(doing);
+        }
         let word = name_word(word)?;
         let doing = doing_line(doing)?;
         let project = self.match_project(self.cwd()).map(|m| m.project.name);
@@ -207,7 +215,7 @@ impl Vault {
             + 1;
         let now = now_ms();
         let a = AgentSession {
-            name: format!("{word}-{next}"),
+            name: lead.unwrap_or_else(|| format!("{word}-{next}")),
             tool: who(self.agent()),
             project,
             doing,

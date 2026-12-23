@@ -78,6 +78,12 @@ impl Vault {
         }
 
         push_section(&mut out, "Skills", body(&["Skills"]));
+        let skills: Vec<String> = self.skill_lines(&profile.name);
+        push_lines(
+            &mut out,
+            "Skills for this (when one clearly fits, read its file and follow it)",
+            &skills.iter().map(|s| format!("- {s}")).collect::<Vec<_>>(),
+        );
         push_section(
             &mut out,
             "Ask the user first",

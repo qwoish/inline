@@ -408,9 +408,12 @@ impl Vault {
                 .first()
                 .and_then(|i| i.strip_prefix("plugin:"))
                 .map_or_else(|| "a plugin".into(), crate::vault::default_title);
-        } else if f.path == crate::spellbook::FILE {
+        } else if f.path == crate::spellbook::FILE || f.path.starts_with("spellbook/") {
             let word = e.items.first().and_then(|i| i.strip_prefix("spell:"));
             thing.title = word.unwrap_or("the Spellbook").into();
+        } else if f.path == crate::skills::FILE {
+            let skill = e.items.first().and_then(|i| i.strip_prefix("skill:"));
+            thing.title = skill.unwrap_or("your skills").into();
         } else if e.action.ends_with("_account") {
             thing.kind = HistoryKind::Account;
             thing.title = "an account".into();

@@ -498,6 +498,7 @@ impl Vault {
         if let Some(p) = project.purpose() {
             out.push_str(&format!("{p}\n"));
         }
+        out.push_str(&project.lead_text());
         let profiles: Vec<String> = project
             .profiles()
             .into_iter()

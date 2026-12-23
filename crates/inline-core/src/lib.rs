@@ -24,6 +24,7 @@ pub mod install;
 mod item_cache;
 mod knock;
 mod knowledge;
+mod lead;
 mod links;
 mod manage;
 mod markup;
@@ -54,6 +55,7 @@ mod services;
 pub mod setup;
 mod setup_file;
 mod shown;
+mod skills;
 mod spellbook;
 mod store;
 mod themes;
@@ -87,6 +89,7 @@ pub use knock::{
     knock_exe, knock_finished, knock_open, knock_status,
 };
 pub use knowledge::Knowledge;
+pub use lead::{KeptFile, LeadDesk};
 pub use links::{Backlink, Holder, Link, LinkList, LinkView, Target};
 pub use markup::{
     HIGHLIGHT_OPACITY, MARK_COLOURS, MARK_RED, Mark, MarkKind, Markup, MarkupVersion, arrow_head,
@@ -145,6 +148,7 @@ pub use seed::SeedAddition;
 pub use services::{SERVICES, Service, host, service_of, services_like};
 pub use setup_file::{SetupFile, SetupFileOptions, SetupFilePlan};
 pub use shown::{SHOW_DIR, Shown};
+pub use skills::{Skill, SkillEdit, SkillPlace, UNSORTED};
 pub use spellbook::{STARTER_SPELLS, Spell};
 pub use store::{BOARD_HISTORY_KEEP, FileChange, LogEntry, RecoveryReport};
 pub use themes::{
