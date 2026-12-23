@@ -159,6 +159,39 @@ pub struct AddRule {
     pub screenshot: Option<ImageInput>,
 }
 
+/// Input for [`Vault::add_reference`].
+#[derive(Debug, Clone, Default)]
+pub struct NewReference {
+    pub profile: String,
+    pub title: String,
+    pub summary: Option<String>,
+    pub body: Option<String>,
+    /// A picture, or a video of a minute at most.
+    pub file: Option<ImageInput>,
+    pub source: Option<String>,
+    /// The user's own words about it.
+    pub user_said: Option<String>,
+    /// The parts of it that count: `Shape`, `Light`.
+    pub look_at: Vec<String>,
+}
+
+fn set_words(doc: &mut crate::Doc, said: Option<&str>, look_at: &[String]) {
+    match said {
+        Some(s) => doc.set("user_said", s.to_string()),
+        None => doc.remove("user_said"),
+    }
+    let parts: Vec<String> = look_at
+        .iter()
+        .map(|p| one_line(p))
+        .filter(|p| !p.is_empty())
+        .collect();
+    if parts.is_empty() {
+        doc.remove("look_at");
+    } else {
+        doc.set("look_at", parts);
+    }
+}
+
 /// Picks free file names inside one operation.
 pub(crate) struct Names<'a> {
     vault: &'a Vault,
@@ -484,8 +517,23 @@ impl Vault {
                     if let Some(w) = rule.doc.get_str("why") {
                         t.push_str(&format!("Why: {}\n", one_line(&w)));
                     }
-                } else if let Some(s) = item.doc.get_str("summary") {
-                    t.push_str(&format!("{}\n", one_line(&s)));
+                } else {
+                    if let Some(s) = item.doc.get_str("summary") {
+                        t.push_str(&format!("{}\n", one_line(&s)));
+                    }
+                    if let Some(u) = item.doc.get_str("user_said") {
+                        t.push_str(&format!(
+                            "The user's own words, which count most: \"{}\"\n",
+                            one_line(&u)
+                        ));
+                    }
+                    let parts = item.doc.get_list("look_at");
+                    if !parts.is_empty() {
+                        t.push_str(&format!(
+                            "The user picked it for: {}\n",
+                            one_line(&parts.join(", "))
+                        ));
+                    }
                 }
                 let body = item.text();
                 if item.is_external() {
@@ -522,6 +570,12 @@ impl Vault {
                         image = Some(bytes);
                     }
                     image_path = Some(path.to_string_lossy().into_owned());
+                }
+                if let Some(clip) = crate::gallery::item_file_rel(&item, "clip") {
+                    t.push_str(&format!(
+                        "\nThe clip itself: {}\n",
+                        self.path(&clip).display()
+                    ));
                 }
                 t.trim_end().to_string()
             }
@@ -690,12 +744,37 @@ impl Vault {
         image: Option<ImageInput>,
         source: Option<&str>,
     ) -> Result<Saved> {
+        self.add_reference(NewReference {
+            profile: profile.into(),
+            title: title.into(),
+            summary: summary.map(Into::into),
+            body: body.map(Into::into),
+            file: image,
+            source: source.map(Into::into),
+            ..Default::default()
+        })
+    }
+
+    /// Saves a reference with everything known about it. A video is kept beside a picture of
+    /// its frames with their times, which is what agents can read.
+    pub fn add_reference(&self, new: NewReference) -> Result<Saved> {
+        // A video takes a while to read, so before anything is held.
+        let clip = match &new.file {
+            Some(ImageInput::Path(p)) if crate::media::is_clip(p) => {
+                Some(crate::media::clip_strip(p)?)
+            }
+            _ => None,
+        };
         let lock = self.write_lock()?;
-        let profile = self.load_visible(profile)?;
-        let title = one_line(&need(title, "The reference title")?);
-        self.refuse_declined(&title, None)?;
-        let body = body.map(str::trim).unwrap_or("");
-        let summary = summary
+        let profile = self.load_visible(&new.profile)?;
+        let title = one_line(&need(&new.title, "The reference title")?);
+        let said = new.user_said.as_deref().map(one_line);
+        let said = said.filter(|s| !s.is_empty());
+        self.refuse_declined(&title, said.as_deref())?;
+        let mut body = new.body.as_deref().map(str::trim).unwrap_or("").to_string();
+        let summary = new
+            .summary
+            .as_deref()
             .map(one_line)
             .filter(|s| !s.is_empty())
             .or_else(|| {
@@ -703,12 +782,10 @@ impl Vault {
                     .find(|l| !l.trim().is_empty())
                     .map(|l| truncate(l, 120))
             })
-            .unwrap_or_else(|| {
-                if image.is_some() {
-                    "image".to_string()
-                } else {
-                    String::new()
-                }
+            .unwrap_or_else(|| match (&clip, &new.file) {
+                (Some(c), _) => format!("A clip of {}", c.length_words()),
+                (None, Some(_)) => "image".to_string(),
+                (None, None) => String::new(),
             });
         if summary.is_empty() {
             return Err(Error::Invalid(
@@ -722,18 +799,33 @@ impl Vault {
         let mut doc = item_doc(&id);
         doc.set("title", title.clone());
         doc.set("summary", summary);
-        let stem = match &image {
-            Some(img) => {
-                let (bytes, ext) = img.load()?;
-                let stem = names.free(&dir, &slug(&title), &["md", ext]);
-                let file = stem.rsplit('/').next().unwrap_or(&stem).to_string();
-                doc.set("image", format!("{file}.{ext}"));
-                changes.push(Change::write(format!("{stem}.{ext}"), bytes).if_unchanged(None));
-                stem
+        let mut files: Vec<(&str, Vec<u8>, String)> = Vec::new();
+        if let Some(c) = clip {
+            if !body.is_empty() {
+                body.push_str("\n\n");
             }
-            None => names.free(&dir, &slug(&title), &["md"]),
-        };
-        if let Some(src) = source.map(str::trim).filter(|s| !s.is_empty()) {
+            body.push_str(&c.words());
+            files.push(("image", c.strip, "jpg".into()));
+            files.push(("clip", c.video, c.ext));
+        } else if let Some(img) = &new.file {
+            let (bytes, ext) = img.load()?;
+            files.push(("image", bytes, ext.into()));
+        }
+        let mut exts = vec!["md"];
+        exts.extend(files.iter().map(|(_, _, ext)| ext.as_str()));
+        let stem = names.free(&dir, &slug(&title), &exts);
+        let name = stem.rsplit('/').next().unwrap_or(&stem);
+        for (key, bytes, ext) in files {
+            doc.set(key, format!("{name}.{ext}"));
+            changes.push(Change::write(format!("{stem}.{ext}"), bytes).if_unchanged(None));
+        }
+        set_words(&mut doc, said.as_deref(), &new.look_at);
+        if let Some(src) = new
+            .source
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             doc.set("trust", "external");
             doc.set("source", src.to_string());
         }
@@ -764,6 +856,41 @@ impl Vault {
             screenshot: None,
             op: Some(op),
         })
+    }
+
+    /// The user's own words about a reference, and which parts of it to look at (`Shape`,
+    /// `Light`). Empty takes them away. What an agent wrote about it stays as it is, and a
+    /// reference that waited for review has been looked at now.
+    pub fn describe_reference(&self, id: &str, said: &str, look_at: &[String]) -> Result<Saved> {
+        let lock = self.write_lock()?;
+        let mut item = self.find_item(id)?;
+        if item.kind != Kind::Reference || item.doc.get_str("rule").is_some() {
+            return Err(Error::Invalid(format!("{} isn't a reference.", item.id)));
+        }
+        let original = self.current_doc_bytes(&item.rel, &item.doc)?;
+        let said = one_line(said);
+        set_words(
+            &mut item.doc,
+            Some(said.as_str()).filter(|s| !s.is_empty()),
+            look_at,
+        );
+        if item.needs_review() {
+            item.doc.remove("status");
+            item.doc.set("reviewed", true);
+        }
+        let changes = vec![
+            Change::write(item.rel.clone(), item.doc.to_text()?)
+                .if_unchanged(Some(crate::store::sha256_hex(original.as_bytes()))),
+        ];
+        let op = self.commit_locked(
+            &lock,
+            "edit",
+            vec![item.profile.clone()],
+            vec![item.id.clone()],
+            changes,
+            None,
+        )?;
+        Ok(self.reviewed(&item, op, "Saved your words.".into()))
     }
 
     /// Creates a profile. `when` is required: it becomes the profile's line in its parent's Profiles list.
@@ -965,25 +1092,7 @@ impl Vault {
         let lock = self.write_lock()?;
         let (item, related) = self.proposed_with_screenshot(id)?;
         let items = related.iter().map(|i| i.id.clone()).collect();
-        let mut changes = Vec::new();
-        for i in &related {
-            let original = self.current_doc_bytes(&i.rel, &i.doc)?;
-            if let Some(file) = i.doc.get_str("image")
-                && !file.contains(['/', '\\'])
-                && !file.contains("..")
-                && let Some((dir, _)) = i.rel.rsplit_once('/')
-            {
-                let img_rel = format!("{dir}/{file}");
-                let img_sha = fs::read(self.path(&img_rel))
-                    .ok()
-                    .map(|b| crate::store::sha256_hex(&b));
-                changes.push(Change::delete(img_rel).if_unchanged(img_sha));
-            }
-            changes.push(
-                Change::delete(i.rel.clone())
-                    .if_unchanged(Some(crate::store::sha256_hex(original.as_bytes()))),
-            );
-        }
+        let changes = self.removals(&related)?;
         let op = self.commit_locked(
             &lock,
             "discard",
@@ -1072,21 +1181,16 @@ impl Vault {
         Ok(op)
     }
 
-    /// Taking these items out, with the pictures that are only theirs.
+    /// Taking these items out, with the pictures and clips that are only theirs.
     fn removals(&self, items: &[Item]) -> Result<Vec<Change>> {
         let mut changes = Vec::new();
         for i in items {
             let original = self.current_doc_bytes(&i.rel, &i.doc)?;
-            if let Some(file) = i.doc.get_str("image")
-                && !file.contains(['/', '\\'])
-                && !file.contains("..")
-                && let Some((dir, _)) = i.rel.rsplit_once('/')
-            {
-                let img_rel = format!("{dir}/{file}");
-                let img_sha = fs::read(self.path(&img_rel))
+            for (_, rel) in crate::gallery::item_files(i) {
+                let sha = fs::read(self.path(&rel))
                     .ok()
                     .map(|b| crate::store::sha256_hex(&b));
-                changes.push(Change::delete(img_rel).if_unchanged(img_sha));
+                changes.push(Change::delete(rel).if_unchanged(sha));
             }
             changes.push(
                 Change::delete(i.rel.clone())
@@ -1217,41 +1321,28 @@ impl Vault {
             let original = self.current_doc_bytes(&i.rel, &i.doc)?;
             let original_sha = Some(crate::store::sha256_hex(original.as_bytes()));
             let base = slug(&i.title());
-            if let Some(img_file) = i.doc.get_str("image")
-                && !img_file.contains(['/', '\\'])
-                && !img_file.contains("..")
-                && let Some((old_dir, _)) = i.rel.rsplit_once('/')
-            {
-                let old_img_rel = format!("{old_dir}/{img_file}");
-                let ext = img_file.rsplit('.').next().unwrap_or("png");
-                let stem = names.free(
-                    &format!("{target_dir}/{}", i.kind.dir()),
-                    &base,
-                    &["md", ext],
-                );
-                let new_img_name = format!("{}.{ext}", stem.rsplit('/').next().unwrap_or(&stem));
-                let mut moved_doc = i.doc.clone();
-                moved_doc.set("image", new_img_name);
-                if let Ok(bytes) = fs::read(self.path(&old_img_rel)) {
-                    let img_sha = Some(crate::store::sha256_hex(&bytes));
+            let files = crate::gallery::item_files(i);
+            let ext = |rel: &str| rel.rsplit('.').next().unwrap_or("png").to_string();
+            let exts: Vec<String> = files.iter().map(|(_, rel)| ext(rel)).collect();
+            let mut free = vec!["md"];
+            free.extend(exts.iter().map(String::as_str));
+            let stem = names.free(&format!("{target_dir}/{}", i.kind.dir()), &base, &free);
+            let mut moved_doc = i.doc.clone();
+            for ((key, old), ext) in files.iter().zip(&exts) {
+                let name = stem.rsplit('/').next().unwrap_or(&stem);
+                moved_doc.set(key, format!("{name}.{ext}"));
+                if let Ok(bytes) = fs::read(self.path(old)) {
+                    let sha = Some(crate::store::sha256_hex(&bytes));
                     changes.push(Change::write(format!("{stem}.{ext}"), bytes).if_unchanged(None));
-                    changes.push(Change::delete(old_img_rel).if_unchanged(img_sha));
+                    changes.push(Change::delete(old.clone()).if_unchanged(sha));
                 }
-                let dest_rel = format!("{stem}.md");
-                if i.id == item.id {
-                    new_item_rel = dest_rel.clone();
-                }
-                changes.push(Change::write(dest_rel, moved_doc.to_text()?).if_unchanged(None));
-                changes.push(Change::delete(i.rel.clone()).if_unchanged(original_sha));
-            } else {
-                let stem = names.free(&format!("{target_dir}/{}", i.kind.dir()), &base, &["md"]);
-                let dest_rel = format!("{stem}.md");
-                if i.id == item.id {
-                    new_item_rel = dest_rel.clone();
-                }
-                changes.push(Change::write(dest_rel, i.doc.to_text()?).if_unchanged(None));
-                changes.push(Change::delete(i.rel.clone()).if_unchanged(original_sha));
             }
+            let dest_rel = format!("{stem}.md");
+            if i.id == item.id {
+                new_item_rel = dest_rel.clone();
+            }
+            changes.push(Change::write(dest_rel, moved_doc.to_text()?).if_unchanged(None));
+            changes.push(Change::delete(i.rel.clone()).if_unchanged(original_sha));
         }
 
         let op = self.commit_locked(&lock, "move", touched, items, changes, None)?;

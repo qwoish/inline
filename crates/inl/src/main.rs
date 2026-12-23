@@ -84,12 +84,15 @@ enum Cmd {
         /// Reference: the one line agents see. Default is the body's first line.
         #[arg(long)]
         summary: Option<String>,
-        /// Reference image or optional website screenshot.
+        /// Reference image or clip (a minute at most), or optional website screenshot.
         #[arg(long)]
         file: Option<PathBuf>,
         /// Reference: the URL it came from.
         #[arg(long)]
         source: Option<String>,
+        /// Reference: the user's exact words about it.
+        #[arg(long)]
+        user_said: Option<String>,
         #[arg(long)]
         url: Option<String>,
         #[arg(long)]
@@ -985,6 +988,7 @@ fn run(cli: Cli) -> Result<i32, Error> {
             summary,
             file,
             source,
+            user_said,
             url,
             image,
             about,
@@ -1011,14 +1015,16 @@ fn run(cli: Cli) -> Result<i32, Error> {
                     &need(title, "--title")?,
                     body.as_deref(),
                 )?,
-                Some(SaveKind::Reference) => v.save_reference(
-                    &need(profile, "--profile")?,
-                    &need(title, "--title")?,
-                    summary.as_deref(),
-                    body.as_deref(),
-                    file.map(ImageInput::Path),
-                    source.as_deref(),
-                )?,
+                Some(SaveKind::Reference) => v.add_reference(inline_core::NewReference {
+                    profile: need(profile, "--profile")?,
+                    title: need(title, "--title")?,
+                    summary,
+                    body,
+                    file: file.or(image).map(ImageInput::Path),
+                    source,
+                    user_said,
+                    look_at: Vec::new(),
+                })?,
                 Some(SaveKind::Website) => v.save_item(inline_core::NewSaved {
                     title,
                     url: Some(need(url, "--url")?),

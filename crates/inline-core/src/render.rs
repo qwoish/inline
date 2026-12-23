@@ -6,8 +6,11 @@ use crate::util::one_line;
 use crate::vault::{Item, Level, Profile};
 use crate::{Result, Vault};
 
-/// References and memory show at most this many lines per profile.
+/// Memory shows at most this many lines per profile, and references this many in full.
 pub const LIST_CAP: usize = 12;
+/// References beyond `LIST_CAP` are listed by name, so none is out of sight; past this many
+/// search has the rest.
+const NAMED_CAP: usize = 60;
 
 impl Vault {
     /// Renders a profile as agents receive it.
@@ -95,7 +98,7 @@ impl Vault {
         push_lines(
             &mut out,
             "References (fetch with get)",
-            &capped(&refs, reference_line, &profile.name),
+            &reference_lines(&refs, &profile.name),
         );
         let mem: Vec<&Item> = profile.memory.iter().filter(|m| !m.is_proposed()).collect();
         push_lines(
@@ -207,11 +210,40 @@ fn reference_line(r: &Item) -> String {
     } else {
         summary
     };
-    if summary.is_empty() {
-        format!("- {title} (get {})", r.id)
-    } else {
-        format!("- {title}: {summary} (get {})", r.id)
+    let mut line = format!("- {title}");
+    if !summary.is_empty() {
+        line.push_str(&format!(": {summary}"));
     }
+    if let Some(said) = r.doc.get_str("user_said") {
+        line.push_str(&format!(" The user: \"{}\"", one_line(&said)));
+    }
+    line.push_str(&format!(" (get {})", r.id));
+    line
+}
+
+/// In full: the ones the user wrote about, then the newest, `LIST_CAP` in all. The others by
+/// name under them. Both in creation order.
+fn reference_lines(refs: &[&Item], profile: &str) -> Vec<String> {
+    let mut first: Vec<usize> = (0..refs.len()).rev().collect();
+    first.sort_by_key(|i| refs[*i].doc.get_str("user_said").is_none());
+    first.truncate(LIST_CAP);
+    let (full, named): (Vec<usize>, Vec<usize>) = (0..refs.len()).partition(|i| first.contains(i));
+    let mut out: Vec<String> = full.iter().map(|i| reference_line(refs[*i])).collect();
+    if named.is_empty() {
+        return out;
+    }
+    out.push("- By name only, just as good:".into());
+    let skip = named.len().saturating_sub(NAMED_CAP);
+    out.extend(named[skip..].iter().map(|i| {
+        let r = refs[*i];
+        format!("  - {} (get {})", one_line(&r.title()), r.id)
+    }));
+    if skip > 0 {
+        out.push(format!(
+            "  - {skip} more: use search with profile={profile}"
+        ));
+    }
+    out
 }
 
 fn memory_line(m: &Item) -> String {

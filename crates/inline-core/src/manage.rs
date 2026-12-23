@@ -180,6 +180,13 @@ impl Vault {
         };
         let folder = stem.rsplit('/').next().unwrap_or(&stem);
         let mut doc = item.doc.clone();
+        // A clip goes along with the picture of its frames.
+        if let Some(rel) = crate::gallery::item_file_rel(item, "clip")
+            && let Ok(clip) = fs::read(self.path(&rel))
+        {
+            let name = rel.rsplit('/').next().unwrap_or(&rel);
+            changes.push(Change::write(format!("{stem}/{name}"), clip).if_unchanged(None));
+        }
         for key in ["image", "summary", "status"] {
             doc.remove(key);
         }

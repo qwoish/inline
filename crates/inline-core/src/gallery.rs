@@ -55,7 +55,7 @@ pub struct Photo {
     pub item_id: String,
     pub kind: PhotoKind,
     pub profile: String,
-    /// The user's own words (`user_said` on a rule), if any.
+    /// The user's own words (`user_said` on a rule or a reference), if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_said: Option<String>,
     /// The rule's text, or the reference's title.
@@ -63,6 +63,12 @@ pub struct Photo {
     /// The rule's `why` or the reference's `summary`, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// The parts of a reference the user picked it for: `Shape`, `Light`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub look_at: Vec<String>,
+    /// The video a reference's picture shows the frames of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clip: Option<PathBuf>,
     /// Full path to the image file on disk.
     pub image_path: PathBuf,
     /// Vault-relative path to the image file (`/`-separated).
@@ -83,7 +89,20 @@ pub struct Photo {
 
 /// Safe vault-relative image path for a reference item, if it has an `image:` frontmatter key.
 pub(crate) fn item_image_rel(item: &Item) -> Option<String> {
-    let file = item.doc.get_str("image")?;
+    item_file_rel(item, "image")
+}
+
+/// The files that belong to an item alone, by the key that names them: its picture, its clip.
+pub(crate) fn item_files(item: &Item) -> Vec<(&'static str, String)> {
+    ["image", "clip"]
+        .into_iter()
+        .filter_map(|key| Some((key, item_file_rel(item, key)?)))
+        .collect()
+}
+
+/// Same for any key that names a file beside the item.
+pub(crate) fn item_file_rel(item: &Item, key: &str) -> Option<String> {
+    let file = item.doc.get_str(key)?;
     let file = file.trim();
     if file.is_empty() || file.contains(['/', '\\']) || file.contains("..") {
         return None;
@@ -147,6 +166,8 @@ impl Vault {
                         .get_str("why")
                         .map(|s| s.trim().to_string())
                         .filter(|s| !s.is_empty()),
+                    look_at: Vec::new(),
+                    clip: None,
                     image_path: image_path.clone(),
                     image_rel: image_rel.clone(),
                     is_rule: true,
@@ -185,6 +206,8 @@ impl Vault {
                 user_said: None,
                 text: note.title(),
                 detail,
+                look_at: Vec::new(),
+                clip: None,
                 image_path,
                 image_rel,
                 is_rule: false,
@@ -209,13 +232,17 @@ impl Vault {
                     item_id: r.id.clone(),
                     kind: PhotoKind::Reference,
                     profile: profile.name.clone(),
-                    user_said: None,
+                    user_said: r.doc.get_str("user_said").map(|s| s.trim().to_string()),
                     text: r.title(),
                     detail: r
                         .doc
                         .get_str("summary")
                         .map(|s| s.trim().to_string())
                         .filter(|s| !s.is_empty()),
+                    look_at: r.doc.get_list("look_at"),
+                    clip: item_file_rel(r, "clip")
+                        .map(|rel| self.path(&rel))
+                        .filter(|p| p.is_file()),
                     image_path: image_path.clone(),
                     image_rel: image_rel.clone(),
                     is_rule: false,

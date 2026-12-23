@@ -222,7 +222,38 @@ fn every_write_keeps_history_and_can_be_undone() {
 }
 
 #[test]
-fn references_and_memory_are_capped_at_12() {
+fn every_reference_is_listed_and_the_users_words_come_first() {
+    let (_tmp, v) = vault();
+    let ids: Vec<String> = (0..20)
+        .map(|i| {
+            let title = format!("Look {i:02}");
+            v.save_reference("ui", &title, Some("a fine line"), None, None, None)
+                .unwrap()
+                .id
+        })
+        .collect();
+    let look = ["Light".to_string(), "Shape".to_string()];
+    v.describe_reference(&ids[0], "the soft shadow", &look)
+        .unwrap();
+    let text = v.load_profile("ui").unwrap();
+    for (i, id) in ids.iter().enumerate() {
+        assert!(text.contains(&format!("(get {id})")), "{i}");
+    }
+    assert!(text.contains("- Look 00: a fine line The user: \"the soft shadow\" (get"));
+    assert!(text.contains("- Look 19: a fine line (get"));
+    assert!(text.contains(&format!("  - Look 01 (get {})", ids[1])));
+    let got = v.get(&ids[0]).unwrap().text;
+    assert!(got.contains("count most: \"the soft shadow\""), "{got}");
+    assert!(got.contains("picked it for: Light, Shape"), "{got}");
+    // Taking the words away again leaves the rest as it was, and Undo brings them back.
+    let op = v.describe_reference(&ids[0], " ", &[]).unwrap().op;
+    assert!(!v.get(&ids[0]).unwrap().text.contains("soft shadow"));
+    v.undo(op.as_deref()).unwrap();
+    assert!(v.get(&ids[0]).unwrap().text.contains("soft shadow"));
+}
+
+#[test]
+fn memory_is_capped_at_12() {
     let (_tmp, v) = vault();
     for i in 0..14 {
         v.save_memory("ui", &format!("Fact number {i:02}."), None)

@@ -110,12 +110,13 @@ fn tools() -> Vec<Tool> {
                     "title": {"type": "string", "description": "The fact, the reference title, or the profile, note or letter title."},
                     "body": {"type": "string"},
                     "summary": {"type": "string", "description": "Reference: the one line agents see."},
+                    "user_said": {"type": "string", "description": "Reference: the user's exact words about it, if they gave any."},
                     "when": {"type": "string", "description": "Profile: when agents should load it."},
                     "about": {"type": "string", "description": "Note, letter, website, picture: project:<name>, profile:<name> or id:<id>. A letter needs a project or profile."},
                     "share": {"type": "boolean", "description": "Let agents find it. Notes default to private; websites and pictures saved by agents default to shared unless share is false."},
                     "remind": {"type": "string", "description": "Note: when it comes back to the user, YYYY-MM-DD or YYYY-MM-DD HH:MM in their local time."},
                     "url": {"type": "string", "description": "Website: HTTP or HTTPS address."},
-                    "file": {"type": "string", "description": "Reference, note, letter, picture (required), website (optional screenshot): an image file path, or base64 image data."},
+                    "file": {"type": "string", "description": "Reference, note, letter, picture (required), website (optional screenshot): an image file path, or base64 image data. A reference also takes a video file of a minute at most."},
                     "image": {"type": "string", "description": "Alias for file on picture or website."},
                     "source": {"type": "string", "description": "Reference: the URL it came from, if from the web."}
                 },
@@ -555,14 +556,16 @@ impl Server {
                         let image = arg(args, "file")
                             .map(|f| ImageInput::from_arg(&f))
                             .transpose()?;
-                        v.save_reference(
-                            &profile,
-                            &need(args, "title")?,
-                            arg(args, "summary").as_deref(),
-                            arg(args, "body").as_deref(),
-                            image,
-                            arg(args, "source").as_deref(),
-                        )?
+                        v.add_reference(inline_core::NewReference {
+                            profile: profile.clone(),
+                            title: need(args, "title")?,
+                            summary: arg(args, "summary"),
+                            body: arg(args, "body"),
+                            file: image,
+                            source: arg(args, "source"),
+                            user_said: arg(args, "user_said"),
+                            look_at: Vec::new(),
+                        })?
                     }
                     "profile" => v.new_profile(
                         &profile,

@@ -92,7 +92,7 @@ pub use markup::{
     HIGHLIGHT_OPACITY, MARK_COLOURS, MARK_RED, Mark, MarkKind, Markup, MarkupVersion, arrow_head,
     arrow_shaft_end, image_size,
 };
-pub use media::{VideoPreview, video_preview};
+pub use media::{VideoPreview, is_clip, video_preview};
 pub use messages::{
     ACTIVITY_DIR, ANYONE, Answer, Conversation, KEEP_DAYS, Listener, MESSAGE_CHARS, Message,
     PREVIEWS_DIR, Sent, YOU, messages_text, who,
@@ -104,8 +104,8 @@ pub use notes::{
     SavedKind, note_text_as_saved, today, wav_seconds,
 };
 pub use ops::{
-    AddRule, GetResult, ImageInput, ProfileSummary, Saved, StartResult, UndoResult, hook_text,
-    hook_text_compacted,
+    AddRule, GetResult, ImageInput, NewReference, ProfileSummary, Saved, StartResult, UndoResult,
+    hook_text, hook_text_compacted,
 };
 pub use places::{
     PORTABLE_MARKER, cache_dir, default_vault, home, portable_data, portable_root,
