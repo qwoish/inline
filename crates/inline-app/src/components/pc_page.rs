@@ -6,7 +6,7 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce,
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle,
-    Window, div, prelude::FluentBuilder, svg, uniform_list,
+    Window, div, prelude::FluentBuilder, uniform_list,
 };
 use inline_core::{Running, StartItem, StartKind};
 
@@ -124,13 +124,6 @@ fn told(i: &StartItem) -> String {
 }
 
 fn switch(i: &StartItem, switching: &Option<(String, bool)>, pal: Palette) -> AnyElement {
-    if i.locked.is_some() {
-        return svg()
-            .path(assets::LOCK)
-            .size(theme::icon_small())
-            .text_color(pal.muted)
-            .into_any_element();
-    }
     let on = match switching {
         Some((id, to)) if *id == i.id => *to,
         _ => i.on,
@@ -198,12 +191,11 @@ impl StartPage {
                 .child(t)
         };
         let busy = matches!(&self.switching, Some((id, _)) if *id == i.id);
-        let main = match (i.locked, i.from_store(), i.on) {
-            (Some(_), ..) => None,
-            (_, true, _) => Some("Open Windows' list"),
-            _ if busy => Some("Switching\u{2026}"),
-            (_, _, true) => Some("Switch off"),
-            (_, _, false) => Some("Switch on"),
+        let main = match (i.from_store(), i.on) {
+            (true, _) => "Open Windows' list",
+            _ if busy => "Switching\u{2026}",
+            (_, true) => "Switch off",
+            (_, false) => "Switch on",
         };
         let buttons = div()
             .flex()
@@ -211,12 +203,12 @@ impl StartPage {
             .gap(theme::s8())
             .pt(theme::s16())
             .pb(theme::s16())
-            .children(main.map(|says| {
-                Button::new("pc-switch", says, pal)
+            .child(
+                Button::new("pc-switch", main, pal)
                     .kind(ButtonKind::Main)
                     .keyboard()
-                    .on_click(self.does(PcEvent::Flip(i.id.clone())))
-            }))
+                    .on_click(self.does(PcEvent::Flip(i.id.clone()))),
+            )
             .when(i.file.is_some() && !i.gone, |el| {
                 el.child(
                     Button::new("pc-folder", "Show in folder", pal)
@@ -224,17 +216,19 @@ impl StartPage {
                         .on_click(self.does(PcEvent::ShowInFolder(i.id.clone()))),
                 )
             });
-        let note = match (i.locked, i.kind) {
-            (Some(why), _) => Some(format!("{why} Inline leaves it on.")),
-            (_, StartKind::Service) if i.on => {
-                Some("Switched off, it only starts when an app asks for it. Windows asks you before it changes.".into())
+        let note = match i.kind {
+            _ if i.needed => {
+                Some("Your PC works better with this on. Once it is, it leaves this list.")
             }
-            (_, StartKind::Task) if i.on => {
-                Some("Switched off, it stays in Windows' Task Scheduler and doesn't run.".into())
+            StartKind::Service if i.on => Some(
+                "Switched off, it only starts when an app asks for it. If its app misses it, switch it back on. Windows asks you before it changes.",
+            ),
+            StartKind::Task if i.on => {
+                Some("Switched off, it stays in Windows' Task Scheduler and doesn't run.")
             }
-            _ if i.from_store() => {
-                Some("It's from the Microsoft Store. Windows only lets its own Settings switch those.".into())
-            }
+            _ if i.from_store() => Some(
+                "It's from the Microsoft Store. Windows only lets its own Settings switch those.",
+            ),
             _ => None,
         };
         let inside = div()
@@ -339,12 +333,10 @@ fn start_row(
 ) -> AnyElement {
     let (go, flip) = (on.clone(), on.clone());
     let (e, f) = (PcEvent::Open(i.id.clone()), PcEvent::Flip(i.id.clone()));
-    let tip = match (i.locked, i.on) {
-        (Some(why), _) => why,
-        (_, true) => "Switch it off",
-        (_, false) => "Switch it on",
+    let tip = match i.on {
+        true => "Switch it off",
+        false => "Switch it on",
     };
-    let locked = i.locked.is_some();
     let cut = |t: &str, style| SharedString::from(theme::cut_to(t, style, words, window));
     let (name, below) = (
         cut(&i.name, theme::BODY_STRONG),
@@ -385,14 +377,12 @@ fn start_row(
                     .flex_none()
                     .p(theme::s8())
                     .tooltip(move |_, cx| tooltip_view(tip, None, pal, cx))
-                    .when(!locked, |el| {
-                        // The row under it isn't pressed too.
-                        el.cursor_pointer()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(move |_, w, cx| {
-                                cx.stop_propagation();
-                                flip(&f, w, cx)
-                            })
+                    // The row under it isn't pressed too.
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, w, cx| {
+                        cx.stop_propagation();
+                        flip(&f, w, cx)
                     })
                     .child(switch(i, switching, pal)),
             ),

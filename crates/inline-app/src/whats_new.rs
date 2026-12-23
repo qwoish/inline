@@ -4,6 +4,12 @@
 /// A version, and what's new in it.
 pub const WHATS_NEW: &[(&str, &[&str])] = &[
     (
+        "0.24.1",
+        &[
+            "PC Inspector leaves out what your PC needs, such as NVIDIA's drivers, sound, virus protection and what your VPN hangs on, so you can't stop it by accident.",
+        ],
+    ),
+    (
         "0.24.0",
         &[
             "PC Inspector, in Plugins: everything that starts with your PC, also what Windows' own list leaves out. Switch things off there, and see what uses your memory.",

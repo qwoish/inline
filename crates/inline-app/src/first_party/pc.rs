@@ -30,6 +30,9 @@ const LOOK: Duration = Duration::from_secs(3);
 /// What starts is read again when the page comes back after this long.
 const OLD: Duration = Duration::from_secs(20);
 
+/// From this wide there's room to say what's left out.
+const ROOMY_PX: f32 = 960.0;
+
 /// Only one at a time changes what's remembered: the page, or the look in the background.
 static REMEMBERING: Mutex<()> = Mutex::new(());
 
@@ -171,17 +174,21 @@ impl Plugin for PcPlugin {
         true
     }
 
-    fn top(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Top {
+    fn top(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Top {
         let pal = theme::palette(cx);
         let n = self.count(StartShelf::On);
+        let rest = match theme::layout_width(window) >= ROOMY_PX {
+            true => ". What your PC needs isn't listed.",
+            false => "",
+        };
         let says = (!self.running && self.all.is_some()).then(|| {
             div()
                 .pt(theme::s4())
                 .text_token(theme::BODY)
                 .text_color(pal.muted)
                 .child(SharedString::from(match n {
-                    1 => "1 starts with your PC".to_string(),
-                    n => format!("{n} start with your PC"),
+                    1 => format!("1 starts with your PC{rest}"),
+                    n => format!("{n} start with your PC{rest}"),
                 }))
                 .into_any_element()
         });

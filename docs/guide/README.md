@@ -211,7 +211,8 @@ They're under Plugins; Settings › Plugins turns each off.
 - **Skills:** every skill your AI tools have, see [Skills](#skills).
 - **PC Inspector:** what starts with your PC, also what Windows' own list leaves out: background services, scheduled tasks and store apps. Click
   one to see what it is, who made it and what happens when it's off. Its switch turns it off or on again, nothing is ever removed. Windows
-  asks you first for the ones that belong to the whole PC, and a few can only be changed in Windows' own Settings, which it opens. Windows says so when something new
+  asks you first for the ones that belong to the whole PC. What your PC needs isn't listed, so you can't stop it by accident: Windows' own
+  services, drivers (NVIDIA, sound, Bluetooth), virus protection and what a VPN or your network hangs on. A few of the rest can only be changed in Windows' own Settings, which it opens. Windows says so when something new
   starts to start with your PC, or when something you switched off is back. **What's running** has your memory by app, and which app opened it.
 - **Ghost:** floats over every other app, and isn't in your recordings unless you want it there. `Ctrl+Alt+O` shows it and puts it away.
   - **Picture:** drop one on the page, choose one or click one you copied. Set how solid it is and its size, then drag it where you want it;

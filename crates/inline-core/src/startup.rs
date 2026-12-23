@@ -10,6 +10,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use crate::needed::{Known, needed};
 use crate::util::one_line;
 use crate::{Error, Result};
 
@@ -58,8 +59,8 @@ pub struct StartItem {
     pub in_windows: bool,
     /// Its program isn't there any more.
     pub gone: bool,
-    /// Why Inline leaves it alone.
-    pub locked: Option<&'static str>,
+    /// The PC needs it. It's only in the list while it's off, to be switched on again.
+    pub needed: bool,
     kept: Kept,
 }
 
@@ -97,7 +98,7 @@ impl StartItem {
             on,
             in_windows: kind == StartKind::App,
             gone: false,
-            locked: None,
+            needed: false,
             kept: Kept::Store,
         }
     }
@@ -107,7 +108,7 @@ impl StartItem {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Startup {
     pub items: Vec<StartItem>,
-    /// Services and tasks that are part of Windows, which are only counted.
+    /// What's part of Windows, and what else the PC needs (`needed.rs`). Only counted.
     pub part_of_windows: usize,
 }
 
@@ -438,17 +439,34 @@ impl Gather {
         low(file).starts_with(&low(&self.windows))
     }
 
+    /// What the PC needs isn't in the list, so it can't be stopped by accident. One that's off
+    /// is: it can only be switched on.
+    fn add(&mut self, mut i: StartItem) {
+        i.needed = needed(&Known {
+            kind: i.kind,
+            own: match &i.kept {
+                Kept::Marked { name, .. } | Kept::Service { name, .. } => name,
+                Kept::Task(path) => path,
+                Kept::Store => "",
+            },
+            name: &i.name,
+            says: &i.says,
+            maker: &i.maker,
+            file: i.file.as_deref(),
+        });
+        match i.needed && i.on {
+            true => self.out.part_of_windows += 1,
+            false => self.out.items.push(i),
+        }
+    }
+
     fn app(&mut self, name: &str, command: &str, on: bool, kept: Kept) {
         let command = sys::expanded(command);
         let file = program(&command);
         let (says, maker) = file.as_deref().map(|f| self.about(f)).unwrap_or_default();
         let (plain, numbered) = plain_name(name);
         let (shown, says) = best_name(plain, says, numbered);
-        let locked = command
-            .to_lowercase()
-            .contains("securityhealth")
-            .then_some("It's the icon of Windows Security.");
-        self.out.items.push(StartItem {
+        self.add(StartItem {
             id: item_id(StartKind::App, name),
             kind: StartKind::App,
             says,
@@ -459,7 +477,7 @@ impl Gather {
             file,
             on,
             in_windows: true,
-            locked,
+            needed: false,
             kept,
         });
     }
@@ -482,7 +500,7 @@ impl Gather {
         let last = plain_name(t.path.rsplit('\\').next().unwrap_or(&t.path)).0;
         let says = if by_tool { String::new() } else { says };
         let (name, says) = best_name(last, says, false);
-        self.out.items.push(StartItem {
+        self.add(StartItem {
             id: item_id(StartKind::Task, &t.path),
             kind: StartKind::Task,
             name,
@@ -493,7 +511,7 @@ impl Gather {
             file,
             on: t.on,
             in_windows: false,
-            locked: None,
+            needed: false,
             kept: Kept::Task(t.path),
         });
     }
@@ -507,7 +525,6 @@ impl Gather {
             self.out.part_of_windows += 1;
             return;
         }
-        let safety = command.to_lowercase().contains("\\windows defender");
         let (name, says) = match s.shown.is_empty() {
             true => best_name(s.name.clone(), says, true),
             false => {
@@ -516,7 +533,7 @@ impl Gather {
                 best_name(one_line(s.shown.replace(&own, "").trim()), says, false)
             }
         };
-        self.out.items.push(StartItem {
+        self.add(StartItem {
             id: item_id(StartKind::Service, &s.name),
             kind: StartKind::Service,
             says,
@@ -527,7 +544,7 @@ impl Gather {
             file,
             on,
             in_windows: false,
-            locked: safety.then_some("It's Windows' own virus protection."),
+            needed: false,
             kept: Kept::Service {
                 name: s.name,
                 delayed,
@@ -674,9 +691,9 @@ impl StartPlaces {
     /// Switches one, or says what Windows has to be asked for. Read them again after: that's
     /// what tells whether it worked.
     pub fn switch(&self, item: &StartItem, on: bool) -> Result<Switch> {
-        if let Some(why) = item.locked {
+        if item.needed && !on {
             return Err(Error::Invalid(format!(
-                "Inline leaves {} alone. {why}",
+                "Your PC needs {}, so Inline leaves it on.",
                 item.name
             )));
         }
@@ -1325,8 +1342,14 @@ mod tests {
             delayed: false,
         };
         assert!(StartPlaces::default().switch(&i, false).is_err());
-        i.locked = Some("No.");
+        // What the PC needs can only be switched on.
+        i.kept = Kept::Service {
+            name: "NoSuchSvc".into(),
+            delayed: false,
+        };
+        i.needed = true;
         assert!(StartPlaces::default().switch(&i, false).is_err());
+        assert!(StartPlaces::default().switch(&i, true).is_ok());
     }
 
     /// In a key of its own, never in the real list.
