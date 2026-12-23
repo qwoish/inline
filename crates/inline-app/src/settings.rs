@@ -132,6 +132,8 @@ pub struct AppSettings {
     pub tools_pinned: Vec<String>,
     /// The sidebar shows its places' names; hidden, it's pictures and icons alone.
     pub sidebar_names: bool,
+    /// The Spellbook reads like a dictionary instead of a wall of pictures.
+    pub spells_listed: bool,
     /// The Library as a tile of icons with their names under them, instead of beside them.
     pub library_keys: bool,
     /// The sidebar's groups folded away: `projects`, `profiles`, `library`.
@@ -221,6 +223,7 @@ impl Default for AppSettings {
             knock_exe: None,
             tools_pinned: Vec::new(),
             sidebar_names: true,
+            spells_listed: false,
             library_keys: false,
             sidebar_folded: Vec::new(),
             sidebar_order: Vec::new(),
@@ -425,6 +428,7 @@ impl AppSettings {
         kept.tabs = self.tabs.clone();
         kept.tab = self.tab;
         kept.sidebar_names = self.sidebar_names;
+        kept.spells_listed = self.spells_listed;
         kept.boxes_hidden = self.boxes_hidden.clone();
         kept.sidebar_folded = self.sidebar_folded.clone();
         kept.sidebar_order = self.sidebar_order.clone();
@@ -991,6 +995,7 @@ mod tests {
             boxes_hidden: [("inline/unset".into(), "Which command".into())].into(),
             sidebar_names: false,
             library_keys: true,
+            spells_listed: true,
             sidebar_folded: vec!["library".into()],
             bookmarks: vec!["profile:ui".into()],
             list_px: 300.0,

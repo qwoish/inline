@@ -108,6 +108,8 @@ pub struct Cover {
     /// Kept room after the actions for what another view of the place shows there, drawn
     /// as nothing: every view then wraps at the same width and keeps the same height.
     room: Vec<AnyElement>,
+    /// At the far end of the name, on a low cover.
+    beside: Option<AnyElement>,
     pictures: Vec<PathBuf>,
     low: bool,
     /// What kind of place it is, above its name: an icon and a word.
@@ -131,6 +133,7 @@ impl Cover {
             on_edit: None,
             actions: Vec::new(),
             room: Vec::new(),
+            beside: None,
             pictures: Vec::new(),
             low: false,
             kind: None,
@@ -182,6 +185,12 @@ impl Cover {
 
     pub fn pictures(mut self, pictures: Vec<PathBuf>) -> Self {
         self.pictures = pictures;
+        self
+    }
+
+    /// Something about the place itself, at the far end of its name.
+    pub fn beside(mut self, el: impl IntoElement) -> Self {
+        self.beside = Some(el.into_any_element());
         self
     }
 
@@ -332,6 +341,7 @@ impl RenderOnce for Cover {
                                     .child(name)
                                     .children(line),
                             )
+                            .children(self.beside)
                             .children(actions),
                     )
                     .when_some(foot, |el, f| el.child(div().pt(theme::s16()).child(f))),

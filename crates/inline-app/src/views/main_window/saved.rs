@@ -750,6 +750,17 @@ impl MainWindow {
         self.saved.side_covers.get(&target.to_string()).cloned()
     }
 
+    /// How many references a profile has of its own: not those of one inside it, whose
+    /// pictures it may be shown by.
+    pub(super) fn reference_count(&self, p: &Profile) -> usize {
+        let own = p.references.len();
+        let seen = self.saved.covers.get(&format!("profile:{}", p.name));
+        match seen {
+            Some(c) if own > 0 || p.children.is_empty() => own.max(c.count),
+            _ => own,
+        }
+    }
+
     /// Small copies of the pictures that stand for a place, up to three, for its tile: its
     /// references first. Until those are found, the newest kept about it.
     pub(super) fn place_pictures(&self, target: &Target) -> Vec<PathBuf> {

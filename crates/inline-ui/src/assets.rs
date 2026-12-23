@@ -62,6 +62,7 @@ const ICON_BULLETS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox
 const ICON_NUMBERS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 5.5H17M8.5 10H17M8.5 14.5H17M3.5 4l1-.5v4M3.2 12.2c1.800-1.200 2.600.3 1.300 1.500L3.200 15.500h2.200"/></svg>"##;
 const ICON_PAUSE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="black"><rect x="5.5" y="4.75" width="3" height="10.5" rx="1"/><rect x="11.5" y="4.75" width="3" height="10.5" rx="1"/></svg>"##;
 /// Two sliders: what's chosen, to change.
+const ICON_MORE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="black"><circle cx="4.5" cy="10" r="1.5"/><circle cx="10" cy="10" r="1.5"/><circle cx="15.5" cy="10" r="1.5"/></svg>"##;
 const ICON_CHOICES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round"><path d="M3 7h14M3 13h14"/><circle fill="black" stroke="none" cx="12.5" cy="7" r="2.4"/><circle fill="black" stroke="none" cx="7.5" cy="13" r="2.4"/></svg>"##;
 const ICON_PLAY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l10 6-10 6z"/></svg>"##;
 // A bookmark: an outline tab with a notch, in the family's line.
@@ -169,6 +170,7 @@ pub const BULLETS: &str = "icons/bullets.svg";
 pub const NUMBERS: &str = "icons/numbers.svg";
 pub const PLAY: &str = "icons/play.svg";
 pub const PAUSE: &str = "icons/pause.svg";
+pub const MORE: &str = "icons/more.svg";
 pub const CHOICES: &str = "icons/choices.svg";
 pub const CAPTION_MIN: &str = "icons/caption-min.svg";
 pub const CAPTION_MAX: &str = "icons/caption-max.svg";
@@ -263,6 +265,7 @@ impl AssetSource for InlineAssets {
             NUMBERS => Some(ICON_NUMBERS),
             PLAY => Some(ICON_PLAY),
             PAUSE => Some(ICON_PAUSE),
+            MORE => Some(ICON_MORE),
             CHOICES => Some(ICON_CHOICES),
             BOARDS => Some(ICON_BOARDS),
             TOOL_MOVE => Some(ICON_TOOL_MOVE),
@@ -345,6 +348,7 @@ impl AssetSource for InlineAssets {
             NUMBERS.into(),
             PLAY.into(),
             PAUSE.into(),
+            MORE.into(),
             CHOICES.into(),
             BOARDS.into(),
             TOOL_MOVE.into(),

@@ -110,6 +110,8 @@ pub(super) enum MenuFor {
     AddTo(String),
     /// A word in the Spellbook, by its id.
     Spell(String),
+    /// One of the open word's pictures, by its place among them.
+    SpellPicture(usize),
 }
 
 /// What a right-click offers.
@@ -144,6 +146,10 @@ pub(super) enum MenuPick {
     Edit,
     /// A word with what it does.
     CopyWhole,
+    /// Start a new word in the Spellbook with this picture.
+    InSpellbook,
+    /// Make this the picture a word is shown by.
+    ShowFirst,
     ShowInFolder,
     /// Put it in a category of your own.
     PutInCategory,
@@ -233,6 +239,9 @@ impl MainWindow {
             ActivePage::Tools => Address::Tools,
             ActivePage::History => Address::History,
             ActivePage::Spellbook => Address::Spellbook,
+            // One you're adding isn't a place yet.
+            ActivePage::Spell(id) if id.is_empty() => return None,
+            ActivePage::Spell(id) => Address::Spell(id.clone()),
             ActivePage::Projects => Address::Projects,
             ActivePage::Profiles => Address::Profiles,
             ActivePage::Project(n) => Address::Project(n.clone(), false),
@@ -307,6 +316,7 @@ impl MainWindow {
             Address::Conversation(t) => Some(self.conversation_title(t)),
             Address::Agent(a) => Some(a.clone()),
             Address::Recording(name) => Some(name.clone()),
+            Address::Spell(id) => self.spell_word(id),
             _ => None,
         };
         found
@@ -485,6 +495,24 @@ impl MainWindow {
         self.focus_handle.focus(window);
     }
 
+    /// Something dragged from the sidebar onto the tabs opens in one of its own there.
+    fn place_in_tab(&mut self, key: &str, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(address) = crate::components::sidebar::place_of(key) else {
+            return;
+        };
+        self.keyboard_focus = false;
+        self.close_floats();
+        self.close_settings(cx);
+        self.sync_tabs();
+        if !self.ready_to_leave(window, cx) {
+            return;
+        }
+        let title = self.title_of(&address);
+        self.shell.tabs.open_at(address, &title, at);
+        self.show_tab(window, cx);
+        self.focus_handle.focus(window);
+    }
+
     /// Loads the tab in front. One whose place is gone goes back to where it was before.
     pub(super) fn show_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Pages that are gone leave their tabs with one message for all of them, instead
@@ -604,6 +632,10 @@ impl MainWindow {
                 self.leave_page_state();
                 self.open_spellbook(window, cx);
             }
+            Address::Spell(id) => {
+                self.leave_page_state();
+                return self.open_spell(id, cx);
+            }
             Address::History => {
                 self.leave_page_state();
                 self.active_page = ActivePage::History;
@@ -699,6 +731,7 @@ impl MainWindow {
         self.profile_add_open = false;
         self.notes.menu_open = false;
         self.notes.link_open = false;
+        self.lead.close();
     }
 
     fn pick_settings(&mut self, cx: &mut Context<Self>) {
@@ -1240,6 +1273,8 @@ impl MainWindow {
             MenuPick::DrawOn => item(assets::TOOL_PEN, "Draw on it"),
             MenuPick::Edit => item(assets::RENAME, "Edit"),
             MenuPick::CopyWhole => item(assets::COPY, "Copy with what it does"),
+            MenuPick::InSpellbook => item(assets::SPELLBOOK, "Put in the Spellbook"),
+            MenuPick::ShowFirst => item(assets::EYE, "Show this one first"),
             MenuPick::PutInCategory => item(assets::SIDE_LIST, "Put in a category"),
             MenuPick::Category(i) => {
                 let own = self.settings.sidebar_own.get(i);
@@ -1287,8 +1322,9 @@ impl MainWindow {
                 }
             }
             MenuFor::Item(id) => self.item_title(id),
+            MenuFor::SpellPicture(_) => None,
             MenuFor::Spell(id) => Some(MenuTitle {
-                picture: None,
+                picture: self.spell_picture(id),
                 icon: None,
                 name: self.spell_word(id)?,
             }),
@@ -1798,6 +1834,12 @@ impl MainWindow {
                 });
             }
         })
+        .on_place({
+            let view = cx.entity().downgrade();
+            move |key, at, window, cx| {
+                let _ = view.update(cx, |this, cx| this.place_in_tab(key, at, window, cx));
+            }
+        })
         .on_new_tab(cx.listener(|this, _, window, cx| this.open_go("", true, window, cx)))
         .on_go(cx.listener(|this, _, window, cx| {
             this.keyboard_focus = false;
@@ -1974,6 +2016,7 @@ impl MainWindow {
                 picks
             }
             MenuFor::Spell(id) => self.spell_picks(id),
+            MenuFor::SpellPicture(at) => self.spell_picture_picks(*at),
             MenuFor::Categories(_) => {
                 let n = self.settings.sidebar_own.len();
                 let mut picks: Vec<MenuPick> = (0..n).map(MenuPick::Category).collect();
@@ -2033,6 +2076,12 @@ impl MainWindow {
                     }
                     (MenuFor::Side(Some(key)), MenuPick::Remove) => this.remove_category(key, cx),
                     (MenuFor::Spell(id), pick) => this.spell_pick(id, pick, window, cx),
+                    (MenuFor::SpellPicture(at), pick) => this.spell_picture_pick(*at, pick, cx),
+                    (MenuFor::Item(id), MenuPick::InSpellbook) => {
+                        if let Some(path) = this.item_file(id) {
+                            this.item_to_spells(path, window, cx)
+                        }
+                    }
                     (MenuFor::Place(a), MenuPick::PutInCategory) => {
                         this.shell.menu = Some((MenuFor::Categories(a.clone()), at));
                     }

@@ -1511,6 +1511,11 @@ impl InputState {
     pub(super) fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(clipboard) = cx.read_from_clipboard() {
             let mut new_text = clipboard.text().unwrap_or_default();
+            // INLINE: nothing to write, such as a picture, is for the page behind the field.
+            if new_text.is_empty() {
+                cx.propagate();
+                return;
+            }
             if !self.mode.is_multi_line() {
                 new_text = new_text.replace('\n', "");
             }

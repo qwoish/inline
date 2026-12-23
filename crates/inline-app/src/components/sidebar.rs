@@ -126,7 +126,7 @@ const TILE_PAD_PX: f32 = 2.0;
 /// One of the library's places with its name beside its icon.
 const BESIDE_PAD: f32 = 5.0;
 /// A long name may come this near the right edge.
-const BESIDE_END: f32 = 4.0;
+const BESIDE_END: f32 = 2.0;
 const BESIDE_GAP: f32 = 6.0;
 const BESIDE_ICON: f32 = 13.0;
 const BESIDE_SQUARE: f32 = 20.0;
@@ -134,9 +134,8 @@ const BESIDE_MARK: f32 = 9.0;
 
 /// How the library stands in a sidebar this wide: as keys, or as names beside their icons.
 pub fn tiles_in(width: f32, keys: bool) -> Tiles {
-    // Beside their names they end as far from the edge as they begin.
-    let right = if keys { SIDE_PAD_R } else { SIDE_PAD_L };
-    Tiles::new(keys, width - SIDE_PAD_L - right)
+    // The list is cut off at its right padding: any wider and a raised key lost its edge there.
+    Tiles::new(keys, width - SIDE_PAD_L - SIDE_PAD_R)
 }
 
 /// How wide the sidebar is, in design px: its own width with names, or the narrow one.
@@ -263,6 +262,22 @@ pub struct SideDrag {
     palette: Palette,
 }
 
+impl SideDrag {
+    /// Whether it's a page, which a tab can show. A category of your own isn't.
+    pub fn opens(&self) -> bool {
+        place_of(&self.key).is_some()
+    }
+}
+
+/// The page a row or a heading in the sidebar stands for.
+pub fn place_of(key: &str) -> Option<Address> {
+    match key {
+        "#projects" => Some(Address::Projects),
+        "#profiles" => Some(Address::Profiles),
+        _ => Address::parse(key),
+    }
+}
+
 /// What follows the mouse while something is held: the row itself, lifted off the sidebar.
 struct SideGhost {
     drag: SideDrag,
@@ -275,7 +290,10 @@ impl Render for SideGhost {
         let d = &self.drag;
         let pal = d.palette;
         // It stays over its column, so it's clear where it goes.
-        let back = (window.mouse_position().x - self.from) * (1.0 - SIDEWAYS);
+        // Up at the tabs it comes along, since that's where it goes then.
+        let bar = theme::to_pixels(window, theme::TITLE_BAR_PX);
+        let below = ((window.mouse_position().y - bar) / bar).clamp(0.0, 1.0);
+        let back = (window.mouse_position().x - self.from) * (1.0 - SIDEWAYS) * below;
         let still = SideMoves::default();
         let lead = d.lead.as_ref().map(|l| {
             lead_of(

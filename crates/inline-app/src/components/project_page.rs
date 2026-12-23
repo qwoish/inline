@@ -150,8 +150,16 @@ fn lines(rows: Vec<AnyElement>) -> impl IntoElement {
 }
 
 /// The separate commands in a project's tests line, which is how people write them:
-/// `cargo fmt --check, cargo test`. A comma inside a command has no space after it.
+/// `cargo fmt --check, cargo test`. A comma inside a command has no space after it. Whole
+/// sentences stay whole: they're words about checking, not commands.
 pub fn commands(tests: &str) -> Vec<String> {
+    if tests.contains(". ") || tests.trim_end().ends_with('.') {
+        return tests
+            .split('\n')
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+    }
     tests
         .split('\n')
         .flat_map(|l| l.split(", "))

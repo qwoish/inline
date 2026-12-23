@@ -14,7 +14,7 @@ use crate::platform;
 
 impl MainWindow {
     /// Its own file: the picture as it was saved, or the recording.
-    fn item_file(&self, id: &str) -> Option<PathBuf> {
+    pub(super) fn item_file(&self, id: &str) -> Option<PathBuf> {
         clip_file(id)
             .or_else(|| self.photo(id).map(|p| p.image_path.clone()))
             .or_else(|| self.saved_file(id))
@@ -49,7 +49,7 @@ impl MainWindow {
         }
         // A recording is a file, with nothing here to put on a board.
         if !clip && !picks.is_empty() {
-            picks.push(MenuPick::DrawOn);
+            picks.extend([MenuPick::DrawOn, MenuPick::InSpellbook]);
         }
         if !clip {
             picks.insert(picks.len().min(1), MenuPick::OnBoard);

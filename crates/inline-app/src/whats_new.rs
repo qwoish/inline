@@ -4,6 +4,16 @@
 /// A version, and what's new in it.
 pub const WHATS_NEW: &[(&str, &[&str])] = &[
     (
+        "0.22.0",
+        &[
+            "The Spellbook is a wall of pictures now, and a dictionary when you'd rather read. Every word has its own page: drop or paste pictures on it, and copy it with a click.",
+            "Profiles show what's in them: their pictures, the profiles inside, and their references and boards one click away.",
+            "Drag anything from the sidebar onto the tabs to open it there.",
+            "Name a project's orchestrator at the top of its page. It keeps its name from chat to chat, with its own rules and files.",
+            "Agents can sort the skills on your PC, and a skill linked to a profile is named to every agent that loads it.",
+        ],
+    ),
+    (
         "0.21.0",
         &[
             "Drag open ground to move a board again. Select is a tool in the bar at the foot (V), and Shift with a drag selects too.",

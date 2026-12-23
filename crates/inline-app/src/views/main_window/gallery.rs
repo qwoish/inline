@@ -657,6 +657,9 @@ impl MainWindow {
         {
             return;
         }
+        if self.drop_on_spells(paths.paths(), window, cx) {
+            return;
+        }
         if self.drop_on_plugin(paths.paths(), cx) {
             return;
         }

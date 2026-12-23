@@ -1,7 +1,7 @@
 //! The title bar: Inline, Back, the open tabs, +, Go to anything, the inbox
 //! and the Windows caption buttons. Every empty part drags the window.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
@@ -12,8 +12,9 @@ use gpui::{
 };
 
 use crate::assets;
+use crate::components::sidebar::SideDrag;
 use crate::components::{
-    ClickHandler, IndexHandler, icon_button, live_tooltip_view, motion, raised, tooltip_view,
+    ClickHandler, IndexHandler, icon_button, live_tooltip_view, motion, raised, sunk, tooltip_view,
 };
 use crate::tabs::Kind;
 use crate::theme::{self, Palette, TextStyled};
@@ -26,6 +27,15 @@ pub struct TitleBarAnchors {
     pub inbox_count: Cell<usize>,
     /// The tab being dragged, where it is now.
     pub held_tab: Cell<usize>,
+    /// Where each tab is, as last drawn.
+    tabs: RefCell<Vec<Bounds<Pixels>>>,
+    /// Something from the sidebar is held over the bar: where its tab would go.
+    place_at: Cell<Option<usize>>,
+}
+
+/// Where a tab dropped at `x` goes: after every one whose middle is left of it.
+fn place_among(middles: impl Iterator<Item = Pixels>, x: Pixels) -> usize {
+    middles.take_while(|m| *m < x).count()
 }
 
 /// A tab being dragged. The row itself shows where it goes, so nothing follows the pointer.
@@ -37,6 +47,8 @@ impl Render for TabDrag {
     }
 }
 
+/// Something from the sidebar let go over the tabs: its key, and where its tab goes.
+pub type PlaceHandler = Rc<dyn Fn(&str, usize, &mut Window, &mut App) + 'static>;
 pub type TabMoveHandler = Rc<dyn Fn(usize, usize, &mut Window, &mut App) + 'static>;
 
 #[derive(Debug, Clone)]
@@ -83,6 +95,7 @@ pub struct TitleBar {
     on_close: Option<IndexHandler>,
     on_tab_menu: Option<TabMenuHandler>,
     on_tab_move: Option<TabMoveHandler>,
+    on_place: Option<PlaceHandler>,
     on_new_tab: Option<ClickHandler>,
     on_go: Option<ClickHandler>,
     inbox: Option<(usize, ClickHandler)>,
@@ -90,6 +103,8 @@ pub struct TitleBar {
 
 /// What a tab needs beside its title.
 const TAB_EXTRA_PX: f32 = 68.0;
+/// The room that opens for something held over the tabs.
+const PLACE_GAP_PX: f32 = 116.0;
 
 impl TitleBar {
     pub fn new(
@@ -111,6 +126,7 @@ impl TitleBar {
             on_close: None,
             on_tab_menu: None,
             on_tab_move: None,
+            on_place: None,
             on_new_tab: None,
             on_go: None,
             inbox: None,
@@ -162,6 +178,12 @@ impl TitleBar {
         f: impl Fn(usize, usize, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_tab_move = Some(Rc::new(f));
+        self
+    }
+
+    /// Something from the sidebar dropped on the bar opens in a tab, where it was let go.
+    pub fn on_place(mut self, f: impl Fn(&str, usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_place = Some(Rc::new(f));
         self
     }
 
@@ -316,7 +338,60 @@ impl TitleBar {
                     ))),
             )
             .child(cross)
+            .child(recorder({
+                let anchors = self.anchors.clone();
+                move |b| {
+                    let mut all = anchors.tabs.borrow_mut();
+                    if all.len() <= i {
+                        all.resize(i + 1, b);
+                    }
+                    all[i] = b;
+                }
+            }))
             .into_any_element()
+    }
+
+    /// The room that opens between the tabs while something is held over them.
+    fn place_gap(&self, window: &Window) -> AnyElement {
+        sunk(
+            div()
+                .flex_shrink_0()
+                .h(theme::ctl_height())
+                .w(theme::r(PLACE_GAP_PX))
+                .rounded(theme::r_ctl()),
+            self.palette,
+            window,
+        )
+        .into_any_element()
+    }
+
+    /// Takes what's dropped from the sidebar, over everything else on the bar. It's only there
+    /// while something is held.
+    fn place_catcher(&self, cx: &App) -> Option<AnyElement> {
+        let f = self.on_place.clone().filter(|_| cx.has_active_drag())?;
+        let (over, drop) = (self.anchors.clone(), self.anchors.clone());
+        Some(
+            div()
+                .id("title-place")
+                .absolute()
+                .inset_0()
+                .on_drag_move::<SideDrag>(move |ev, window, cx| {
+                    let at = ev.event.position;
+                    let place = (ev.bounds.contains(&at) && ev.drag(cx).opens()).then(|| {
+                        let tabs = over.tabs.borrow();
+                        place_among(tabs.iter().map(|b| b.center().x), at.x)
+                    });
+                    if over.place_at.replace(place) != place {
+                        window.refresh();
+                    }
+                })
+                .on_drop::<SideDrag>(move |d, window, cx| {
+                    if let Some(at) = drop.place_at.take() {
+                        f(&d.key, at, window, cx)
+                    }
+                })
+                .into_any_element(),
+        )
     }
 }
 
@@ -378,9 +453,21 @@ impl RenderOnce for TitleBar {
             .min_w_0()
             .overflow_hidden()
             .gap(theme::seg_gap());
+        if !cx.has_active_drag() {
+            self.anchors.place_at.set(None);
+        }
+        self.anchors.tabs.borrow_mut().truncate(list.len());
+        let gap = self.anchors.place_at.get();
         for (i, tab) in list.iter().enumerate() {
+            if gap == Some(i) {
+                tabs = tabs.child(self.place_gap(window));
+            }
             tabs = tabs.child(self.tab(i, tab, each, window, cx));
         }
+        if gap.is_some_and(|g| g >= list.len()) {
+            tabs = tabs.child(self.place_gap(window));
+        }
+        let catcher = self.place_catcher(cx);
 
         let (fh, on_find_hover) = motion::hover("title-go", window, cx);
         let find = div()
@@ -537,6 +624,7 @@ impl RenderOnce for TitleBar {
             .child(find)
             .when_some(inbox, |el, inbox| el.child(inbox))
             .child(caption)
+            .children(catcher)
     }
 }
 
@@ -566,4 +654,16 @@ fn caption_btn(
                 .size(theme::caption_icon_size())
                 .text_color(theme::mix(pal.muted, pal.text, h)),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dropped_place_goes_between_the_tabs_it_is_between() {
+        let at = |x: f32| place_among([50.0, 150.0, 250.0].map(Pixels::from).into_iter(), x.into());
+        assert_eq!([at(10.0), at(60.0), at(200.0), at(900.0)], [0, 1, 2, 3]);
+        assert_eq!(place_among(std::iter::empty(), Pixels::ZERO), 0);
+    }
 }

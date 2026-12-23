@@ -11,6 +11,7 @@ This is the crate as published on crates.io (Apache-2.0), used through `[patch.c
 - `src/input/state.rs`, `src/input/element.rs`: parts of the text can be written in another font (`set_swaps`), which is
   how a note's Markdown marks are hidden without leaving the text.
 - `src/input/state.rs`: Ctrl+Shift+Z does it again on Windows too, as Ctrl+Y does.
+- `src/input/state.rs`: pasting what has no text, such as a picture, goes on to the page the field is on.
 - `src/input/element.rs`: what was found stays marked while another window has the keys, the one it is at more strongly.
 - `src/input/search.rs`: `find`, `find_step` and `find_end`, so the app's own Ctrl+F bar can search a text; a text that
   isn't `searchable` lets Ctrl+F through to the app.

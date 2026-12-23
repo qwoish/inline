@@ -33,6 +33,9 @@ impl MainWindow {
         if self.search_open || self.inbox_open || self.boards.viewer.is_some() {
             return;
         }
+        if self.find_spell(window, cx) {
+            return;
+        }
         let hint = match &self.active_page {
             ActivePage::Note(_) if self.note_input().is_some() => "Find in this note",
             ActivePage::Saved => "Find in Saved",

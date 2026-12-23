@@ -6,6 +6,7 @@ use gpui::{AnyElement, AppContext, Context, IntoElement, Window, div, prelude::*
 use inline_core::{FieldKind, NewNote, NewSaved, Note, Target};
 
 use super::{ActivePage, MainWindow};
+use crate::components::profile_index::ProfileFace;
 use crate::components::things::{Thing, ThingCard, ToolFace, at_the_edges, grid};
 use crate::components::{
     Button, ButtonKind, GoHandler, HomePage, How, PageHeader, PageTop, empty_state, guide_width,
@@ -579,8 +580,43 @@ impl MainWindow {
 
     // ---- Every project, every profile ----------------------------------------------------
 
-    /// Every project or every profile, as the same cards Home shows, under a header that makes
-    /// a new one. Where the sidebar's Projects and Profiles go.
+    /// Every profile, in the sidebar's order, with the ones inside it in it.
+    fn profile_faces(&self) -> Vec<ProfileFace> {
+        let face = |p: &inline_core::Profile| {
+            let about = format!("profile:{}", p.name);
+            let cover = self.place_pictures(&Target::Profile(p.name.clone()));
+            ProfileFace {
+                name: p.name.clone(),
+                title: p.title(),
+                when: inline_core::first_sentence(&p.when()).unwrap_or_default(),
+                pictures: cover,
+                references: self.reference_count(p),
+                rules: p.rules.len(),
+                boards: self
+                    .boards
+                    .list
+                    .iter()
+                    .filter(|b| b.about.as_deref() == Some(about.as_str()))
+                    .count(),
+                inside: Vec::new(),
+            }
+        };
+        let mut out: Vec<ProfileFace> = Vec::new();
+        for e in &self.page.switcher {
+            let Some(p) = self.profiles_cache.iter().find(|p| p.name == e.name) else {
+                continue;
+            };
+            let over = e.name.split('/').next().unwrap_or_default();
+            match out.iter_mut().find(|o| o.name == over) {
+                Some(o) => o.inside.push(face(p)),
+                None => out.push(face(p)),
+            }
+        }
+        out
+    }
+
+    /// Every project or every profile, under a header that makes a new one. Where the
+    /// sidebar's Projects and Profiles go.
     pub(super) fn render_place_index(
         &self,
         kind: Kind,
@@ -604,26 +640,12 @@ impl MainWindow {
                 })
                 .collect()
         } else {
-            // In the sidebar's order, so one inside another follows it.
-            self.page
-                .switcher
-                .iter()
-                .map(|e| {
-                    let when = self
-                        .profiles_cache
-                        .iter()
-                        .find(|p| p.name == e.name)
-                        .map(|p| p.when())
-                        .unwrap_or_default();
-                    self.place_card(
-                        "all",
-                        Address::Profile(e.name.clone(), ProfileView::Guide),
-                        e.title.clone(),
-                        when,
-                        cx,
-                    )
-                })
-                .collect()
+            Vec::new()
+        };
+        let profiles = if projects {
+            Vec::new()
+        } else {
+            self.profile_faces()
         };
         let (title, add, empty) = if projects {
             (
@@ -639,6 +661,7 @@ impl MainWindow {
             (
                 "Profiles",
                 Button::new("places-add", "New profile", pal)
+                    .icon(crate::assets::PLUS)
                     .kind(ButtonKind::Main)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.make_new(crate::components::Make::Profile, None, window, cx)
@@ -647,6 +670,19 @@ impl MainWindow {
             )
         };
         let mut parts = vec![PageHeader::new(pal, title).trailing(add).into_any_element()];
+        if !profiles.is_empty() {
+            parts.push(
+                crate::components::profile_index::ProfileIndex {
+                    palette: pal,
+                    all: profiles,
+                    room_px: guide_width(window),
+                    on_go: self.go_handler(cx),
+                    on_menu: self.go_menu_handler(cx),
+                }
+                .into_any_element(),
+            );
+            return vec![crate::components::spells::spell_head(parts)];
+        }
         if cards.is_empty() {
             parts.push(empty_state(empty, pal));
         } else {

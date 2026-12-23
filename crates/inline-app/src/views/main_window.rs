@@ -51,6 +51,7 @@ mod history;
 mod home;
 mod items;
 mod knock;
+mod lead;
 mod leaving;
 mod make;
 mod messages;
@@ -264,8 +265,9 @@ enum ActivePage {
     Tools,
     /// What happened, what was deleted, what was declined.
     History,
-    /// Words for prompting.
+    /// Words for prompting, and one of them by its id. Empty: one you're adding.
     Spellbook,
+    Spell(String),
     /// The Boards page with nothing picked, and a board by its file name.
     Boards,
     Board(String),
@@ -468,6 +470,7 @@ pub struct MainWindow {
     notes: notes::NotesUi,
     boards: boards::BoardsUi,
     spells: spellbook::SpellbookUi,
+    lead: lead::LeadUi,
     messages: messages::MessagesUi,
 }
 
@@ -829,6 +832,7 @@ impl MainWindow {
             notes,
             boards: boards::BoardsUi::default(),
             spells: Default::default(),
+            lead: Default::default(),
             messages: messages::MessagesUi::default(),
         };
         this.refresh_board_list();
@@ -3755,6 +3759,9 @@ impl MainWindow {
             }
             return;
         }
+        if key == "escape" && self.close_lead(window, cx) {
+            return;
+        }
         if key == "escape" && (self.stop_finding_hidden(cx) || self.stop_spell_edit(window, cx)) {
             return;
         }
@@ -4051,6 +4058,9 @@ impl MainWindow {
             match key {
                 "v" | "V" => {
                     if self.paste_on_board(window, cx) {
+                        return;
+                    }
+                    if self.clipboard_allowed && self.paste_on_spells(window, cx) {
                         return;
                     }
                     if self.clipboard_allowed && self.can_paste_saved() {
@@ -4856,7 +4866,7 @@ impl MainWindow {
 impl MainWindow {
     /// The project page: its cover with Overview | What agents read and Edit,
     /// then where it stands or exactly what `start` adds after Main.
-    fn render_project(&self, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_project(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let pal = self.theme_mode.palette();
         let Some(m) = self.project.clone() else {
             return guide_column(vec![empty_state("This project isn't there any more.", pal)]);
@@ -4887,7 +4897,8 @@ impl MainWindow {
         }));
         let mut cover = Cover::new(pal, m.title.clone(), m.purpose.clone().unwrap_or_default())
             .kind(assets::PROJECTS, "Project")
-            .low();
+            .low()
+            .beside(self.lead_key(window, cx));
         if self.project_editor.is_none() {
             // Edit stays on both views, so the switch beside it never moves. From What
             // agents read it goes back to the Overview to edit there.
@@ -5191,6 +5202,12 @@ impl Render for MainWindow {
             ActivePage::Spellbook => frame
                 .wide()
                 .child(guide_column(self.render_spellbook(window, cx))),
+            ActivePage::Spell(id) => {
+                let id = id.clone();
+                frame
+                    .wide()
+                    .child(guide_column(self.render_spell(&id, window, cx)))
+            }
 
             // A place's own board takes the whole page under its cover, like a board.
             _ if self.place_shown().is_some() => frame,
@@ -5499,6 +5516,7 @@ impl Render for MainWindow {
         });
         let inbox = self.inbox_open.then(|| self.render_inbox(window, cx));
         let note_float = self.render_note_floats(window, cx);
+        let lead_float = self.render_lead(window, cx);
         let shell_menu = self.render_shell_menu(window, cx);
         let rename = self.render_rename(window, cx);
         let plugin_over = self.shown_plugin().and_then(|r| r.over(window, cx));
@@ -5544,6 +5562,7 @@ impl Render for MainWindow {
             .when_some(profile_add, |el, m| el.child(m))
             .when_some(inbox, |el, inbox| el.child(inbox))
             .when_some(note_float, |el, m| el.child(m))
+            .when_some(lead_float, |el, m| el.child(m))
             .when_some(shell_menu, |el, m| el.child(m))
             .when(self.search_open, |el| el.child(self.render_go(cx)))
             .when_some(rename, |el, m| el.child(m))

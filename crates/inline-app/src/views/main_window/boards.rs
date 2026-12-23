@@ -1128,7 +1128,7 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.drop_on_plugin(&paths, cx) {
+        if self.drop_on_spells(&paths, window, cx) || self.drop_on_plugin(&paths, cx) {
             return;
         }
         if let Some(board) = self.front_board() {

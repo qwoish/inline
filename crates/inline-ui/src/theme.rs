@@ -441,6 +441,22 @@ pub const TITLE: TextStyleToken = TextStyleToken {
     weight: FontWeight::SEMIBOLD,
 };
 
+/// 19 / 26: a word under its picture in the Spellbook.
+pub const SPELL_NAME: TextStyleToken = TextStyleToken {
+    font: SANS,
+    size_px: 19.0,
+    line_px: 26.0,
+    weight: FontWeight::SEMIBOLD,
+};
+
+/// 42 / 48: a word on its own page.
+pub const SPELL_WORD: TextStyleToken = TextStyleToken {
+    font: SANS,
+    size_px: 42.0,
+    line_px: 48.0,
+    weight: FontWeight::SEMIBOLD,
+};
+
 /// 48 / 52: a profile's name on its cover, and nothing else.
 pub const COVER: TextStyleToken = TextStyleToken {
     font: SANS,

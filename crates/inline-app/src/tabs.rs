@@ -55,6 +55,8 @@ pub enum Address {
     History,
     /// Words you keep for prompting.
     Spellbook,
+    /// One of its words, by its id.
+    Spell(String),
     Tools,
     Tool(String),
     /// A plugin with its own screen.
@@ -108,7 +110,7 @@ impl Address {
             Address::Projects | Address::Project(..) => Kind::Projects,
             Address::Tools | Address::Tool(_) | Address::Plugin(_) => Kind::Tools,
             Address::History => Kind::History,
-            Address::Spellbook => Kind::Spellbook,
+            Address::Spellbook | Address::Spell(_) => Kind::Spellbook,
             Address::Settings => Kind::Settings,
         }
     }
@@ -181,6 +183,7 @@ impl Address {
             "plugin" => Address::Plugin(named()?),
             "history" => Address::History,
             "spellbook" => Address::Spellbook,
+            "spell" => Address::Spell(named()?),
             "settings" => Address::Settings,
             _ => return None,
         })
@@ -221,6 +224,7 @@ impl fmt::Display for Address {
             Address::Plugin(id) => write!(f, "plugin:{id}"),
             Address::History => write!(f, "history"),
             Address::Spellbook => write!(f, "spellbook"),
+            Address::Spell(id) => write!(f, "spell:{id}"),
             Address::Settings => write!(f, "settings"),
         }
     }
@@ -373,6 +377,20 @@ impl Tabs {
         if in_front {
             self.current = i;
         }
+    }
+
+    /// Opens a place in front, in a tab at `at`, counted with the tabs as they are. One that's
+    /// open already moves there.
+    pub fn open_at(&mut self, address: Address, title: &str, at: usize) {
+        let before = self.tabs.len();
+        self.open(address, title, true);
+        let from = self.current;
+        let to = if from < before && from < at {
+            at - 1
+        } else {
+            at
+        };
+        self.shift(from, to.min(self.tabs.len() - 1));
     }
 
     pub fn select(&mut self, i: usize) {
@@ -536,6 +554,24 @@ mod tests {
 
     fn places(t: &Tabs) -> Vec<String> {
         t.all().iter().map(|t| t.here().to_string()).collect()
+    }
+
+    #[test]
+    fn a_place_dropped_among_the_tabs_opens_there() {
+        let mut t = Tabs::default();
+        t.open(note("a"), "a", false);
+        t.open(note("b"), "b", false);
+        t.open_at(note("c"), "c", 1);
+        assert_eq!(places(&t), ["home", "note:c", "note:a", "note:b"]);
+        assert_eq!(t.current(), 1);
+        // One that's open already moves, whichever way.
+        t.open_at(note("c"), "c", 4);
+        assert_eq!(places(&t), ["home", "note:a", "note:b", "note:c"]);
+        t.open_at(note("b"), "b", 0);
+        assert_eq!(places(&t), ["note:b", "home", "note:a", "note:c"]);
+        assert_eq!(t.current(), 0);
+        t.open_at(note("b"), "b", 1);
+        assert_eq!(places(&t), ["note:b", "home", "note:a", "note:c"]);
     }
 
     #[test]

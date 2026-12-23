@@ -413,7 +413,7 @@ impl SideMotion {
         let far = unit * LEEWAY_PX;
         let inside = mouse.x > area.left() - far
             && mouse.x < area.right() + far
-            && mouse.y > area.top() - far
+            && mouse.y > (area.top() - far).max(unit * theme::TITLE_BAR_PX)
             && mouse.y < area.bottom() + far;
         if !inside {
             self.landing = None;

@@ -403,6 +403,8 @@ pub struct ProjectModel {
     pub tests: Option<String>,
     pub data: Option<String>,
     pub notes: String,
+    /// The agent that leads it.
+    pub lead: Option<inline_core::LeadDesk>,
     pub check: Option<AccountCheck>,
     /// Exactly what `start` adds after Main in this project.
     pub agent_text: String,
@@ -452,6 +454,7 @@ impl ProjectModel {
             tests: p.tests(),
             data: p.data(),
             notes: p.notes().trim().to_string(),
+            lead: vault.lead_desk(&p),
             tokens: estimate_tokens(&agent_text),
             check,
             agent_text,

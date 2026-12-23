@@ -969,7 +969,11 @@ pub(crate) fn now_unix_secs() -> u64 {
 /// Age in words: `just now`, `five minutes ago`, `two hours ago`,
 /// `yesterday`, `three days ago`, `two weeks ago`, `four months ago`.
 pub fn format_age(rfc3339: &str, now_secs: u64) -> Option<String> {
-    let ts = parse_rfc3339_secs(rfc3339)?;
+    Some(age_of(parse_rfc3339_secs(rfc3339)?, now_secs))
+}
+
+/// The same for a time in seconds since 1970.
+pub fn age_of(ts: u64, now_secs: u64) -> String {
     let diff = now_secs.saturating_sub(ts);
     let unit = |n: u64, one: &str, many: &str| {
         let word = count_word(n as usize);
@@ -979,7 +983,7 @@ pub fn format_age(rfc3339: &str, now_secs: u64) -> Option<String> {
             format!("{word} {many} ago")
         }
     };
-    Some(if diff < 60 {
+    if diff < 60 {
         "just now".to_string()
     } else if diff < 3600 {
         unit(diff / 60, "minute", "minutes")
@@ -995,7 +999,7 @@ pub fn format_age(rfc3339: &str, now_secs: u64) -> Option<String> {
         unit(diff / (30 * 86_400), "month", "months")
     } else {
         unit(diff / (365 * 86_400), "year", "years")
-    })
+    }
 }
 
 /// The exact time for a tooltip: `10 Dec 2026, 19:02 UTC`.
