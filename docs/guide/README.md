@@ -42,6 +42,17 @@ The first time Inline opens, a short tour walks through it: your profiles, conne
 from anywhere, Knock, your library, and where your files are. Skip or Esc leaves at any point. To see it again:
 **Settings › General › Show the tour again**.
 
+## References
+
+A reference is a picture or a short clip that agents work from. They're on a profile's **References** tab.
+
+- **Add** them from **Add**, by pasting, or by dropping files on the profile. Pick **Reference** on the card. Drop many at once
+  and they come one after another.
+- **Clips:** a video of a minute or less (it needs ffmpeg on your PC). Agents read its frames with their times; you see it play.
+- **Say what you like about it.** Open a reference and write a few words, or tap words like **Shape** or **Light**. Agents are told
+  your words count most. **Describe** takes you through every reference without words: Enter saves and shows the next one.
+- Agents get all of a profile's references: yours with words and the newest in full, the others by name.
+
 ## Closing and quitting
 
 The window's X puts Inline away by the clock, so its hotkeys and Quick capture keep working. The Show hotkey, its icon
