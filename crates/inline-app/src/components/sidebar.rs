@@ -26,7 +26,8 @@ use crate::assets;
 use crate::components::side_cover::{self as cover, Cover};
 use crate::components::side_motion::{self as moves, Landing, SideMotion, Tiles};
 use crate::components::{
-    Button, ClickHandler, icon_button, keyboard_target, motion, raised, sunk, tooltip_view,
+    Button, ButtonKind, ClickHandler, icon_button, keyboard_target, motion, raised, sunk,
+    tooltip_view,
 };
 use crate::tabs::Address;
 use crate::theme::{self, Palette, TextStyled};
@@ -160,6 +161,10 @@ pub struct SideRow {
     pub address: Address,
     pub title: String,
     pub lead: Lead,
+    /// The icon of what kind of place it is, when its lead doesn't say so.
+    pub kind: Option<&'static str>,
+    /// It stands outside the group of its kind, so its heading doesn't say what it is.
+    pub away: bool,
     /// A profile inside another steps in.
     pub depth: usize,
     /// You're in it.
@@ -241,6 +246,7 @@ pub struct SideDrag {
     /// As it's drawn: cut to its room.
     title: SharedString,
     lead: Option<Lead>,
+    kind: Option<&'static str>,
     /// How tall it is, in design px.
     tall: f32,
     /// A wide cover with its name on it.
@@ -320,7 +326,17 @@ impl Render for SideGhost {
             && let Some(Lead::Cover(c)) = &d.lead
         {
             let title = d.title.clone();
-            let face = cover::wide(&still, &d.key, c, title, false, None, pal, window, cx);
+            let face = cover::wide(
+                &still,
+                &d.key,
+                c,
+                (title, d.kind),
+                false,
+                None,
+                pal,
+                window,
+                cx,
+            );
             let el = div()
                 .w(theme::r(d.width - d.indent))
                 .h(theme::r(d.tall))
@@ -782,6 +798,7 @@ impl Sidebar {
             key: e.key,
             title: title.clone().into(),
             lead: Some(e.lead),
+            kind: None,
             tall: e.tall,
             wide: false,
             tile: true,
@@ -852,6 +869,7 @@ impl Sidebar {
             key: e.key,
             title: title.clone().into(),
             lead: Some(e.lead),
+            kind: None,
             tall: e.tall,
             wide: false,
             tile: true,
@@ -956,6 +974,7 @@ impl Sidebar {
             id,
             key,
             lead,
+            kind,
             title,
             depth,
             tall,
@@ -973,6 +992,9 @@ impl Sidebar {
         let indent = 14.0 * depth as f32;
         let mut mark_room = 0.0;
         if (bookmarked && !wide) || faint {
+            mark_room += MARK_PX + ROW_GAP;
+        }
+        if kind.is_some() && !wide {
             mark_room += MARK_PX + ROW_GAP;
         }
         if inside {
@@ -1014,14 +1036,16 @@ impl Sidebar {
         let on_hover = self.pointed(&key, &lead, wide, on_hover);
         let mark = (bookmarked || faint).then(|| {
             small_mark(
-                if faint {
-                    assets::HIDE
-                } else {
-                    assets::BOOKMARK_FULL
+                match faint {
+                    // Under the mouse it's what a click does.
+                    true if h > 0.5 => assets::EYE,
+                    true => assets::HIDE,
+                    false => assets::BOOKMARK_FULL,
                 },
                 theme::mix(pal.muted, pal.text, if on { 1.0 } else { h }),
             )
         });
+        let kind_mark = kind.map(|icon| small_mark(icon, pal.muted));
         // Closed, the arrow stays: there's more in here. Open, it shows under the mouse.
         let arrow = inside.then(|| {
             let shown = if self.is_folded(&key) { 1.0 } else { h };
@@ -1032,6 +1056,7 @@ impl Sidebar {
             key,
             title: title.clone().into(),
             lead: Some(lead.clone()),
+            kind,
             tall,
             wide,
             tile: false,
@@ -1046,7 +1071,17 @@ impl Sidebar {
             let after = arrow.map(IntoElement::into_any_element);
             let name = title.clone().into();
             let key = &drag.key;
-            let face = cover::wide(&self.moving, key, c, name, on, after, pal, window, cx);
+            let face = cover::wide(
+                &self.moving,
+                key,
+                c,
+                (name, kind),
+                on,
+                after,
+                pal,
+                window,
+                cx,
+            );
             // Nothing lights up: its pictures turn.
             let el = keyboard_target(div().id(id), pal, window)
                 .w_full()
@@ -1099,6 +1134,7 @@ impl Sidebar {
                         el.child(div().h(theme::r(16.0)).flex().items_center().child(under))
                     }),
             )
+            .children(kind_mark)
             .children(mark)
             .children(arrow)
             .when(faint, |el| el.opacity(FAINT + (1.0 - FAINT) * h));
@@ -1242,6 +1278,7 @@ impl Sidebar {
                 key: whole.to_string(),
                 title: label,
                 lead: None,
+                kind: None,
                 tall: moves::HEAD_PX,
                 wide: false,
                 tile: false,
@@ -1276,6 +1313,7 @@ impl Sidebar {
             key,
             title: title.clone().into(),
             lead: Some(lead.clone()),
+            kind: None,
             tall,
             wide: false,
             tile: false,
@@ -1337,6 +1375,9 @@ impl Sidebar {
                 id: format!("side-{}", row.key),
                 key: row.key.clone(),
                 lead: row.lead.clone(),
+                kind: row
+                    .kind
+                    .filter(|_| row.away || moves::is_wide(row, self.names)),
                 title: row.title.clone(),
                 depth: row.depth,
                 tall: if tile {
@@ -1394,6 +1435,8 @@ struct Entry {
     /// Its key, which it's moved and hidden by.
     key: String,
     lead: Lead,
+    /// The icon that says what it is, where nothing else does.
+    kind: Option<&'static str>,
     title: String,
     depth: usize,
     /// Design px.
@@ -1558,6 +1601,7 @@ impl RenderOnce for Sidebar {
                     id: "side-settings".into(),
                     key: String::new(),
                     lead: Lead::Icon(assets::SETTINGS),
+                    kind: None,
                     title: "Settings".into(),
                     depth: 0,
                     tall: if names { moves::ROW_PX } else { moves::BARE_PX },
@@ -1592,27 +1636,46 @@ impl RenderOnce for Sidebar {
                 .tooltip(move |_, cx| tooltip_view("New category", None, pal, cx))
                 .on_click(move |ev, window, cx| f(ev, window, cx))
         });
-        let done = self.on_done.take().map(|f| {
-            let button = Button::new("side-hidden-done", "Done", pal).on_click(f);
-            div()
+        // Over the list, which it doesn't scroll with: the way out is always there.
+        let finding = self.on_done.take().map(|f| {
+            let done = Button::new("side-hidden-done", "Done", pal)
+                .kind(ButtonKind::Main)
+                .on_click(f);
+            let bar = div()
                 .flex_shrink_0()
-                .pt(theme::s8())
-                .pl(theme::r(if names { ROW_PAD_L } else { 0.0 }))
                 .flex()
                 .items_center()
-                .justify_between()
                 .gap(theme::s8())
-                .text_token(theme::SMALL)
-                .text_color(pal.muted)
-                .when(names, |el| {
-                    el.child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child("Click one to bring it back."),
-                    )
-                })
-                .child(button)
+                .mb(theme::s8());
+            if !names {
+                return bar.child(done);
+            }
+            bar.w_full()
+                .py(theme::s8())
+                .pl(theme::s12())
+                .pr(theme::s8())
+                .rounded(theme::r_row())
+                .bg(pal.control)
+                .border(theme::hairline(window))
+                .border_color(pal.line)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_token(theme::SMALL_STRONG)
+                                .text_color(pal.text)
+                                .child("Showing hidden"),
+                        )
+                        .child(
+                            div()
+                                .text_token(theme::SMALL_NOTE)
+                                .text_color(pal.muted)
+                                .child("Click one to bring it back"),
+                        ),
+                )
+                .child(done)
         });
         let foot = if names {
             div()
@@ -1684,6 +1747,7 @@ impl RenderOnce for Sidebar {
                     f(None, ev, window, cx)
                 })
             })
+            .children(finding)
             .child(
                 div()
                     .id("side-places")
@@ -1697,7 +1761,6 @@ impl RenderOnce for Sidebar {
                     .track_scroll(&scroll)
                     .children(rows),
             )
-            .children(done)
             .child(foot)
             .children(edge)
     }

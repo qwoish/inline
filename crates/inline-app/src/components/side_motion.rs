@@ -603,6 +603,8 @@ mod tests {
             address: crate::tabs::Address::Home,
             title: key.into(),
             lead: Lead::Cover(std::rc::Rc::new(cover)),
+            kind: None,
+            away: false,
             depth: 0,
             on: false,
             bookmarked,

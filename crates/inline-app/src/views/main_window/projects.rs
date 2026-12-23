@@ -51,9 +51,6 @@ pub(super) struct ProjectEditor {
     conflict: bool,
 }
 
-/// What a toast's Undo carries when it brings a hidden box back.
-pub(super) const BOX: &str = "box-show:";
-
 impl MainWindow {
     /// The boxes hidden on this project's page, and what each said when it was.
     pub(super) fn boxes_hidden(&self, project: &str) -> Vec<(String, String)> {
@@ -97,38 +94,27 @@ impl MainWindow {
         says: &str,
         cx: &mut Context<Self>,
     ) {
-        let key = format!("{project}/{name}");
+        let was = self.settings.arranged();
         self.settings
             .boxes_hidden
-            .insert(key.clone(), says.to_string());
-        self.keep_tabs();
+            .insert(format!("{project}/{name}"), says.to_string());
+        let op = self.arranged(was, "Hid a box on a project", cx);
         self.push_toast(
             "Hidden. It's back when it has something else to say.".into(),
             Some("Undo".into()),
-            Some(format!("{BOX}{key}")),
+            op,
             cx,
         );
     }
 
-    /// Whether this toast's Undo brings a hidden box back.
-    pub(super) fn unhide_box(&mut self, op: &str, cx: &mut Context<Self>) -> bool {
-        let Some(key) = op.strip_prefix(BOX) else {
-            return false;
-        };
-        self.settings.boxes_hidden.remove(key);
-        self.keep_tabs();
-        cx.notify();
-        true
-    }
-
     /// Brings back every box hidden on this project's page.
     pub(super) fn unhide_boxes(&mut self, project: &str, cx: &mut Context<Self>) {
+        let was = self.settings.arranged();
         let start = format!("{project}/");
         self.settings
             .boxes_hidden
             .retain(|k, _| !k.starts_with(&start));
-        self.keep_tabs();
-        cx.notify();
+        self.arranged(was, "Showed the hidden boxes", cx);
     }
 
     pub(super) fn browse_project_folders(&mut self, window: &mut Window, cx: &mut Context<Self>) {

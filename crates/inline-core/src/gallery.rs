@@ -278,9 +278,7 @@ impl Vault {
     ) -> Result<Saved> {
         let words = said.trim();
         if words.is_empty() {
-            return Err(Error::Invalid(
-                "Say what you liked or disliked about it.".into(),
-            ));
+            return Err(Error::Invalid("Write a few words about it.".into()));
         }
         self.add_rule(AddRule {
             profile: profile.to_string(),

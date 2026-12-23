@@ -301,7 +301,7 @@ impl BoardView {
         self.sel = b.nodes.iter().map(|n| n.id.clone()).collect();
         self.edge = None;
         self.just_picked = false;
-        self.tool = Tool::Select;
+        self.tool = Tool::Move;
         cx.notify();
     }
 
@@ -660,7 +660,7 @@ impl BoardView {
         let [x, y, w, h] = part_shown(n.crop, size, r.w / r.h.max(1.0));
         let (ww, wh) = (r.w / w.max(0.01), r.h / h.max(0.01));
         self.sel = vec![n.id.clone()];
-        self.tool = Tool::Select;
+        self.tool = Tool::Move;
         self.cropping = Some(Cropping {
             id: n.id,
             whole: Rect {

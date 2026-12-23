@@ -83,6 +83,7 @@ const ICON_SPELLBOOK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewB
 const ICON_BOOKMARK_FULL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="black" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.25 3.5h7.5a1 1 0 0 1 1 1v12l-4.75-3.25-4.75 3.25v-12a1 1 0 0 1 1-1z"/></svg>"##;
 // A board's own, from the agreed mock.
 const ICON_BOARDS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3.5" width="14" height="13" rx="2.75"/><rect x="5.75" y="6.25" width="4.25" height="3.25" rx=".75"/><path d="M7.875 9.5v3.25h3.375"/><circle fill="black" cx="13.25" cy="12.75" r="1.6"/></svg>"##;
+const ICON_TOOL_MOVE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3v14M3 10h14M8 5l2-2 2 2M8 15l2 2 2-2M5 8l-2 2 2 2M15 8l2 2-2 2"/></svg>"##;
 const ICON_TOOL_SELECT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path fill="black" d="M5.25 3.75 15 9l-4.5 1.5L8.5 15z"/></svg>"##;
 const ICON_TOOL_TEXT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5.75V4.25h10v1.5M10 4.25v11.5M8 15.75h4"/></svg>"##;
 const ICON_TOOL_ARROW: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.75 15.25 15 5M9 5h6v6"/></svg>"##;
@@ -175,6 +176,7 @@ pub const CAPTION_RESTORE: &str = "icons/caption-restore.svg";
 pub const CAPTION_CLOSE: &str = "icons/caption-close.svg";
 
 pub const BOARDS: &str = "icons/boards.svg";
+pub const TOOL_MOVE: &str = "icons/tool-move.svg";
 pub const TOOL_SELECT: &str = "icons/tool-select.svg";
 pub const TOOL_TEXT: &str = "icons/tool-text.svg";
 pub const TOOL_ARROW: &str = "icons/tool-arrow.svg";
@@ -263,6 +265,7 @@ impl AssetSource for InlineAssets {
             PAUSE => Some(ICON_PAUSE),
             CHOICES => Some(ICON_CHOICES),
             BOARDS => Some(ICON_BOARDS),
+            TOOL_MOVE => Some(ICON_TOOL_MOVE),
             TOOL_SELECT => Some(ICON_TOOL_SELECT),
             TOOL_TEXT => Some(ICON_TOOL_TEXT),
             TOOL_ARROW => Some(ICON_TOOL_ARROW),
@@ -344,6 +347,7 @@ impl AssetSource for InlineAssets {
             PAUSE.into(),
             CHOICES.into(),
             BOARDS.into(),
+            TOOL_MOVE.into(),
             TOOL_SELECT.into(),
             TOOL_TEXT.into(),
             TOOL_ARROW.into(),

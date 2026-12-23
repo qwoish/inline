@@ -55,9 +55,6 @@ pub(super) struct ShellUi {
     pub own: super::categories::Categories,
 }
 
-/// What a toast's Undo brings back when it was a sidebar row that was hidden.
-pub(super) const UNHIDE: &str = "sidebar-show:";
-
 /// The library: what belongs to no one place.
 pub(super) const LIBRARY: [Address; 7] = [
     Address::Messages,
@@ -723,25 +720,42 @@ impl MainWindow {
         sidebar::width_px(self.sidebar_names(window), self.settings.list_px)
     }
 
-    /// Whether this toast's Undo brings a sidebar row back.
-    pub(super) fn unhide_picked(&mut self, op: &str, cx: &mut Context<Self>) -> bool {
-        if self.category_back(op, cx) {
-            return true;
-        }
-        let Some(key) = op.strip_prefix(UNHIDE) else {
-            return false;
-        };
-        self.set_side_hidden(key, false, cx);
-        true
+    /// Hides a row or a group, or shows it again. Gives what a toast's Undo carries.
+    pub(super) fn set_side_hidden(
+        &mut self,
+        key: &str,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let was = self.settings.arranged();
+        self.settings.set_hidden(key, on);
+        self.sidebar_changed(cx);
+        let done = if on { "Hid" } else { "Showed" };
+        let said = format!("{done} {} in the sidebar", self.side_name(key));
+        self.arranged(was, said, cx)
     }
 
-    pub(super) fn set_side_hidden(&mut self, key: &str, on: bool, cx: &mut Context<Self>) {
-        self.settings.set_hidden(key, on);
-        if self.settings.sidebar_hidden.is_empty() {
-            self.shell.finding_hidden = false;
-        }
+    /// With nothing hidden any more there's nothing left to bring back.
+    pub(super) fn sidebar_changed(&mut self, cx: &mut Context<Self>) {
+        self.shell.finding_hidden &= !self.settings.sidebar_hidden.is_empty();
         self.keep_tabs();
         cx.notify();
+    }
+
+    /// Says whether what's hidden was showing.
+    pub(super) fn stop_finding_hidden(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.shell.finding_hidden {
+            cx.notify();
+        }
+        std::mem::take(&mut self.shell.finding_hidden)
+    }
+
+    /// What a row or a heading of the sidebar is called.
+    fn side_name(&self, key: &str) -> String {
+        self.head_of(key)
+            .map(|h| h.label().to_string())
+            .or_else(|| Address::parse(key).map(|a| self.title_of(&a)))
+            .unwrap_or_default()
     }
 
     /// Hides the sidebar's names, or shows them again.
@@ -1098,7 +1112,15 @@ impl MainWindow {
                                 a => a.kind() == here.kind(),
                             },
                         };
+                        // A board or a note has its kind's icon before its name already.
+                        let (kind, group) = match &address {
+                            Address::Profile(..) => (Some(assets::PROFILES), side::PROFILES),
+                            Address::Project(..) => (Some(assets::PROJECTS), side::PROJECTS),
+                            _ => (None, ""),
+                        };
                         Some(SideRow {
+                            kind,
+                            away: head.as_deref() != Some(group),
                             bookmarked: self.settings.bookmarked(&row.key),
                             key: row.key,
                             address,
@@ -1124,6 +1146,7 @@ impl MainWindow {
         let order = self.side_order(&self.side_places());
         let new = side::moved(&order, key, &at.target, at.after);
         if new != order {
+            let was = self.settings.arranged();
             // Into a folded group: it opens, or what you just put there would be gone.
             let group = new
                 .iter()
@@ -1134,7 +1157,8 @@ impl MainWindow {
                 self.settings.sidebar_folded.retain(|f| f != h.fold_key());
             }
             self.settings.sidebar_order = new;
-            self.keep_tabs();
+            let said = format!("Moved {} in the sidebar", self.side_name(key));
+            self.arranged(was, said, cx);
         }
         cx.notify();
     }
@@ -1142,9 +1166,15 @@ impl MainWindow {
     /// Bookmarks a place, or takes its bookmark off, and keeps that.
     pub(super) fn set_bookmark(&mut self, a: &Address, on: bool, cx: &mut Context<Self>) {
         if let Some(key) = a.place_key() {
+            let was = self.settings.arranged();
             self.settings.set_bookmark(&key, on);
-            self.keep_tabs();
-            cx.notify();
+            let title = self.title_of(a);
+            let said = if on {
+                format!("Bookmarked {title}")
+            } else {
+                format!("Took the bookmark off {title}")
+            };
+            self.arranged(was, said, cx);
         }
     }
 
@@ -1872,11 +1902,12 @@ impl MainWindow {
         if self.shell.finding_hidden {
             sidebar.finding_hidden(
                 Rc::new(move |key, _, cx| {
-                    let _ = back_view.update(cx, |this, cx| this.set_side_hidden(key, false, cx));
+                    let _ = back_view.update(cx, |this, cx| {
+                        this.set_side_hidden(key, false, cx);
+                    });
                 }),
                 Box::new(cx.listener(|this, _, _, cx| {
-                    this.shell.finding_hidden = false;
-                    cx.notify();
+                    this.stop_finding_hidden(cx);
                 })),
             )
         } else {
@@ -1982,16 +2013,12 @@ impl MainWindow {
                 };
                 match (&of, pick) {
                     (MenuFor::Side(Some(key)), MenuPick::Hide) => {
-                        let name = this
-                            .head_of(key)
-                            .map(|h| h.label().to_string())
-                            .or_else(|| Address::parse(key).map(|a| this.title_of(&a)))
-                            .unwrap_or_default();
-                        this.set_side_hidden(key, true, cx);
+                        let name = this.side_name(key);
+                        let op = this.set_side_hidden(key, true, cx);
                         this.push_toast(
                             format!("{name} is hidden from the sidebar."),
                             Some("Undo".into()),
-                            Some(format!("{UNHIDE}{key}")),
+                            op,
                             cx,
                         );
                     }

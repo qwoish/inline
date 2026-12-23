@@ -18,7 +18,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, VK_ESCAPE, VK_RETURN,
+    GetAsyncKeyState, ReleaseCapture, SetCapture, VK_ESCAPE, VK_RETURN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, w};
@@ -34,10 +34,13 @@ const CLICK_PX: i32 = 4;
 const INK: u32 = 0x00F4_F4F4;
 const PILL: u32 = 0x002C_2C2C;
 const HINT: &str = "Drag for a part.  Click a window.  Enter for the whole screen.  Esc to stop.";
+/// When nothing opens after a snip unless you ask for it.
+const HINT_NOTE: &str = "Drag for a part.  Click a window.  Enter for the whole screen.  Hold Shift to write about it.  Esc to stop.";
 
 /// How a snip ended.
 pub enum Snip {
-    Taken(CapturedImage),
+    /// The picture, and whether Shift was down when it was taken.
+    Taken(CapturedImage, bool),
     /// Left without taking anything.
     Left,
     /// The screen couldn't be read, so Windows' own snip has to do it.
@@ -45,6 +48,8 @@ pub enum Snip {
 }
 
 pub struct Options {
+    /// Says that Shift opens Quick capture with it.
+    pub offer_note: bool,
     /// Something of Inline's was just put away and mustn't be in the picture.
     pub wait_a_frame: bool,
     pub to_clipboard: bool,
@@ -84,15 +89,20 @@ fn run(options: &Options) -> Snip {
             let _ = DwmFlush();
         }
     }
-    let Some(stage) = Stage::new() else {
+    let Some(mut stage) = Stage::new() else {
         return Snip::CannotSee;
     };
+    if options.offer_note {
+        stage.says = HINT_NOTE;
+    }
     let Some(part) = pick(stage) else {
         return Snip::CannotSee;
     };
     let Some((width, height, rgb)) = part else {
         return Snip::Left;
     };
+    // SAFETY: Only asks whether a key is down.
+    let shift = unsafe { GetAsyncKeyState(VK_SHIFT.0.into()) } < 0;
     let Some(png) = clipboard::rgb_to_png(width, height, &rgb) else {
         return Snip::CannotSee;
     };
@@ -100,7 +110,7 @@ fn run(options: &Options) -> Snip {
     if options.to_clipboard && clipboard::copy_picture(&png, width, height, &rgb).is_ok() {
         sequence = Some(platform::clipboard_sequence());
     }
-    Snip::Taken(CapturedImage::from_png_bytes(png, sequence))
+    Snip::Taken(CapturedImage::from_png_bytes(png, sequence), shift)
 }
 
 /// A picture in memory that GDI draws on, four bytes a pixel, top row first.
@@ -312,6 +322,8 @@ struct Display {
 struct Stage {
     /// Where it is on the desktop.
     area: RECT,
+    /// What the hint at the top says.
+    says: &'static str,
     bright: Sheet,
     dim: Sheet,
     back: Sheet,
@@ -352,6 +364,7 @@ impl Stage {
         mouse.y -= area.top;
         let mut stage = Self {
             area,
+            says: HINT,
             bright,
             dim,
             back,
@@ -516,7 +529,7 @@ impl Stage {
         let Some(area) = self.display().map(|d| d.area) else {
             return;
         };
-        let w = self.back.width_of(HINT, font) + (32.0 * k) as i32;
+        let w = self.back.width_of(self.says, font) + (32.0 * k) as i32;
         let h = (34.0 * k) as i32;
         let left = (area.left + area.right - w) / 2;
         let top = area.top + (28.0 * k) as i32;
@@ -527,7 +540,7 @@ impl Stage {
             bottom: top + h,
         };
         self.back.pill(at, 9.0 * k, PILL);
-        self.back.words(HINT, at, font);
+        self.back.words(self.says, at, font);
     }
 
     /// The picked part as it was on the screen: three bytes a pixel, red first.
@@ -917,6 +930,7 @@ mod tests {
         let (area, bright, displays, windows) = test_screen(file).unwrap();
         let stage = Stage {
             area,
+            says: HINT,
             dim: Sheet::new(400, 200).unwrap(),
             back: Sheet::new(400, 200).unwrap(),
             bright,

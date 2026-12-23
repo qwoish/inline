@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnimationExt, AnyElement, App, ElementId, IntoElement, ObjectFit, ParentElement, SharedString,
-    Styled, StyledImage, Window, div, prelude::FluentBuilder,
+    Styled, StyledImage, Window, div, prelude::FluentBuilder, svg,
 };
 
 use crate::components::motion;
@@ -179,14 +179,14 @@ pub fn marks(at: usize, of: usize, lit: gpui::Hsla) -> AnyElement {
 /// The space round a wide cover, where the ring of the one you're in goes.
 const RING_PX: f32 = 3.0;
 
-/// A bookmarked place: its picture as wide as the sidebar, its name on it, and at the right
+/// A bookmarked place: its picture as wide as the sidebar, its kind and name on it, and at the right
 /// how many it has (or which one shows) and what else belongs there.
 #[allow(clippy::too_many_arguments)]
 pub fn wide(
     moving: &SideMoves,
     key: &str,
     cover: &Cover,
-    title: SharedString,
+    (title, kind): (SharedString, Option<&'static str>),
     on: bool,
     after: Option<AnyElement>,
     pal: Palette,
@@ -246,6 +246,14 @@ pub fn wide(
                 .items_center()
                 .gap(theme::r(8.0))
                 .text_color(ink)
+                // A small icon says whether it's a profile, a project or a board.
+                .children(kind.map(|icon| {
+                    svg()
+                        .flex_shrink_0()
+                        .path(icon)
+                        .size(theme::r(13.0))
+                        .text_color(ink)
+                }))
                 .child(
                     div()
                         .flex_1()

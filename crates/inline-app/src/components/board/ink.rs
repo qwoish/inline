@@ -366,7 +366,7 @@ fn shows_for_tool(tool: Tool) -> Shows {
         ..shows_for(k).unwrap_or_default()
     };
     match tool {
-        Tool::Select => Shows::default(),
+        Tool::Move | Tool::Select => Shows::default(),
         Tool::Text => shows_for(NodeKind::Text).unwrap_or_default(),
         Tool::Box => bare(NodeKind::Box),
         Tool::Diamond => bare(NodeKind::Diamond),
@@ -479,7 +479,7 @@ impl BoardView {
             return None;
         }
         let b = self.board.as_ref()?;
-        if self.tool != Tool::Select {
+        if !self.tool.holds() {
             let shows = shows_for_tool(self.tool);
             return shows.any().then(|| (shows, self.next_for(self.tool)));
         }
@@ -521,7 +521,7 @@ impl BoardView {
         if self.tool == Tool::Text && matches!(pick, Pick::Size(_)) {
             self.size_picked = true;
         }
-        if self.tool == Tool::Select {
+        if self.tool.holds() {
             let free = |n: &&mut inline_core::BoardNode| self.sel.contains(&n.id) && !n.locked;
             for n in b.nodes.iter_mut().filter(free) {
                 if !shows_for(n.kind).is_some_and(|s| pick.fits(s)) {
@@ -585,7 +585,7 @@ impl BoardView {
 
     /// The words selected aren't all one size.
     fn mixed_sizes(&self) -> bool {
-        let Some(b) = self.board.as_ref().filter(|_| self.tool == Tool::Select) else {
+        let Some(b) = self.board.as_ref().filter(|_| self.tool.holds()) else {
             return false;
         };
         let mut sizes = b

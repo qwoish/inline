@@ -232,10 +232,11 @@ pub enum BoardEvent {
     Refocus,
 }
 
-/// What a click on open ground makes. Select is the usual; the others go back to it once
-/// they've made one thing, as in the mock.
+/// What a drag on open ground does. Move is the usual: it moves the board. Select draws a box
+/// to select with, and stays picked. The others make one thing and go back to Move.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
+    Move,
     Select,
     Text,
     Arrow,
@@ -250,7 +251,8 @@ pub enum Tool {
 
 impl Tool {
     /// In Excalidraw's order, with its keys; B and C still pick Box and Circle.
-    const ALL: [(Tool, &'static str, &'static str, &'static str); 8] = [
+    const ALL: [(Tool, &'static str, &'static str, &'static str); 9] = [
+        (Tool::Move, "Move", "M", assets::TOOL_MOVE),
         (Tool::Select, "Select", "V", assets::TOOL_SELECT),
         (Tool::Box, "Box", "R", assets::TOOL_BOX),
         (Tool::Diamond, "Diamond", "D", assets::TOOL_DIAMOND),
@@ -261,9 +263,15 @@ impl Tool {
         (Tool::Text, "Text", "T", assets::TOOL_TEXT),
     ];
 
+    /// It takes hold of what's on the board, and makes nothing.
+    fn holds(self) -> bool {
+        matches!(self, Tool::Move | Tool::Select)
+    }
+
     /// The key that picks it, as Settings lists it.
     fn for_key(key: &str) -> Option<Tool> {
         Some(match key {
+            "m" => Tool::Move,
             "v" => Tool::Select,
             "t" => Tool::Text,
             "a" => Tool::Arrow,
@@ -572,7 +580,7 @@ impl BoardView {
             hidden: false,
             just_picked: true,
             frames: measure.then(Rc::default),
-            tool: Tool::Select,
+            tool: Tool::Move,
             connect_from: None,
             pen: None,
             tray_open: false,
@@ -1506,7 +1514,7 @@ impl BoardView {
             return;
         }
         self.commit_pen(cx);
-        if self.tool != Tool::Select {
+        if !self.tool.holds() {
             let hit = if self.tool == Tool::Arrow {
                 self.hit_target(p, window)
             } else {
@@ -1562,6 +1570,16 @@ impl BoardView {
             cx.notify();
             return;
         }
+        if self.tool == Tool::Move && !ev.modifiers.shift {
+            // What's selected stays while the board moves; a click that goes nowhere lets go.
+            self.drag = Some(Drag::Pan {
+                from: ev.position,
+                was: self.view,
+                far: false,
+            });
+            cx.notify();
+            return;
+        }
         // A box to select with, kept from adding to what's selected unless Shift is down.
         let add = if ev.modifiers.shift {
             self.sel.clone()
@@ -1592,7 +1610,7 @@ impl BoardView {
             }
             Tool::Arrow if self.connect_from.is_some() => {
                 let from = self.connect_from.take().unwrap_or_default();
-                self.tool = Tool::Select;
+                self.tool = Tool::Move;
                 match hit.filter(|h| *h != from) {
                     Some(to) => {
                         let ink = self.next_for(Tool::Arrow);
@@ -2086,7 +2104,7 @@ impl BoardView {
                 start,
                 far,
             } => {
-                self.tool = Tool::Select;
+                self.tool = Tool::Move;
                 self.drawn(tool, from, to, start, far, window, cx);
             }
             Drag::Pen { points } => {
@@ -2456,8 +2474,8 @@ impl BoardView {
                     cx.notify();
                 }
             }
-            "escape" if self.tool != Tool::Select || self.connect_from.is_some() => {
-                self.pick_tool(Tool::Select, cx)
+            "escape" if self.tool != Tool::Move || self.connect_from.is_some() => {
+                self.pick_tool(Tool::Move, cx)
             }
             "delete" | "backspace" if !self.sel.is_empty() || self.edge.is_some() => {
                 self.remove_selected(cx)
@@ -3877,7 +3895,7 @@ impl Render for BoardView {
         let cursor = match &self.drag {
             Some(Drag::Pan { .. } | Drag::Tray { .. }) => CursorStyle::ClosedHand,
             None if self.space => CursorStyle::OpenHand,
-            _ if self.tool != Tool::Select => CursorStyle::Crosshair,
+            _ if !self.tool.holds() => CursorStyle::Crosshair,
             Some(Drag::Resize { side: true, .. }) => CursorStyle::ResizeLeftRight,
             Some(Drag::Resize { .. }) => CursorStyle::ResizeUpLeftDownRight,
             _ => CursorStyle::Arrow,

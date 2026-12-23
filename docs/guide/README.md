@@ -49,7 +49,7 @@ A reference is a picture or a short clip that agents work from. They're on a pro
 - **Add** them from **Add**, by pasting, or by dropping files on the profile. Pick **Reference** on the card. Drop many at once
   and they come one after another.
 - **Clips:** a video of a minute or less (it needs ffmpeg on your PC). Agents read its frames with their times; you see it play.
-- **Say what you like about it.** Open a reference and write a few words, or tap words like **Shape** or **Light**. Agents are told
+- **Say what it is.** Open a reference and write a few words. If you want, tap what you like about it, like **Shape** or **Light**. Agents are told
   your words count most. **Describe** takes you through every reference without words: Enter saves and shows the next one.
 - Agents get all of a profile's references: yours with words and the newest in full, the others by name.
 
@@ -97,7 +97,8 @@ another and leaves this one in Notes.
 Press Inline's Snip hotkey and the screen stops: drag over a part, click a window, or press Enter for the whole screen. Esc
 leaves it. The snip goes to your clipboard, and while the Quick note is up it also lands where you're writing:
 `I don't like this text "image.png"`. **Copy all** gives the text with each picture's place on your PC, ready to paste to an
-agent that runs here. With the note away the snip goes to Quick capture instead. The Snip hotkey is off until you pick a key in
+agent that runs here. With the note away nothing opens; hold **Shift** as you take the
+snip to write about it in Quick capture. Settings › Capture › **Write about a snip** opens it every time. The Snip hotkey is off until you pick a key in
 Settings › Hotkeys, where every other hotkey is too: Go to anything, Quick capture, Knock, the Inbox, the Clipboard and pausing
 a recording. The keys that work inside Inline are listed under them.
 
@@ -111,12 +112,14 @@ Inline runs or sits in the tray. One that came while Inline was closed is said w
 
 ## The Spellbook
 
-A place in the Library for words that help you ask for things, each with what it means. Start with a dozen that come with it, or
-add your own. Click one to copy it. If you don't want it, turn it off in Settings › Appearance.
+A place in the Library for words that help you ask for things, each with what it means. You see light falling through trees and
+want it again: save it as *god rays*, with a picture. Agents can save words for you, with pictures and tags, and look yours up
+(`inl word add "god rays" --means "…" --tag light --picture rays.png`). Click one to copy it. If you don't want it, turn it off in Settings › Appearance.
 
 ## Boards
 
-- **Select** with `Ctrl+A`, or by dragging over open ground. The middle button, or Space with a drag, moves the board.
+- **Drag open ground** to move the board. **Select** (`V`) in the bar at the foot draws a box to select with, and so does
+  Shift with a drag. `Ctrl+A` selects everything, and `M` or Esc goes back to moving.
 - **Right-click** what you selected to copy, duplicate, line up, tidy into rows, bring to the front, send to the back or lock it.
 - **`Ctrl+C`** copies one picture as itself and more than one as a single sharp picture. On another board, `Ctrl+V` puts down the
   things themselves. **Copy as files** gives every picture on its own.

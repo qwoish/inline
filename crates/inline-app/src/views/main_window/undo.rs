@@ -1,6 +1,7 @@
 //! Ctrl+Z and Ctrl+Shift+Z outside text and boards: the last thing you did in Inline since it
-//! started. The vault's log knows its own part. Recordings are files outside the vault, so what
-//! was done to those is kept here beside it.
+//! started. The vault's log knows its own part. What it can't know is kept here beside it: what
+//! was done to recordings, which are files outside the vault, and how you arranged the sidebar
+//! and what you hid, which only the settings have.
 
 use std::path::PathBuf;
 
@@ -10,29 +11,59 @@ use inline_core::{Error, OwnChange, new_change_id};
 use super::MainWindow;
 use super::clips::clip_address;
 use crate::first_party::recorder::ClipsMade;
+use crate::settings::Arranged;
 use crate::window_keys::WindowKey;
 
-/// Before a file step's id where a change's id goes.
-const FILE: &str = "file:";
+/// Before a step's id where a change's id goes.
+const STEP: &str = "step:";
 
-/// Something done to a recording that can be taken back.
+/// Something done outside the vault that can be taken back.
 #[derive(Clone)]
-struct FileStep {
+struct Step {
     /// When it was done last, in the order of the log's change ids.
     at: String,
     id: String,
     said: String,
-    /// The file as it was, and as it is now. Undone, the other way round.
-    from: PathBuf,
-    to: PathBuf,
-    removed: bool,
+    what: What,
     undone: bool,
 }
 
-#[derive(Default)]
-struct FileSteps(Vec<FileStep>);
+#[derive(Clone)]
+enum What {
+    /// A recording, as it was and as it is now. Undone, the other way round.
+    File {
+        from: PathBuf,
+        to: PathBuf,
+        removed: bool,
+    },
+    /// The sidebar and what's hidden, before and after.
+    Arranged {
+        was: Box<Arranged>,
+        now: Box<Arranged>,
+    },
+}
 
-impl Global for FileSteps {}
+#[derive(Default)]
+struct Steps(Vec<Step>);
+
+impl Global for Steps {}
+
+impl Steps {
+    /// Gives what a toast's Undo carries.
+    fn done(&mut self, said: String, what: What) -> String {
+        let id = new_change_id();
+        // What was undone before it stays undone.
+        self.0.retain(|s| !s.undone);
+        self.0.push(Step {
+            at: id.clone(),
+            id: id.clone(),
+            said,
+            what,
+            undone: false,
+        });
+        format!("{STEP}{id}")
+    }
+}
 
 /// A recording was removed (moved aside) or renamed. Gives what a toast's Undo carries.
 pub(crate) fn file_done(
@@ -42,20 +73,8 @@ pub(crate) fn file_done(
     removed: bool,
     cx: &mut App,
 ) -> String {
-    let id = new_change_id();
-    let steps = &mut cx.default_global::<FileSteps>().0;
-    // What was undone before it stays undone.
-    steps.retain(|s| !s.undone);
-    steps.push(FileStep {
-        at: id.clone(),
-        id: id.clone(),
-        said,
-        from,
-        to,
-        removed,
-        undone: false,
-    });
-    format!("{FILE}{id}")
+    cx.default_global::<Steps>()
+        .done(said, What::File { from, to, removed })
 }
 
 fn lower_first(s: &str) -> String {
@@ -64,23 +83,24 @@ fn lower_first(s: &str) -> String {
         .map_or_else(String::new, |f| f.to_lowercase().chain(c).collect())
 }
 
-impl FileStep {
-    /// Undoes it, or does it again.
-    fn turn(&mut self) -> Result<(), String> {
-        let done = match (self.removed, self.undone) {
-            (true, false) => inline_core::restore_recording(&self.to),
-            (true, true) => inline_core::remove_recording(&self.to, &inline_core::today()),
-            (false, _) => {
-                let name = self.from.file_stem().unwrap_or_default().to_string_lossy();
-                inline_core::rename_recording(&self.to, &name)
-            }
+/// Undoes what was done to a recording, or does it again.
+fn turn_file(
+    from: &mut PathBuf,
+    to: &mut PathBuf,
+    removed: bool,
+    undone: bool,
+) -> Result<(), String> {
+    let done = match (removed, undone) {
+        (true, false) => inline_core::restore_recording(to),
+        (true, true) => inline_core::remove_recording(to, &inline_core::today()),
+        (false, _) => {
+            let name = from.file_stem().unwrap_or_default().to_string_lossy();
+            inline_core::rename_recording(to, &name)
         }
-        .map_err(|e| e.to_string())?;
-        self.from = std::mem::replace(&mut self.to, done);
-        self.undone = !self.undone;
-        self.at = new_change_id();
-        Ok(())
     }
+    .map_err(|e| e.to_string())?;
+    *from = std::mem::replace(to, done);
+    Ok(())
 }
 
 impl MainWindow {
@@ -102,17 +122,6 @@ impl MainWindow {
         } else {
             self.next_redo(cx)
         };
-        // Hiding a row or removing a category is only in the settings, not in the log.
-        if back
-            && let Some(op) = self
-                .shell
-                .own
-                .newer_step(next.as_ref().map(|n| n.op.as_str()))
-        {
-            self.toasts
-                .retain(|t| t.undo_op.as_deref() != Some(op.as_str()));
-            return self.unhide_picked(&op, cx) || self.unhide_box(&op, cx);
-        }
         match next {
             Some(next) => self.take_back(&next.op, Some((next.said, back)), window, cx),
             None => {
@@ -127,6 +136,40 @@ impl MainWindow {
         true
     }
 
+    /// The sidebar was arranged another way than it `was`, or something was hidden: keeps it,
+    /// and gives what a toast's Undo carries. Nothing when it's as it was.
+    pub(super) fn arranged(
+        &mut self,
+        was: Arranged,
+        said: impl Into<String>,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        self.keep_tabs();
+        cx.notify();
+        let now = self.settings.arranged();
+        (now != was).then(|| {
+            let (was, now) = (Box::new(was), Box::new(now));
+            cx.default_global::<Steps>()
+                .done(said.into(), What::Arranged { was, now })
+        })
+    }
+
+    /// The same, as part of what was arranged last: a category's name once it's made.
+    pub(super) fn arranged_with_last(&mut self, said: String, cx: &mut Context<Self>) {
+        self.keep_tabs();
+        cx.notify();
+        let after = self.settings.arranged();
+        if let Some(Step {
+            what: What::Arranged { now, .. },
+            said: was_said,
+            undone: false,
+            ..
+        }) = cx.default_global::<Steps>().0.last_mut()
+        {
+            (**now, *was_said) = (after, said);
+        }
+    }
+
     /// Puts a removed recording back, as the step it was removed with when that's from now.
     pub(super) fn put_clip_back(
         &mut self,
@@ -135,11 +178,12 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         let step = cx
-            .default_global::<FileSteps>()
+            .default_global::<Steps>()
             .0
             .iter()
-            .find(|s| s.removed && !s.undone && s.to == path)
-            .map(|s| (format!("{FILE}{}", s.id), s.said.clone()));
+            .filter(|s| !s.undone)
+            .find(|s| matches!(&s.what, What::File { to, removed: true, .. } if to == path))
+            .map(|s| (format!("{STEP}{}", s.id), s.said.clone()));
         if let Some((op, said)) = step {
             return self.take_back(&op, Some((said, true)), window, cx);
         }
@@ -158,7 +202,7 @@ impl MainWindow {
     fn next_undo(&self, cx: &mut Context<Self>) -> Option<OwnChange> {
         let own = self.vault.own_change(&self.started_at).ok().flatten();
         let file = cx
-            .default_global::<FileSteps>()
+            .default_global::<Steps>()
             .0
             .iter()
             .rev()
@@ -173,7 +217,7 @@ impl MainWindow {
     fn next_redo(&self, cx: &mut Context<Self>) -> Option<OwnChange> {
         let own = self.vault.own_undone(&self.started_at).ok().flatten();
         let last = self.vault.own_change(&self.started_at).ok().flatten();
-        let steps = &cx.default_global::<FileSteps>().0;
+        let steps = &cx.default_global::<Steps>().0;
         let newest = steps.iter().filter(|s| !s.undone).map(|s| &s.id).max();
         let own = own.filter(|o| newest.is_none_or(|n| *n < o.op));
         let file = steps
@@ -196,41 +240,23 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let done = match op.strip_prefix(FILE) {
+        let done = match op.strip_prefix(STEP) {
             Some(id) => {
-                let steps = &cx.default_global::<FileSteps>().0;
+                let steps = &cx.default_global::<Steps>().0;
                 let Some(mut step) = steps.iter().find(|s| s.id == id).cloned() else {
                     return;
                 };
-                // Its player has the file open, and Windows won't move it then.
-                let playing = self
-                    .player
-                    .as_ref()
-                    .is_some_and(|p| p.read(cx).path() == step.to);
-                if playing {
-                    self.player = None;
-                }
                 let back = !step.undone;
-                let done = step.turn();
-                let said = (step.said.clone(), back);
-                if done.is_ok() && !step.removed {
-                    let (from, to) = (clip_address(&step.from), clip_address(&step.to));
-                    self.shell.tabs.moved(&from, &to);
+                let done = self.turn(&mut step, window, cx);
+                if done.is_ok() {
+                    step.undone = back;
+                    step.at = new_change_id();
                 }
-                if let Some(s) = cx
-                    .default_global::<FileSteps>()
-                    .0
-                    .iter_mut()
-                    .find(|s| s.id == id)
-                {
+                let said = (step.said.clone(), back);
+                let steps = &mut cx.default_global::<Steps>().0;
+                if let Some(s) = steps.iter_mut().find(|s| s.id == id) {
                     *s = step;
                 }
-                if playing {
-                    self.show_tab(window, cx);
-                }
-                cx.default_global::<ClipsMade>().0 += 1;
-                self.read_new_clips(cx);
-                self.read_history(cx);
                 done.map(|()| (op.to_string(), Some(said)))
             }
             None => match self.vault.undo(Some(op)) {
@@ -258,12 +284,51 @@ impl MainWindow {
             Err(e) => self.push_toast(e, None, None, cx),
         }
     }
+
+    fn turn(
+        &mut self,
+        step: &mut Step,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        match &mut step.what {
+            What::Arranged { was, now } => {
+                self.settings.arrange(now, was);
+                std::mem::swap(was, now);
+                self.sidebar_changed(cx);
+                Ok(())
+            }
+            What::File { from, to, removed } => {
+                // Its player has the file open, and Windows won't move it then.
+                let playing = self
+                    .player
+                    .as_ref()
+                    .is_some_and(|p| p.read(cx).path() == to.as_path());
+                if playing {
+                    self.player = None;
+                }
+                let done = turn_file(from, to, *removed, step.undone);
+                if done.is_ok() && !*removed {
+                    self.shell
+                        .tabs
+                        .moved(&clip_address(from), &clip_address(to));
+                }
+                if playing {
+                    self.show_tab(window, cx);
+                }
+                cx.default_global::<ClipsMade>().0 += 1;
+                self.read_new_clips(cx);
+                self.read_history(cx);
+                done
+            }
+        }
+    }
 }
 
-impl FileStep {
+impl Step {
     fn own(&self) -> OwnChange {
         OwnChange {
-            op: format!("{FILE}{}", self.id),
+            op: format!("{STEP}{}", self.id),
             said: self.said.clone(),
         }
     }

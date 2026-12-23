@@ -80,6 +80,17 @@ pub struct KeptPlace {
     pub maximized: bool,
 }
 
+/// How the sidebar is arranged and what's hidden, before or after a change, for undo.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Arranged {
+    order: Vec<String>,
+    hidden: Vec<String>,
+    own: Vec<OwnHead>,
+    added: Vec<String>,
+    bookmarks: Vec<String>,
+    boxes: std::collections::BTreeMap<String, String>,
+}
+
 /// A category you made in the sidebar: its key there (`#own:1`) and its name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OwnHead {
@@ -166,6 +177,8 @@ pub struct AppSettings {
     pub reopen_tabs: bool,
     /// Quick capture takes a picture you copied in the last 30 seconds.
     pub attach_copied: bool,
+    /// Quick capture opens after a snip, to write about it. Off, a snip only goes to the clipboard.
+    pub snip_note: bool,
     /// Windows says so when an agent saves something, with Accept and Decline.
     pub notices: bool,
     /// Days a conversation everyone answered is kept; 0 keeps it always.
@@ -229,6 +242,7 @@ impl Default for AppSettings {
             theme_day: None,
             reopen_tabs: true,
             attach_copied: true,
+            snip_note: false,
             notices: true,
             keep_days: inline_core::KEEP_DAYS as u32,
             earlier_after_hours: (inline_core::QUIET_AFTER_MS / 3_600_000) as u32,
@@ -431,6 +445,33 @@ impl AppSettings {
         kept.save(path)
     }
 
+    /// The part of the settings that arranging the sidebar and hiding things changes.
+    pub fn arranged(&self) -> Arranged {
+        Arranged {
+            order: self.sidebar_order.clone(),
+            hidden: self.sidebar_hidden.clone(),
+            own: self.sidebar_own.clone(),
+            added: self.sidebar_added.clone(),
+            bookmarks: self.bookmarks.clone(),
+            boxes: self.boxes_hidden.clone(),
+        }
+    }
+
+    /// Takes the change `from` one `to` another over. What it didn't touch stays as it is now.
+    pub fn arrange(&mut self, from: &Arranged, to: &Arranged) {
+        fn take<T: Clone + PartialEq>(mine: &mut T, from: &T, to: &T) {
+            if from != to {
+                *mine = to.clone();
+            }
+        }
+        take(&mut self.sidebar_order, &from.order, &to.order);
+        take(&mut self.sidebar_hidden, &from.hidden, &to.hidden);
+        take(&mut self.sidebar_own, &from.own, &to.own);
+        take(&mut self.sidebar_added, &from.added, &to.added);
+        take(&mut self.bookmarks, &from.bookmarks, &to.bookmarks);
+        take(&mut self.boxes_hidden, &from.boxes, &to.boxes);
+    }
+
     pub fn bookmarked(&self, key: &str) -> bool {
         self.bookmarks.iter().any(|b| b == key)
     }
@@ -629,7 +670,7 @@ pub const SETTINGS: &[SettingInfo] = &[
         "snip_hotkey",
         Group::Hotkeys,
         "Snip the screen",
-        "It goes to your clipboard, and to the Quick note if that's open or else to Quick capture.",
+        "It goes to your clipboard, and to the Quick note if that's open.",
         "screenshot picture shortcut keyboard key hotkey",
     ),
     info(
@@ -673,6 +714,13 @@ pub const SETTINGS: &[SettingInfo] = &[
         "While you're in Inline",
         "These always work.",
         "shortcuts list keys tab ctrl shortcut keyboard key hotkey",
+    ),
+    info(
+        "snip_note",
+        Group::Capture,
+        "Write about a snip",
+        "Quick capture opens after every snip. Off, a snip only goes to your clipboard; hold Shift as you take one to write about it.",
+        "screenshot note rule popup window panel",
     ),
     info(
         "attach_copied",
@@ -958,6 +1006,7 @@ mod tests {
             theme_day: None,
             reopen_tabs: true,
             attach_copied: false,
+            snip_note: true,
             notices: false,
             keep_days: 0,
             earlier_after_hours: 24,
@@ -990,7 +1039,7 @@ mod tests {
         assert!(loaded.weekly_copy && loaded.weekly_copied == 1_766_327_000);
         assert_eq!(loaded.weekly_folder.as_deref(), Some(r"E:\Backups"));
         assert_eq!(loaded.version_seen, "0.20.0");
-        assert!(!loaded.attach_copied && !loaded.notices);
+        assert!(!loaded.attach_copied && loaded.snip_note && !loaded.notices);
         assert_eq!((loaded.keep_days, loaded.earlier_after_hours), (0, 24));
         assert_eq!(loaded.motion, Motion::Less);
         assert!(!loaded.sidebar_names);
@@ -1263,6 +1312,7 @@ mod old_files {
             [
                 "snip_hotkey",
                 "clipboard_hotkey",
+                "snip_note",
                 "attach_copied",
                 "plugins"
             ]
@@ -1291,6 +1341,23 @@ mod old_files {
         std::fs::write(&path, "tools_pinned = [\"tool:units\"]\n").unwrap();
         let s = AppSettings::load(&path);
         assert!(s.bookmarked("tool:units") && s.tools_pinned.is_empty());
+    }
+
+    #[test]
+    fn undoing_a_move_keeps_what_was_done_to_the_rest() {
+        let mut s = AppSettings {
+            sidebar_order: vec!["home".into(), "notes".into()],
+            ..AppSettings::default()
+        };
+        let was = s.arranged();
+        s.sidebar_order.reverse();
+        let now = s.arranged();
+        s.set_hidden("saved", true);
+        s.arrange(&now, &was);
+        assert_eq!(s.sidebar_order, ["home", "notes"]);
+        assert!(s.hidden("saved"));
+        s.arrange(&was, &now);
+        assert_eq!(s.sidebar_order, ["notes", "home"]);
     }
 
     #[test]

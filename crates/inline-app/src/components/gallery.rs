@@ -164,7 +164,7 @@ impl DescribeBox {
                 div()
                     .text_token(theme::BODY_MEDIUM)
                     .text_color(pal.text)
-                    .child("What do you like about it?"),
+                    .child("Description"),
             )
             .child(
                 div()
@@ -204,7 +204,7 @@ impl DescribeBox {
                 div()
                     .text_token(theme::SMALL)
                     .text_color(pal.muted)
-                    .child("Or tap what fits"),
+                    .child("What you like about it, if you want"),
             )
             .child(
                 div()

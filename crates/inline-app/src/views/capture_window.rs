@@ -47,6 +47,8 @@ pub struct CaptureStart {
 pub struct CaptureSettings {
     /// Takes a picture you copied in the last 30 seconds.
     pub attach_copied: bool,
+    /// It opens after a snip.
+    pub snip_note: bool,
     /// Where the themes are and which are chosen, so Quick capture opened from the tray
     /// shows a theme file saved since.
     pub themes_dir: std::path::PathBuf,
@@ -797,7 +799,13 @@ impl CaptureWindow {
             platform::hide_window(hwnd);
         }
         self.error = None;
+        // The panel's own Snip is for what you're writing, so it always comes back.
+        let asks = from_panel
+            || cx
+                .try_global::<CaptureSettings>()
+                .is_some_and(|s| s.snip_note);
         let options = snip::Options {
+            offer_note: !asks,
             wait_a_frame,
             to_clipboard: self.clipboard_allowed,
         };
@@ -811,7 +819,9 @@ impl CaptureWindow {
         cx.spawn_in(window, async move |this, cx| {
             let end = rx.recv().await.unwrap_or(Snip::CannotSee);
             let _ = this.update_in(cx, |this, window, cx| match end {
-                Snip::Taken(image) => this.take_snip(image, from_panel, window, cx),
+                Snip::Taken(image, shift) => {
+                    this.take_snip(image, asks || shift, from_panel, window, cx)
+                }
                 Snip::Left if from_panel => this.reveal(window, cx),
                 Snip::Left => {}
                 Snip::CannotSee => this.start_windows_snip(from_panel, window, cx),
@@ -820,16 +830,21 @@ impl CaptureWindow {
         .detach();
     }
 
-    /// A snip came through: to the Quick note when it's up, else to Quick capture.
+    /// A snip came through: to the Quick note when it's up, else to Quick capture when you
+    /// want to write about it. It's on the clipboard already.
     fn take_snip(
         &mut self,
         image: CapturedImage,
+        write: bool,
         from_panel: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let take = self.on_snip.clone().filter(|_| !from_panel);
         if take.is_some_and(|take| take(&image, cx)) {
+            return;
+        }
+        if !write {
             return;
         }
         self.screenshot = Some(image);
@@ -961,7 +976,12 @@ impl CaptureWindow {
                     return;
                 }
                 match image {
-                    Some(img) => this.take_snip(img, from_panel, window, cx),
+                    Some(img) => {
+                        let asks = cx
+                            .try_global::<CaptureSettings>()
+                            .is_some_and(|s| s.snip_note);
+                        this.take_snip(img, asks || from_panel, from_panel, window, cx)
+                    }
                     None => {
                         this.error = Some("The snip didn't come through. Try Snip again.".into());
                         this.reveal(window, cx);

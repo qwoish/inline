@@ -58,7 +58,7 @@ pub(super) struct GalleryUi {
 impl GalleryUi {
     pub(super) fn new(window: &mut Window, cx: &mut Context<MainWindow>) -> Self {
         let add_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("What about it? In your words."));
+            cx.new(|cx| InputState::new(window, cx).placeholder("What is it? A few words."));
         let sub = cx.subscribe_in(&add_input, window, |this, _, ev, window, cx| match ev {
             InputEvent::PressEnter { .. } => this.save_add_photo(window, cx),
             InputEvent::Change => {
@@ -91,7 +91,7 @@ impl GalleryUi {
             said_input: cx.new(|cx| {
                 InputState::new(window, cx)
                     .auto_grow(3, 8)
-                    .placeholder("In your words. Short is fine.")
+                    .placeholder("What is it? Short is fine.")
             }),
             parts: Vec::new(),
             said_was: Default::default(),
@@ -686,7 +686,7 @@ impl MainWindow {
         let words = self.gallery.add_input.read(cx).value().trim().to_string();
         let reference = self.gallery.add_kind == PhotoKind::Reference;
         if words.is_empty() && !reference {
-            self.gallery.add_error = Some("Say what you liked or disliked about it.".into());
+            self.gallery.add_error = Some("Write a few words about it.".into());
             cx.notify();
             return;
         }

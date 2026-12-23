@@ -57,6 +57,7 @@ pub struct BrokenTheme {
 pub enum Change {
     Group(Group),
     ReopenTabs(bool),
+    SnipNote(bool),
     AttachCopied(bool),
     Notices(bool),
     NoteSize(f32),
@@ -121,6 +122,7 @@ pub struct SettingsViewData {
     pub start_at_login: bool,
     pub reopen_tabs: bool,
     pub attach_copied: bool,
+    pub snip_note: bool,
     pub notices: bool,
     pub note_size: f32,
     pub note_marks: bool,
@@ -758,6 +760,13 @@ impl RenderOnce for SettingsPage {
                     d.reopen_tabs,
                     on.clone(),
                     Change::ReopenTabs,
+                ),
+                "snip_note" => off_on(
+                    "set-snip-note",
+                    pal,
+                    d.snip_note,
+                    on.clone(),
+                    Change::SnipNote,
                 ),
                 "attach_copied" => off_on(
                     "set-attach",

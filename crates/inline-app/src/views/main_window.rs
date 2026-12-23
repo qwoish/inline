@@ -2246,6 +2246,7 @@ impl MainWindow {
             start_at_login: self.settings.start_at_login,
             reopen_tabs: self.settings.reopen_tabs,
             attach_copied: self.settings.attach_copied,
+            snip_note: self.settings.snip_note,
             notices: self.settings.notices,
             note_size: self.settings.note_size,
             note_marks: self.settings.note_marks,
@@ -2442,6 +2443,10 @@ impl MainWindow {
                 self.settings.attach_copied = on;
                 cx.set_global(capture_settings(&self.settings, &self.settings_path));
             }
+            Change::SnipNote(on) => {
+                self.settings.snip_note = on;
+                cx.set_global(capture_settings(&self.settings, &self.settings_path));
+            }
             Change::Notices(on) => self.settings.notices = on,
             Change::NoteMarks(on) => self.set_note_marks(on, cx),
             Change::NoteSize(px) => {
@@ -2478,7 +2483,9 @@ impl MainWindow {
                 }
             }
             Change::LibraryKeys(on) => self.settings.library_keys = on,
-            Change::Hidden(key, on) => self.set_side_hidden(&key, on, cx),
+            Change::Hidden(key, on) => {
+                self.set_side_hidden(&key, on, cx);
+            }
             Change::Theme { night, name } => {
                 if night {
                     self.settings.theme_night = name;
@@ -2856,9 +2863,6 @@ impl MainWindow {
     ) {
         let id = self.next_toast_id;
         self.next_toast_id += 1;
-        if let Some(op) = &undo_op {
-            self.shell.own.offered(op);
-        }
         // Said again, it's said once, at the bottom.
         self.toasts
             .retain(|t| t.message != message || t.undo_op != undo_op);
@@ -3365,12 +3369,7 @@ impl MainWindow {
     ) {
         let toast = self.toasts.iter().find(|t| t.id == toast_id).cloned();
         self.close_toast(toast_id, cx);
-        self.shell.own.undone(op);
-        if self.quit_anyway_picked(op)
-            || self.unhide_picked(op, cx)
-            || self.unhide_box(op, cx)
-            || self.open_picked(op, window, cx)
-        {
+        if self.quit_anyway_picked(op) || self.open_picked(op, window, cx) {
             return;
         }
         let again = said_again(&toast);
@@ -3756,7 +3755,7 @@ impl MainWindow {
             }
             return;
         }
-        if key == "escape" && self.stop_spell_edit(window, cx) {
+        if key == "escape" && (self.stop_finding_hidden(cx) || self.stop_spell_edit(window, cx)) {
             return;
         }
         if self.plugin_over {
@@ -5795,6 +5794,7 @@ fn capture_settings(
 ) -> crate::views::capture_window::CaptureSettings {
     crate::views::capture_window::CaptureSettings {
         attach_copied: settings.attach_copied,
+        snip_note: settings.snip_note,
         themes_dir: crate::settings::themes_dir(settings_path),
         theme_night: settings.theme_night.clone(),
         theme_day: settings.theme_day.clone(),

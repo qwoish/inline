@@ -271,7 +271,7 @@ impl MainWindow {
                 return;
             }
             Named::Category(key) => {
-                self.name_category(key, &name);
+                self.name_category(key, &name, cx);
                 return;
             }
             Named::Recording(file) => {

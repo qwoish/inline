@@ -4,9 +4,20 @@
 /// A version, and what's new in it.
 pub const WHATS_NEW: &[(&str, &[&str])] = &[
     (
+        "0.21.0",
+        &[
+            "Drag open ground to move a board again. Select is a tool in the bar at the foot (V), and Shift with a drag selects too.",
+            "Ctrl+Z puts the sidebar back: moves, hiding, bookmarks and your categories.",
+            "Showing hidden places has a Done button, and a click brings one back.",
+            "A small icon tells a project from a profile or a board in the sidebar.",
+            "The Spellbook takes pictures and tags, and agents can add words and look them up.",
+            "A snip goes to your clipboard and nothing opens. Hold Shift to write about it, or turn on Write about a snip in Settings.",
+        ],
+    ),
+    (
         "0.20.0",
         &[
-            "Describe your references: open one and say what you like about it, or tap a word such as Shape or Light. Describe on the References tab takes you through them one by one.",
+            "Describe your references: open one and write what it is. You can also tap what you like about it, such as Shape or Light. Describe on the References tab takes you through them one by one.",
             "Agents now see every reference in a profile, with your own words first.",
             "Clips as references: drop a video of a minute or less on a profile. It plays when you open it, and agents read its frames with their times.",
             "Drop many pictures at once and add them as references.",
