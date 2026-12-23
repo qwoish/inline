@@ -8,6 +8,7 @@ mod agents;
 mod boards;
 mod changes;
 mod clips;
+mod colours;
 mod content_mark;
 pub mod copies;
 mod covers;
@@ -18,6 +19,7 @@ mod error;
 mod folder_links;
 mod frontmatter;
 mod gallery;
+mod ghost;
 pub mod gitconfig;
 mod history;
 pub mod install;
@@ -48,6 +50,7 @@ mod reach;
 mod recordings;
 mod render;
 mod review;
+mod running;
 mod search;
 pub mod secrets;
 mod seed;
@@ -55,8 +58,10 @@ mod services;
 pub mod setup;
 mod setup_file;
 mod shown;
+mod skill_watch;
 mod skills;
 mod spellbook;
+mod startup;
 mod store;
 mod themes;
 mod unmade;
@@ -75,6 +80,7 @@ pub use boards::{
     TextSize, Thing, TrayEntry, What, Width, free_spot, text_size_arg, thing_size,
 };
 pub use clips::Clip;
+pub use colours::{Colour, read_hex, write_hex};
 pub use content_mark::{ContentChange, ContentMark};
 pub use covers::Cover;
 pub use cuts::{Cuts, Piece};
@@ -82,6 +88,9 @@ pub use declined::Declined;
 pub use error::{Error, Result};
 pub use frontmatter::Doc;
 pub use gallery::{Photo, PhotoKind};
+pub use ghost::{
+    FAINTEST, GhostChoices, GhostKind, GhostSlider, LEADING, LINES, ghost_script, save_ghost_script,
+};
 pub use gitconfig::GitEnv;
 pub use history::{HistoryEntry, HistoryKind, OwnChange};
 pub use knock::{
@@ -143,13 +152,16 @@ pub use recordings::{
 };
 pub use render::estimate_tokens;
 pub use review::{Review, ReviewAnswer, ReviewKind, ReviewStatus, SubmitReview, Submitted};
+pub use running::{Running, RunningApp, Watcher};
 pub use search::{Hit, SearchSnapshot};
 pub use seed::SeedAddition;
 pub use services::{SERVICES, Service, host, service_of, services_like};
 pub use setup_file::{SetupFile, SetupFileOptions, SetupFilePlan};
 pub use shown::{SHOW_DIR, Shown};
+pub use skill_watch::{SkillInside, SkillMemory, SkillNews};
 pub use skills::{SKILL_GROUPS, Skill, SkillEdit, SkillPlace, UNSORTED, find_skills};
 pub use spellbook::{STARTER_SPELLS, Spell};
+pub use startup::{StartItem, StartKind, StartMemory, StartPlaces, Startup, Switch};
 pub use store::{BOARD_HISTORY_KEEP, FileChange, LogEntry, RecoveryReport};
 pub use themes::{
     EXAMPLE_THEMES, THEME_COLOURS, Theme, ThemeEntry, all_themes, contrast, make_theme_file,

@@ -371,10 +371,13 @@ fn changed_meanwhile(id: &str) -> Error {
 
 /// The plugins that come with the app. Another with the same name would share its data
 /// folder and its switch.
-pub const BUILT_IN: [&str; 8] = [
+pub const BUILT_IN: [&str; 11] = [
     "accounts",
     "clipboard",
+    "colours",
+    "ghost",
     "knock",
+    "pc",
     "recorder",
     "skills",
     "snip",

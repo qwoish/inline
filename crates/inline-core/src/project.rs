@@ -522,6 +522,7 @@ impl Vault {
                 "Data: not set. Keep large files and test output out of the project's folder, in your scratch folder.\n",
             ),
         }
+        out.push_str(&self.colour_line(project));
         // One line when the project has a board agents may read: the first one about it.
         let about = format!("project:{}", project.name);
         if let Some(b) = self

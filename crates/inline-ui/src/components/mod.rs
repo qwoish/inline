@@ -4,6 +4,7 @@
 pub mod float;
 pub mod motion;
 pub mod page;
+pub mod slider;
 pub mod toast;
 
 use std::rc::Rc;
@@ -21,6 +22,7 @@ pub use motion::MotionPrefs;
 pub use page::{
     PageFrame, PageHeader, PageTop, ProfileSection, Sheet, SheetGroup, WaitingLine, empty_state,
 };
+pub use slider::Slider;
 pub use toast::{ToastItem, ToastStack};
 
 pub type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;

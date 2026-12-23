@@ -19,8 +19,9 @@ flate2.workspace = true
 [target.'cfg(windows)'.dependencies]
 # The NTFS change journal for the notes index, and job
 # objects so a plugin run can't leave programs behind, GDI+ to flatten marked-up images and a
-# process list to see whether Knock runs.
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_GdiPlus", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_JobObjects", "Win32_System_Threading"] }
+# process list to see whether Knock runs. The registry, a program's own name and
+# memory in use are for PC Inspector.
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_GdiPlus", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Environment", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_JobObjects", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 [dev-dependencies]
 insta.workspace = true

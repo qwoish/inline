@@ -120,6 +120,9 @@ const ICON_ALIGN_RIGHT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" vie
 const ICON_HEAD_NONE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10h12"/></svg>"##;
 const ICON_HEAD_ARROW: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10h12M12 6l4 4-4 4"/></svg>"##;
 const ICON_TRAY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11.5h3.75l1.25 2h4l1.25-2H17v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M10 3.5v6M7.5 7.25 10 9.75l2.5-2.5"/></svg>"##;
+const ICON_SCREEN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="14" height="9.5" rx="1.75"/><path d="M10 13.5v3M7 16.5h6"/></svg>"##;
+const ICON_DROP: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.25c2.7 3 4.6 5.5 4.6 8.2a4.6 4.6 0 0 1-9.2 0c0-2.7 1.9-5.2 4.6-8.2z"/></svg>"##;
+const ICON_GHOST: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.75 16.5V9.25a5.25 5.25 0 0 1 10.5 0v7.25l-1.75-1.4-1.75 1.4L10 15.1l-1.75 1.4-1.75-1.4z"/><path d="M8.25 9.25v.01M11.75 9.25v.01"/></svg>"##;
 const ICON_CAPTION_MIN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" fill="none" stroke="black" stroke-width="1"><path d="M0 5.5h10"/></svg>"##;
 const ICON_CAPTION_MAX: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" fill="none" stroke="black" stroke-width="1"><rect x="0.5" y="0.5" width="9" height="9"/></svg>"##;
 const ICON_CAPTION_RESTORE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" fill="none" stroke="black" stroke-width="1"><rect x="0.5" y="2.5" width="7" height="7"/><path d="M2.5 2.5V0.5h7v7H7.5"/></svg>"##;
@@ -214,6 +217,9 @@ pub const ALIGN_RIGHT: &str = "icons/align-right.svg";
 pub const HEAD_NONE: &str = "icons/head-none.svg";
 pub const HEAD_ARROW: &str = "icons/head-arrow.svg";
 pub const TRAY: &str = "icons/tray.svg";
+pub const SCREEN: &str = "icons/screen.svg";
+pub const DROP: &str = "icons/drop.svg";
+pub const GHOST: &str = "icons/ghost.svg";
 
 pub struct InlineAssets;
 
@@ -304,6 +310,9 @@ impl AssetSource for InlineAssets {
             HEAD_NONE => Some(ICON_HEAD_NONE),
             HEAD_ARROW => Some(ICON_HEAD_ARROW),
             TRAY => Some(ICON_TRAY),
+            SCREEN => Some(ICON_SCREEN),
+            DROP => Some(ICON_DROP),
+            GHOST => Some(ICON_GHOST),
             CAPTION_MIN => Some(ICON_CAPTION_MIN),
             CAPTION_MAX => Some(ICON_CAPTION_MAX),
             CAPTION_RESTORE => Some(ICON_CAPTION_RESTORE),
