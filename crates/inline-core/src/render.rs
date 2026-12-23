@@ -232,7 +232,7 @@ fn reference_lines(refs: &[&Item], profile: &str) -> Vec<String> {
     if named.is_empty() {
         return out;
     }
-    out.push("- By name only, just as good:".into());
+    out.push("- More in the library, by name:".into());
     let skip = named.len().saturating_sub(NAMED_CAP);
     out.extend(named[skip..].iter().map(|i| {
         let r = refs[*i];
