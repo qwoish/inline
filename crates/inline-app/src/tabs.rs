@@ -18,6 +18,8 @@ pub enum ProfileView {
     Guide,
     References,
     Workflows,
+    /// The boards that belong to it.
+    Boards,
     /// What agents read.
     Agent,
 }
@@ -51,6 +53,8 @@ pub enum Address {
     Request(String),
     /// What happened, what was deleted and what was declined.
     History,
+    /// Words you keep for prompting.
+    Spellbook,
     Tools,
     Tool(String),
     /// A plugin with its own screen.
@@ -70,6 +74,7 @@ pub enum Kind {
     Projects,
     Tools,
     History,
+    Spellbook,
     Settings,
 }
 
@@ -85,6 +90,7 @@ impl Kind {
             Kind::Projects => "Projects",
             Kind::Tools => "Plugins",
             Kind::History => "History",
+            Kind::Spellbook => "Spellbook",
             Kind::Settings => "Settings",
         }
     }
@@ -102,6 +108,7 @@ impl Address {
             Address::Projects | Address::Project(..) => Kind::Projects,
             Address::Tools | Address::Tool(_) | Address::Plugin(_) => Kind::Tools,
             Address::History => Kind::History,
+            Address::Spellbook => Kind::Spellbook,
             Address::Settings => Kind::Settings,
         }
     }
@@ -120,6 +127,8 @@ impl Address {
             | Address::Board(_)
             | Address::Tools
             | Address::History
+            | Address::Note(_)
+            | Address::Spellbook
             | Address::Tool(_)
             | Address::Plugin(_) => Some(self.to_string()),
             _ => None,
@@ -158,6 +167,7 @@ impl Address {
                 match view {
                     "references" => ProfileView::References,
                     "workflows" => ProfileView::Workflows,
+                    "boards" => ProfileView::Boards,
                     "agent" => ProfileView::Agent,
                     _ => ProfileView::Guide,
                 },
@@ -170,6 +180,7 @@ impl Address {
             "tool" => Address::Tool(named()?),
             "plugin" => Address::Plugin(named()?),
             "history" => Address::History,
+            "spellbook" => Address::Spellbook,
             "settings" => Address::Settings,
             _ => return None,
         })
@@ -195,6 +206,7 @@ impl fmt::Display for Address {
                     ProfileView::Guide => Ok(()),
                     ProfileView::References => write!(f, ":references"),
                     ProfileView::Workflows => write!(f, ":workflows"),
+                    ProfileView::Boards => write!(f, ":boards"),
                     ProfileView::Agent => write!(f, ":agent"),
                 }
             }
@@ -208,6 +220,7 @@ impl fmt::Display for Address {
             Address::Tool(id) => write!(f, "tool:{id}"),
             Address::Plugin(id) => write!(f, "plugin:{id}"),
             Address::History => write!(f, "history"),
+            Address::Spellbook => write!(f, "spellbook"),
             Address::Settings => write!(f, "settings"),
         }
     }

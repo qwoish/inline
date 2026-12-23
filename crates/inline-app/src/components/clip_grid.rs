@@ -15,6 +15,7 @@ use crate::components::things::grid;
 use crate::components::{
     ActionMenu, Button, ButtonKind, IndexHandler, MenuItem, float_panel, keyboard_target, motion,
 };
+use crate::drag_out::{DragsOut, Files};
 use crate::theme::{self, Palette, TextStyled};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -52,6 +53,8 @@ pub struct ClipTile {
     pub when: String,
     pub day: SharedString,
     pub picked: bool,
+    /// What a file dragged out of here is called.
+    pub title: String,
 }
 
 pub type ClipHandler = Rc<dyn Fn(&ClipAction, &mut Window, &mut App)>;
@@ -103,9 +106,17 @@ impl RenderOnce for ClipGrid {
                 .on_click(move |_, w, cx| on(&ClipAction::Older, w, cx))
         });
         let mut days: Vec<(SharedString, Vec<AnyElement>)> = Vec::new();
+        // Dragged out, a picked one takes the others along.
+        let picked: Rc<Files> = Rc::new(
+            self.tiles
+                .iter()
+                .filter(|t| t.picked)
+                .map(|t| (t.path.clone(), t.title.clone()))
+                .collect(),
+        );
         for t in self.tiles {
             let day = t.day.clone();
-            let cell = tile(t, self.selecting, &self.on, pal, window, cx);
+            let cell = tile(t, &picked, self.selecting, &self.on, pal, window, cx);
             match days.last_mut() {
                 Some((d, cells)) if *d == day => cells.push(cell),
                 _ => days.push((day, vec![cell])),
@@ -138,6 +149,7 @@ impl RenderOnce for ClipGrid {
 
 fn tile(
     t: ClipTile,
+    all_picked: &Rc<Files>,
     selecting: bool,
     on: &ClipHandler,
     pal: Palette,
@@ -206,34 +218,17 @@ fn tile(
                 cx,
             ))
     });
-    // A tick when it's picked, and with Select on a ring to tick on the others.
-    let tick = selecting.then(|| {
-        div()
-            .absolute()
-            .top(theme::r(9.0))
-            .right(theme::r(9.0))
-            .size(theme::r(24.0))
-            .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .map(|el| {
-                if t.picked {
-                    el.bg(pal.accent).child(
-                        svg()
-                            .path(assets::CHECK)
-                            .size(theme::r(13.0))
-                            .text_color(pal.on_accent),
-                    )
-                } else {
-                    el.opacity(0.6 + 0.4 * h)
-                        .bg(theme::over_photo())
-                        .border(theme::r(1.5))
-                        .border_color(light.opacity(0.85))
-                }
-            })
-    });
+    let tick = selecting
+        .then(|| pick_tick(t.picked, pal).opacity(if t.picked { 1.0 } else { 0.6 + 0.4 * h }));
+    let alone = (t.path.clone(), t.title.clone());
+    let along = t.picked.then(|| all_picked.clone());
     keyboard_target(div().id(id), pal, window)
+        .drags_out(move || {
+            along
+                .as_deref()
+                .cloned()
+                .unwrap_or_else(|| vec![alone.clone()])
+        })
         .relative()
         .w_full()
         .h(theme::r(TILE_PX))
@@ -285,6 +280,50 @@ fn tile(
         .into_any_element()
 }
 
+/// Picks one more or lets it go; with Shift, everything between it and the last one picked.
+pub fn pick(all: &[String], picked: &mut Vec<String>, name: &str, upto: bool) {
+    let at = |n: &str| all.iter().position(|a| a == n);
+    let from = picked.last().and_then(|l| at(l)).filter(|_| upto);
+    if let (Some(from), Some(to)) = (from, at(name)) {
+        for n in &all[from.min(to)..=from.max(to)] {
+            if !picked.contains(n) {
+                picked.push(n.clone());
+            }
+        }
+    } else if picked.iter().any(|p| p == name) {
+        picked.retain(|p| p != name);
+    } else {
+        picked.push(name.to_string());
+    }
+}
+
+/// In a picture's corner while picking: a tick when it's picked, else a ring to tick.
+pub fn pick_tick(picked: bool, pal: Palette) -> gpui::Div {
+    div()
+        .absolute()
+        .top(theme::r(9.0))
+        .right(theme::r(9.0))
+        .size(theme::r(24.0))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .map(|el| {
+            if picked {
+                el.bg(pal.accent).child(
+                    svg()
+                        .path(assets::CHECK)
+                        .size(theme::r(13.0))
+                        .text_color(pal.on_accent),
+                )
+            } else {
+                el.bg(theme::over_photo())
+                    .border(theme::r(1.5))
+                    .border_color(theme::on_picture().opacity(0.85))
+            }
+        })
+}
+
 /// The boards or profiles to choose from, over the button that asked.
 pub fn clip_menu(
     items: Vec<MenuItem>,
@@ -312,6 +351,13 @@ pub fn clip_menu(
 pub struct ClipBar {
     pub palette: Palette,
     pub picked: usize,
+    /// What it says while nothing is picked.
+    pub hint: &'static str,
+    /// What's picked can go on a board.
+    pub board: bool,
+    /// The words on the button that puts it in a profile, when it can go in one.
+    pub keep: Option<&'static str>,
+    pub remove: &'static str,
     /// The boards or profiles to choose from, and which button it belongs to.
     pub menu: Option<(ClipAction, Vec<MenuItem>)>,
     pub on: ClipHandler,
@@ -351,32 +397,36 @@ impl RenderOnce for ClipBar {
                     .mr(theme::s12())
                     .whitespace_nowrap()
                     .child(SharedString::from(match self.picked {
-                        0 => "Click the pictures you want".to_string(),
+                        0 => self.hint.to_string(),
                         n => format!("{n} picked"),
                     })),
             )
             .when(self.picked > 0, |el| {
-                el.child(button(
-                    "clip-board",
-                    "Add to board",
-                    ButtonKind::Main,
-                    ClipAction::Boards,
-                ))
+                el.when(self.board, |el| {
+                    el.child(button(
+                        "clip-board",
+                        "Add to board",
+                        ButtonKind::Main,
+                        ClipAction::Boards,
+                    ))
+                })
                 .child(button(
                     "clip-copy",
                     "Copy",
                     ButtonKind::Default,
                     ClipAction::Copy,
                 ))
-                .child(button(
-                    "clip-reference",
-                    "Keep as reference",
-                    ButtonKind::Default,
-                    ClipAction::References,
-                ))
+                .when_some(self.keep, |el, words| {
+                    el.child(button(
+                        "clip-reference",
+                        words,
+                        ButtonKind::Default,
+                        ClipAction::References,
+                    ))
+                })
                 .child(button(
                     "clip-remove",
-                    "Delete",
+                    self.remove,
                     ButtonKind::Quiet,
                     ClipAction::Remove,
                 ))

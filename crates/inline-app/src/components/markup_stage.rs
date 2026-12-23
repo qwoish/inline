@@ -136,6 +136,40 @@ pub fn marks_over(path: &std::path::Path, fit: Fit) -> Option<AnyElement> {
     )
 }
 
+/// The same over a box that shows only this part of the picture, and is filled by it.
+pub fn marks_over_part(
+    path: &std::path::Path,
+    part: Option<inline_core::Crop>,
+) -> Option<AnyElement> {
+    let Some([x, y, w, h]) = part else {
+        return marks_over(path, Fit::Cover);
+    };
+    let m = crate::marks::of(path)?;
+    Some(
+        canvas(
+            |_, _, _| (),
+            move |b, _, window, cx| {
+                let (iw, ih) = (m.size.0.max(1) as f32, m.size.1.max(1) as f32);
+                let (bw, bh) = (f32::from(b.size.width), f32::from(b.size.height));
+                let (pw, ph) = ((w * iw).max(1.0), (h * ih).max(1.0));
+                let s = (bw / pw).max(bh / ph);
+                let origin = point(
+                    b.origin.x + px((bw - pw * s) / 2.0 - x * iw * s),
+                    b.origin.y + px((bh - ph * s) / 2.0 - y * ih * s),
+                );
+                window.with_content_mask(Some(ContentMask { bounds: b }), |window| {
+                    paint_marks(&m.marks, origin, s, window, cx);
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .into_any_element(),
+    )
+}
+
 /// Paints marks measured in a picture's pixels, its top left at `origin`, `s` screen pixels
 /// to one of its own. Text is one line for each line the words have.
 pub fn paint_marks(

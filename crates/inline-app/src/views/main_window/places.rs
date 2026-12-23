@@ -21,6 +21,8 @@ pub(super) enum Named {
     Profile(String),
     Project(String),
     Recording(PathBuf),
+    /// A category of the sidebar, by its key.
+    Category(String),
 }
 
 pub(super) struct Renaming {
@@ -41,7 +43,15 @@ impl MainWindow {
         if *a != Address::Home
             && let Some(key) = a.place_key()
         {
-            picks.push(MenuPick::Bookmark(!self.settings.bookmarked(&key)));
+            // A note is pinned instead.
+            if !matches!(a, Address::Note(_)) {
+                picks.push(MenuPick::Bookmark(!self.settings.bookmarked(&key)));
+            }
+            picks.push(MenuPick::PutInCategory);
+        }
+
+        if matches!(a, Address::Profile(..) | Address::Project(..)) {
+            picks.push(MenuPick::NewBoard);
         }
         match a {
             Address::Note(id) => {
@@ -91,6 +101,9 @@ impl MainWindow {
     ) {
         match (a, pick) {
             (_, MenuPick::Bookmark(on)) => self.set_bookmark(a, on, cx),
+            (Address::Profile(..) | Address::Project(..), MenuPick::NewBoard) => {
+                self.new_board_for(a.place_key(), window, cx)
+            }
             (Address::Note(id), MenuPick::Pin(on)) => {
                 let r = self.vault.pin_note(&format!("id:{id}"), on);
                 self.saved(r, cx);
@@ -204,6 +217,7 @@ impl MainWindow {
                 .map(|n| n.title()),
             Named::Profile(n) => Some(self.vault.profile_title(n)),
             Named::Project(n) => self.vault.project(n).ok().map(|p| p.title()),
+            Named::Category(key) => self.settings.own_head(key).map(|h| h.name.clone()),
             Named::Recording(p) => p.file_stem().map(|s| s.to_string_lossy().into_owned()),
         };
         let Some(title) = title else { return };
@@ -254,6 +268,10 @@ impl MainWindow {
                     }
                     Err(e) => self.push_toast(e.to_string(), None, None, cx),
                 }
+                return;
+            }
+            Named::Category(key) => {
+                self.name_category(key, &name);
                 return;
             }
             Named::Recording(file) => {

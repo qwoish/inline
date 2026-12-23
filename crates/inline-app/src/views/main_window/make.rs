@@ -58,6 +58,7 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         self.make.open = false;
+        self.shell.own.adding_to = None;
         let name = name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
         match (what, name) {
             (Make::Note, None) => self.new_note(None, window, cx),
@@ -136,12 +137,9 @@ impl MainWindow {
         match self.vault.new_profile(&name, &when, Some(title), &[]) {
             Ok(_) => {
                 self.reload_from_vault(cx);
-                self.go_to(
-                    &Address::Profile(name, ProfileView::Guide),
-                    How::Here,
-                    window,
-                    cx,
-                );
+                let at = Address::Profile(name, ProfileView::Guide);
+                self.go_to(&at, How::Here, window, cx);
+                self.made_for_category(&at, cx);
             }
             Err(e) => self.push_toast(e.to_string(), None, None, cx),
         }

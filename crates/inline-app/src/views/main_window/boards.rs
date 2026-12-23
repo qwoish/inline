@@ -14,6 +14,7 @@ use inline_core::{BoardSummary, NodeKind, Target, Thing, Vault};
 use super::places::Named;
 use super::shell::MenuPick;
 use super::{ActivePage, MainWindow};
+use crate::components::board;
 use crate::components::things::{Thing as Tile, ThingCard, grid};
 use crate::components::{
     BoardEvent, BoardView, Button, ButtonKind, How, Mini, PageHeader, Viewer, empty_state,
@@ -67,6 +68,16 @@ pub(super) struct BoardsUi {
     page_bounds: Option<gpui::Bounds<gpui::Pixels>>,
 }
 
+/// Two boards to a row, big enough to see what's on them; one in a narrow window.
+fn board_tile_px(width: f32) -> f32 {
+    let cols = if width >= 2.0 * BOARD_MIN_PX + theme::PAPER_GAP_PX {
+        2.0
+    } else {
+        1.0
+    };
+    (width - theme::PAPER_GAP_PX * (cols - 1.0)) / cols
+}
+
 impl MainWindow {
     pub(super) fn refresh_board_list(&mut self) {
         self.boards.list = self.vault.boards();
@@ -88,20 +99,31 @@ impl MainWindow {
     fn refresh_home_boards(&mut self, cx: &mut Context<Self>) {
         let shown = match self.active_page {
             ActivePage::Home => ON_HOME,
-            // The Boards page shows them all.
-            ActivePage::Boards => usize::MAX,
+            // The Boards page shows them all, and a profile's Boards some of them.
+            ActivePage::Boards | ActivePage::ProfileBoards => usize::MAX,
             _ => return,
         };
         if self.boards.home_busy {
             return;
         }
-        let wanted: Vec<BoardSummary> = self.boards.list.iter().take(shown).cloned().collect();
-        let fresh = wanted.len() == self.boards.home.len()
-            && wanted
-                .iter()
-                .zip(&self.boards.home)
-                .all(|(b, h)| h.slug == b.slug && h.stamp == b.modified && h.title == b.title);
-        if fresh {
+        let place = format!("profile:{}", self.page.profile_name);
+        let mine = |b: &&BoardSummary| {
+            self.active_page != ActivePage::ProfileBoards || b.about.as_ref() == Some(&place)
+        };
+        let is = |b: &BoardSummary, h: &HomeBoard| {
+            h.slug == b.slug && h.stamp == b.modified && h.title == b.title
+        };
+        // Only the ones that changed since they were drawn last.
+        let wanted: Vec<BoardSummary> = self
+            .boards
+            .list
+            .iter()
+            .filter(mine)
+            .take(shown)
+            .filter(|b| !self.boards.home.iter().any(|h| is(b, h)))
+            .cloned()
+            .collect();
+        if wanted.is_empty() {
             return;
         }
         self.boards.home_busy = true;
@@ -116,7 +138,11 @@ impl MainWindow {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.boards.home = home;
+                let there = &this.boards.list;
+                this.boards.home.retain(|h| {
+                    there.iter().any(|b| b.slug == h.slug) && !home.iter().any(|n| n.slug == h.slug)
+                });
+                this.boards.home.extend(home);
                 this.boards.home_busy = false;
                 cx.notify();
             });
@@ -249,7 +275,21 @@ impl MainWindow {
 
     /// A new board, opened with its name ready to type over.
     pub(super) fn new_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.vault.new_board("New board", None, None) {
+        self.new_board_for(None, window, cx)
+    }
+
+    /// The same, as one more of a profile's or a project's (`profile:ui`).
+    pub(super) fn new_board_for(
+        &mut self,
+        place: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let made = match &place {
+            Some(p) => self.vault.new_board_beside("New board", p),
+            None => self.vault.new_board("New board", None, None),
+        };
+        match made {
             Ok(b) => {
                 self.refresh_board_list();
                 self.go_to(&Address::Board(b.slug.clone()), How::Here, window, cx);
@@ -340,13 +380,69 @@ impl MainWindow {
             }
             BoardEvent::CopyId(id) => self.copy_id(&id, cx),
             BoardEvent::Copy(files) => self.copy_from_board(files, cx),
+            BoardEvent::CopyWords(words) => {
+                if self.clipboard_allowed {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(words));
+                    board::copied_at(platform::clipboard_sequence());
+                }
+                self.push_toast("Copied.".into(), None, None, cx);
+            }
+            BoardEvent::CopyDrawn(n) => self.copy_drawn(n, cx),
+            BoardEvent::Paste => {
+                self.paste_on_board(window, cx);
+            }
             BoardEvent::Say(s) => self.push_toast(s, None, None, cx),
             BoardEvent::Refocus => self.focus_handle.focus(window),
         }
     }
 
+    /// Draws what's selected on the board in front as one picture, in the background, and
+    /// puts it on the clipboard.
+    fn copy_drawn(&mut self, n: usize, cx: &mut Context<Self>) {
+        let sheet = self
+            .front_board()
+            .and_then(|b| b.update(cx, |b, _| b.take_sheet()));
+        let Some(sheet) = sheet else {
+            return;
+        };
+        // A test run draws it all the same, and leaves it in a file when it's told to.
+        let allowed = self.clipboard_allowed;
+        let test = std::env::var_os("INLINE_COPY_TO");
+        let done = cx.background_spawn(async move {
+            let d = board::draw_sheet(sheet)?;
+            let png = d.png().ok_or("Couldn't make the picture.")?;
+            if let Some(to) = test {
+                std::fs::write(to, &png).map_err(|e| e.to_string())?;
+            }
+            if allowed {
+                crate::clipboard::copy_picture(&png, d.width, d.height, &d.rgb)?;
+                return Ok::<_, String>(Some(platform::clipboard_sequence()));
+            }
+            Ok(None)
+        });
+        cx.spawn(async move |this, cx| {
+            let done = done.await;
+            let _ = this.update(cx, |this, cx| {
+                let said = match done {
+                    Ok(at) => {
+                        if let Some(at) = at {
+                            board::copied_at(at);
+                        }
+                        match n {
+                            1 => "Copied.".to_string(),
+                            n => format!("Copied {n} things as one picture."),
+                        }
+                    }
+                    Err(e) => e,
+                };
+                this.push_toast(said, None, None, cx);
+            });
+        })
+        .detach();
+    }
+
     /// One picture is copied as you see it, with its marks; several, and videos, as files.
-    fn copy_from_board(&mut self, files: Vec<PathBuf>, cx: &mut Context<Self>) {
+    pub(super) fn copy_from_board(&mut self, files: Vec<PathBuf>, cx: &mut Context<Self>) {
         if !self.clipboard_allowed {
             return;
         }
@@ -364,6 +460,7 @@ impl MainWindow {
                         Ok(bytes) => {
                             let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes);
                             cx.write_to_clipboard(gpui::ClipboardItem::new_image(&image));
+                            board::copied_at(platform::clipboard_sequence());
                             "Copied, with its marks.".into()
                         }
                         Err(e) => e.to_string(),
@@ -381,7 +478,10 @@ impl MainWindow {
         let done = cx.background_spawn(async move { crate::clipboard::copy_files(&files) });
         cx.spawn(async move |this, cx| {
             let said = done.await.err().unwrap_or(said);
-            let _ = this.update(cx, |this, cx| this.push_toast(said, None, None, cx));
+            let _ = this.update(cx, |this, cx| {
+                board::copied_at(platform::clipboard_sequence());
+                this.push_toast(said, None, None, cx);
+            });
         })
         .detach();
     }
@@ -400,32 +500,11 @@ impl MainWindow {
             .iter()
             .map(|h| (h.slug.as_str(), h))
             .collect();
-        // Two to a row, big enough to see what's on them; one in a narrow window.
         let width = guide_width(window);
-        let cols = if width >= 2.0 * BOARD_MIN_PX + theme::PAPER_GAP_PX {
-            2.0
-        } else {
-            1.0
-        };
-        let tile_px = (width - theme::PAPER_GAP_PX * (cols - 1.0)) / cols;
+        let tile_px = board_tile_px(width);
         let tile = |b: &BoardSummary, cx: &mut Context<Self>| {
-            let (minis, aspect) = drawn
-                .get(b.slug.as_str())
-                .map_or((Vec::new(), 1.6), |h| (h.minis.clone(), h.aspect));
-            ThingCard::new(
-                pal,
-                format!("boards-{}", b.slug),
-                Address::Board(b.slug.clone()),
-                Tile::Board {
-                    title: b.title.clone(),
-                    minis,
-                    aspect,
-                },
-            )
-            .board_px(tile_px)
-            .on_go(self.go_handler(cx))
-            .on_menu(self.go_menu_handler(cx))
-            .into_any_element()
+            let drawn = drawn.get(b.slug.as_str()).copied();
+            self.board_tile(b, drawn, tile_px, cx)
         };
         let own: Vec<AnyElement> = self
             .boards
@@ -468,6 +547,135 @@ impl MainWindow {
             ));
         }
         parts
+    }
+
+    /// The boards changed last that are drawn already.
+    pub(super) fn home_boards(&self) -> Vec<&HomeBoard> {
+        let drawn = |b: &BoardSummary| self.boards.home.iter().find(|h| h.slug == b.slug);
+        let last = self.boards.list.iter().take(ON_HOME);
+        last.filter_map(drawn).collect()
+    }
+
+    /// A board drawn small, to open.
+    fn board_tile(
+        &self,
+        b: &BoardSummary,
+        drawn: Option<&HomeBoard>,
+        tile_px: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (minis, aspect) = drawn.map_or((Vec::new(), 1.6), |h| (h.minis.clone(), h.aspect));
+        ThingCard::new(
+            self.theme_mode.palette(),
+            format!("boards-{}", b.slug),
+            Address::Board(b.slug.clone()),
+            Tile::Board {
+                title: b.title.clone(),
+                minis,
+                aspect,
+            },
+        )
+        .board_px(tile_px)
+        .on_go(self.go_handler(cx))
+        .on_menu(self.go_menu_handler(cx))
+        .into_any_element()
+    }
+
+    /// A profile's Boards: the one its references are on, and the ones you made beside it.
+    pub(super) fn open_profile_boards(&mut self, cx: &mut Context<Self>) {
+        self.active_page = ActivePage::ProfileBoards;
+        self.review_mode = false;
+        self.search_open = false;
+        self.inbox_open = false;
+        self.profile_add_open = false;
+        self.copied = false;
+        self.gallery.selected_id = None;
+        self.scroll_handle.set_offset(gpui::Point::default());
+        cx.notify();
+    }
+
+    pub(super) fn render_profile_boards(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let pal = self.theme_mode.palette();
+        let about = format!("profile:{}", self.page.profile_name);
+        let mut mine: Vec<&BoardSummary> = self
+            .boards
+            .list
+            .iter()
+            .filter(|b| b.about.as_deref() == Some(about.as_str()))
+            .collect();
+        mine.sort_by_key(|b| b.beside);
+        let new = |id: &'static str, kind, cx: &mut Context<Self>| {
+            let about = about.clone();
+            Button::new(id, "New board", pal)
+                .kind(kind)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.keyboard_focus = false;
+                    this.new_board_for(Some(about.clone()), window, cx)
+                }))
+        };
+        let n = self.page.photos.len();
+        // Its own board is made the first time it's opened, with every reference on it.
+        let place = self.page.profile_name.clone();
+        let lay_out = (n > 0 && !mine.iter().any(|b| b.is_place_board(&about))).then(|| {
+            let says = match n {
+                1 => "Put its reference on a board".to_string(),
+                n => format!("Put all {n} references on a board"),
+            };
+            Button::new("profile-boards-all", says, pal).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    this.keyboard_focus = false;
+                    match this.vault.place_board(&Target::Profile(place.clone())) {
+                        Ok(b) => {
+                            this.refresh_board_list();
+                            this.go_to(&Address::Board(b.slug), How::Here, window, cx);
+                        }
+                        Err(e) => this.push_toast(e.to_string(), None, None, cx),
+                    }
+                },
+            ))
+        });
+        if mine.is_empty() {
+            return vec![
+                empty_state(
+                    format!(
+                        "No boards in {} yet. One holds its pictures, notes and drawings together.",
+                        self.page.title
+                    ),
+                    pal,
+                ),
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap(theme::s8())
+                    .child(new("profile-boards-new", ButtonKind::Main, cx))
+                    .children(lay_out)
+                    .into_any_element(),
+            ];
+        }
+        let width = guide_width(window);
+        let tile_px = board_tile_px(width);
+        let tiles: Vec<AnyElement> = mine
+            .into_iter()
+            .map(|b| {
+                let drawn = self.boards.home.iter().find(|h| h.slug == b.slug);
+                self.board_tile(b, drawn, tile_px, cx)
+            })
+            .collect();
+        vec![
+            div()
+                .flex()
+                .justify_end()
+                .gap(theme::s8())
+                .children(lay_out)
+                .child(new("profile-boards-new", ButtonKind::Default, cx))
+                .into_any_element(),
+            grid(tiles, tile_px - 1.0, width, theme::PAPER_GAP_PX, false).into_any_element(),
+        ]
     }
 
     /// The board in front, or the page that points at the list.
@@ -672,6 +880,25 @@ impl MainWindow {
         }
     }
 
+    /// Opens Drawings on a picture that was put there, with the pen in your hand.
+    pub(super) fn draw_on(
+        &mut self,
+        on: inline_core::Result<(String, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match on {
+            Ok((slug, node)) => {
+                self.reload_from_vault(cx);
+                self.go_to(&Address::Board(slug.clone()), How::Here, window, cx);
+                if let Some((e, _)) = self.boards.open.get(&slug) {
+                    e.update(cx, |b, cx| b.draw_on(node, cx));
+                }
+            }
+            Err(e) => self.push_toast(e.to_string(), None, None, cx),
+        }
+    }
+
     /// What each preview says under it, to every open board.
     pub(super) fn boards_preview_words(
         &mut self,
@@ -833,7 +1060,15 @@ impl MainWindow {
         let Some(board) = self.front_board() else {
             return false;
         };
-        if !self.clipboard_allowed || board.read(cx).is_writing() {
+        if board.read(cx).is_writing() {
+            return false;
+        }
+        // Copied on a board, here or on another: the things themselves.
+        if board::has_copied(platform::clipboard_sequence()) {
+            board.update(cx, |b, cx| b.paste_copied(window, cx));
+            return true;
+        }
+        if !self.clipboard_allowed {
             return false;
         }
         cx.spawn_in(window, async move |this, cx| {

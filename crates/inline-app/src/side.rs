@@ -11,6 +11,9 @@ pub const PROJECTS: &str = "#projects";
 pub const PROFILES: &str = "#profiles";
 pub const LIBRARY: &str = "#library";
 
+/// What the headings you make yourself start with: `#own:1`.
+pub const OWN: &str = "#own:";
+
 pub fn is_heading(key: &str) -> bool {
     key.starts_with('#')
 }
@@ -117,6 +120,31 @@ pub fn moved(order: &[String], key: &str, target: &str, after: bool) -> Vec<Stri
     }
     out.splice(to..to, block);
     out
+}
+
+/// Puts `key`, with what goes with it, last under a heading.
+pub fn put_under(order: &[String], key: &str, head: &str) -> Vec<String> {
+    let mut out = order.to_vec();
+    let Some(from) = out.iter().position(|k| k == key) else {
+        return out;
+    };
+    let block: Vec<String> = out.drain(from..from + block_len(order, from)).collect();
+    match out.iter().position(|k| k == head) {
+        Some(h) => {
+            let to = h + block_len(&out, h);
+            out.splice(to..to, block);
+            out
+        }
+        None => order.to_vec(),
+    }
+}
+
+/// A heading's own rows, without the heading.
+pub fn under<'a>(order: &'a [String], head: &str) -> &'a [String] {
+    match order.iter().position(|k| k == head) {
+        Some(at) => &order[at + 1..at + block_len(order, at)],
+        None => &[],
+    }
 }
 
 /// A row to draw.
@@ -236,6 +264,21 @@ mod tests {
         );
         assert_eq!(moved(&o, "saved", "saved", true), o);
         assert_eq!(moved(&o, "nothing", "saved", true), o);
+    }
+
+    #[test]
+    fn a_category_of_your_own_takes_things_from_anywhere() {
+        let o = keys("home #own:1 board:a #profiles profile:g profile:g/r #library notes");
+        assert_eq!(
+            put_under(&o, "notes", "#own:1"),
+            keys("home #own:1 board:a notes #profiles profile:g profile:g/r #library")
+        );
+        // A profile brings the ones inside it.
+        let all = put_under(&o, "profile:g", "#own:1");
+        assert_eq!(under(&all, "#own:1"), keys("board:a profile:g profile:g/r"));
+        assert_eq!(put_under(&o, "notes", "#own:9"), o);
+        assert_eq!(put_under(&o, "gone", "#own:1"), o);
+        assert!(under(&o, "#own:9").is_empty());
     }
 
     #[test]

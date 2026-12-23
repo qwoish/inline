@@ -6,6 +6,7 @@
 mod clipboard;
 mod components;
 mod design_rules;
+mod drag_out;
 mod first_party;
 mod hotkey_tray;
 mod keys;
@@ -30,6 +31,7 @@ mod thumbs;
 mod tier2;
 mod views;
 mod watcher;
+mod whats_new;
 mod window_keys;
 
 pub(crate) use inline_ui::{assets, theme};
@@ -838,10 +840,12 @@ fn main() {
                     }
                     AppEvent::NoticeAnswered(said) => {
                         let answer = notices::Answer::read(&said);
-                        if answer == notices::Answer::Look {
+                        if matches!(answer, notices::Answer::Look | notices::Answer::Open(_)) {
                             place.show();
                         }
-                        on_main(main_window, cx, |m, _, cx| m.notice_answered(answer, cx));
+                        on_main(main_window, cx, |m, window, cx| {
+                            m.notice_answered(answer, window, cx)
+                        });
                     }
                     AppEvent::ActivityChanged => {
                         on_main(main_window, cx, |m, _, cx| m.activity_changed(cx));

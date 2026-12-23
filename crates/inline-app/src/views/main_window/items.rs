@@ -48,6 +48,9 @@ impl MainWindow {
             picks.extend([MenuPick::CopyPicture, MenuPick::ShowInFolder]);
         }
         // A recording is a file, with nothing here to put on a board.
+        if !clip && !picks.is_empty() {
+            picks.push(MenuPick::DrawOn);
+        }
         if !clip {
             picks.insert(picks.len().min(1), MenuPick::OnBoard);
         }

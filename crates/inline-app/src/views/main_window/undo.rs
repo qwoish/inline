@@ -102,6 +102,17 @@ impl MainWindow {
         } else {
             self.next_redo(cx)
         };
+        // Hiding a row or removing a category is only in the settings, not in the log.
+        if back
+            && let Some(op) = self
+                .shell
+                .own
+                .newer_step(next.as_ref().map(|n| n.op.as_str()))
+        {
+            self.toasts
+                .retain(|t| t.undo_op.as_deref() != Some(op.as_str()));
+            return self.unhide_picked(&op, cx) || self.unhide_box(&op, cx);
+        }
         match next {
             Some(next) => self.take_back(&next.op, Some((next.said, back)), window, cx),
             None => {

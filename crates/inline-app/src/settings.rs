@@ -80,6 +80,13 @@ pub struct KeptPlace {
     pub maximized: bool,
 }
 
+/// A category you made in the sidebar: its key there (`#own:1`) and its name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnHead {
+    pub key: String,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -122,6 +129,12 @@ pub struct AppSettings {
     pub sidebar_order: Vec<String>,
     /// What you've hidden from the sidebar, by key.
     pub sidebar_hidden: Vec<String>,
+    /// The categories you made in the sidebar.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sidebar_own: Vec<OwnHead>,
+    /// Boards, notes and plugins you put in the sidebar, by key.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sidebar_added: Vec<String>,
     /// Bookmarked places, by key (`profile:ui`, `messages`, `plugin:recorder`): they lead
     /// their group in the sidebar and stay when it's folded.
     pub bookmarks: Vec<String>,
@@ -165,6 +178,12 @@ pub struct AppSettings {
     pub tour_seen: bool,
     /// The folder Inline looks in for a newer version (`latest.json`). Unset: no updates.
     pub update_folder: Option<String>,
+    /// A copy of the vault every week, in a folder you picked, and when the last one was made.
+    pub weekly_copy: bool,
+    pub weekly_folder: Option<String>,
+    pub weekly_copied: u64,
+    /// The version that ran last, to say once what a newer one brings.
+    pub version_seen: String,
     /// When Inline last looked there, in seconds since 1970, so it looks once a day.
     pub update_checked: u64,
 }
@@ -193,6 +212,8 @@ impl Default for AppSettings {
             sidebar_folded: Vec::new(),
             sidebar_order: Vec::new(),
             sidebar_hidden: Vec::new(),
+            sidebar_own: Vec::new(),
+            sidebar_added: Vec::new(),
             boxes_hidden: Default::default(),
             bookmarks: Vec::new(),
             list_px: crate::theme::LIST_PX,
@@ -214,6 +235,10 @@ impl Default for AppSettings {
             motion: Motion::FollowWindows,
             tour_seen: true,
             update_folder: None,
+            weekly_copy: false,
+            weekly_folder: None,
+            weekly_copied: 0,
+            version_seen: String::new(),
             update_checked: 0,
         }
     }
@@ -362,6 +387,7 @@ impl AppSettings {
         s.theme_night = s.theme_night.filter(|t| !t.trim().is_empty());
         s.theme_day = s.theme_day.filter(|t| !t.trim().is_empty());
         s.update_folder = s.update_folder.filter(|t| !t.trim().is_empty());
+        s.weekly_folder = s.weekly_folder.filter(|t| !t.trim().is_empty());
         s.keep_days = s.keep_days.min(3650);
         s.earlier_after_hours = s.earlier_after_hours.clamp(1, 24 * 7);
         if !s.reopen_tabs {
@@ -389,6 +415,8 @@ impl AppSettings {
         kept.sidebar_folded = self.sidebar_folded.clone();
         kept.sidebar_order = self.sidebar_order.clone();
         kept.sidebar_hidden = self.sidebar_hidden.clone();
+        kept.sidebar_own = self.sidebar_own.clone();
+        kept.sidebar_added = self.sidebar_added.clone();
         kept.bookmarks = self.bookmarks.clone();
         kept.tools_pinned = self.tools_pinned.clone();
         kept.list_px = self.list_px;
@@ -409,6 +437,41 @@ impl AppSettings {
 
     pub fn hidden(&self, key: &str) -> bool {
         self.sidebar_hidden.iter().any(|k| k == key)
+    }
+
+    /// A category you made in the sidebar, by its key.
+    pub fn own_head(&self, key: &str) -> Option<&OwnHead> {
+        self.sidebar_own.iter().find(|h| h.key == key)
+    }
+
+    /// Makes a category with this name and says what its key is.
+    pub fn add_own_head(&mut self, name: &str) -> String {
+        let key = (1..)
+            .map(|n| format!("{}{n}", crate::side::OWN))
+            .find(|k| self.own_head(k).is_none() && !self.sidebar_order.contains(k))
+            .unwrap_or_default();
+        self.sidebar_own.push(OwnHead {
+            key: key.clone(),
+            name: name.to_string(),
+        });
+        key
+    }
+
+    /// Takes a category away. What was in it goes back to where it came from, and what was
+    /// only in the sidebar for it leaves the sidebar.
+    pub fn remove_own_head(&mut self, key: &str) {
+        let rows = crate::side::under(&self.sidebar_order, key).to_vec();
+        self.sidebar_order.retain(|k| k != key && !rows.contains(k));
+        self.sidebar_added.retain(|k| !rows.contains(k));
+        self.sidebar_own.retain(|h| h.key != key);
+        self.sidebar_hidden.retain(|k| k != key);
+        let fold = key.trim_start_matches('#').to_string();
+        self.sidebar_folded.retain(|k| *k != fold);
+    }
+
+    /// Whether a board, a note or a plugin has a row in the sidebar.
+    pub fn in_sidebar(&self, key: &str) -> bool {
+        self.bookmarked(key) || self.sidebar_added.iter().any(|k| k == key)
     }
 
     /// Takes a place out of the sidebar, or puts it back.
@@ -745,6 +808,13 @@ pub const SETTINGS: &[SettingInfo] = &[
         "backup snapshot copy zip restore",
     ),
     info(
+        "weekly_copy",
+        Group::Data,
+        "A copy every week",
+        "Another zip of the vault, in a folder you pick, such as one on another drive. The newest four are kept. If the drive is out, it's made when it's back.",
+        "backup weekly snapshot zip drive automatic",
+    ),
+    info(
         "settings_file",
         Group::Data,
         "Settings file",
@@ -764,6 +834,13 @@ pub const SETTINGS: &[SettingInfo] = &[
         "Version",
         "",
         "about number release build which",
+    ),
+    info(
+        "whats_new",
+        Group::About,
+        "What's new",
+        "",
+        "whats changed changes news version release",
     ),
     info(
         "updates",
@@ -858,6 +935,11 @@ mod tests {
             tools_pinned: Vec::new(),
             sidebar_order: vec!["notes".into(), "#library".into()],
             sidebar_hidden: vec!["boards".into()],
+            sidebar_own: vec![OwnHead {
+                key: "#own:1".into(),
+                name: "Game art".into(),
+            }],
+            sidebar_added: vec!["board:ideas".into()],
             boxes_hidden: [("inline/unset".into(), "Which command".into())].into(),
             sidebar_names: false,
             library_keys: true,
@@ -883,6 +965,10 @@ mod tests {
             tour_seen: true,
             update_folder: Some(r"C:\Shared\Inline releases".into()),
             update_checked: 1_766_327_405,
+            weekly_copy: true,
+            weekly_folder: Some(r"E:\Backups".into()),
+            weekly_copied: 1_766_327_000,
+            version_seen: "0.19.0".into(),
         };
         s.save(&path).unwrap();
         let loaded = AppSettings::load(&path);
@@ -901,6 +987,9 @@ mod tests {
         assert_eq!((loaded.tab, loaded.tabs.len()), (1, 1));
         assert_eq!(loaded.theme_night.as_deref(), Some("Slate"));
         assert_eq!(loaded.update_checked, 1_766_327_405);
+        assert!(loaded.weekly_copy && loaded.weekly_copied == 1_766_327_000);
+        assert_eq!(loaded.weekly_folder.as_deref(), Some(r"E:\Backups"));
+        assert_eq!(loaded.version_seen, "0.19.0");
         assert!(!loaded.attach_copied && !loaded.notices);
         assert_eq!((loaded.keep_days, loaded.earlier_after_hours), (0, 24));
         assert_eq!(loaded.motion, Motion::Less);
@@ -908,6 +997,8 @@ mod tests {
         assert_eq!(loaded.sidebar_folded, ["library"]);
         assert_eq!(loaded.sidebar_order, ["notes", "#library"]);
         assert_eq!(loaded.sidebar_hidden, ["boards"]);
+        assert_eq!(loaded.own_head("#own:1").unwrap().name, "Game art");
+        assert_eq!(loaded.sidebar_added, ["board:ideas"]);
         assert!(loaded.library_keys);
         assert_eq!(loaded.boxes_hidden["inline/unset"], "Which command");
         assert_eq!(loaded.bookmarks, ["profile:ui"]);
@@ -1178,8 +1269,8 @@ mod old_files {
         );
         assert_eq!(ids("shortcut screen"), ["snip_hotkey", "record_hotkey"]);
         assert_eq!(ids("update"), ["copies", "updates"]);
-        assert_eq!(ids("version"), ["version", "updates"]);
-        assert_eq!(ids("backup"), ["copies"]);
+        assert_eq!(ids("version"), ["version", "whats_new", "updates"]);
+        assert_eq!(ids("backup"), ["copies", "weekly_copy"]);
         assert_eq!(ids("tutorial"), ["tour"]);
         assert!(ids("nothing like this").is_empty());
         // Every group has something, and the page reads them in group order.

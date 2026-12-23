@@ -173,8 +173,17 @@ pub fn on_pages() -> Vec<PageKeys> {
     let mut board = crate::components::board::tool_keys();
     board.extend([
         ("See the whole board", "0"),
+        ("Normal size", "1"),
+        ("See what's picked", "2"),
+        ("Move the board", "Space and drag"),
+        ("Pick everything", "Ctrl+A"),
         ("Move what's picked", "Arrow keys"),
         ("Copy what's picked", "Ctrl+C"),
+        ("Make a second one", "Ctrl+D"),
+        ("Bring to the front", "]"),
+        ("Send to the back", "["),
+        ("Lock or unlock", "Ctrl+L"),
+        ("Bigger or smaller words", "Ctrl+Shift+> and <"),
         ("Remove what's picked", "Delete"),
     ]);
     vec![

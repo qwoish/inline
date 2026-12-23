@@ -507,6 +507,12 @@ impl MainWindow {
         entry.first_image.clone()
     }
 
+    /// A saved website's address.
+    pub(super) fn saved_url(&self, id: &str) -> Option<String> {
+        let entry = self.saved.entries.iter().find(|e| e.note.id == id)?;
+        entry.note.saved_url()
+    }
+
     pub(super) fn saved_name(&self, id: &str) -> Option<String> {
         let entry = self.saved.entries.iter().find(|e| e.note.id == id)?;
         Some(entry.note.title())
@@ -1193,6 +1199,10 @@ impl MainWindow {
                 );
             }
         }
+        let tiles = self.wall_tiles();
+        if !tiles.is_empty() {
+            top = top.child(self.select_button(cx));
+        }
         let top = if recordings {
             top.when(self.recorder_on(), |top| {
                 top.child(
@@ -1233,7 +1243,6 @@ impl MainWindow {
             out.push(at_the_edges(detail).into_any_element());
             return page_stack(out);
         }
-        let tiles = self.wall_tiles();
         if tiles.is_empty() && self.saved.editor.is_none() {
             out.push(
                 at_the_edges(empty_state(
@@ -1263,6 +1272,7 @@ impl MainWindow {
             Wall::new(pal, tiles)
                 .on_select(select)
                 .on_menu(self.item_menu_handler(cx))
+                .picking(self.picking(cx))
                 .into_any_element(),
         );
         page_stack(out)

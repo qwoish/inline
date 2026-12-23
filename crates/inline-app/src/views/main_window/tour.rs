@@ -78,6 +78,8 @@ pub(super) struct UpdateUi {
     told: Option<String>,
     /// The hourly look is running.
     watching: bool,
+    /// This version runs for the first time, and that wasn't said yet.
+    new_version: bool,
 }
 
 fn now_secs() -> u64 {
@@ -85,6 +87,37 @@ fn now_secs() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+/// The weekly copy waits until the start is well over.
+const COPY_AFTER_START: Duration = Duration::from_secs(60);
+const WEEK_SECS: u64 = 7 * 24 * 60 * 60;
+/// How many weekly copies are kept: about a month.
+const KEEP_WEEKLY: usize = 4;
+/// The weekly copies' own folder in the one you picked. Only what's in here is ever cleared,
+/// so copies you put beside it stay.
+const WEEKLY_DIR: &str = "Inline weekly copies";
+
+/// The weekly copy, while Inline runs.
+#[derive(Default)]
+pub(super) struct Copies {
+    making: bool,
+    pub(super) problem: Option<String>,
+}
+
+/// Whether it's time for the next one. A clock that was set back counts as time.
+fn week_is_over(last: u64, now: u64) -> bool {
+    now < last || now - last >= WEEK_SECS
+}
+
+fn weekly_copy(vault: &std::path::Path, folder: &std::path::Path, now: u64) -> Result<(), String> {
+    // Not made when it isn't there: the drive is out, or the folder was moved.
+    if !folder.is_dir() {
+        return Err(format!("{} isn't there now.", folder.display()));
+    }
+    copies::make_copy(vault, &folder.join(WEEKLY_DIR), now, KEEP_WEEKLY)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 impl MainWindow {
@@ -747,7 +780,138 @@ impl MainWindow {
         .detach();
     }
 
+    // --- what's new --------------------------------------------------------------------
+
+    /// One line the first time a newer version opens.
+    pub(super) fn say_what_s_new(&mut self) {
+        let was = std::mem::replace(&mut self.settings.version_seen, VERSION.to_string());
+        if was == VERSION {
+            return;
+        }
+        self.persist_settings();
+        // Someone new gets the tour instead. Before 0.19 nothing was kept to compare with.
+        self.updates.new_version =
+            self.settings.tour_seen && crate::whats_new::in_version(VERSION).is_some();
+    }
+
+    /// Said when the window comes to the front: Inline may have started in the tray.
+    pub(super) fn say_new_version(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.updates.new_version) {
+            self.push_toast(
+                format!("Inline is now {VERSION}. What's new is in Settings › About."),
+                None,
+                None,
+                cx,
+            );
+        }
+    }
+
     // --- copies of the vault -----------------------------------------------------------
+
+    /// Soon after the start, then every hour: a copy when a week has gone by. A drive that's
+    /// away is tried again the next hour.
+    pub(super) fn watch_for_copies(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPY_AFTER_START).await;
+            loop {
+                if this.update(cx, |view, cx| view.copy_when_due(cx)).is_err() {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_secs(60 * 60))
+                    .await;
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn copy_when_due(&mut self, cx: &mut Context<Self>) {
+        let Some(folder) = self.settings.weekly_folder.clone().map(PathBuf::from) else {
+            return;
+        };
+        let now = now_secs();
+        if !self.settings.weekly_copy
+            || self.copies.making
+            || !week_is_over(self.settings.weekly_copied, now)
+        {
+            return;
+        }
+        self.copies.making = true;
+        let vault = self.vault.root().to_path_buf();
+        cx.spawn(async move |this, cx| {
+            let made = cx
+                .background_executor()
+                .spawn(async move { weekly_copy(&vault, &folder, now) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.copies.making = false;
+                match made {
+                    Ok(()) => {
+                        view.copies.problem = None;
+                        view.settings.weekly_copied = now;
+                        view.persist_settings();
+                    }
+                    Err(why) => view.copies.problem = Some(why),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn pick_copy_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.file_picker_allowed {
+            return;
+        }
+        let choice = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose the folder for the weekly copy".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = choice.await;
+            let _ = this.update_in(cx, |view, _, cx| {
+                if let Ok(Ok(Some(mut folders))) = result
+                    && let Some(folder) = folders.pop()
+                {
+                    view.settings.weekly_folder = Some(folder.to_string_lossy().into_owned());
+                    view.settings.weekly_copy = true;
+                    // A new folder has none yet, so its first one is made now.
+                    view.settings.weekly_copied = 0;
+                    view.copies.problem = None;
+                    view.persist_settings();
+                    view.copy_when_due(cx);
+                } else if view.settings.weekly_folder.is_none() {
+                    // No folder, no copy: it goes back to Off.
+                    view.settings.weekly_copy = false;
+                    view.persist_settings();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// How the weekly copy is doing, for Settings.
+    pub(super) fn weekly_said(&self) -> Option<String> {
+        if !self.settings.weekly_copy || self.settings.weekly_folder.is_none() {
+            return None;
+        }
+        if self.copies.making {
+            return Some("Making a copy now.".into());
+        }
+        if let Some(why) = &self.copies.problem {
+            return Some(format!("{why} It's tried again every hour."));
+        }
+        let at = crate::platform::local_time(self.settings.weekly_copied)?;
+        (self.settings.weekly_copied > 0).then(|| {
+            format!(
+                "The last one is from {}.",
+                crate::notes_model::day_and_time(at, crate::notes_model::local_now())
+            )
+        })
+    }
 
     pub(super) fn make_copy_now(&mut self, cx: &mut Context<Self>) {
         let vault = self.vault.root().to_path_buf();
@@ -776,5 +940,44 @@ impl MainWindow {
             .into_iter()
             .next()
             .map(|c| format!("{} UTC", c.made))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_week_goes_by_between_copies() {
+        assert!(week_is_over(0, 1_766_327_405));
+        assert!(!week_is_over(1_000_000, 1_000_000 + WEEK_SECS - 1));
+        assert!(week_is_over(1_000_000, 1_000_000 + WEEK_SECS));
+        assert!(week_is_over(2_000_000, 1_000_000), "the clock went back");
+    }
+
+    #[test]
+    fn a_folder_that_s_away_gets_nothing_and_copies_beside_the_weekly_ones_stay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (vault, folder) = (tmp.path().join("vault"), tmp.path().join("drive"));
+        std::fs::create_dir(&vault).unwrap();
+        std::fs::write(vault.join("a.md"), "a").unwrap();
+        assert!(
+            weekly_copy(&vault, &folder, 1)
+                .unwrap_err()
+                .contains("isn't there")
+        );
+        assert!(!folder.exists());
+        std::fs::create_dir(&folder).unwrap();
+        for s in 1..=6 {
+            copies::make_copy(&vault, &folder, s, 10).unwrap();
+        }
+        for week in 1..=6 {
+            weekly_copy(&vault, &folder, week * WEEK_SECS).unwrap();
+        }
+        assert_eq!(copies::list_copies(&folder).len(), 6);
+        assert_eq!(
+            copies::list_copies(&folder.join(WEEKLY_DIR)).len(),
+            KEEP_WEEKLY
+        );
     }
 }

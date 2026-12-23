@@ -10,6 +10,7 @@ use crate::components::saved::{
     saved_surface, saved_text,
 };
 use crate::components::{Button, ButtonKind, PageHeader, back_link};
+use crate::tabs::Address;
 
 type Fact = fn(&mut ProjectFacts) -> &mut String;
 
@@ -51,7 +52,7 @@ pub(super) struct ProjectEditor {
 }
 
 /// What a toast's Undo carries when it brings a hidden box back.
-const BOX: &str = "box-show:";
+pub(super) const BOX: &str = "box-show:";
 
 impl MainWindow {
     /// The boxes hidden on this project's page, and what each said when it was.
@@ -305,6 +306,7 @@ impl MainWindow {
             profiles: editor.profiles.clone(),
             facts: Some(editor.facts_typed(cx)),
         };
+        let new = matches!(editor.source, ProjectSource::New(_));
         let result = match &editor.source {
             ProjectSource::New(draft) => self.vault.create_project(draft, input),
             ProjectSource::Existing(project) => self.vault.edit_project(project, input),
@@ -314,6 +316,9 @@ impl MainWindow {
                 self.project_editor = None;
                 self.reload_from_vault(cx);
                 self.open_project(&saved.id, cx);
+                if new {
+                    self.made_for_category(&Address::Project(saved.id.clone(), false), cx);
+                }
                 self.push_toast(
                     saved.message,
                     saved.op.as_ref().map(|_| "Undo".into()),

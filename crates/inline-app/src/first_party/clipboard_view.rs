@@ -15,10 +15,10 @@ use gpui::{
 use inline_core::{Clip, ImageInput, Vault, size_words};
 use inline_ui::plugin::{Plugin, PluginContext, PluginInfo, Top, listener};
 
-use super::{allowed, open_in_markup, say, vault_rel};
+use super::{allowed, draw_on, say};
 use crate::assets;
 use crate::components::clip_grid::{
-    ClipAction, ClipBar, ClipGrid, ClipHandler, ClipTile, clip_menu,
+    ClipAction, ClipBar, ClipGrid, ClipHandler, ClipTile, clip_menu, pick,
 };
 use crate::components::picture_page::{PictureEvent, PicturePage, STEP, Zoom};
 use crate::components::{Button, ButtonKind, MenuItem, PageTop, empty_state};
@@ -171,6 +171,7 @@ impl Plugin for ClipboardPlugin {
                 when: when_label(&c.at),
                 day: day_label(&c.at, &now),
                 picked: self.picked.contains(&c.name),
+                title: c.title(),
             })
             .collect();
         ClipGrid::new(pal, tiles, self.selecting, self.handler(cx))
@@ -207,6 +208,10 @@ impl Plugin for ClipboardPlugin {
             ClipBar {
                 palette: theme::palette(cx),
                 picked: self.picked.len(),
+                hint: "Click the pictures you want",
+                board: true,
+                keep: Some("Keep as reference"),
+                remove: "Delete",
                 menu,
                 on: self.handler(cx),
             }
@@ -257,23 +262,6 @@ fn format_of(name: &str) -> ImageFormat {
 /// `1 picture`, `3 pictures`.
 fn pictures(n: usize) -> String {
     format!("{n} picture{}", if n == 1 { "" } else { "s" })
-}
-
-/// Picks one more or lets it go; with Shift, everything between it and the last one picked.
-fn pick(all: &[String], picked: &mut Vec<String>, name: &str, upto: bool) {
-    let at = |n: &str| all.iter().position(|a| a == n);
-    let from = picked.last().and_then(|l| at(l)).filter(|_| upto);
-    if let (Some(from), Some(to)) = (from, at(name)) {
-        for n in &all[from.min(to)..=from.max(to)] {
-            if !picked.contains(n) {
-                picked.push(n.clone());
-            }
-        }
-    } else if picked.iter().any(|p| p == name) {
-        picked.retain(|p| p != name);
-    } else {
-        picked.push(name.to_string());
-    }
 }
 
 impl ClipboardPlugin {
@@ -515,12 +503,7 @@ impl ClipboardPlugin {
             ClipAction::Older => self.shown += SHOWN,
             ClipAction::CloseMenu => self.menu = None,
             ClipAction::DrawOn(name) => {
-                if let Some(rel) = self
-                    .clip(name)
-                    .and_then(|c| vault_rel(vault.root(), &c.path))
-                {
-                    open_in_markup(&rel, cx);
-                }
+                draw_on(name, cx);
             }
             ClipAction::CopyOne(name) => self.copy(std::slice::from_ref(name), cx),
             ClipAction::Copy => {

@@ -40,9 +40,23 @@ pub struct OpenRequest {
     pub picture: Option<String>,
     /// Any place in Inline, written as an address.
     pub place: Option<String>,
+    /// A copied picture to draw on, by its file name.
+    pub draw: Option<String>,
 }
 
 impl Global for OpenRequest {}
+
+/// Asks the window to put a copied picture on the board Drawings, with the pen ready.
+pub fn draw_on(clip: &str, cx: &mut App) {
+    cx.default_global::<OpenRequest>().draw = Some(clip.to_string());
+    cx.refresh_windows();
+}
+
+/// The picture to draw on that was asked for, once.
+pub fn take_draw(cx: &mut App) -> Option<String> {
+    cx.try_global::<OpenRequest>()?;
+    cx.global_mut::<OpenRequest>().draw.take()
+}
 
 /// Asks the window to open Snip & mark up on this picture: its path in the vault, or a full
 /// path to one elsewhere, which is kept with the copied pictures first.
@@ -51,6 +65,7 @@ pub fn open_in_markup(picture: &str, cx: &mut App) {
         page: Some(markup::ID.to_string()),
         picture: Some(picture.to_string()),
         place: None,
+        draw: None,
     });
     cx.refresh_windows();
 }

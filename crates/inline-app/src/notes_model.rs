@@ -436,7 +436,7 @@ impl NotePage {
             proposed: summary.proposed,
             shared: summary.shared,
             read: summary.acked_by.is_some(),
-            remind: summary.remind.clone(),
+            remind: summary.reminds(),
             place,
             line,
             parts,
@@ -558,6 +558,112 @@ pub fn local_date_in(days: i64) -> String {
 }
 
 /// A reminder date for a menu: `14 Dec`, with the year when it isn't this year.
+/// Now, by the user's clock: `YYYY-MM-DD HH:MM`.
+pub fn local_moment() -> String {
+    moment_in(0)
+}
+
+/// The local day and time so many minutes from now.
+pub fn moment_in(minutes: u64) -> String {
+    match platform::local_time(now_unix_secs() + minutes * 60) {
+        Some(t) => format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}",
+            t.year, t.month, t.day, t.hour, t.minute
+        ),
+        None => local_today(),
+    }
+}
+
+/// `YYYY-MM-DD` as numbers.
+fn ymd(date: &str) -> Option<(i64, i64, i64)> {
+    let part = |a: usize, b: usize| date.get(a..b)?.parse::<i64>().ok();
+    Some((part(0, 4)?, part(5, 7)?, part(8, 10)?))
+}
+
+/// The Monday after this day.
+pub fn next_monday(date: &str) -> String {
+    let Some((y, m, d)) = ymd(date) else {
+        return date.to_string();
+    };
+    let day = days_from_civil(y, m, d);
+    // Day 4 was a Monday.
+    civil(day + 7 - (day - 4).rem_euclid(7))
+}
+
+/// A time as it was typed, as `HH:MM`: `18:30`, `9`, `930`, `6.30 pm`.
+pub fn clock(typed: &str) -> Option<String> {
+    let t = typed.trim().to_lowercase();
+    let (t, half) = match t.strip_suffix("pm") {
+        Some(t) => (t, Some(12)),
+        None => match t.strip_suffix("am") {
+            Some(t) => (t, Some(0)),
+            None => (t.as_str(), None),
+        },
+    };
+    let t = t.trim();
+    let digits = |s: &str| !s.is_empty() && s.len() <= 2 && s.bytes().all(|b| b.is_ascii_digit());
+    let (h, m) = match t.split_once([':', '.']) {
+        Some((h, m)) if m.len() == 2 => (h, m),
+        Some(_) => return None,
+        None if t.is_ascii() && (3..=4).contains(&t.len()) => t.split_at(t.len() - 2),
+        None => (t, "00"),
+    };
+    if !digits(h) || !digits(m) {
+        return None;
+    }
+    let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
+    let h = match half {
+        Some(_) if !(1..=12).contains(&h) => return None,
+        Some(add) => h % 12 + add,
+        None => h,
+    };
+    (h < 24 && m < 60).then(|| format!("{h:02}:{m:02}"))
+}
+
+/// A month to pick a day from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Month {
+    year: i64,
+    month: i64,
+}
+
+impl Month {
+    pub fn of(date: &str) -> Month {
+        let (year, month, _) = ymd(date).unwrap_or((1970, 1, 1));
+        Month { year, month }
+    }
+
+    pub fn moved(self, by: i32) -> Month {
+        let at = self.year * 12 + self.month - 1 + i64::from(by);
+        Month {
+            year: at.div_euclid(12),
+            month: at.rem_euclid(12) + 1,
+        }
+    }
+
+    pub fn name(self) -> String {
+        let name = FULL.get((self.month - 1) as usize).copied();
+        format!("{} {}", name.unwrap_or_default(), self.year)
+    }
+
+    pub fn date(self, day: u32) -> String {
+        format!("{:04}-{:02}-{day:02}", self.year, self.month)
+    }
+
+    fn first(self) -> i64 {
+        days_from_civil(self.year, self.month, 1)
+    }
+
+    /// How many days of the week come before the first, from Monday.
+    pub fn lead(self) -> usize {
+        (self.first() - 4).rem_euclid(7) as usize
+    }
+
+    pub fn days(self) -> u32 {
+        (self.moved(1).first() - self.first()) as u32
+    }
+}
+
 /// Today in full, such as "Friday, 18 December".
 pub fn long_date() -> String {
     match local_now() {
@@ -565,6 +671,21 @@ pub fn long_date() -> String {
         None => "Today".into(),
     }
 }
+
+const FULL: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
 
 fn long_day(year: i64, month: i64, day: i64) -> String {
     const DAYS: [&str; 7] = [
@@ -576,28 +697,17 @@ fn long_day(year: i64, month: i64, day: i64) -> String {
         "Tuesday",
         "Wednesday",
     ];
-    const FULL: [&str; 12] = [
-        "January",
-        "February",
-        "March",
-        "April",
-        "May",
-        "June",
-        "July",
-        "August",
-        "September",
-        "October",
-        "November",
-        "December",
-    ];
     // Day 0 is 1 January 1970, a Thursday.
     let weekday = DAYS[days_from_civil(year, month, day).rem_euclid(7) as usize];
     let month = FULL.get((month - 1) as usize).copied().unwrap_or_default();
     format!("{weekday}, {day} {month}")
 }
 
-/// When a reminder comes back, as people say it.
+/// When a reminder comes back, as people say it: `14 Dec`, or `14 Dec, 18:30`.
 pub fn remind_label(date: &str) -> String {
+    if let Some((day, time)) = date.split_once(' ') {
+        return format!("{}, {time}", remind_label(day));
+    }
     let parse = |a: usize, b: usize| date.get(a..b).and_then(|s| s.parse::<u16>().ok());
     match (parse(0, 4), parse(5, 7), parse(8, 10)) {
         (Some(year), Some(month), Some(d)) => day(
@@ -810,5 +920,40 @@ mod tests {
         let hits = filter_notes(&notes, "shader", RECENT_NOTES);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, "id-14");
+    }
+
+    #[test]
+    fn a_time_is_read_however_it_was_typed() {
+        for (typed, is) in [
+            ("18:30", Some("18:30")),
+            ("9", Some("09:00")),
+            ("930", Some("09:30")),
+            ("1830", Some("18:30")),
+            ("6.30 pm", Some("18:30")),
+            ("12am", Some("00:00")),
+            ("12 PM", Some("12:00")),
+            ("25:00", None),
+            ("9:5", None),
+            ("13pm", None),
+            ("soon", None),
+            ("", None),
+            ("\u{e9}\u{e9}", None),
+        ] {
+            assert_eq!(clock(typed).as_deref(), is, "{typed}");
+        }
+    }
+
+    #[test]
+    fn a_month_starts_on_its_weekday() {
+        let dec = Month::of("2026-12-28");
+        assert_eq!(
+            (dec.name(), dec.lead(), dec.days()),
+            ("December 2026".into(), 1, 31)
+        );
+        let feb = dec.moved(14);
+        assert_eq!((feb.name(), feb.days()), ("February 2028".into(), 29));
+        assert_eq!(dec.moved(-12).date(5), "2025-12-05");
+        assert_eq!(next_monday("2026-12-23"), "2026-12-28");
+        assert_eq!(next_monday("2026-12-28"), "2027-01-04");
     }
 }

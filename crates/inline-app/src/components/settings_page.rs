@@ -88,6 +88,10 @@ pub enum Change {
     ShowTour,
     /// Makes a copy of the vault now.
     MakeCopy,
+    /// A copy every week, or none.
+    WeeklyCopy(bool),
+    /// Picks the folder the weekly copies go in.
+    PickCopyFolder,
     /// Copies "Inline 0.18.0", to tell someone which one you have.
     CopyVersion,
 }
@@ -151,6 +155,10 @@ pub struct SettingsViewData {
     pub copies_dir: PathBuf,
     /// The newest copy of the vault, as "21 December at 14.30 UTC", if any.
     pub newest_copy: Option<String>,
+    pub weekly_copy: bool,
+    pub weekly_folder: Option<PathBuf>,
+    /// How the weekly copy is doing.
+    pub weekly_said: Option<String>,
 }
 
 /// One plugin's row: what it does, what it runs, and whether it's on.
@@ -1182,6 +1190,57 @@ impl RenderOnce for SettingsPage {
                         ],
                     )
                 }
+                "weekly_copy" => {
+                    if let Some(said) = &d.weekly_said {
+                        sentence = format!("{sentence} {said}");
+                    }
+                    if let Some(folder) = d.weekly_folder.as_ref().filter(|_| d.weekly_copy) {
+                        let change = change_button(
+                            "set-weekly-folder",
+                            "Change\u{2026}",
+                            pal,
+                            on.clone(),
+                            Change::PickCopyFolder,
+                        );
+                        let row = path_row(pal, folder, vec![change.into_any_element()]);
+                        extra = Some(div().mt(theme::s12()).child(row).into_any_element());
+                    }
+                    choice(
+                        "set-weekly",
+                        pal,
+                        &[("Off", false), ("Weekly", true)],
+                        |v| v == d.weekly_copy,
+                        on.clone(),
+                        Change::WeeklyCopy,
+                    )
+                }
+                "whats_new" => {
+                    let new = crate::whats_new::WHATS_NEW;
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(theme::s16())
+                        .children(new.iter().map(|(version, lines)| {
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(theme::s4())
+                                .child(
+                                    div()
+                                        .text_token(theme::SMALL_MEDIUM)
+                                        .text_color(pal.text)
+                                        .child(SharedString::from(*version)),
+                                )
+                                .children(lines.iter().map(|l| {
+                                    div()
+                                        .text_token(theme::SMALL)
+                                        .text_color(pal.ink)
+                                        .child(SharedString::from(*l))
+                                }))
+                        }))
+                        .into_any_element()
+                }
                 "version" => {
                     let v = &d.version;
                     sentence = match &d.installed {
@@ -1354,12 +1413,14 @@ fn setting(
                     .child(SharedString::from(label.to_string())),
             )
         })
-        .child(
-            div()
-                .text_token(theme::SMALL)
-                .text_color(pal.muted)
-                .child(SharedString::from(sentence.to_string())),
-        )
+        .when(!sentence.is_empty(), |el| {
+            el.child(
+                div()
+                    .text_token(theme::SMALL)
+                    .text_color(pal.muted)
+                    .child(SharedString::from(sentence.to_string())),
+            )
+        })
         .child(div().w_full().mt(theme::s8()).flex().child(control))
         .children(extra)
         .into_any_element()

@@ -61,6 +61,7 @@ pub fn kind_icon(kind: Kind) -> &'static str {
         Kind::Projects => assets::PROJECTS,
         Kind::Tools => assets::TOOLS,
         Kind::History => assets::HISTORY,
+        Kind::Spellbook => assets::SPELLBOOK,
         Kind::Settings => assets::SETTINGS,
     }
 }

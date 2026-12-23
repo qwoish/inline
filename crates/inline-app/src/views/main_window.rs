@@ -40,7 +40,9 @@ use crate::thumbs::ThumbCache;
 use crate::views::capture_window::CaptureStart;
 use crate::window_keys::{self, WindowKey};
 
+mod actions;
 mod boards;
+mod categories;
 pub(crate) mod clips;
 mod drive;
 mod find;
@@ -54,10 +56,12 @@ mod make;
 mod messages;
 mod note_body;
 mod notes;
+mod picks;
 mod places;
 mod projects;
 mod saved;
 mod shell;
+mod spellbook;
 mod tools;
 mod tour;
 pub(crate) mod undo;
@@ -231,6 +235,8 @@ enum ActivePage {
     /// A profile's Gallery view (only when the profile has photos).
     Gallery,
     Plugin(String),
+    /// The boards that belong to a profile.
+    ProfileBoards,
     AgentView,
     /// Every profile.
     Profiles,
@@ -258,6 +264,8 @@ enum ActivePage {
     Tools,
     /// What happened, what was deleted, what was declined.
     History,
+    /// Words for prompting.
+    Spellbook,
     /// The Boards page with nothing picked, and a board by its file name.
     Boards,
     Board(String),
@@ -351,6 +359,8 @@ pub struct MainWindow {
     active_page: ActivePage,
     saved: saved::SavedUi,
     clips: clips::ClipsUi,
+    /// Several picked in Saved or References.
+    picks: picks::PicksUi,
     /// The recording that's open, while its page is.
     player: Option<Entity<crate::player::PlayerView>>,
     faces: home::FacesUi,
@@ -404,7 +414,12 @@ pub struct MainWindow {
     /// Cached project list and lightweight vault directory stamp for fast window activation.
     projects_cache: Vec<inline_core::Project>,
     vault_stamp: Option<VaultStamp>,
+    /// The day and time reminders were last looked at, and when the next one comes, once
+    /// that's been looked up.
     reminder_date: String,
+    reminder_next: Option<Option<String>>,
+    /// The weekly copy of the vault.
+    copies: tour::Copies,
     reload_pending: bool,
     theme_mode: ThemeMode,
     reduce_motion: bool,
@@ -452,6 +467,7 @@ pub struct MainWindow {
     gallery: gallery::GalleryUi,
     notes: notes::NotesUi,
     boards: boards::BoardsUi,
+    spells: spellbook::SpellbookUi,
     messages: messages::MessagesUi,
 }
 
@@ -565,7 +581,7 @@ impl MainWindow {
         // Startup builds Home, the page and its lists from one read of the notes folder.
         let startup_batch = vault.read_batch();
         let vault_stamp = VaultStamp::capture(&vault);
-        let reminder_date = crate::notes_model::local_date_in(0);
+        let reminder_date = crate::notes_model::local_moment();
         let (home, loaded_profiles, projects_cache) =
             HomeModel::load_with_data(&vault, opts.sample_plugins, &[]);
         let page = PageModel::from_loaded_profiles_with_saved(
@@ -726,6 +742,7 @@ impl MainWindow {
             active_page,
             saved: saved::SavedUi::default(),
             clips: clips::ClipsUi::default(),
+            picks: picks::PicksUi::default(),
             player: None,
             faces: home::FacesUi::default(),
             history: history::HistoryUi::default(),
@@ -772,6 +789,8 @@ impl MainWindow {
             projects_cache,
             vault_stamp,
             reminder_date,
+            reminder_next: None,
+            copies: tour::Copies::default(),
             reload_pending: false,
             theme_mode,
             reduce_motion,
@@ -809,6 +828,7 @@ impl MainWindow {
             gallery,
             notes,
             boards: boards::BoardsUi::default(),
+            spells: Default::default(),
             messages: messages::MessagesUi::default(),
         };
         this.refresh_board_list();
@@ -912,6 +932,8 @@ impl MainWindow {
         this.give_copies_their_own_ids(cx);
         this.tell_unreadable_notes(cx);
         this.watch_for_updates(cx);
+        this.watch_for_copies(cx);
+        this.say_what_s_new();
         // The tour shows on the first start, and at a step for pictures (`--tour <step>`).
         let tour_at = opts.start_tour.or((!this.settings.tour_seen).then_some(0));
         if let Some(step) = tour_at {
@@ -1054,7 +1076,7 @@ impl MainWindow {
                     .await;
                 if this
                     .update(cx, |view, cx| {
-                        view.refresh_reminders_on(crate::notes_model::local_date_in(0), cx);
+                        view.refresh_reminders_on(crate::notes_model::local_moment(), cx);
                     })
                     .is_err()
                 {
@@ -1088,7 +1110,8 @@ impl MainWindow {
         }
         // What a plugin left off while the window was away starts again.
         cx.notify();
-        self.activate_on(crate::notes_model::local_date_in(0), cx);
+        self.say_new_version(cx);
+        self.activate_on(crate::notes_model::local_moment(), cx);
     }
 
     /// Reads the themes folder again and draws in the chosen themes, if anything changed.
@@ -1156,9 +1179,15 @@ impl MainWindow {
     }
 
     fn refresh_reminders_on(&mut self, date: String, cx: &mut Context<Self>) {
-        if date != self.reminder_date {
+        let new_day = date.get(..10) != self.reminder_date.get(..10);
+        let next = self
+            .reminder_next
+            .get_or_insert_with(|| self.vault.next_reminder(&self.reminder_date));
+        if new_day || next.as_ref().is_some_and(|n| *n <= date) {
             crate::needs::refresh_reminder_needs(&self.vault, &date, &mut self.home.needs);
             self.reminder_date = date;
+            self.reminder_next = None;
+            self.tell_news(cx);
             cx.notify();
         }
     }
@@ -1497,6 +1526,7 @@ impl MainWindow {
         crate::marks::forget();
         self.place_boards_stale();
         self.refresh_tools(cx);
+        self.read_spells();
         self.reload_with_stamp(VaultStamp::capture(&self.vault), cx);
         self.read_history(cx);
         // Reviews and boards live outside activity/: who waits for what is read again too.
@@ -1539,7 +1569,7 @@ impl MainWindow {
         if self.search_open {
             self.load_local_search(cx);
         }
-        let reminder_date = crate::notes_model::local_date_in(0);
+        let reminder_date = crate::notes_model::local_moment();
         if let (Some(previous), Some(current)) = (&mut self.vault_stamp, &vault_stamp)
             && previous.change(&self.vault, Some(current)) == ContentChange::NotesOnly
         {
@@ -1573,6 +1603,7 @@ impl MainWindow {
                 }
             }
             self.reminder_date = reminder_date;
+            self.reminder_next = None;
             self.vault_stamp = vault_stamp;
             if let ActivePage::Project(name) | ActivePage::ProjectAgent(name) = &self.active_page {
                 self.project = ProjectModel::load(&self.vault, name).ok();
@@ -1832,10 +1863,12 @@ impl MainWindow {
                 buttons.push((
                     "Tomorrow".into(),
                     Box::new(cx.listener(move |this, _, _, cx| {
+                        let id = format!("id:{tomorrow}");
                         let date = crate::notes_model::local_date_in(1);
-                        let result = this
-                            .vault
-                            .set_note_remind(&format!("id:{tomorrow}"), Some(&date));
+                        // At the same time, when it had one.
+                        let at = this.vault.find_note(&id).ok().and_then(|n| n.remind_at());
+                        let when = at.map_or(date.clone(), |t| format!("{date} {t}"));
+                        let result = this.vault.set_note_remind(&id, Some(&when));
                         this.finish_inbox_write(result, cx);
                     })),
                 ));
@@ -2257,6 +2290,9 @@ impl MainWindow {
                 .any(|s| s.id == "copies")
                 .then(|| self.newest_copy())
                 .flatten(),
+            weekly_copy: self.settings.weekly_copy,
+            weekly_folder: self.settings.weekly_folder.as_ref().map(PathBuf::from),
+            weekly_said: self.weekly_said(),
         };
         let on_change: settings_page::ChangeHandler =
             Rc::new(cx.listener(|this, c: &settings_page::Change, window, cx| {
@@ -2477,6 +2513,19 @@ impl MainWindow {
             }
             Change::ShowTour => {
                 self.start_tour(window, cx);
+                return;
+            }
+            Change::WeeklyCopy(on) => {
+                self.settings.weekly_copy = on;
+                self.copies.problem = None;
+                if on && self.settings.weekly_folder.is_none() {
+                    self.pick_copy_folder(window, cx);
+                } else if on {
+                    self.copy_when_due(cx);
+                }
+            }
+            Change::PickCopyFolder => {
+                self.pick_copy_folder(window, cx);
                 return;
             }
             Change::MakeCopy => {
@@ -2805,6 +2854,9 @@ impl MainWindow {
     ) {
         let id = self.next_toast_id;
         self.next_toast_id += 1;
+        if let Some(op) = &undo_op {
+            self.shell.own.offered(op);
+        }
         // Said again, it's said once, at the bottom.
         self.toasts
             .retain(|t| t.message != message || t.undo_op != undo_op);
@@ -3246,10 +3298,11 @@ impl MainWindow {
                     return;
                 }
                 let notices = this.news.say();
-                if this.settings.notices
-                    && let Some(t) = cx.try_global::<crate::notices::Teller>()
-                {
-                    notices.into_iter().for_each(|n| t.show(n));
+                let on = this.settings.notices;
+                if let Some(t) = cx.try_global::<crate::notices::Teller>() {
+                    // You asked for a reminder: it's said even when agents aren't.
+                    let said = notices.into_iter().filter(|n| on || n.is_reminder());
+                    said.for_each(|n| t.show(n));
                 }
             });
         })
@@ -3257,7 +3310,16 @@ impl MainWindow {
     }
 
     /// Accept or Decline on a Windows notification, or a press on it.
-    pub fn notice_answered(&mut self, answer: crate::notices::Answer, cx: &mut Context<Self>) {
+    pub fn notice_answered(
+        &mut self,
+        answer: crate::notices::Answer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let crate::notices::Answer::Open(id) = &answer {
+            self.open_note(id, window, cx);
+            return;
+        }
         if answer == crate::notices::Answer::Look {
             self.inbox_open = true;
             cx.notify();
@@ -3301,6 +3363,7 @@ impl MainWindow {
     ) {
         let toast = self.toasts.iter().find(|t| t.id == toast_id).cloned();
         self.close_toast(toast_id, cx);
+        self.shell.own.undone(op);
         if self.quit_anyway_picked(op)
             || self.unhide_picked(op, cx)
             || self.unhide_box(op, cx)
@@ -3691,6 +3754,9 @@ impl MainWindow {
             }
             return;
         }
+        if key == "escape" && self.stop_spell_edit(window, cx) {
+            return;
+        }
         if self.plugin_over {
             if key == "escape"
                 && let Some(r) = self.shown_plugin()
@@ -3810,6 +3876,16 @@ impl MainWindow {
                 self.go_back(window, cx);
                 return;
             }
+        }
+        if !mods.alt
+            && !mods.shift
+            && !self.search_open
+            && !self.inbox_open
+            && !window.has_focused_input(cx)
+            && self.picks_key(key, mods.control, window, cx)
+        {
+            cx.stop_propagation();
+            return;
         }
         if key == "escape" && self.active_page == ActivePage::Saved {
             if !self.dismiss_saved(cx) {
@@ -4402,6 +4478,8 @@ impl MainWindow {
             mode_pages.push(ActivePage::Workflows);
             mode_labels.push("Workflows".into());
         }
+        mode_pages.push(ActivePage::ProfileBoards);
+        mode_labels.push("Boards".into());
         mode_pages.push(ActivePage::AgentView);
         mode_labels.push("What agents read".into());
         let selected = mode_pages
@@ -4426,6 +4504,7 @@ impl MainWindow {
                     }
                     ActivePage::Gallery => this.open_gallery(cx),
                     ActivePage::Workflows => this.open_workflows(cx),
+                    ActivePage::ProfileBoards => this.open_profile_boards(cx),
                     ActivePage::AgentView if this.active_page != ActivePage::AgentView => {
                         this.toggle_agent_view(cx);
                     }
@@ -4504,6 +4583,70 @@ impl MainWindow {
         page_stack(vec![cover.into_any_element(), guide_column(body)])
     }
 
+    /// Adds what its Add menu lists: a rule, a workflow, a prompt, a photo or a board.
+    fn add_to_profile(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        use inline_core::ProfileTextKind;
+        match index {
+            0 => {
+                if let Some(ref capture) = self.on_open_capture {
+                    capture(
+                        CaptureStart {
+                            profile: Some(self.page.profile_name.clone()),
+                            rule: true,
+                            ..Default::default()
+                        },
+                        cx,
+                    );
+                }
+            }
+            1 | 2 => {
+                let kind = if index == 1 {
+                    ProfileTextKind::Workflow
+                } else {
+                    ProfileTextKind::Prompt
+                };
+                self.open_workflows(cx);
+                self.edit_workflow(kind, None, window, cx);
+            }
+            3 => self.browse_profile_photo(window, cx),
+            4 => {
+                let about = format!("profile:{}", self.page.profile_name);
+                self.new_board_for(Some(about), window, cx)
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// A guide with nothing in it yet: what it's for, and ways to start it.
+    fn empty_guide(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let pal = self.theme_mode.palette();
+        let starts = [
+            ("guide-add-rule", "Add a rule", 0),
+            ("guide-add-photo", "Add a photo", 3),
+            ("guide-add-board", "New board", 4),
+        ]
+        .map(|(id, says, index)| {
+            Button::new(id, says, pal).on_click(cx.listener(move |this, _, window, cx| {
+                this.keyboard_focus = false;
+                this.add_to_profile(index, window, cx);
+            }))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(theme::s16())
+            .child(empty_state(
+                format!(
+                    "Nothing in {} yet. Start it here, or tell an agent \u{201c}add this as a rule\u{201d}.",
+                    self.page.title
+                ),
+                pal,
+            ))
+            .child(div().flex().gap(theme::s8()).children(starts))
+            .into_any_element()
+    }
+
     /// What's under a profile's cover.
     fn profile_body(&self, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let pal = self.theme_mode.palette();
@@ -4523,6 +4666,10 @@ impl MainWindow {
         if workflows_view {
             out.extend(self.render_workflows_body(cx));
             return out;
+        }
+
+        if self.active_page == ActivePage::ProfileBoards {
+            return self.render_profile_boards(window, cx);
         }
 
         if agent_view {
@@ -4602,13 +4749,7 @@ impl MainWindow {
                         .into_any_element(),
                 );
             }
-            out.push(empty_state(
-                format!(
-                    "Nothing in {} yet. Tell an agent \u{201c}add this as a rule\u{201d}, or use Add rule.",
-                    self.page.title
-                ),
-                pal,
-            ));
+            out.push(self.empty_guide(cx));
             return out;
         }
 
@@ -4998,6 +5139,12 @@ impl Render for MainWindow {
         if !matches!(self.active_page, ActivePage::Recording(_)) {
             self.player = None;
         }
+        if let Some(clip) = crate::first_party::take_draw(cx) {
+            cx.defer_in(window, move |this, window, cx| {
+                let on = this.vault.draw_on_clip(&clip);
+                this.draw_on(on, window, cx)
+            });
+        }
         if let Some(place) = crate::first_party::take_place(cx)
             && let Some(place) = crate::tabs::Address::parse(&place)
         {
@@ -5039,6 +5186,9 @@ impl Render for MainWindow {
             ActivePage::History => frame
                 .wide()
                 .child(guide_column(self.render_history(window, cx))),
+            ActivePage::Spellbook => frame
+                .wide()
+                .child(guide_column(self.render_spellbook(window, cx))),
 
             // A place's own board takes the whole page under its cover, like a board.
             _ if self.place_shown().is_some() => frame,
@@ -5144,6 +5294,7 @@ impl Render for MainWindow {
             ActivePage::Profile
             | ActivePage::Gallery
             | ActivePage::Workflows
+            | ActivePage::ProfileBoards
             | ActivePage::AgentView => frame.wide().child(self.render_profile(window, cx)),
             ActivePage::Notes => frame
                 .wide()
@@ -5244,6 +5395,9 @@ impl Render for MainWindow {
             // Images dropped on a profile page open the add photo card; everything else links.
             .on_drop(
                 cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+                    if crate::drag_out::is_out() {
+                        return;
+                    }
                     if this.active_page == ActivePage::Tool
                         && let Some(p) = paths.paths().first()
                         && this.drop_tool_file(p, cx)
@@ -5253,7 +5407,8 @@ impl Render for MainWindow {
                     this.handle_drop_paths(paths, window, cx);
                 }),
             )
-            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
+            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, window, cx| {
+                crate::drag_out::moved(ev, window, cx);
                 if this.active_page == ActivePage::Tool && ev.dragging() {
                     this.strip_move(&ev.position, cx);
                 }
@@ -5282,7 +5437,10 @@ impl Render for MainWindow {
             .border_t(theme::hairline(window))
             .border_l(theme::hairline(window))
             .border_color(pal.line);
-        let float = self.shown_plugin().and_then(|r| r.float(window, cx));
+        let float = self
+            .shown_plugin()
+            .and_then(|r| r.float(window, cx))
+            .or_else(|| self.render_picks(cx));
         let find = self.render_find(window, cx);
         let body = body.children(float).children(find);
         let under_the_bar = div()
@@ -5301,13 +5459,14 @@ impl Render for MainWindow {
                 ActivePage::Profile
                     | ActivePage::Gallery
                     | ActivePage::Workflows
+                    | ActivePage::ProfileBoards
                     | ActivePage::AgentView
             ))
         .then(|| {
             let menu = crate::components::ActionMenu::new(
                 "profile-add-items",
                 pal,
-                ["Rule", "Workflow", "Prompt", "Photo"]
+                ["Rule", "Workflow", "Prompt", "Photo", "Board"]
                     .into_iter()
                     .map(str::to_owned)
                     .collect(),
@@ -5315,35 +5474,7 @@ impl Render for MainWindow {
             .keyboard()
             .on_select(Rc::new(cx.listener(|this, index: &usize, window, cx| {
                 this.profile_add_open = false;
-                match *index {
-                    0 => {
-                        if let Some(ref capture) = this.on_open_capture {
-                            capture(
-                                CaptureStart {
-                                    profile: Some(this.page.profile_name.clone()),
-                                    rule: true,
-                                    ..Default::default()
-                                },
-                                cx,
-                            );
-                        }
-                    }
-                    1 => {
-                        this.open_workflows(cx);
-                        this.edit_workflow(
-                            inline_core::ProfileTextKind::Workflow,
-                            None,
-                            window,
-                            cx,
-                        );
-                    }
-                    2 => {
-                        this.open_workflows(cx);
-                        this.edit_workflow(inline_core::ProfileTextKind::Prompt, None, window, cx);
-                    }
-                    3 => this.browse_profile_photo(window, cx),
-                    _ => {}
-                }
+                this.add_to_profile(*index, window, cx);
                 cx.notify();
             })))
             .into_any_element();

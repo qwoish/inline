@@ -245,7 +245,7 @@ impl MainWindow {
 
         // The board changed last, then the project and the profile you were in last.
         let mut places = Vec::new();
-        for b in self.boards.home.iter().take(super::boards::ON_HOME) {
+        for b in self.home_boards() {
             places.push(
                 ThingCard::new(
                     self.theme_mode.palette(),

@@ -34,6 +34,8 @@ pub mod board {
     /// How dark the shadow under a picture is, and the round mark on a video.
     pub const PICTURE_SHADOW: f32 = 0.2;
     pub const PLAY_BADGE: f32 = 0.6;
+    /// How strong the highlighter is.
+    pub const HIGHLIGHT: f32 = 0.38;
     /// The board's own fonts, as Excalidraw's: hand-drawn, plain and code.
     pub const HAND: &str = "Excalifont";
     pub const NORMAL: &str = "Nunito";

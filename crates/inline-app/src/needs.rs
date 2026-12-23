@@ -45,7 +45,7 @@ pub struct NeedItem {
 }
 
 /// Needs you, newest requests first, then mismatches, letters, rules and reminders
-///. `today` is the local date, `YYYY-MM-DD`.
+///. `today` is the local day and time, `YYYY-MM-DD HH:MM`.
 pub fn build_needs(
     vault: &Vault,
     profiles: &[Profile],
@@ -172,9 +172,14 @@ pub fn refresh_reminder_needs(vault: &Vault, today: &str, out: &mut Vec<NeedItem
 }
 
 fn reminder_need(note: inline_core::NoteSummary, today: &str) -> NeedItem {
+    let at = |t: &Option<String>| t.as_ref().map(|t| format!(" at {t}"));
     let when = match note.remind.as_deref() {
-        Some(d) if d < today => format!(" on {}", crate::notes_model::remind_label(d)),
-        _ => " today".to_string(),
+        Some(d) if d < today.get(..10).unwrap_or(today) => format!(
+            " on {}{}",
+            crate::notes_model::remind_label(d),
+            at(&note.remind_at).unwrap_or_default()
+        ),
+        _ => at(&note.remind_at).unwrap_or(" today".into()),
     };
     let sentence = format!(
         "You asked to come back to \u{201c}{}\u{201d}{when}.",

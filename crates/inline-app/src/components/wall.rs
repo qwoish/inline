@@ -14,6 +14,7 @@ use gpui::{
 };
 
 use crate::components::{ClickHandler, StrHandler, keyboard_target, motion};
+use crate::drag_out::{DragsOut, Files};
 use crate::theme::{self, Palette, TextStyled};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -44,6 +45,36 @@ pub enum TileFace {
 pub struct WallTile {
     pub id: String,
     pub face: TileFace,
+}
+
+impl WallTile {
+    /// The file dragged out of here, and what it's called: the picture itself, not its small
+    /// copy. A website has none.
+    pub fn file(&self) -> Option<(PathBuf, String)> {
+        match &self.face {
+            TileFace::Picture { marks, words, .. } => {
+                let own = marks
+                    .clone()
+                    .or_else(|| self.id.strip_prefix("clip:").map(PathBuf::from))?;
+                Some((own, words.lines().next().unwrap_or_default().into()))
+            }
+            TileFace::Site { .. } => None,
+        }
+    }
+}
+
+/// Which one was pressed, and whether Shift was down.
+type PickFn = Rc<dyn Fn(&str, bool, &mut Window, &mut App)>;
+
+/// Picking several: which are picked, and what a click does then.
+#[derive(Clone)]
+pub struct Picking {
+    /// Clicks pick, instead of opening.
+    pub on: bool,
+    pub picked: Vec<String>,
+    /// A click on a tile while picking, or with Ctrl or Shift held, which starts it. True
+    /// with Shift: everything up to it.
+    pub pick: PickFn,
 }
 
 /// The fade under a pointed-at picture's words, drawn once:
@@ -101,6 +132,7 @@ pub struct Wall {
     width_px: Option<f32>,
     on_select: Option<StrHandler>,
     on_menu: Option<TileMenuHandler>,
+    picking: Option<Picking>,
 }
 
 /// A right-click on a tile: its id and where the mouse was.
@@ -116,7 +148,13 @@ impl Wall {
             width_px: None,
             on_select: None,
             on_menu: None,
+            picking: None,
         }
+    }
+
+    pub fn picking(mut self, p: Picking) -> Self {
+        self.picking = Some(p);
+        self
     }
 
     /// Inside a column this wide, with no room of its own at the sides.
@@ -210,6 +248,22 @@ impl Wall {
         let menu = self.on_menu.clone();
         let key = tile.id.clone();
         let menu_key = tile.id.clone();
+        let selecting = self.picking.as_ref().is_some_and(|p| p.on);
+        let picked = self
+            .picking
+            .as_ref()
+            .is_some_and(|p| p.picked.contains(&tile.id));
+        let to_pick = self.picking.as_ref().map(|p| p.pick.clone());
+        // Dragged out, a picked one takes the others along.
+        let files: Files = match &self.picking {
+            Some(p) if picked => self
+                .tiles
+                .iter()
+                .filter(|t| p.picked.contains(&t.id))
+                .filter_map(WallTile::file)
+                .collect(),
+            _ => tile.file().into_iter().collect(),
+        };
         let el = keyboard_target(div().id(id), pal, window)
             .relative()
             .w_full()
@@ -218,15 +272,27 @@ impl Wall {
             .cursor_pointer()
             .on_hover(on_hover)
             .when_some(pick, |el, f| {
-                el.on_click(move |_, window, cx| f(&key, window, cx))
+                el.on_click(move |ev, window, cx| {
+                    let m = ev.modifiers();
+                    // Shift or Ctrl starts picking without Select, as in Explorer.
+                    match &to_pick {
+                        Some(pick) if selecting || m.shift || m.control => {
+                            pick(&key, m.shift, window, cx)
+                        }
+                        _ => f(&key, window, cx),
+                    }
+                })
             })
+            .when(!files.is_empty(), |el| el.drags_out(move || files.clone()))
             .when_some(menu, |el, f| {
                 el.on_mouse_down(MouseButton::Right, move |ev, window, cx| {
                     cx.stop_propagation();
                     f(&menu_key, ev, window, cx)
                 })
             });
-        match &tile.face {
+        // Pointed at while picking, a tile says what a click does with its tick, not its words.
+        let h = if selecting { 0.0 } else { h };
+        let el = match &tile.face {
             TileFace::Picture {
                 path,
                 words,
@@ -322,7 +388,6 @@ impl Wall {
                                 )
                             }),
                     )
-                    .into_any_element()
             }
             TileFace::Site { site, title, text } => el
                 .min_h(theme::r(height))
@@ -359,9 +424,24 @@ impl Wall {
                             .text_ellipsis()
                             .child(SharedString::from(text.clone())),
                     )
-                })
-                .into_any_element(),
+                }),
+        };
+        if !selecting {
+            return el.into_any_element();
         }
+        // The ring is drawn over the tile's own edge: a wall's tiles stand close together.
+        el.child(crate::components::pick_tick(picked, pal))
+            .when(picked, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(theme::r(theme::WALL_CORNER_PX))
+                        .border(theme::r(3.0))
+                        .border_color(pal.accent),
+                )
+            })
+            .into_any_element()
     }
 }
 

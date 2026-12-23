@@ -1,0 +1,36 @@
+//! What each version brought, for Settings › About and the line after an update. Newest
+//! first; a version nobody would notice a change in has none.
+
+/// A version, and what's new in it.
+pub const WHATS_NEW: &[(&str, &[&str])] = &[
+    (
+        "0.19.0",
+        &[
+            "Boards: select everything with Ctrl+A, then line up, space out, lock, copy between boards, or copy it all as one picture. Text grows from its corner, and dragging open ground selects.",
+            "A profile can have as many boards as you like, on its own Boards tab. References opens beside a board, to drag from or put on all at once.",
+            "Edit on a picture opens it on your board Drawings, with the pen ready.",
+            "Your own categories in the sidebar, each with a + to put things in.",
+            "The Spellbook: words and terms that help you ask for things.",
+            "Reminders at a day and a time, and Windows tells you.",
+            "Drag pictures straight out into another app.",
+            "Ctrl+K also finds settings and things to do.",
+            "A copy of your vault every week, to a folder you pick.",
+        ],
+    ),
+    (
+        "0.18.0",
+        &[
+            "Pages open faster, and Inline takes less memory in the tray.",
+            "Ctrl+Z undoes on every page, and Ctrl+F finds in the page you're on.",
+            "Hide any place in the Library. History shows every change, with a way back.",
+        ],
+    ),
+];
+
+/// What's new in this version.
+pub fn in_version(version: &str) -> Option<&'static [&'static str]> {
+    WHATS_NEW
+        .iter()
+        .find(|(v, _)| *v == version)
+        .map(|(_, l)| *l)
+}

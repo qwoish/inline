@@ -22,6 +22,9 @@ pub struct MenuItem {
     danger: bool,
     /// A line over it, to set it apart.
     apart: bool,
+    /// Small icons side by side in one row instead, each with what it does. Each counts as
+    /// an item of its own when it's picked.
+    tools: Vec<(&'static str, &'static str)>,
 }
 
 impl MenuItem {
@@ -29,6 +32,14 @@ impl MenuItem {
         Self {
             label: label.into(),
             icon: Some(icon),
+            ..Self::default()
+        }
+    }
+
+    /// A row of icons, each with what it does.
+    pub fn tools(tools: Vec<(&'static str, &'static str)>) -> Self {
+        Self {
+            tools,
             ..Self::default()
         }
     }
@@ -46,6 +57,12 @@ impl MenuItem {
     pub fn apart(mut self) -> Self {
         self.apart = true;
         self
+    }
+}
+
+impl From<&str> for MenuItem {
+    fn from(label: &str) -> Self {
+        label.to_string().into()
     }
 }
 
@@ -80,6 +97,8 @@ pub struct ActionMenu {
 const APART_PX: f32 = 9.0;
 /// The picture beside the name.
 const PICTURE_PX: f32 = 20.0;
+/// One icon in a row of them.
+const TOOL_PX: f32 = 30.0;
 
 impl ActionMenu {
     pub fn new<T: Into<MenuItem>>(
@@ -187,8 +206,9 @@ impl RenderOnce for ActionMenu {
             .flex_col()
             .on_click(|_, _, cx| cx.stop_propagation())
             .children(head);
-        for (i, item) in self.items.into_iter().enumerate() {
-            if item.apart && i > 0 {
+        let mut next = 0;
+        for (at, item) in self.items.into_iter().enumerate() {
+            if item.apart && at > 0 {
                 list = list.child(
                     div()
                         .flex_shrink_0()
@@ -197,6 +217,49 @@ impl RenderOnce for ActionMenu {
                         .h(theme::r(1.0))
                         .bg(pal.line),
                 );
+            }
+            let i = next;
+            next += item.tools.len().max(1);
+            if !item.tools.is_empty() {
+                let cb = self.on_select.clone();
+                let id = &self.id;
+                list = list.child(
+                    div()
+                        .h(theme::menu_row_height())
+                        .flex_shrink_0()
+                        .px(theme::s4())
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .children(item.tools.into_iter().enumerate().map(|(j, (icon, tip))| {
+                            let cb = cb.clone();
+                            div()
+                                .id(ElementId::Name(format!("{id}-{}", i + j).into()))
+                                .size(theme::r(TOOL_PX))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(theme::r_ctl())
+                                .cursor_pointer()
+                                .hover(|s| s.bg(pal.surface_hi))
+                                .tooltip(move |_, cx| {
+                                    crate::components::tooltip_view(tip, None, pal, cx)
+                                })
+                                .when_some(cb, |el, cb| {
+                                    el.on_click(move |_, w, cx| {
+                                        cx.stop_propagation();
+                                        cb(&(i + j), w, cx)
+                                    })
+                                })
+                                .child(
+                                    svg()
+                                        .path(icon)
+                                        .size(theme::icon_small())
+                                        .text_color(pal.ink),
+                                )
+                        })),
+                );
+                continue;
             }
             let rid = ElementId::Name(format!("{}-{i}", self.id).into());
             let (h, on_hover) = motion::hover(rid.clone(), window, cx);

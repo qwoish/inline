@@ -16,8 +16,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext, Context, ElementId, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Render, RenderOnce, SharedString,
+    AnyElement, App, AppContext, ClickEvent, Context, ElementId, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, Render, RenderOnce, SharedString,
     StatefulInteractiveElement, Styled, Transformation, Window, deferred, div, percentage,
     prelude::FluentBuilder, svg,
 };
@@ -42,6 +42,9 @@ pub type SideMenuHandler =
     Rc<dyn Fn(Option<&str>, &MouseDownEvent, &mut Window, &mut App) + 'static>;
 /// A held row or heading let go of, by its key, and where it lands.
 pub type DropHandler = Rc<dyn Fn(&str, &Landing, &mut Window, &mut App) + 'static>;
+/// The + of a category you made, by its key.
+pub type OwnHandler = Rc<dyn Fn(&str, &ClickEvent, &mut Window, &mut App) + 'static>;
+
 /// Something done to a row or a heading, by its key.
 pub type KeyHandler = Rc<dyn Fn(&str, &mut Window, &mut App) + 'static>;
 /// What the sidebar keeps between frames about what's moving in it.
@@ -168,30 +171,35 @@ pub struct SideRow {
 }
 
 /// A group's heading.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Head {
     Projects,
     Profiles,
     Library,
+    /// One you made: its key (`#own:1`) and its name.
+    Own(SharedString, SharedString),
 }
 
 impl Head {
+    /// One of the three every sidebar has.
     pub fn parse(key: &str) -> Option<Head> {
         [Head::Projects, Head::Profiles, Head::Library]
             .into_iter()
             .find(|h| h.key() == key)
     }
 
-    pub fn key(self) -> &'static str {
+    pub fn key(&self) -> &str {
         match self {
+            Head::Own(key, _) => key,
             Head::Projects => crate::side::PROJECTS,
             Head::Profiles => crate::side::PROFILES,
             Head::Library => crate::side::LIBRARY,
         }
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn label(&self) -> &str {
         match self {
+            Head::Own(_, name) => name,
             Head::Projects => "Projects",
             Head::Profiles => "Profiles",
             Head::Library => "Library",
@@ -199,8 +207,9 @@ impl Head {
     }
 
     /// What settings call it when it's folded.
-    pub fn fold_key(self) -> &'static str {
+    pub fn fold_key(&self) -> &str {
         match self {
+            Head::Own(key, _) => key.trim_start_matches('#'),
             Head::Projects => "projects",
             Head::Profiles => "profiles",
             Head::Library => "library",
@@ -208,11 +217,11 @@ impl Head {
     }
 
     /// The page its name opens.
-    fn page(self) -> Option<Address> {
+    fn page(&self) -> Option<Address> {
         match self {
             Head::Projects => Some(Address::Projects),
             Head::Profiles => Some(Address::Profiles),
-            Head::Library => None,
+            Head::Library | Head::Own(..) => None,
         }
     }
 }
@@ -518,6 +527,8 @@ pub struct Sidebar {
     on_names: Option<ClickHandler>,
     on_add_project: Option<ClickHandler>,
     on_add_profile: Option<ClickHandler>,
+    on_add_own: Option<OwnHandler>,
+    on_new_own: Option<ClickHandler>,
     on_resize: Option<ResizeHandler>,
     on_fold: Option<KeyHandler>,
 }
@@ -544,6 +555,8 @@ impl Sidebar {
             on_names: None,
             on_add_project: None,
             on_add_profile: None,
+            on_add_own: None,
+            on_new_own: None,
             on_resize: None,
             on_fold: None,
         }
@@ -634,6 +647,13 @@ impl Sidebar {
 
     pub fn on_add_profile(mut self, f: ClickHandler) -> Self {
         self.on_add_profile = Some(f);
+        self
+    }
+
+    /// The + of a category you made, by its key, and making a new one.
+    pub fn on_own(mut self, add: OwnHandler, new: ClickHandler) -> Self {
+        self.on_add_own = Some(add);
+        self.on_new_own = Some(new);
         self
     }
 
@@ -1122,14 +1142,20 @@ impl Sidebar {
     /// without, such as Library, folds the group like its arrow.
     fn caption(
         &self,
-        head: Head,
+        head: &Head,
         hidden: bool,
         add: Option<(ClickHandler, &'static str)>,
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
         let pal = self.palette;
-        let (label, key, to) = (head.label(), head.fold_key(), head.page());
+        let label = SharedString::from(head.label().to_string());
+        let key = SharedString::from(head.fold_key().to_string());
+        let whole = SharedString::from(head.key().to_string());
+        let to = head.page();
+        // The add button keeps its room, however long the name is.
+        let room = self.width - SIDE_PAD_L - SIDE_PAD_R - 2.0 * ROW_PAD_L - ARROW_PX - 36.0;
+        let label = SharedString::from(theme::cut_to(&label, theme::SMALL_MEDIUM, room, window));
         let on = to.as_ref().is_some_and(|a| *a == self.here);
         let name_id = ElementId::Name(format!("side-cap-{key}").into());
         let (h, on_hover) = motion::hover(name_id.clone(), window, cx);
@@ -1153,7 +1179,7 @@ impl Sidebar {
             } else {
                 theme::mix(pal.muted, pal.text, h)
             })
-            .child(label);
+            .child(label.clone());
         // The arrow shows only while the mouse is over the heading.
         let row_id = ElementId::Name(format!("side-caprow-{key}").into());
         let (row_h, on_row_hover) = motion::hover(row_id.clone(), window, cx);
@@ -1161,24 +1187,27 @@ impl Sidebar {
         // No tooltips here: the word and its highlight say enough.
         let name = match to {
             _ if hidden => name.when_some(self.on_unhide.clone(), |el, f| {
-                el.on_click(move |_, window, cx| f(head.key(), window, cx))
+                let whole = whole.clone();
+                el.on_click(move |_, window, cx| f(&whole, window, cx))
             }),
             Some(to) => goes_to(name, to, self.on_go.clone(), None),
             None => name.when_some(fold, |el, f| {
-                el.on_click(move |_, window, cx| f(key, window, cx))
+                let key = key.clone();
+                el.on_click(move |_, window, cx| f(&key, window, cx))
             }),
         };
         let row_h = if self.holding() { 0.0 } else { row_h };
-        let arrow = self.arrow(key, row_h, false, window, cx);
+        let arrow = self.arrow(&key, row_h, false, window, cx);
         let menu = self.on_menu.clone().filter(|_| !hidden);
         let row = div()
             .id(row_id)
             .on_hover(on_row_hover)
             .when(hidden, |el| el.opacity(FAINT + (1.0 - FAINT) * row_h))
             .when_some(menu, |el, f| {
+                let whole = whole.clone();
                 el.on_mouse_down(MouseButton::Right, move |ev, window, cx| {
                     cx.stop_propagation();
-                    f(Some(head.key()), ev, window, cx)
+                    f(Some(&whole), ev, window, cx)
                 })
             })
             .flex_shrink_0()
@@ -1194,13 +1223,15 @@ impl Sidebar {
             .when_some(add, |el, (f, tip)| {
                 el.child(
                     icon_button(
-                        SharedString::from(format!("side-add-{label}")),
+                        SharedString::from(format!("side-add-{key}")),
                         assets::PLUS,
                         pal,
                         window,
                         cx,
                     )
-                    .tooltip(move |_, cx| tooltip_view(tip, None, pal, cx))
+                    .when(!tip.is_empty(), |el| {
+                        el.tooltip(move |_, cx| tooltip_view(tip, None, pal, cx))
+                    })
                     .on_click(move |ev, window, cx| f(ev, window, cx)),
                 )
             });
@@ -1208,8 +1239,8 @@ impl Sidebar {
             row.into_any_element()
         } else {
             let drag = SideDrag {
-                key: head.key().into(),
-                title: label.into(),
+                key: whole.to_string(),
+                title: label,
                 lead: None,
                 tall: moves::HEAD_PX,
                 wide: false,
@@ -1324,7 +1355,7 @@ impl Sidebar {
             cx,
         );
         if faint {
-            let back = match group.head.filter(|_| group.hidden) {
+            let back = match group.head.as_ref().filter(|_| group.hidden) {
                 Some(h) => h.key().to_string(),
                 None => row.key.clone(),
             };
@@ -1422,10 +1453,10 @@ impl RenderOnce for Sidebar {
         };
 
         for (n, group) in groups.iter().enumerate() {
-            let head = group.head;
+            let head = group.head.as_ref();
             // The tour lights up Profiles and Library.
             let lit = head.and_then(|h| match h {
-                Head::Projects => None,
+                Head::Projects | Head::Own(..) => None,
                 Head::Profiles => Some("profiles"),
                 Head::Library => Some("library"),
             });
@@ -1435,6 +1466,12 @@ impl RenderOnce for Sidebar {
                         Head::Projects => add_project.take().map(|f| (f, "Add a project")),
                         Head::Profiles => add_profile.take().map(|f| (f, "New profile")),
                         Head::Library => None,
+                        Head::Own(key, _) => self.on_add_own.clone().map(|f| {
+                            let key = key.clone();
+                            let add: ClickHandler =
+                                Box::new(move |ev, window, cx| f(&key, ev, window, cx));
+                            (add, "")
+                        }),
                     };
                     let cap = if held == Some(h.key()) {
                         div()
@@ -1550,6 +1587,11 @@ impl RenderOnce for Sidebar {
                 .tooltip(move |_, cx| tooltip_view(names_tip, Some("Ctrl+\\"), pal, cx))
                 .on_click(move |ev, window, cx| f(ev, window, cx))
         });
+        let new_own = self.on_new_own.take().filter(|_| names).map(|f| {
+            icon_button("side-new-own", assets::PLUS, pal, window, cx)
+                .tooltip(move |_, cx| tooltip_view("New category", None, pal, cx))
+                .on_click(move |ev, window, cx| f(ev, window, cx))
+        });
         let done = self.on_done.take().map(|f| {
             let button = Button::new("side-hidden-done", "Done", pal).on_click(f);
             div()
@@ -1580,6 +1622,7 @@ impl RenderOnce for Sidebar {
                 .items_center()
                 .gap(theme::s4())
                 .child(div().flex_1().min_w_0().child(gear))
+                .children(new_own)
                 .children(toggle)
         } else {
             div()

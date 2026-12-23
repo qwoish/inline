@@ -20,10 +20,12 @@ global-hotkey.workspace = true
 tray-icon.workspace = true
 arboard.workspace = true
 image.workspace = true
+resvg.workspace = true
 notify.workspace = true
 async-channel.workspace = true
 raw-window-handle.workspace = true
 windows.workspace = true
+windows-core.workspace = true
 # Tier 2 plugins, one line each.
 # >>> plugins built by `inl plugin build` (don't edit by hand)
 # <<< plugins built by `inl plugin build`

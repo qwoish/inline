@@ -15,6 +15,7 @@ use inline_core::{ImageInput, Target};
 use super::{ActivePage, EditTarget, MainWindow};
 use crate::clipboard::CapturedImage;
 use crate::components::How;
+use crate::components::remind_panel::{RemindPanel, RemindPick};
 use crate::components::{
     ActionMenu, AgentSheet, Anchor, Button, ButtonKind, DatedParts, FloatAlign, NotePaper,
     NoteTitle, PageHeader, PartLook, PenBar, SearchPanel, SearchRow, Segmented, TitleList,
@@ -23,8 +24,8 @@ use crate::components::{
 };
 use crate::markdown::{self, Pen};
 use crate::notes_model::{
-    AboutLists, LinkOpen, LinkRow, NotePage, NotesModel, TitleRow, local_date_in, notes_about_item,
-    remind_label,
+    AboutLists, LinkOpen, LinkRow, Month, NotePage, NotesModel, TitleRow, clock, local_date_in,
+    local_moment, next_monday, notes_about_item, remind_label,
 };
 use crate::platform;
 use crate::tabs::{Address, ProfileView};
@@ -45,7 +46,7 @@ const NO_LETTERS: &str = "No letters yet. A letter reaches every agent in a proj
 /// What the `…` menu on a note or letter page does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum MenuAction {
-    Remind(i64),
+    Remind,
     ClearRemind,
     OpenInEditor,
     SendAgain,
@@ -81,6 +82,9 @@ pub(super) struct NotesUi {
     plays: u64,
     pub(super) menu_open: bool,
     menu_anchor: Anchor,
+    /// When the open note should come back, being picked: the month shown, and the day.
+    remind: Option<(Month, String)>,
+    remind_time: Entity<InputState>,
     pub(super) link_open: bool,
     link_anchor: Anchor,
     link_input: Entity<InputState>,
@@ -119,6 +123,12 @@ impl NotesUi {
             }
             _ => {}
         });
+        let remind_time = cx.new(|cx| InputState::new(window, cx).placeholder("09:00"));
+        let time_sub = cx.subscribe_in(&remind_time, window, |this, _, ev, _, cx| {
+            if let InputEvent::PressEnter { .. } = ev {
+                this.set_reminder(cx);
+            }
+        });
         NotesUi {
             kept: Vec::new(),
             model: NotesModel::default(),
@@ -133,6 +143,8 @@ impl NotesUi {
             plays: 0,
             menu_open: false,
             menu_anchor: Anchor::default(),
+            remind: None,
+            remind_time,
             link_open: false,
             link_anchor: Anchor::default(),
             link_input,
@@ -142,13 +154,13 @@ impl NotesUi {
             about_of: None,
             listed: std::collections::HashMap::new(),
             item_notes: RefCell::new(None),
-            _subs: vec![sub],
+            _subs: vec![sub, time_sub],
         }
     }
 
     /// A float of the notes pages is open (the `…` menu or `Link…`).
     pub(super) fn float_open(&self) -> bool {
-        self.menu_open || self.link_open
+        self.menu_open || self.link_open || self.remind.is_some()
     }
 }
 
@@ -210,10 +222,12 @@ impl MainWindow {
 
     /// Closes what belongs to the page being left.
     pub(super) fn leave_page_state(&mut self) {
+        self.stop_picking();
         self.cancel_edit_silent();
         self.search_open = false;
         self.open_fix = None;
         self.notes.menu_open = false;
+        self.notes.remind = None;
         self.notes.link_open = false;
         self.copied = false;
         self.scroll_handle.set_offset(gpui::Point::default());
@@ -453,10 +467,7 @@ impl MainWindow {
                     format!("Clear the reminder for {}", remind_label(d)),
                     MenuAction::ClearRemind,
                 )),
-                None => {
-                    out.push(("Remind me tomorrow".to_string(), MenuAction::Remind(1)));
-                    out.push(("Remind me next week".to_string(), MenuAction::Remind(7)));
-                }
+                None => out.push(("Remind me\u{2026}".to_string(), MenuAction::Remind)),
             }
             out.push(("Open in editor".to_string(), MenuAction::OpenInEditor));
         }
@@ -475,11 +486,14 @@ impl MainWindow {
             return;
         };
         match action {
-            MenuAction::Remind(days) => {
-                let r = self
-                    .vault
-                    .set_note_remind(&format!("id:{id}"), Some(&local_date_in(days)));
-                self.saved(r, cx);
+            MenuAction::Remind => {
+                let tomorrow = local_date_in(1);
+                self.notes.remind = Some((Month::of(&tomorrow), tomorrow));
+                self.notes.remind_time.update(cx, |s, cx| {
+                    s.set_value("09:00", window, cx);
+                    s.focus(window, cx);
+                });
+                cx.notify();
             }
             MenuAction::ClearRemind => {
                 let r = self.vault.set_note_remind(&format!("id:{id}"), None);
@@ -527,6 +541,61 @@ impl MainWindow {
                         self.show_tab(window, cx);
                     }
                 }
+                self.saved(Ok(saved), cx);
+            }
+            Err(e) => self.push_toast(e.to_string(), None, None, cx),
+        }
+    }
+
+    fn remind_picked(&mut self, pick: &RemindPick, cx: &mut Context<Self>) {
+        match pick {
+            RemindPick::At(when) => self.remind_on(when, cx),
+            RemindPick::Set => self.set_reminder(cx),
+            RemindPick::Month(by) => {
+                if let Some((month, _)) = &mut self.notes.remind {
+                    *month = month.moved(*by);
+                }
+                cx.notify();
+            }
+            RemindPick::Day(date) => {
+                if let Some((_, day)) = &mut self.notes.remind {
+                    *day = date.clone();
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    /// The day picked and the time typed. A time it can't read, or one that's past, is said.
+    fn set_reminder(&mut self, cx: &mut Context<Self>) {
+        let Some((_, day)) = &self.notes.remind else {
+            return;
+        };
+        let typed = self.notes.remind_time.read(cx).value();
+        let typed = if typed.trim().is_empty() {
+            "09:00"
+        } else {
+            typed.trim()
+        };
+        let Some(time) = clock(typed) else {
+            let says = format!("\u{201c}{typed}\u{201d} isn't a time. Type one such as 18:30.");
+            self.push_toast(says, None, None, cx);
+            return;
+        };
+        let when = format!("{day} {time}");
+        if when <= local_moment() {
+            self.push_toast("That's already past.".into(), None, None, cx);
+            return;
+        }
+        self.remind_on(&when, cx);
+    }
+
+    fn remind_on(&mut self, when: &str, cx: &mut Context<Self>) {
+        self.notes.remind = None;
+        let Some(id) = self.note_id() else { return };
+        match self.vault.set_note_remind(&format!("id:{id}"), Some(when)) {
+            Ok(mut saved) => {
+                saved.message = format!("It comes back to you on {}.", remind_label(when));
                 self.saved(Ok(saved), cx);
             }
             Err(e) => self.push_toast(e.to_string(), None, None, cx),
@@ -859,8 +928,9 @@ impl MainWindow {
             self.close_link_panel(window, cx);
             return true;
         }
-        if self.notes.menu_open {
+        if self.notes.menu_open || self.notes.remind.is_some() {
             self.notes.menu_open = false;
+            self.notes.remind = None;
             cx.notify();
             return true;
         }
@@ -1453,6 +1523,40 @@ impl MainWindow {
                 placed,
                 cx.listener(|this, _, _, cx| {
                     this.notes.menu_open = false;
+                    cx.notify();
+                }),
+            ));
+        }
+        if let Some((month, picked)) = self.notes.remind.clone() {
+            let at_nine = |day: String| format!("{day} 09:00");
+            let today = local_date_in(0);
+            let panel = RemindPanel {
+                palette: pal,
+                month,
+                picked,
+                quick: vec![
+                    ("Tomorrow, 09:00".into(), at_nine(local_date_in(1))),
+                    ("Next Monday, 09:00".into(), at_nine(next_monday(&today))),
+                ],
+                today,
+                time: self.notes.remind_time.clone(),
+                on_pick: Rc::new(
+                    cx.listener(|this, pick: &RemindPick, _, cx| this.remind_picked(pick, cx)),
+                ),
+            };
+            let placed = float_at(
+                "remind-float",
+                self.notes.menu_anchor.get(),
+                FloatAlign::Right,
+                panel.into_any_element(),
+                window,
+                cx,
+            );
+            return Some(dismiss_layer(
+                "remind-layer",
+                placed,
+                cx.listener(|this, _, _, cx| {
+                    this.notes.remind = None;
                     cx.notify();
                 }),
             ));

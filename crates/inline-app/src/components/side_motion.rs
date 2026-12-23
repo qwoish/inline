@@ -43,7 +43,7 @@ const EDGE_SPEED: f32 = 620.0;
 /// again, so everything shows.
 pub fn showing(group: &SideGroup, folded: &[String], names: bool, held: Option<&str>) -> Vec<bool> {
     let is_folded = |k: &str| names && folded.iter().any(|f| f == k);
-    let all = group.head.is_some_and(|h| is_folded(h.fold_key()));
+    let all = group.head.as_ref().is_some_and(|h| is_folded(h.fold_key()));
     let mut closed: Option<usize> = None;
     group
         .rows
@@ -94,11 +94,11 @@ pub fn tall(row: &SideRow, names: bool, wide: f32) -> f32 {
 
 /// Whether a row is one of the library's keys, side by side, instead of a row of its own.
 pub fn is_tile(group: &SideGroup, row: &SideRow, names: bool) -> bool {
-    names && in_tiles(group.head) && takes_a_tile(row)
+    names && in_tiles(group.head.as_ref()) && takes_a_tile(row)
 }
 
-fn in_tiles(head: Option<Head>) -> bool {
-    head == Some(Head::Library)
+fn in_tiles(head: Option<&Head>) -> bool {
+    head == Some(&Head::Library)
 }
 
 fn takes_a_tile(row: &SideRow) -> bool {
@@ -202,8 +202,8 @@ fn items(groups: &[SideGroup], folded: &[String], names: bool, held: Option<&str
     let wide = wide_px(groups);
     let mut out = Vec::new();
     for (i, group) in groups.iter().enumerate() {
-        let tiles = names && in_tiles(group.head);
-        if let Some(h) = group.head
+        let tiles = names && in_tiles(group.head.as_ref());
+        if let Some(h) = &group.head
             && (names || i > 0)
         {
             out.push(Item {
@@ -248,7 +248,7 @@ pub fn goes_along(groups: &[SideGroup], held: &str, key: &str) -> bool {
     if is_heading(held) {
         return groups
             .iter()
-            .find(|g| g.head.is_some_and(|h| h.key() == held))
+            .find(|g| g.head.as_ref().is_some_and(|h| h.key() == held))
             .is_some_and(|g| g.rows.iter().any(|r| r.key == key));
     }
     is_inside(key, held)

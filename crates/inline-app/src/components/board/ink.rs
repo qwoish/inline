@@ -4,16 +4,17 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Context, FillOptions, FillRule, Hsla, InteractiveElement, IntoElement,
-    ParentElement, PathBuilder, PathStyle, Pixels, Point, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, prelude::FluentBuilder, px, svg,
+    AnyElement, App, AppContext, Context, FillOptions, FillRule, Hsla, InteractiveElement,
+    IntoElement, ParentElement, PathBuilder, PathStyle, Pixels, Point, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, svg,
 };
+use gpui_component::input::{InputEvent, InputState};
 use inline_core::{Align, BoardEdit, Dash, Fill, Font, Ink, NodeKind, TextSize, Width};
 
 use super::rough::{self, Op, Opts, Pt, Rough, Sketch};
-use super::{BoardView, Tool};
+use super::{BoardEvent, BoardView, Tool, more};
 use crate::assets;
-use crate::components::float_panel;
+use crate::components::{float_panel, plain_input};
 use crate::theme::{self, Palette, TextStyled};
 
 use crate::theme::board as unit;
@@ -49,11 +50,25 @@ pub fn text_height(text: &str, w: f32, ink: &Ink) -> f32 {
     lines * size * unit::LINE_HEIGHT
 }
 
-/// How wide words want to be before they wrap, estimated, in board units.
-pub fn text_width(text: &str, ink: &Ink) -> f32 {
+/// How tall so many lines are, in board units.
+pub fn lines_height(lines: usize, ink: &Ink) -> f32 {
+    lines as f32 * ink.size.units() * unit::LINE_HEIGHT
+}
+
+/// How wide words want to be before they wrap, in board units.
+pub fn text_width(text: &str, ink: &Ink, cx: &App) -> f32 {
     let size = ink.size.units();
-    let longest = text.lines().map(|l| l.chars().count()).max().unwrap_or(0) as f32;
-    longest * size * char_width(ink.font)
+    let system = cx.text_system();
+    let font = system.resolve_font(&gpui::font(family(ink.font)));
+    let wide = |c: char| {
+        system
+            .advance(font, px(size), c)
+            .map(|a| f32::from(a.width))
+            .unwrap_or(size * char_width(ink.font))
+    };
+    text.lines()
+        .map(|l| l.chars().map(wide).sum::<f32>())
+        .fold(0.0, f32::max)
 }
 
 /// The fill's colour and its pencil lines' colour, when it has a fill.
@@ -62,9 +77,14 @@ pub fn fill_colours(ink: &Ink, pal: &Palette) -> Option<(Hsla, Hsla)> {
     Some((theme::board_wash(pal, t), theme::board_hatch(pal, t)))
 }
 
-/// The stroke's and words' colour.
+/// The stroke's and words' colour. A highlighter is yellow until you pick another, and you
+/// see through it.
 pub fn ink_colour(ink: &Ink, pal: &Palette) -> Hsla {
-    theme::board_ink(pal, ink.color.as_deref())
+    let own = ink.color.as_deref();
+    if ink.highlight {
+        return theme::board_ink(pal, own.or(Some("3"))).opacity(unit::HIGHLIGHT);
+    }
+    theme::board_ink(pal, own)
 }
 
 /// A node's hand-drawn shape, from its own corner, in board units.
@@ -112,8 +132,7 @@ pub fn node_sketch(
             let sx = if bw > 0.5 { w / bw } else { 1.0 };
             let sy = if bh > 0.5 { h / bh } else { 1.0 };
             let pts: Vec<Pt> = points.iter().map(|p| (p.0 * sx, p.1 * sy)).collect();
-            s.ink_fill
-                .push(rough::pen_outline(&pts, pen_size(ink.width)));
+            s.ink_fill.push(rough::pen_outline(&pts, pen_size(ink)));
             return s;
         }
         _ => return s,
@@ -130,9 +149,10 @@ pub fn node_sketch(
     s
 }
 
-/// How wide the pen draws at each stroke width, as Excalidraw's 4.25 × the width.
-pub fn pen_size(width: Width) -> f32 {
-    width.units() * 4.25
+/// How wide the pen draws at each stroke width, as Excalidraw's 4.25 × the width, and four
+/// times that for the highlighter.
+pub fn pen_size(ink: &Ink) -> f32 {
+    ink.width.units() * if ink.highlight { 17.0 } else { 4.25 }
 }
 
 /// A hand-drawn line or arrow through points, in board units.
@@ -263,8 +283,12 @@ pub struct Shows {
     pub rough: bool,
     pub edges: bool,
     pub words: bool,
+    /// How big the words are: a frame's name has that and no font.
+    pub size: bool,
     pub align: bool,
     pub head: bool,
+    /// Pen or highlighter.
+    pub pen: bool,
 }
 
 impl Shows {
@@ -277,8 +301,10 @@ impl Shows {
             rough: self.rough || o.rough,
             edges: self.edges || o.edges,
             words: self.words || o.words,
+            size: self.size || o.size,
             align: self.align || o.align,
             head: self.head || o.head,
+            pen: self.pen || o.pen,
         }
     }
     fn any(self) -> bool {
@@ -295,6 +321,7 @@ pub fn shows_for(kind: NodeKind) -> Option<Shows> {
         dash: true,
         rough: true,
         words: true,
+        size: true,
         ..Shows::default()
     };
     Some(match kind {
@@ -319,7 +346,12 @@ pub fn shows_for(kind: NodeKind) -> Option<Shows> {
         NodeKind::Text => Shows {
             stroke: true,
             words: true,
+            size: true,
             align: true,
+            ..Shows::default()
+        },
+        NodeKind::Frame => Shows {
+            size: true,
             ..Shows::default()
         },
         _ => return None,
@@ -330,6 +362,7 @@ fn shows_for_tool(tool: Tool) -> Shows {
     // A new shape has no words yet, so it doesn't offer their font.
     let bare = |k| Shows {
         words: false,
+        size: false,
         ..shows_for(k).unwrap_or_default()
     };
     match tool {
@@ -339,7 +372,10 @@ fn shows_for_tool(tool: Tool) -> Shows {
         Tool::Diamond => bare(NodeKind::Diamond),
         Tool::Circle => bare(NodeKind::Circle),
         Tool::Arrow | Tool::Line => shows_for(NodeKind::Arrow).unwrap_or_default(),
-        Tool::Pen => shows_for(NodeKind::Drawing).unwrap_or_default(),
+        Tool::Pen => Shows {
+            pen: true,
+            ..shows_for(NodeKind::Drawing).unwrap_or_default()
+        },
     }
 }
 
@@ -357,9 +393,28 @@ pub enum Pick {
     Size(TextSize),
     Align(Align),
     Head(bool),
+    /// The highlighter (true) or the pen.
+    Marker(bool),
 }
 
 impl Pick {
+    /// Whether this kind of thing has it at all.
+    fn fits(&self, s: Shows) -> bool {
+        match self {
+            Pick::Color(_) => s.stroke,
+            Pick::Bg(_) | Pick::Fill(_) => s.fill,
+            Pick::Width(_) => s.width,
+            Pick::Dash(_) => s.dash,
+            Pick::Rough(_) => s.rough,
+            Pick::Round(_) => s.edges,
+            Pick::Font(_) => s.words,
+            Pick::Size(_) => s.size,
+            Pick::Align(_) => s.align,
+            Pick::Head(_) => s.head,
+            Pick::Marker(_) => false,
+        }
+    }
+
     pub fn apply(&self, ink: &mut Ink) {
         match self.clone() {
             Pick::Color(c) => ink.color = c,
@@ -373,6 +428,7 @@ impl Pick {
             Pick::Size(s) => ink.size = s,
             Pick::Align(a) => ink.align = a,
             Pick::Head(h) => ink.head = h,
+            Pick::Marker(m) => ink.highlight = m,
         }
     }
 }
@@ -425,13 +481,7 @@ impl BoardView {
         let b = self.board.as_ref()?;
         if self.tool != Tool::Select {
             let shows = shows_for_tool(self.tool);
-            let mut ink = self.next.clone();
-            if self.tool == Tool::Line {
-                ink.head = false;
-            } else if self.tool == Tool::Arrow {
-                ink.head = true;
-            }
-            return shows.any().then_some((shows, ink));
+            return shows.any().then(|| (shows, self.next_for(self.tool)));
         }
         let mut shows = Shows::default();
         let mut first: Option<Ink> = None;
@@ -443,10 +493,12 @@ impl BoardView {
             shows = shows.or(shows_for(NodeKind::Arrow).unwrap_or_default());
             first = Some(e.ink.clone());
         }
-        for n in b.nodes.iter().filter(|n| self.sel.contains(&n.id)) {
+        let free = |n: &&inline_core::BoardNode| self.sel.contains(&n.id) && !n.locked;
+        for n in b.nodes.iter().filter(free) {
             if let Some(mut s) = shows_for(n.kind) {
-                if n.kind != NodeKind::Text && n.text.trim().is_empty() {
+                if !matches!(n.kind, NodeKind::Text | NodeKind::Frame) && n.text.trim().is_empty() {
                     s.words = false;
+                    s.size = false;
                 }
                 shows = shows.or(s);
                 first.get_or_insert_with(|| n.ink.clone());
@@ -457,26 +509,47 @@ impl BoardView {
 
     /// The panel changed something: the selection takes it, and so does what comes next.
     pub(super) fn pick(&mut self, pick: Pick, cx: &mut Context<Self>) {
+        if let Pick::Marker(on) = pick {
+            self.highlighter = on;
+            cx.notify();
+            return;
+        }
         let Some(b) = self.board.as_mut() else {
             return;
         };
         let mut edits = Vec::new();
+        if self.tool == Tool::Text && matches!(pick, Pick::Size(_)) {
+            self.size_picked = true;
+        }
         if self.tool == Tool::Select {
-            for n in b.nodes.iter_mut().filter(|n| self.sel.contains(&n.id)) {
-                if shows_for(n.kind).is_none() {
+            let free = |n: &&mut inline_core::BoardNode| self.sel.contains(&n.id) && !n.locked;
+            for n in b.nodes.iter_mut().filter(free) {
+                if !shows_for(n.kind).is_some_and(|s| pick.fits(s)) {
                     continue;
                 }
                 let mut ink = n.ink.clone();
                 pick.apply(&mut ink);
-                if ink != n.ink {
-                    n.ink = ink.clone();
-                    n.big = matches!(ink.size, TextSize::L | TextSize::Xl);
-                    n.color = ink.color.clone();
+                if ink == n.ink {
+                    continue;
+                }
+                if let Pick::Size(size) = pick {
+                    // A text's box grows with its words.
+                    for e in more::sized(n, size) {
+                        if let BoardEdit::Place { w, h, .. } = &e {
+                            n.w = w.map_or(n.w, |w| w as i64);
+                            n.h = h.map_or(n.h, |h| h as i64);
+                        }
+                        edits.push(e);
+                    }
+                } else {
                     edits.push(BoardEdit::Ink {
                         id: n.id.clone(),
-                        ink,
+                        ink: ink.clone(),
                     });
                 }
+                n.big = n.kind != NodeKind::Frame && ink.size.units() >= 28.0;
+                n.color = ink.color.clone();
+                n.ink = ink;
             }
             if let Some(e) = self
                 .edge
@@ -507,6 +580,84 @@ impl BoardView {
         if !edits.is_empty() {
             self.save(edits, true, cx);
         }
+        cx.notify();
+    }
+
+    /// The words selected aren't all one size.
+    fn mixed_sizes(&self) -> bool {
+        let Some(b) = self.board.as_ref().filter(|_| self.tool == Tool::Select) else {
+            return false;
+        };
+        let mut sizes = b
+            .nodes
+            .iter()
+            .filter(|n| self.sel.contains(&n.id) && !n.locked)
+            .filter(|n| match n.kind {
+                NodeKind::Text | NodeKind::Frame => true,
+                k => k.takes_words() && k != NodeKind::Arrow && !n.text.trim().is_empty(),
+            })
+            .map(|n| n.ink.size);
+        let first = sizes.next();
+        sizes.any(|s| Some(s) != first)
+    }
+
+    /// Keeps the number beside S, M, L and XL as it is on the board, unless it's being typed.
+    pub(super) fn sync_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.panel_state().filter(|(s, _)| s.size);
+        let Some((_, ink)) = state else {
+            if self.size_typing && self.drag.is_none() {
+                self.end_size(false, window, cx);
+            }
+            return;
+        };
+        if self.size_field.is_none() {
+            let input = cx.new(|cx| InputState::new(window, cx));
+            let sub =
+                cx.subscribe_in(
+                    &input,
+                    window,
+                    |this, _, ev: &InputEvent, window, cx| match ev {
+                        InputEvent::Focus => {
+                            this.size_typing = true;
+                            cx.notify();
+                        }
+                        InputEvent::Blur | InputEvent::PressEnter { .. } => {
+                            this.end_size(true, window, cx)
+                        }
+                        InputEvent::Change => {}
+                    },
+                );
+            self.size_field = Some((input, sub));
+        }
+        if self.size_typing {
+            return;
+        }
+        let shown = if self.mixed_sizes() {
+            String::new()
+        } else {
+            format!("{}", ink.size.units())
+        };
+        if let Some((field, _)) = &self.size_field
+            && field.read(cx).value() != shown.as_str()
+        {
+            field.update(cx, |f, cx| f.set_value(shown, window, cx));
+        }
+    }
+
+    /// The number in the panel is done: the words take it, when it's a size.
+    pub(super) fn end_size(&mut self, keep: bool, _window: &mut Window, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.size_typing) {
+            return;
+        }
+        let typed = self
+            .size_field
+            .as_ref()
+            .map(|(f, _)| f.read(cx).value().to_string())
+            .unwrap_or_default();
+        if keep && let Some(size) = TextSize::parse(&typed) {
+            self.pick(Pick::Size(size), cx);
+        }
+        cx.emit(BoardEvent::Refocus);
         cx.notify();
     }
 
@@ -554,6 +705,8 @@ impl BoardView {
                     .on_click(cx.listener(move |this, _, _, cx| this.pick(pick.clone(), cx)))
                     .into_any_element()
             };
+        // The colour a stroke has with none picked: yellow for the highlighter.
+        let plain = ink.highlight.then_some("3");
         let choice = |id: String,
                       icon: Option<&'static str>,
                       word: Option<(&'static str, &'static str)>,
@@ -610,6 +763,27 @@ impl BoardView {
                 .child(div().flex().flex_wrap().gap(theme::r(4.0)).children(items))
                 .into_any_element()
         };
+        if shows.pen {
+            let items = [
+                (false, assets::TOOL_PEN, "Pen"),
+                (true, assets::TOOL_MARKER, "Highlighter"),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (m, icon, tip))| {
+                choice(
+                    format!("ink-pen-{i}"),
+                    Some(icon),
+                    None,
+                    tip,
+                    ink.highlight == m,
+                    Pick::Marker(m),
+                    cx,
+                )
+            })
+            .collect();
+            parts.push(row("Draw with", items));
+        }
         if shows.stroke {
             let items = unit::STROKES
                 .iter()
@@ -617,7 +791,7 @@ impl BoardView {
                 .map(|(i, t)| {
                     swatch(
                         format!("ink-stroke-{i}"),
-                        Some(theme::board_ink(&pal, *t)),
+                        Some(theme::board_ink(&pal, t.or(plain))),
                         ink.color.as_deref() == *t,
                         Pick::Color(t.map(str::to_owned)),
                         cx,
@@ -793,7 +967,10 @@ impl BoardView {
             })
             .collect();
             parts.push(row("Font", items));
-            let items = [
+        }
+        if shows.size {
+            let mixed = self.mixed_sizes();
+            let mut items: Vec<AnyElement> = [
                 (TextSize::S, "S", "Small"),
                 (TextSize::M, "M", "Medium"),
                 (TextSize::L, "L", "Large"),
@@ -807,12 +984,34 @@ impl BoardView {
                     None,
                     Some((word, theme::SANS)),
                     tip,
-                    ink.size == s,
+                    ink.size == s && !mixed,
                     Pick::Size(s),
                     cx,
                 )
             })
             .collect();
+            if let Some((field, _)) = &self.size_field {
+                items.push(
+                    div()
+                        .flex_1()
+                        .min_w(theme::r(40.0))
+                        .h(theme::r(30.0))
+                        // The field keeps room for its caret, so three digits need the rest.
+                        .px(theme::r(2.0))
+                        .flex()
+                        .items_center()
+                        .rounded(theme::r(6.0))
+                        .bg(pal.well)
+                        .border_1()
+                        .border_color(if self.size_typing {
+                            pal.accent
+                        } else {
+                            pal.line_strong
+                        })
+                        .child(plain_input(field, theme::SMALL).text_center())
+                        .into_any_element(),
+                );
+            }
             parts.push(row("Font size", items));
         }
         if shows.align {

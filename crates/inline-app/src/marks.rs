@@ -40,6 +40,14 @@ pub fn rel_of(path: &Path) -> Option<String> {
     })
 }
 
+/// What it takes to draw a picture with its marks on it, away from the window's thread:
+/// the vault, the picture's place in it and the marks. None when it has none.
+pub fn to_draw(path: &Path) -> Option<(Vault, String, Vec<Mark>)> {
+    let marks = of(path)?.marks.clone();
+    let vault = VAULT.with(|v| v.borrow().clone())?;
+    Some((vault, rel_of(path)?, marks))
+}
+
 /// The picture's marks, or None when it has none.
 pub fn of(path: &Path) -> Option<Rc<Marked>> {
     if let Some(hit) = CACHE.with(|c| c.borrow().get(path).cloned()) {

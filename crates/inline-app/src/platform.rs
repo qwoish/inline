@@ -171,6 +171,44 @@ pub fn post_mouse_to_own(
     }
 }
 
+/// Whether the left mouse button is down, as far as this thread's messages say.
+pub fn left_button_held() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_LBUTTON;
+    // SAFETY: Reads this thread's own key state.
+    unsafe { GetKeyState(i32::from(VK_LBUTTON.0)) < 0 }
+}
+
+/// Whether Space is down, as far as this thread's messages say.
+pub fn space_held() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_SPACE;
+    // SAFETY: Reads this thread's own key state.
+    unsafe { GetKeyState(i32::from(VK_SPACE.0)) < 0 }
+}
+
+/// Whether this thread's windows are on a desktop other than yours, as in `desk.py`'s tests,
+/// where nothing can reach your windows or your mouse.
+pub fn on_a_desktop_of_its_own() -> bool {
+    use windows::Win32::System::StationsAndDesktops::{
+        GetThreadDesktop, GetUserObjectInformationW, UOI_NAME,
+    };
+    let mut name = [0u16; 64];
+    // SAFETY: a read-only query of this thread's desktop into a buffer of the size given; the
+    // handle isn't ours to close.
+    let got = unsafe {
+        GetThreadDesktop(GetCurrentThreadId()).and_then(|d| {
+            GetUserObjectInformationW(
+                HANDLE(d.0),
+                UOI_NAME,
+                Some(name.as_mut_ptr().cast()),
+                std::mem::size_of_val(&name) as u32,
+                None,
+            )
+        })
+    };
+    let end = name.iter().position(|c| *c == 0).unwrap_or(name.len());
+    got.is_ok() && !String::from_utf16_lossy(&name[..end]).eq_ignore_ascii_case("default")
+}
+
 /// Says Shift is held, or let go, for this thread only, for test runs. GPUI reads Shift with
 /// `GetKeyState`, which answers from the calling thread's own key state, so this changes what
 /// Inline's window sees and nothing else: no key is sent anywhere.

@@ -1,4 +1,4 @@
-//! Windows notifications for what agents save. An agent never asks in its chat whether to save
+//! Windows notifications for what agents save, and for your reminders. An agent never asks in its chat whether to save
 //! something: it saves it, Windows says so here, and you accept or decline it there and then,
 //! or later in the Inbox. What's in a notification and what its buttons mean is worked out in
 //! this file; `Windows` at the end shows them, on a thread of its own.
@@ -13,6 +13,10 @@ use crate::needs::{NeedItem, NeedTarget};
 
 /// How long nothing more may arrive before it's said, so a few saves in a row are one.
 pub const QUIET: std::time::Duration = std::time::Duration::from_secs(3);
+/// What a reminder's key starts with.
+const REMIND: &str = "remind:";
+/// How long Later puts a reminder off.
+const LATER_MINUTES: u64 = 60;
 /// More than this many at once are said together.
 const ONE_BY_ONE: usize = 2;
 /// How many "Accept all" may take at once: what a button carries has to stay short.
@@ -21,7 +25,7 @@ const TOGETHER: usize = 40;
 /// Something an agent did that waits for you.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct News {
-    /// `item:<id>`, `profile:<name>`, `request:<id>` or `letter:<id>`.
+    /// `item:<id>`, `profile:<name>`, `request:<id>`, `letter:<id>` or `remind:<note>`.
     pub key: String,
     /// "New rule for UI"
     pub title: String,
@@ -31,6 +35,10 @@ pub struct News {
 }
 
 impl News {
+    fn is_reminder(&self) -> bool {
+        self.key.starts_with(REMIND)
+    }
+
     /// Whether it can be accepted or declined from the notification. The others are read first.
     fn answerable(&self) -> bool {
         self.key.starts_with("item:") || self.key.starts_with("profile:")
@@ -97,6 +105,7 @@ pub fn waiting(vault: &Vault, profiles: &[Profile], needs: &[NeedItem]) -> Vec<N
         let key = match &n.target {
             NeedTarget::Request(id) => format!("request:{id}"),
             NeedTarget::Note(id) if n.key.starts_with("letter:") => format!("letter:{id}"),
+            NeedTarget::Note(id) if n.key.starts_with(REMIND) => format!("{REMIND}{id}"),
             _ => return None,
         };
         Some(News {
@@ -124,7 +133,9 @@ impl Watch {
     pub fn look(&mut self, now: Vec<News>) -> (Vec<String>, bool) {
         let keys: HashSet<String> = now.iter().map(|n| n.key.clone()).collect();
         let Some(known) = self.known.replace(keys) else {
-            return (Vec::new(), false);
+            // A reminder that came while Inline was closed is said now.
+            self.to_say = now.into_iter().filter(News::is_reminder).collect();
+            return (Vec::new(), !self.to_say.is_empty());
         };
         let here = |k: &String| now.iter().any(|n| n.key == *k);
         let gone = known.iter().filter(|k| !here(k)).cloned().collect();
@@ -160,6 +171,47 @@ pub struct Notice {
 }
 
 fn notices(news: Vec<News>) -> Vec<Notice> {
+    let (reminders, news): (Vec<_>, Vec<_>) = news.into_iter().partition(News::is_reminder);
+    let mut out = reminder_notices(reminders);
+    out.extend(agent_notices(news));
+    out
+}
+
+fn reminder_notices(news: Vec<News>) -> Vec<Notice> {
+    if news.len() > ONE_BY_ONE {
+        return vec![Notice {
+            title: format!("{} reminders", news.len()),
+            text: news
+                .iter()
+                .take(3)
+                .map(|n| truncate(&n.text, 80))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            from: String::new(),
+            picture: None,
+            buttons: vec![("Look at them", "look".into())],
+            about: news.into_iter().map(|n| n.key).collect(),
+        }];
+    }
+    news.into_iter()
+        .map(|n| Notice {
+            buttons: vec![
+                ("Done", format!("done {}", n.key)),
+                ("In an hour", format!("later {}", n.key)),
+            ],
+            about: vec![n.key],
+            title: n.title,
+            text: n.text,
+            from: String::new(),
+            picture: None,
+        })
+        .collect()
+}
+
+fn agent_notices(news: Vec<News>) -> Vec<Notice> {
+    if news.is_empty() {
+        return Vec::new();
+    }
     if news.len() <= ONE_BY_ONE {
         return news
             .into_iter()
@@ -208,6 +260,11 @@ fn notices(news: Vec<News>) -> Vec<Notice> {
 pub enum Answer {
     Accept(Vec<String>),
     Decline(Vec<String>),
+    /// A reminder is done with, or comes again in an hour.
+    Done(Vec<String>),
+    Later(Vec<String>),
+    /// A reminder was pressed: show its note.
+    Open(String),
     /// It was pressed, not one of its answers: show Inline and its Inbox.
     Look,
 }
@@ -216,10 +273,16 @@ impl Answer {
     pub fn read(said: &str) -> Answer {
         let mut words = said.split_whitespace();
         let what = words.next();
-        let keys = words.map(str::to_string).collect();
+        let keys: Vec<String> = words.map(str::to_string).collect();
         match what {
             Some("accept") => Answer::Accept(keys),
             Some("decline") => Answer::Decline(keys),
+            Some("done") => Answer::Done(keys),
+            Some("later") => Answer::Later(keys),
+            Some("open") if !keys.is_empty() => {
+                let key = &keys[0];
+                Answer::Open(key.strip_prefix(REMIND).unwrap_or(key).to_string())
+            }
             _ => Answer::Look,
         }
     }
@@ -230,7 +293,12 @@ pub fn answer(vault: &Vault, answer: &Answer) -> Vec<String> {
     let (keys, accept) = match answer {
         Answer::Accept(k) => (k, true),
         Answer::Decline(k) => (k, false),
-        Answer::Look => return Vec::new(),
+        Answer::Done(k) => return remind_again(vault, k, None),
+        Answer::Later(k) => {
+            let when = crate::notes_model::moment_in(LATER_MINUTES);
+            return remind_again(vault, k, Some(&when));
+        }
+        Answer::Look | Answer::Open(_) => return Vec::new(),
     };
     let mut wrong = Vec::new();
     for key in keys {
@@ -251,6 +319,18 @@ pub fn answer(vault: &Vault, answer: &Answer) -> Vec<String> {
         }
     }
     wrong
+}
+
+fn remind_again(vault: &Vault, keys: &[String], when: Option<&str>) -> Vec<String> {
+    let ids = keys.iter().filter_map(|k| k.strip_prefix(REMIND));
+    ids.filter_map(|id| {
+        let spec = format!("id:{id}");
+        // Deleted, or answered in Inline meanwhile.
+        vault.find_note(&spec).ok()?.remind()?;
+        vault.set_note_remind(&spec, when).err()
+    })
+    .map(|e| e.to_string())
+    .collect()
 }
 
 fn escaped(s: &str) -> String {
@@ -285,10 +365,18 @@ fn file_url(p: &std::path::Path) -> String {
 }
 
 impl Notice {
+    /// Whether it's one you asked for yourself.
+    pub fn is_reminder(&self) -> bool {
+        self.about.iter().all(|k| k.starts_with(REMIND))
+    }
+
     /// As Windows wants it. It makes no sound: agents save things while you work.
     pub fn xml(&self) -> String {
-        let mut x =
-            String::from("<toast launch=\"look\"><visual><binding template=\"ToastGeneric\">");
+        let open = match self.about.as_slice() {
+            [key] if key.starts_with(REMIND) => format!("open {}", escaped(key)),
+            _ => "look".to_string(),
+        };
+        let mut x = format!("<toast launch=\"{open}\"><visual><binding template=\"ToastGeneric\">");
         for t in [
             truncate(&self.title, 80),
             self.text
@@ -617,6 +705,48 @@ mod tests {
         assert!(now(&you).is_empty());
         assert_eq!(Answer::read(&said[0].buttons[1].1), Answer::Look);
         assert_eq!(Answer::read(""), Answer::Look);
+    }
+
+    #[test]
+    fn a_reminder_is_said_even_when_it_was_missed_and_put_off_or_done() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (you, _) = vault(&tmp);
+        let note = you
+            .add_note(inline_core::NewNote {
+                body: "Test the build on the laptop.".into(),
+                remind: Some("2026-12-01 18:30".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        let due = |now: &str| {
+            let (needs, _) = crate::needs::build_needs(&you, &[], &[], now);
+            waiting(&you, &[], &needs)
+        };
+        assert!(due("2026-12-01 18:29").is_empty());
+        let mut watch = Watch::default();
+        assert!(watch.look(due("2026-12-01 18:30")).1, "it's due at once");
+        let said = watch.say();
+        assert_eq!(said.len(), 1);
+        assert!(said[0].is_reminder() && said[0].text.ends_with("at 18:30."));
+        assert!(
+            said[0]
+                .xml()
+                .contains(&format!("launch=\"open remind:{}\"", note.id))
+        );
+        assert_eq!(
+            Answer::read(&format!("open remind:{}", note.id)),
+            Answer::Open(note.id.clone())
+        );
+        assert!(answer(&you, &Answer::read(&said[0].buttons[1].1)).is_empty());
+        assert!(
+            due("2026-12-02 00:00").is_empty(),
+            "put off to an hour from now"
+        );
+        assert!(answer(&you, &Answer::read(&said[0].buttons[0].1)).is_empty());
+        assert!(due("2999-01-01 00:00").is_empty());
+        // Pressed again, or its note gone, it's about nothing.
+        assert!(answer(&you, &Answer::read(&said[0].buttons[1].1)).is_empty());
+        assert_eq!(you.next_reminder("2026-01-01"), None);
     }
 
     #[test]

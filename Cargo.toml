@@ -5,7 +5,7 @@ exclude = ["vendor"]
 
 [workspace.package]
 edition = "2024"
-version = "0.18.0"
+version = "0.19.0"
 license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
@@ -39,9 +39,13 @@ global-hotkey = "0.11.0"
 tray-icon = { version = "0.28.0", default-features = false }
 arboard = "3.7.0"
 image = "0.25.10"
+# GPUI draws its icons with it, so it is in the build already; a board as one picture uses it.
+resvg = { version = "0.45.1", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 notify = "7.0.0"
 async-channel = "2.5.0"
 raw-window-handle = "0.6.2"
+# Its `implement` macro names this crate; it's the one `windows` itself is built on.
+windows-core = "0.61.2"
 windows = { version = "0.61.3", features = [
     "Data_Xml_Dom",
     "Foundation",
@@ -58,6 +62,8 @@ windows = { version = "0.61.3", features = [
     "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_Registry",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemServices",
     "Win32_System_Threading",
     "Win32_System_Time",
     "Win32_UI_HiDpi",

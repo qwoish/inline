@@ -7,8 +7,12 @@
 //! saved in order in the background so the window never waits for the disk. A drag saves once,
 //! when it ends.
 
+mod arrange;
 mod ink;
+mod more;
 mod rough;
+mod sheet;
+mod shelf;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -27,13 +31,16 @@ use gpui::{
 use gpui_component::input::{Input, InputEvent, InputState};
 use inline_core::{
     Align, Board, BoardEdit, BoardNode, End, ImageInput, Ink, MARK_RED, Mark, MarkKind, NewNode,
-    NodeKind, Thing, Vault, What,
+    NodeKind, TextSize, Thing, Vault, What,
 };
 
 use crate::assets;
 use crate::components::{Button, ButtonKind, float_panel};
 use crate::theme::{self, Palette, TextStyled};
 use crate::thumbs::{SMALL_MAX_W, THUMB_MAX_W, ThumbCache};
+
+pub use more::{copied_at, has_copied};
+pub use sheet::{Sheet, draw as draw_sheet};
 
 /// How many pictures may decode at once. More would make one frame upload them all.
 const LOADING_AT_ONCE: usize = 4;
@@ -46,6 +53,8 @@ const PICTURE_BUDGET: usize = 96 << 20;
 const KEEP_NEAR: f32 = 400.0;
 const MIN_ZOOM: f32 = 0.12;
 const MAX_ZOOM: f32 = 4.0;
+/// How close a picture opened to draw on comes.
+const DRAW_ZOOM: f32 = 3.0;
 
 /// The board's own sizes, in board units at 100% (they grow and shrink with the zoom).
 use crate::theme::board as unit;
@@ -157,12 +166,16 @@ fn segment_distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
 /// The zoom and place that show `content` whole in a board `w` by `h`, leaving room for the
 /// toolbar at the foot. Never zooms in past 115%.
 pub fn fit(content: Rect, w: f32, h: f32, unit_px: f32) -> View {
+    fit_up_to(1.15, content, w, h, unit_px)
+}
+
+fn fit_up_to(most: f32, content: Rect, w: f32, h: f32, unit_px: f32) -> View {
     let (top, foot, side) = (40.0, 92.0, 48.0);
     let fw = (w - side * 2.0).max(40.0);
     let fh = (h - top - foot).max(40.0);
     let z = (fw / (content.w.max(1.0) * unit_px))
         .min(fh / (content.h.max(1.0) * unit_px))
-        .clamp(0.15, 1.15);
+        .clamp(0.15, most);
     let k = z * unit_px;
     View {
         z,
@@ -210,6 +223,11 @@ pub enum BoardEvent {
     CopyId(String),
     /// Copy these pictures and videos themselves.
     Copy(Vec<PathBuf>),
+    CopyWords(String),
+    /// Copy what [`BoardView::take_sheet`] gives, as one picture of so many things.
+    CopyDrawn(usize),
+    /// Put what's on the clipboard on the board.
+    Paste,
     /// Writing on the board ended: the window takes the keys back.
     Refocus,
 }
@@ -253,7 +271,7 @@ impl Tool {
             "o" | "c" => Tool::Circle,
             "d" => Tool::Diamond,
             "l" => Tool::Line,
-            "p" => Tool::Pen,
+            "p" | "h" => Tool::Pen,
             _ => return None,
         })
     }
@@ -261,10 +279,13 @@ impl Tool {
 
 /// The tools and their keys, for Settings › Hotkeys.
 pub fn tool_keys() -> Vec<(&'static str, &'static str)> {
-    Tool::ALL
+    let mut keys: Vec<_> = Tool::ALL
         .iter()
         .map(|(_, name, key, _)| (*name, *key))
-        .collect()
+        .collect();
+    let after_pen = keys.iter().position(|k| k.0 == "Pen").map_or(0, |i| i + 1);
+    keys.insert(after_pen, ("Highlighter", "H"));
+    keys
 }
 
 /// What the words being written belong to.
@@ -299,7 +320,11 @@ enum Act {
     Words,
     Flip,
     CopyId,
+    Unlock,
     Remove,
+    CropDone,
+    CropNone,
+    CropStop,
 }
 
 /// What Ctrl+Z on a board takes back: edits to the board, or a mark drawn on a picture.
@@ -346,22 +371,34 @@ enum Drag {
         from: Point<Pixels>,
         was: (i64, i64),
         keep_shape: bool,
+        /// The words themselves get bigger, with their box.
+        words: bool,
+        /// Only wider or narrower, from the grip on the side.
+        side: bool,
         to: (i64, i64),
     },
     Marquee {
         from: (f32, f32),
         to: (f32, f32),
+        /// Selected before, and staying so.
+        add: Vec<String>,
+    },
+    /// A side, a corner or the middle of a crop being pulled, from this board point.
+    Crop {
+        grip: (i8, i8),
+        from: (f32, f32),
+        was: Rect,
     },
     /// Something dragged out of To place, from where it was pressed.
     Tray {
         item: String,
         from: Point<Pixels>,
         far: bool,
+        /// From the references at the side, not To place.
+        shelf: bool,
     },
     /// A pen stroke being drawn, in board units.
-    Pen {
-        points: Vec<(f32, f32)>,
-    },
+    Pen { points: Vec<(f32, f32)> },
     /// A shape, line, arrow or text box being drawn, in board units, from the node it
     /// starts on.
     Draw {
@@ -440,6 +477,12 @@ pub struct BoardView {
     connect_from: Option<String>,
     pen: Option<Pen>,
     tray_open: bool,
+    /// The references at its side.
+    shelves: shelf::Shelves,
+    /// Everything comes into view once what's being saved is on it.
+    fit_next: bool,
+    /// Something to go close to once it's here, with the pen ready.
+    draw_on: Option<String>,
     /// Where the last pen stroke ended: Shift and a click draw a straight line from there.
     pen_end: Option<(f32, f32)>,
     /// Coming into view with pictures still to load: the items wait, then fade in together,
@@ -451,6 +494,27 @@ pub struct BoardView {
     next: Ink,
     /// Hand-drawn shapes worked out already, by node.
     sketches: RefCell<HashMap<String, ink::Kept>>,
+    /// How tall each text's words are, by node, with what that was worked out from.
+    heights: RefCell<HashMap<String, (u64, f32)>>,
+    /// The pen in your hand is the highlighter.
+    highlighter: bool,
+    /// What lines up with the things being moved: how much further they go, and the lines.
+    guides: ((f32, f32), Vec<arrange::Guide>),
+    /// The right-click menu, while it's open.
+    menu: Option<more::Menu>,
+    /// The picture being cropped.
+    cropping: Option<more::Cropping>,
+    /// What Ctrl+C is about to draw as one picture.
+    sheet: Option<Sheet>,
+    /// Screen px to a board unit when it was last drawn.
+    k_seen: f32,
+    /// The size of new words was picked by hand, so the zoom has no say in it.
+    size_picked: bool,
+    /// Space is down: a drag moves the board.
+    space: bool,
+    /// The number beside S, M, L and XL, and whether it's being typed in.
+    size_field: Option<(Entity<InputState>, Subscription)>,
+    size_typing: bool,
 }
 
 /// When a board came into view, whether a frame was drawn before its pictures were ready,
@@ -512,11 +576,25 @@ impl BoardView {
             connect_from: None,
             pen: None,
             tray_open: false,
+            shelves: Default::default(),
+            fit_next: false,
+            draw_on: None,
             pen_end: None,
             reveal: Some(Reveal::now()),
             things_found: false,
             next: Ink::default(),
             sketches: RefCell::default(),
+            heights: RefCell::default(),
+            highlighter: false,
+            guides: ((0.0, 0.0), vec![]),
+            menu: None,
+            cropping: None,
+            sheet: None,
+            k_seen: 1.0,
+            size_picked: false,
+            space: false,
+            size_field: None,
+            size_typing: false,
         };
         b.reload(cx);
         b
@@ -550,6 +628,9 @@ impl BoardView {
         }
         self.hidden = true;
         self.drag = None;
+        self.menu = None;
+        self.space = false;
+        self.end_crop(true, cx);
         self.commit_pen(cx);
         self.report_frames();
     }
@@ -630,7 +711,10 @@ impl BoardView {
         }
         self.stale = false;
         match self.vault.find_board(&self.slug) {
-            Ok(b) => self.take(b, cx),
+            Ok(b) => {
+                self.take(b, cx);
+                self.shelves_stale(cx);
+            }
             Err(e) => {
                 self.board = None;
                 self.error = Some(e.to_string());
@@ -668,6 +752,16 @@ impl BoardView {
         self.sketches
             .borrow_mut()
             .retain(|id, _| ids.contains(id.as_str()));
+        self.heights
+            .borrow_mut()
+            .retain(|id, _| ids.contains(id.as_str()));
+        if self
+            .cropping
+            .as_ref()
+            .is_some_and(|c| !ids.contains(c.id.as_str()))
+        {
+            self.cropping = None;
+        }
         self.board = Some(b);
         self.error = None;
         if ids_changed {
@@ -832,7 +926,7 @@ impl BoardView {
                 if done.to_place > 0 {
                     self.tray_open = true;
                 }
-                let made: Vec<String> = done.ids.into_iter().flatten().collect();
+                let made: Vec<String> = done.ids.into_iter().flatten().chain(done.made).collect();
                 if select && !made.is_empty() {
                     let edges: Vec<String> = made
                         .iter()
@@ -910,8 +1004,43 @@ impl BoardView {
         }
     }
 
-    /// Shows edits that only move things before they're saved.
+    /// Shows edits that only move or restyle things before they're saved.
     fn optimistic(&mut self, edits: &[BoardEdit]) {
+        if let Some(b) = self.board.as_mut() {
+            for e in edits {
+                let at = |id: &String| b.nodes.iter().position(|n| n.id == *id);
+                match e {
+                    BoardEdit::Lock { id, on } => {
+                        if let Some(i) = at(id) {
+                            b.nodes[i].locked = *on;
+                        }
+                    }
+                    BoardEdit::Crop { id, crop } => {
+                        if let Some(i) = at(id) {
+                            b.nodes[i].crop =
+                                crop.filter(|c| c[2] < 0.999 || c[3] < 0.999 || c[0] > 0.001);
+                        }
+                    }
+                    BoardEdit::Ink { id, ink } => {
+                        if let Some(i) = at(id) {
+                            b.nodes[i].ink = ink.clone();
+                            b.nodes[i].color = ink.color.clone();
+                        }
+                    }
+                    BoardEdit::Order { ids, front } => {
+                        // Frames stay under everything that isn't one.
+                        let rank = |n: &BoardNode| match (ids.contains(&n.id), front) {
+                            (true, true) => 2,
+                            (true, false) => 0,
+                            _ => 1,
+                        };
+                        b.nodes
+                            .sort_by_key(|n| (n.kind != NodeKind::Frame, rank(n)));
+                    }
+                    _ => {}
+                }
+            }
+        }
         let Some(b) = &self.board else { return };
         let moves: Vec<(String, i64, i64, i64, i64)> = edits
             .iter()
@@ -962,7 +1091,16 @@ impl BoardView {
             _ => {}
         }
         if n.kind == NodeKind::Text {
-            r.h = r.h.max(ink::text_height(&n.text, r.w, &n.ink));
+            let size = self.words_size(n);
+            // Pulling the corner keeps the lines as they are, so there's no measuring a
+            // width that's half a unit off.
+            let high = match &self.drag {
+                Some(Drag::Resize {
+                    id, words: true, ..
+                }) if *id == n.id => r.h,
+                _ => self.words_high(n, r.w, size, window),
+            };
+            r.h = r.h.max(high);
         }
         r
     }
@@ -971,7 +1109,11 @@ impl BoardView {
         match (&self.drag, self.pointer.get()) {
             (Some(Drag::Move { from, .. }), Some(now)) => {
                 let k = self.k(window);
-                (f32::from(now.x - from.x) / k, f32::from(now.y - from.y) / k)
+                let (gx, gy) = self.guides.0;
+                (
+                    f32::from(now.x - from.x) / k + gx,
+                    f32::from(now.y - from.y) / k + gy,
+                )
             }
             _ => (0.0, 0.0),
         }
@@ -1093,6 +1235,30 @@ impl BoardView {
         cx.notify();
     }
 
+    /// Goes close to a thing with the pen in your hand, to draw on it.
+    pub fn draw_on(&mut self, id: String, cx: &mut Context<Self>) {
+        self.draw_on = Some(id);
+        cx.notify();
+    }
+
+    /// After putting a lot on at once: all of it in view, once it's there.
+    fn fit_when_asked(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let there = |b: &Board, id: &String| b.nodes.iter().any(|n| n.id == *id);
+        if let Some(id) = &self.draw_on
+            && self.placed
+            && self.board.as_ref().is_some_and(|b| there(b, id))
+        {
+            self.sel = self.draw_on.take().into_iter().collect();
+            self.fit_picked_up_to(DRAW_ZOOM, window, cx);
+            self.sel.clear();
+            self.pick_tool(Tool::Pen, cx);
+        }
+        if self.fit_next && !self.writing && self.queue.is_empty() && self.placed {
+            self.fit_next = false;
+            self.fit(window, cx);
+        }
+    }
+
     /// What's under a board point, topmost first: a node's id. An empty box or circle lets
     /// clicks through its middle, so you can select what's inside it.
     fn hit(&self, p: (f32, f32), window: &Window) -> Option<String> {
@@ -1111,7 +1277,21 @@ impl BoardView {
         for n in b.nodes.iter().rev() {
             let r = self.rect(n, window);
             let hit = match n.kind {
-                NodeKind::Frame => r.contains(p) && p.1 <= r.y + (unit::FRAME_GRIP).min(r.h),
+                NodeKind::Frame => {
+                    let (nx, ny, size) = self.name_at(n, self.screen(r, window), k);
+                    // Its name when that's above it, which is about as long as it looks.
+                    let long = n.text.chars().count() as f32 * size * 0.6;
+                    let name = self.screen_to_board(nx, ny, k);
+                    let above = Rect {
+                        x: name.0,
+                        y: name.1,
+                        w: (long / k).min(r.w),
+                        h: r.y - name.1,
+                    };
+                    let grip = unit::FRAME_GRIP.max(n.ink.size.units() * 1.4 + 24.0);
+                    (r.contains(p) && p.1 <= r.y + grip.min(r.h))
+                        || (above.h > 0.0 && !n.text.is_empty() && above.contains(p))
+                }
                 NodeKind::Drawing => {
                     let (bw, bh) = n
                         .points
@@ -1119,7 +1299,7 @@ impl BoardView {
                         .fold((0f32, 0f32), |(a, b), p| (a.max(p.0), b.max(p.1)));
                     let sx = if bw > 0.5 { r.w / bw } else { 1.0 };
                     let sy = if bh > 0.5 { r.h / bh } else { 1.0 };
-                    let near = band.max(ink::pen_size(n.ink.width));
+                    let near = band.max(ink::pen_size(&n.ink) / 2.0);
                     let at = |q: &(f32, f32)| (r.x + q.0 * sx, r.y + q.1 * sy);
                     match n.points.as_slice() {
                         [one] => {
@@ -1222,21 +1402,32 @@ impl BoardView {
         Some((pa, pz))
     }
 
-    /// The resize grip of the one thing selected, if the point is on it.
-    fn on_grip(&self, at: Point<Pixels>, window: &Window) -> Option<String> {
+    fn screen_to_board(&self, x: f32, y: f32, k: f32) -> (f32, f32) {
+        ((x - self.view.x) / k, (y - self.view.y) / k)
+    }
+
+    /// The resize grip of the one thing selected, if the point is on it, and whether it's
+    /// the one on a text's side.
+    fn on_grip(&self, at: Point<Pixels>, window: &Window) -> Option<(String, bool)> {
         let [id] = self.sel.as_slice() else {
             return None;
         };
         let b = self.board.as_ref()?;
         let n = b.node(id)?;
-        if n.kind == NodeKind::Arrow {
+        if n.kind == NodeKind::Arrow || n.locked {
             return None;
         }
         let r = self.screen(self.rect(n, window), window);
         let o = self.last?.origin;
         let (gx, gy) = (r.x + r.w + 2.5, r.y + r.h + 2.5);
         let (px_, py_) = (f32::from(at.x - o.x), f32::from(at.y - o.y));
-        ((px_ - gx).abs() <= 10.0 && (py_ - gy).abs() <= 10.0).then(|| id.clone())
+        if (px_ - gx).abs() <= 10.0 && (py_ - gy).abs() <= 10.0 {
+            return Some((id.clone(), false));
+        }
+        let side = n.kind == NodeKind::Text
+            && (px_ - gx).abs() <= 8.0
+            && (py_ - (r.y + r.h / 2.0)).abs() <= 14.0;
+        side.then(|| (id.clone(), true))
     }
 
     /// A board box in screen px within the board.
@@ -1271,7 +1462,11 @@ impl BoardView {
         self.flush_nudge(cx);
         self.pointer.set(Some(ev.position));
         let p = self.to_board(ev.position, window);
-        if ev.button == MouseButton::Middle {
+        self.menu = None;
+        if self.size_typing {
+            self.end_size(true, window, cx);
+        }
+        if ev.button == MouseButton::Middle || self.space {
             self.drag = Some(Drag::Pan {
                 from: ev.position,
                 was: self.view,
@@ -1279,15 +1474,34 @@ impl BoardView {
             });
             return;
         }
-        if let Some(id) = self.on_grip(ev.position, window)
+        if let Some(c) = &self.cropping {
+            match self.crop_grip(p, window) {
+                Some(_) if ev.click_count >= 2 => self.end_crop(true, cx),
+                Some(grip) => {
+                    self.drag = Some(Drag::Crop {
+                        grip,
+                        from: p,
+                        was: c.part,
+                    });
+                }
+                None => self.end_crop(true, cx),
+            }
+            cx.notify();
+            return;
+        }
+        if let Some((id, side)) = self.on_grip(ev.position, window)
             && let Some(n) = self.board.as_ref().and_then(|b| b.node(&id))
         {
+            let r = self.rect(n, window);
+            let was = (n.w, r.h.round() as i64);
             self.drag = Some(Drag::Resize {
                 id: id.clone(),
                 from: ev.position,
-                was: (n.w, n.h),
+                was,
                 keep_shape: n.kind.is_media(),
-                to: (n.w, n.h),
+                words: n.kind == NodeKind::Text && !side,
+                side,
+                to: was,
             });
             return;
         }
@@ -1348,15 +1562,19 @@ impl BoardView {
             cx.notify();
             return;
         }
-        if ev.modifiers.shift {
-            self.drag = Some(Drag::Marquee { from: p, to: p });
+        // A box to select with, kept from adding to what's selected unless Shift is down.
+        let add = if ev.modifiers.shift {
+            self.sel.clone()
         } else {
-            self.drag = Some(Drag::Pan {
-                from: ev.position,
-                was: self.view,
-                far: false,
-            });
-        }
+            vec![]
+        };
+        self.sel = add.clone();
+        self.edge = None;
+        self.drag = Some(Drag::Marquee {
+            from: p,
+            to: p,
+            add,
+        });
         cx.notify();
     }
 
@@ -1421,6 +1639,10 @@ impl BoardView {
             .and_then(|id| self.board.as_ref().and_then(|b| b.node(id)))
             .cloned();
         match node {
+            Some(n) if n.kind.takes_words() && n.locked => {
+                self.sel = vec![n.id];
+                self.free_or_say(cx);
+            }
             Some(n) if n.kind.takes_words() => {
                 self.sel = vec![n.id.clone()];
                 self.start_writing(Writing::Node(n.id), n.text, window, cx);
@@ -1440,7 +1662,7 @@ impl BoardView {
                 None => self.start_writing(
                     Writing::New {
                         x: p.0,
-                        y: p.1 - self.next.size.units() * 0.6,
+                        y: p.1 - self.next_for(Tool::Text).size.units() * 0.6,
                         w: None,
                     },
                     String::new(),
@@ -1511,9 +1733,18 @@ impl BoardView {
                 if !text.trim().is_empty() {
                     let ink = self.next_for(Tool::Text);
                     // A box drawn keeps its width; else the words set it, up to a limit.
-                    let w =
-                        w.unwrap_or_else(|| ink::text_width(&text, &ink).clamp(40.0, 420.0) + 8.0);
-                    let h = ink::text_height(&text, w, &ink);
+                    let size = ink.size.units();
+                    let most = 420.0f32.max(size * 21.0);
+                    let w = w.unwrap_or_else(|| {
+                        ink::text_width(&text, &ink, cx).clamp(size * 2.0, most) + size * 0.4
+                    });
+                    // A guess at a line's width can wrap one that fits, which leaves the box
+                    // taller than its words.
+                    let h = if ink::text_width(&text, &ink, cx) <= w {
+                        ink::lines_height(text.split('\n').count(), &ink)
+                    } else {
+                        ink::text_height(&text, w, &ink)
+                    };
                     let edit = BoardEdit::Add(
                         NewNode::new(What::Text(text))
                             .at(x.round() as f64, y.round() as f64)
@@ -1542,9 +1773,15 @@ impl BoardView {
 
     /// Words are being written: keys and pastes are theirs.
     pub fn is_writing(&self) -> bool {
-        self.pen.is_some()
+        self.pen.is_some() || self.size_typing
     }
 
+    /// What Ctrl+C is to draw as one picture.
+    pub fn take_sheet(&mut self) -> Option<Sheet> {
+        self.sheet.take()
+    }
+
+    /// The board's name.
     fn writing_on(&self, id: &str) -> bool {
         self.pen.as_ref().is_some_and(|p| match &p.what {
             Writing::Node(n) | Writing::Edge(n) => n == id,
@@ -1558,12 +1795,12 @@ impl BoardView {
         let mut go: Vec<&BoardNode> = b
             .nodes
             .iter()
-            .filter(|n| self.sel.contains(&n.id))
+            .filter(|n| self.sel.contains(&n.id) && !n.locked)
             .collect();
         for f in go.clone() {
             if f.kind == NodeKind::Frame {
                 for n in &b.nodes {
-                    if f.holds(n) && !go.iter().any(|g| g.id == n.id) {
+                    if f.holds(n) && !n.locked && !go.iter().any(|g| g.id == n.id) {
                         go.push(n);
                     }
                 }
@@ -1576,6 +1813,10 @@ impl BoardView {
         self.pointer.set(Some(at));
         let k = self.k(window);
         let p = self.to_board(at, window);
+        if self.space && !crate::platform::space_held() {
+            self.space = false;
+            cx.notify();
+        }
         match &mut self.drag {
             Some(Drag::Pan { from, was, far }) => {
                 let (dx, dy) = (f32::from(at.x - from.x), f32::from(at.y - from.y));
@@ -1592,6 +1833,50 @@ impl BoardView {
                     return;
                 }
                 *begun = true;
+                // Out of the window with it: it stays on the board, and goes to whatever
+                // it's let go over.
+                let v = window.viewport_size();
+                let zero = px(0.0);
+                let out = at.x < zero || at.y < zero || at.x > v.width || at.y > v.height;
+                if out && self.drag_out(window, cx) {
+                    self.drag = None;
+                    self.guides = ((0.0, 0.0), vec![]);
+                } else {
+                    self.find_guides(window);
+                }
+            }
+            Some(Drag::Crop { grip, from, was }) => {
+                let by = (p.0 - from.0, p.1 - from.1);
+                if let Some(c) = &mut self.cropping {
+                    c.part = more::pulled(*was, c.whole, *grip, by);
+                }
+            }
+            Some(Drag::Resize {
+                from,
+                was,
+                words: true,
+                to,
+                ..
+            }) => {
+                // As far as the pointer goes along the corner's own line.
+                let (w, h) = (was.0 as f32, was.1 as f32);
+                let (dx, dy) = (f32::from(at.x - from.x) / k, f32::from(at.y - from.y) / k);
+                let by = (1.0 + (dx * w + dy * h) / (w * w + h * h).max(1.0)).max(0.05);
+                *to = (
+                    (w * by).round().max(8.0) as i64,
+                    (h * by).round().max(4.0) as i64,
+                );
+            }
+            Some(Drag::Resize {
+                from,
+                was,
+                side: true,
+                to,
+                ..
+            }) => {
+                let w = (was.0 as f32 + f32::from(at.x - from.x) / k).max(20.0);
+                // As tall as its words need at that width: `rect` measures them.
+                *to = (w.round() as i64, 4);
             }
             Some(Drag::Resize {
                 from,
@@ -1637,19 +1922,30 @@ impl BoardView {
     }
 
     fn mouse_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let moved_by = self.drag_delta(window);
+        let resized = match &self.drag {
+            Some(Drag::Resize { id, .. }) => self
+                .board
+                .as_ref()
+                .and_then(|b| b.node(id))
+                .map(|n| (n.clone(), self.words_size(n), self.rect(n, window))),
+            _ => None,
+        };
         let Some(drag) = self.drag.take() else { return };
+        self.guides = ((0.0, 0.0), vec![]);
         match drag {
+            Drag::Crop { .. } => {}
             Drag::Pan { far, .. } => {
                 if !far {
                     self.sel.clear();
                     self.edge = None;
                 }
             }
-            Drag::Move { was, begun, from } => {
-                if begun {
-                    let k = self.k(window);
-                    let now = self.pointer.get().unwrap_or(from);
-                    let (dx, dy) = (f32::from(now.x - from.x) / k, f32::from(now.y - from.y) / k);
+            Drag::Move { was, begun, .. } => {
+                if begun && was.is_empty() {
+                    self.free_or_say(cx);
+                } else if begun {
+                    let (dx, dy) = moved_by;
                     let mut moves = Vec::new();
                     let mut edits = Vec::new();
                     for (id, x, y) in was {
@@ -1672,6 +1968,60 @@ impl BoardView {
                     self.save(edits, true, cx);
                 }
             }
+            Drag::Resize {
+                id,
+                words: true,
+                to,
+                was,
+                ..
+            } => {
+                if to != was
+                    && let Some((n, size, r)) = resized
+                {
+                    let size = TextSize::of(size);
+                    // The size is a whole number of units; the box goes with that.
+                    let by = size.units() / n.ink.size.units();
+                    let edits = vec![
+                        BoardEdit::Ink {
+                            id: id.clone(),
+                            ink: Ink {
+                                size,
+                                ..n.ink.clone()
+                            },
+                        },
+                        BoardEdit::Place {
+                            id,
+                            x: None,
+                            y: None,
+                            w: Some((was.0 as f32 * by).ceil() as f64),
+                            h: Some(r.h.min(was.1 as f32 * by).round() as f64),
+                        },
+                    ];
+                    self.optimistic(&edits);
+                    self.save(edits, true, cx);
+                }
+            }
+            Drag::Resize {
+                id,
+                side: true,
+                to,
+                was,
+                ..
+            } => {
+                if to.0 != was.0
+                    && let Some((_, _, r)) = resized
+                {
+                    let edits = vec![BoardEdit::Place {
+                        id,
+                        x: None,
+                        y: None,
+                        w: Some(to.0 as f64),
+                        h: Some(r.h.round() as f64),
+                    }];
+                    self.optimistic(&edits);
+                    self.save(edits, true, cx);
+                }
+            }
             Drag::Resize { id, to, was, .. } => {
                 if to != was {
                     if let Some(n) = self.board.as_ref().and_then(|b| b.node(&id)) {
@@ -1691,26 +2041,39 @@ impl BoardView {
                     );
                 }
             }
-            Drag::Tray { item, far, .. } => {
+            Drag::Tray {
+                item, far, shelf, ..
+            } => {
                 // A click finds a free spot; a drag goes where it's let go, unless that's
                 // back over To place.
                 let at = self.pointer.get().filter(|_| far);
                 if at.is_none_or(|p| !self.over_tray(p, window)) {
-                    self.place_from_tray(item, at, window, cx);
+                    self.place_from_tray(item, shelf, at, window, cx);
                 }
             }
-            Drag::Marquee { from, to } => {
+            Drag::Marquee { from, to, add } => {
                 let r = Rect {
                     x: from.0.min(to.0),
                     y: from.1.min(to.1),
                     w: (from.0 - to.0).abs(),
                     h: (from.1 - to.1).abs(),
                 };
-                if let Some(b) = &self.board {
+                // A click that went nowhere selects nothing, or leaves it as it was with Shift.
+                let k = self.k(window);
+                if r.w.hypot(r.h) * k > 3.0
+                    && let Some(b) = &self.board
+                {
                     self.sel = b
                         .nodes
                         .iter()
-                        .filter(|n| n.kind != NodeKind::Frame && self.rect(n, window).meets(&r))
+                        .filter(|n| {
+                            let o = self.rect(n, window);
+                            // A frame only when the box goes all round it.
+                            let whole =
+                                r.contains((o.x, o.y)) && r.contains((o.x + o.w, o.y + o.h));
+                            let hit = whole || (n.kind != NodeKind::Frame && o.meets(&r));
+                            hit || add.contains(&n.id)
+                        })
                         .map(|n| n.id.clone())
                         .collect();
                 }
@@ -1863,10 +2226,11 @@ impl BoardView {
             return;
         };
         let node = Rect::of(n);
-        let s = cover_scale(node, (iw, ih));
+        let crop = n.crop;
+        let s = cover_scale(node, (iw, ih), crop);
         let (a, b) = (
-            on_picture(node, (iw, ih), from),
-            on_picture(node, (iw, ih), to),
+            on_picture(node, (iw, ih), crop, from),
+            on_picture(node, (iw, ih), crop, to),
         );
         let mark = Mark {
             kind: match tool {
@@ -1959,6 +2323,7 @@ impl BoardView {
             y: f32::from(ev.position.y - o.y) - p.1 * k,
         };
         self.moved = true;
+        self.menu = None;
         cx.stop_propagation();
         cx.notify();
     }
@@ -2015,6 +2380,29 @@ impl BoardView {
             }
             return false;
         }
+        if self.size_typing {
+            // As above, for the number in the panel.
+            if key == "escape" {
+                self.end_size(false, window, cx);
+                return true;
+            }
+            return false;
+        }
+        if self.menu.take().is_some() {
+            cx.notify();
+            if key == "escape" {
+                return true;
+            }
+        }
+        if self.cropping.is_some() {
+            match key {
+                "enter" => self.end_crop(true, cx),
+                "escape" => self.end_crop(false, cx),
+                "z" if m.control => self.end_crop(false, cx),
+                _ => return !m.control && !m.alt,
+            }
+            return true;
+        }
         if m.control && !m.alt && key == "z" && !m.shift {
             self.undo(cx);
             return true;
@@ -2023,12 +2411,28 @@ impl BoardView {
             self.redo(cx);
             return true;
         }
-        if m.control && !m.alt && !m.shift && key == "c" {
-            let files = self.selected_files();
-            if files.is_empty() {
-                return false;
+        if m.control && !m.alt && !m.shift {
+            match key {
+                "c" => return self.copy_picked(window, cx),
+                "a" => self.select_all(cx),
+                "d" if !self.sel.is_empty() => self.duplicate(cx),
+                "l" if !self.sel.is_empty() => self.lock_picked(cx),
+                _ => return false,
             }
-            cx.emit(BoardEvent::Copy(files));
+            return true;
+        }
+        // Shift makes the key itself another one on some keyboards.
+        let step = match key {
+            ">" | "." => Some(true),
+            "<" | "," => Some(false),
+            _ => None,
+        };
+        if m.control
+            && !m.alt
+            && (m.shift || matches!(key, "<" | ">"))
+            && let Some(up) = step
+        {
+            self.size_words(|s| s.step(up), cx);
             return true;
         }
         if m.control || m.alt {
@@ -2038,10 +2442,20 @@ impl BoardView {
             && let Some(tool) = Tool::for_key(key)
         {
             self.pick_tool(tool, cx);
+            self.highlighter = key == "h";
             return true;
         }
         match key {
             "0" => self.fit(window, cx),
+            "1" => self.whole_size(window, cx),
+            "2" => self.fit_picked(window, cx),
+            "]" | "[" if !self.sel.is_empty() => self.order(key == "]", cx),
+            "space" => {
+                if !self.space {
+                    self.space = true;
+                    cx.notify();
+                }
+            }
             "escape" if self.tool != Tool::Select || self.connect_from.is_some() => {
                 self.pick_tool(Tool::Select, cx)
             }
@@ -2092,6 +2506,8 @@ impl BoardView {
     fn pick_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
         self.tool = tool;
         self.connect_from = None;
+        self.highlighter = false;
+        self.size_picked = false;
         cx.notify();
     }
 
@@ -2100,6 +2516,10 @@ impl BoardView {
     fn next_for(&self, tool: Tool) -> Ink {
         let mut ink = self.next.clone();
         ink.head = tool != Tool::Line;
+        ink.highlight = tool == Tool::Pen && self.highlighter;
+        if tool == Tool::Text {
+            ink.size = self.readable(ink.size);
+        }
         ink
     }
 
@@ -2110,6 +2530,13 @@ impl BoardView {
         };
         if self.drag.is_some() || self.pen.is_some() || self.connect_from.is_some() {
             return vec![];
+        }
+        if self.cropping.is_some() {
+            return vec![
+                (Act::CropDone, "Done".into()),
+                (Act::CropNone, "Whole picture".into()),
+                (Act::CropStop, "Cancel".into()),
+            ];
         }
         if let Some(e) = self
             .edge
@@ -2156,7 +2583,12 @@ impl BoardView {
                 if let Some(of) = n.item.as_ref().or(n.preview.as_ref()) {
                     out.push((Act::CopyId, super::copy_id_label(of).to_string()));
                 }
-                out.push((Act::Remove, "Remove".into()));
+                if n.locked {
+                    out.retain(|(a, _)| *a != Act::Words);
+                    out.push((Act::Unlock, "Unlock".into()));
+                } else {
+                    out.push((Act::Remove, "Remove".into()));
+                }
                 out
             }
             many => vec![
@@ -2209,7 +2641,11 @@ impl BoardView {
                     self.save(vec![BoardEdit::Flip { id: e }], true, cx);
                 }
             }
+            Act::Unlock => self.lock_picked(cx),
             Act::Remove => self.remove_selected(cx),
+            Act::CropDone => self.end_crop(true, cx),
+            Act::CropNone => self.crop_none(cx),
+            Act::CropStop => self.end_crop(false, cx),
         }
         cx.notify();
     }
@@ -2318,13 +2754,13 @@ impl BoardView {
     fn place_from_tray(
         &mut self,
         item: String,
+        shelf: bool,
         at: Option<Point<Pixels>>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
         let (w, h) = self
-            .things
-            .get(&item.to_ascii_uppercase())
+            .known(&item)
             .map_or((340, 240), inline_core::thing_size);
         let (x, y) = match at {
             Some(p) => {
@@ -2340,26 +2776,32 @@ impl BoardView {
                 inline_core::free_spot(nodes, (x.round() as i64, y.round() as i64), w, h)
             }
         };
-        self.save_and_select(
-            vec![BoardEdit::FromTray {
+        let (x, y) = (x as f64, y as f64);
+        let edit = if shelf {
+            BoardEdit::Add(NewNode::new(What::Item(item)).at(x, y))
+        } else {
+            BoardEdit::FromTray {
                 item,
-                x: x as f64,
-                y: y as f64,
+                x,
+                y,
                 w: 0.0,
                 h: 0.0,
-            }],
-            cx,
-        );
+            }
+        };
+        self.save_and_select(vec![edit], cx);
     }
 
     /// Whether a window point is over the To place panel.
     fn over_tray(&self, p: Point<Pixels>, window: &Window) -> bool {
-        let (Some(b), true) = (self.last, self.tray_open) else {
-            return false;
+        let wide = match (self.shelves.open, self.tray_open) {
+            (true, _) => shelf::PANEL_PX,
+            (_, true) => TRAY_PX,
+            _ => return false,
         };
+        let Some(b) = self.last else { return false };
         let rem = window.rem_size();
         let right = b.right() - theme::r(14.0).to_pixels(rem);
-        let left = right - theme::r(184.0).to_pixels(rem);
+        let left = right - theme::r(wide).to_pixels(rem);
         p.x >= left && p.x <= right
     }
 
@@ -2372,7 +2814,7 @@ impl BoardView {
             return None;
         };
         let (p, b) = (self.pointer.get()?, self.last?);
-        let thing = self.things.get(&item.to_ascii_uppercase());
+        let thing = self.known(item);
         let picture = thing
             .and_then(|x| x.path.as_ref())
             .and_then(|p| self.copies.get(p))
@@ -2406,12 +2848,16 @@ impl BoardView {
     }
 
     fn nudge(&mut self, dx: i64, dy: i64, cx: &mut Context<Self>) {
+        let free = self.free_or_say(cx);
+        if free.is_empty() {
+            return;
+        }
         let Some(b) = &self.board else { return };
         if self.nudge.is_none() {
             let was = b
                 .nodes
                 .iter()
-                .filter(|n| self.sel.contains(&n.id))
+                .filter(|n| free.contains(&n.id))
                 .map(|n| (n.id.clone(), n.x, n.y))
                 .collect();
             self.nudges += 1;
@@ -2420,7 +2866,7 @@ impl BoardView {
         let moves: Vec<(String, i64, i64, i64, i64)> = b
             .nodes
             .iter()
-            .filter(|n| self.sel.contains(&n.id))
+            .filter(|n| free.contains(&n.id))
             .map(|n| (n.id.clone(), n.x + dx, n.y + dy, n.w, n.h))
             .collect();
         self.place_now(&moves);
@@ -2472,8 +2918,12 @@ impl BoardView {
 
     fn remove_selected(&mut self, cx: &mut Context<Self>) {
         self.just_picked = false;
-        let mut ids: Vec<String> = std::mem::take(&mut self.sel);
+        let mut ids = self.free_or_say(cx);
+        self.sel.retain(|s| !ids.contains(s));
         ids.extend(self.edge.take());
+        if ids.is_empty() {
+            return;
+        }
         if let Some(b) = self.board.as_mut() {
             b.nodes.retain(|n| !ids.contains(&n.id));
             b.edges
@@ -2611,20 +3061,34 @@ impl BoardView {
         pictures: &mut HashMap<PathBuf, Arc<RenderImage>>,
         window: &mut Window,
     ) {
-        let resizing = matches!(self.drag, Some(Drag::Resize { .. }));
+        // A crop keeps its cut while it's resized: the shape stays, so the cut does too.
+        let resizing = match &self.drag {
+            Some(Drag::Resize { id, was, .. }) => {
+                Some((id.clone(), was.0 as f32 / was.1.max(1) as f32))
+            }
+            _ => None,
+        };
+        let cropping = self.cropping.as_ref().map(|c| c.id.clone());
         let mut kept = HashMap::new();
         for n in nodes.iter().filter(|n| n.kind.is_media()) {
+            if cropping.as_ref() == Some(&n.id) {
+                continue;
+            }
             let Some(path) = shown.get(&n.id) else {
                 continue;
             };
             let Some(image) = pictures.get(path).cloned() else {
                 continue;
             };
-            if resizing || image.frame_count() != 1 {
+            if (resizing.is_some() && n.crop.is_none()) || image.frame_count() != 1 {
                 continue;
             }
             let r = self.rect(n, window);
-            let Some(cut) = cover_cut(&image, r.w / r.h.max(1.0)) else {
+            let aspect = match &resizing {
+                Some((id, was)) if *id == n.id => *was,
+                _ => r.w / r.h.max(1.0),
+            };
+            let Some(cut) = cover_cut(&image, n.crop, aspect) else {
                 continue;
             };
             let key = (Arc::as_ptr(&image) as usize, cut);
@@ -2647,22 +3111,25 @@ impl BoardView {
     }
 }
 
-/// The part of a picture `cover` shows in a box of this shape, when that's less than all of
-/// it: x, y, width, height in its pixels.
-fn cover_cut(image: &RenderImage, aspect: f32) -> Option<[u32; 4]> {
+/// The part of a picture a box of this shape shows, when that's less than all of it: x, y,
+/// width, height in its pixels.
+fn cover_cut(
+    image: &RenderImage,
+    crop: Option<inline_core::Crop>,
+    aspect: f32,
+) -> Option<[u32; 4]> {
     let s = image.size(0);
     let (w, h) = (s.width.0.max(1) as u32, s.height.0.max(1) as u32);
-    let own = w as f32 / h as f32;
-    if aspect <= 0.0 || (own / aspect - 1.0).abs() < 0.01 {
-        return None;
-    }
-    Some(if own > aspect {
-        let cw = ((h as f32 * aspect).round() as u32).clamp(1, w);
-        [(w - cw) / 2, 0, cw, h]
-    } else {
-        let ch = ((w as f32 / aspect).round() as u32).clamp(1, h);
-        [0, (h - ch) / 2, w, ch]
-    })
+    let [x, y, pw, ph] = arrange::part_shown(crop, (w as f32, h as f32), aspect);
+    let left = ((x * w as f32).round() as u32).min(w - 1);
+    let top = ((y * h as f32).round() as u32).min(h - 1);
+    let cut = [
+        left,
+        top,
+        ((pw * w as f32).round() as u32).clamp(1, w - left),
+        ((ph * h as f32).round() as u32).clamp(1, h - top),
+    ];
+    (cut != [0, 0, w, h]).then_some(cut)
 }
 
 /// A copy of one frame's pixels inside `cut`.
@@ -2761,6 +3228,42 @@ impl BoardView {
             .into_any_element()
     }
 
+    /// A card's name, and the words under it.
+    fn card_words(&self, n: &BoardNode) -> (String, String) {
+        let thing = n
+            .item
+            .as_ref()
+            .and_then(|i| self.things.get(&i.to_ascii_uppercase()));
+        let missing = n.item.is_some() && thing.is_none() && !self.things.is_empty();
+        match (n.kind, thing) {
+            (_, None) if missing => ("Missing".to_string(), String::new()),
+            (NodeKind::Website, Some(t)) => (
+                t.title.clone(),
+                t.url
+                    .as_deref()
+                    .and_then(|u| u.split("://").nth(1))
+                    .map(|u| u.split('/').next().unwrap_or(u).to_string())
+                    .unwrap_or_default(),
+            ),
+            (NodeKind::Website, None) => (n.url.clone().unwrap_or_default(), String::new()),
+            (_, Some(t)) => (
+                t.title.clone(),
+                self.excerpts
+                    .get(&t.id.to_ascii_uppercase())
+                    .cloned()
+                    .unwrap_or_default(),
+            ),
+            (_, None) => (
+                n.file
+                    .as_deref()
+                    .and_then(|f| f.rsplit('/').next())
+                    .unwrap_or("File")
+                    .to_string(),
+                String::new(),
+            ),
+        }
+    }
+
     fn node_element(
         &self,
         n: &BoardNode,
@@ -2815,10 +3318,7 @@ impl BoardView {
                     .child(body)
                     .when(n.kind == NodeKind::Picture, |el| {
                         el.children(thing.and_then(|t| t.path.as_deref()).and_then(|p| {
-                            crate::components::markup_stage::marks_over(
-                                p,
-                                crate::components::markup_stage::Fit::Cover,
-                            )
+                            crate::components::markup_stage::marks_over_part(p, n.crop)
                         }))
                     })
                     .when(n.kind == NodeKind::Video, |el| {
@@ -2844,33 +3344,7 @@ impl BoardView {
                     .into_any_element()
             }
             NodeKind::Note | NodeKind::Website | NodeKind::File => {
-                let (title, body) = match (n.kind, thing) {
-                    (_, None) if missing => ("Missing".to_string(), String::new()),
-                    (NodeKind::Website, Some(t)) => (
-                        t.title.clone(),
-                        t.url
-                            .as_deref()
-                            .and_then(|u| u.split("://").nth(1))
-                            .map(|u| u.split('/').next().unwrap_or(u).to_string())
-                            .unwrap_or_default(),
-                    ),
-                    (NodeKind::Website, None) => (n.url.clone().unwrap_or_default(), String::new()),
-                    (_, Some(t)) => (
-                        t.title.clone(),
-                        self.excerpts
-                            .get(&t.id.to_ascii_uppercase())
-                            .cloned()
-                            .unwrap_or_default(),
-                    ),
-                    (_, None) => (
-                        n.file
-                            .as_deref()
-                            .and_then(|f| f.rsplit('/').next())
-                            .unwrap_or("File")
-                            .to_string(),
-                        String::new(),
-                    ),
-                };
+                let (title, body) = self.card_words(n);
                 place
                     .h(px(r.h))
                     .overflow_hidden()
@@ -2912,7 +3386,7 @@ impl BoardView {
                     .into_any_element()
             }
             NodeKind::Text => {
-                let size = n.ink.size.units();
+                let size = self.words_size(n);
                 place
                     .font_family(ink::family(n.ink.font))
                     .text_size(s(size))
@@ -2973,24 +3447,30 @@ impl BoardView {
                     })
                     .into_any_element()
             }
-            NodeKind::Frame => place
-                .h(px(r.h))
-                .rounded(s(unit::FRAME_CORNER))
-                .bg(pal.line)
-                .child(
-                    div()
-                        .absolute()
-                        .left(s(18.0))
-                        .top(s(12.0))
-                        .font_family(theme::SANS)
-                        .text_size(s(unit::TEXT))
-                        .line_height(s(24.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(pal.text)
-                        .whitespace_nowrap()
-                        .child(n.text.clone()),
-                )
-                .into_any_element(),
+            NodeKind::Frame => {
+                let (x, y, size) = self.name_at(n, r, k);
+                // Above it, the name never runs over the frame beside this one.
+                let above = y < r.y;
+                place
+                    .h(px(r.h))
+                    .rounded(s(unit::FRAME_CORNER))
+                    .bg(pal.line)
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(x - r.x))
+                            .top(px(y - r.y))
+                            .font_family(theme::SANS)
+                            .text_size(px(size))
+                            .line_height(px(size * 1.41))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text)
+                            .whitespace_nowrap()
+                            .when(above, |el| el.w(px(r.w.max(48.0))).truncate())
+                            .child(n.text.clone()),
+                    )
+                    .into_any_element()
+            }
             NodeKind::Arrow => return None,
         })
     }
@@ -3046,6 +3526,9 @@ impl Render for BoardView {
         }
         let pal = self.pal;
         let k = self.k(window);
+        self.k_seen = k;
+        self.sync_size(window, cx);
+        self.fit_when_asked(window, cx);
         let ground = self.ground();
         let me = cx.entity();
 
@@ -3071,7 +3554,13 @@ impl Render for BoardView {
                 continue;
             }
             let playing = n.kind == NodeKind::Gif && self.hover.as_deref() == Some(n.id.as_str());
-            if let Some((copy, smaller)) = self.copy_for(&path, r.w * k * scale, playing) {
+            // All of a cropped picture is decoded, so it needs a copy as sharp as that.
+            let wide = match (&self.cropping, n.crop) {
+                (Some(c), _) if c.id == n.id => c.whole.w,
+                (_, Some(c)) => r.w / c[2].max(0.01),
+                _ => r.w,
+            };
+            if let Some((copy, smaller)) = self.copy_for(&path, wide * k * scale, playing) {
                 let (x, y) = r.centre();
                 wanted.push((copy.clone(), (x - cx0).hypot(y - cy0), smaller));
                 shown.insert(n.id.clone(), copy);
@@ -3086,12 +3575,17 @@ impl Render for BoardView {
                     .and_then(|x| x.path.clone())
             }));
         }
+        all_media.extend(self.shelf_media(window));
         self.ask_for_copies(all_media, cx);
         let mut pictures = if self.hidden {
             HashMap::new()
         } else {
             self.load_pictures(wanted, window, cx)
         };
+        let being_cropped = self
+            .cropping
+            .as_ref()
+            .and_then(|c| pictures.get(shown.get(&c.id)?).cloned());
         self.cut_to_shape(&nodes, &mut shown, &mut pictures, window);
         let shown_t = self.reveal_step(&nodes, &shown, &pictures, window);
 
@@ -3119,7 +3613,7 @@ impl Render for BoardView {
                 }
                 continue;
             }
-            if !r.meets(&area) {
+            if !r.meets(&area) || self.cropping.as_ref().is_some_and(|c| c.id == n.id) {
                 continue;
             }
             let mut sr = self.screen(r, window);
@@ -3151,7 +3645,8 @@ impl Render for BoardView {
                 }
             }
             if picked {
-                rings.push(self.ring(sr, self.sel.len() == 1, window));
+                let grip = self.sel.len() == 1 && !n.locked;
+                rings.push(self.ring(sr, grip, grip && n.kind == NodeKind::Text, window));
             }
         }
         if let Some(b) = &self.board {
@@ -3246,7 +3741,7 @@ impl Render for BoardView {
         if let Some(Drag::Pen { points }) = &self.drag {
             let ink = self.next_for(Tool::Pen);
             let sketch = rough::Sketch {
-                ink_fill: vec![rough::pen_outline(points, ink::pen_size(ink.width))],
+                ink_fill: vec![rough::pen_outline(points, ink::pen_size(&ink))],
                 ..Default::default()
             };
             let view = self.view;
@@ -3270,9 +3765,10 @@ impl Render for BoardView {
         let ink_panel = self.ink_panel(window, cx);
         let ctx_bar = self.ctx_bar(window, cx);
         let tray = self.tray_panel(window, cx);
+        let shelf = self.shelf_panel(window, cx);
         let ghost = self.tray_ghost();
         let marquee = match &self.drag {
-            Some(Drag::Marquee { from, to }) => {
+            Some(Drag::Marquee { from, to, .. }) => {
                 let (a, b) = (to_screen(*from), to_screen(*to));
                 Some(
                     div()
@@ -3288,6 +3784,26 @@ impl Render for BoardView {
             }
             _ => None,
         };
+
+        // What lines up with the things being moved.
+        let hair = theme::hairline(window);
+        let guides: Vec<_> = self
+            .guides
+            .1
+            .iter()
+            .map(|(a, z)| {
+                let (a, z) = (to_screen(*a), to_screen(*z));
+                div()
+                    .absolute()
+                    .left(px(a.0))
+                    .top(px(a.1))
+                    .w(px(z.0 - a.0).max(hair))
+                    .h(px(z.1 - a.1).max(hair))
+                    .bg(pal.accent.opacity(0.6))
+            })
+            .collect();
+        let crop_layer = self.crop_layer(being_cropped, window);
+        let menu = self.menu_layer(window, cx);
 
         let accent = pal.accent;
         let colours: Vec<Hsla> = lines
@@ -3359,12 +3875,12 @@ impl Render for BoardView {
         .size_full();
 
         let cursor = match &self.drag {
-            _ if self.tool != Tool::Select => CursorStyle::Crosshair,
             Some(Drag::Pan { .. } | Drag::Tray { .. }) => CursorStyle::ClosedHand,
+            None if self.space => CursorStyle::OpenHand,
+            _ if self.tool != Tool::Select => CursorStyle::Crosshair,
+            Some(Drag::Resize { side: true, .. }) => CursorStyle::ResizeLeftRight,
             Some(Drag::Resize { .. }) => CursorStyle::ResizeUpLeftDownRight,
-            Some(_) => CursorStyle::Arrow,
-            None if self.hover.is_some() => CursorStyle::Arrow,
-            None => CursorStyle::OpenHand,
+            _ => CursorStyle::Arrow,
         };
         let empty = self.board.as_ref().is_some_and(|b| b.nodes.is_empty());
         div()
@@ -3386,10 +3902,19 @@ impl Render for BoardView {
                     this.mouse_down(ev, window, cx)
                 }),
             )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    this.right_click(ev, window, cx)
+                }),
+            )
             .on_scroll_wheel(
                 cx.listener(|this, ev: &ScrollWheelEvent, window, cx| this.wheel(ev, window, cx)),
             )
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                if crate::drag_out::is_out() {
+                    return;
+                }
                 let at = this.pointer.get();
                 this.put_files(paths.paths().to_vec(), at, window, cx)
             }))
@@ -3403,24 +3928,14 @@ impl Render for BoardView {
                     .child(wires_layer)
                     .children(things)
                     .children(labels)
-                    .children(rings),
+                    .children(rings)
+                    .children(guides),
             )
+            .children(crop_layer)
             .children(marquee)
             .children(draft)
             .children(pen)
-            .when(empty, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_token(theme::LEAD)
-                        .text_color(pal.muted)
-                        .child("Drop or paste pictures here. Double-click to write."),
-                )
-            })
+            .when(empty, |el| el.child(self.empty_words(cx)))
             .when_some(self.error.clone(), |el, e| {
                 el.child(
                     div()
@@ -3437,9 +3952,11 @@ impl Render for BoardView {
             .children(self.owner_tag(cx))
             .children(ink_panel)
             .children(tray)
+            .children(shelf)
             .children(ghost)
             .children(ctx_bar)
             .child(self.dock(window, cx))
+            .children(menu)
     }
 }
 
@@ -3538,7 +4055,7 @@ impl BoardView {
     }
 
     /// The outline round what's selected, and the grip that resizes the one thing selected.
-    fn ring(&self, r: Rect, grip: bool, window: &Window) -> AnyElement {
+    fn ring(&self, r: Rect, grip: bool, side: bool, window: &Window) -> AnyElement {
         let pal = self.pal;
         let line = theme::to_pixels(window, 2.0);
         let gap = f32::from(theme::to_pixels(window, 3.0)) + f32::from(line);
@@ -3559,6 +4076,22 @@ impl BoardView {
                         .right(px(-g / 2.0 - 1.0))
                         .bottom(px(-g / 2.0 - 1.0))
                         .size(px(g))
+                        .rounded(theme::to_pixels(window, 4.0))
+                        .bg(pal.accent)
+                        .border(line)
+                        .border_color(self.ground()),
+                )
+            })
+            .when(side, |el| {
+                // A short bar at the middle of its right side.
+                let (w, h) = (g * 0.7, g * 1.6);
+                el.child(
+                    div()
+                        .absolute()
+                        .right(px(-w / 2.0 - 1.0))
+                        .top(px((r.h + gap * 2.0 - h) / 2.0 - f32::from(line)))
+                        .w(px(w))
+                        .h(px(h))
                         .rounded(theme::to_pixels(window, 4.0))
                         .bg(pal.accent)
                         .border(line)
@@ -3661,10 +4194,19 @@ impl BoardView {
                                 .tooltip("Things not on the board yet", None)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.tray_open = !this.tray_open;
+                                    this.shelves.open &= !this.tray_open;
                                     cx.notify();
                                 })),
                         )
                     })
+                    .child(
+                        Button::new("board-shelves", "References", pal)
+                            .kind(ButtonKind::Quiet)
+                            .icon(assets::SAVED)
+                            .selected(self.shelves.open)
+                            .tooltip("Drag pictures on from the side", None)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_shelves(cx))),
+                    )
                     // One width for every zoom, so the bar doesn't change size as you zoom.
                     .child(
                         div().w(theme::r(64.0)).flex().justify_center().child(
@@ -3687,6 +4229,7 @@ impl BoardView {
         let to_screen = |p: (f32, f32)| (p.0 * k + self.view.x, p.1 * k + self.view.y);
         let b = self.board.as_ref();
         let mut size = unit::TEXT;
+        let mut least = 9.0;
         let mut bold = false;
         let mut boxed = false;
         let mut font = theme::SANS;
@@ -3713,7 +4256,10 @@ impl BoardView {
                     match n.kind {
                         NodeKind::Frame => {
                             bold = true;
-                            (r.x + 18.0 * k, r.y + 12.0 * k, (r.w - 36.0 * k).max(80.0))
+                            size = n.ink.size.units();
+                            let (x, y, px) = self.name_at(n, r, k);
+                            least = px;
+                            (x, y, (r.w - (x - r.x) * 2.0).max(80.0))
                         }
                         NodeKind::Box | NodeKind::Circle | NodeKind::Diamond => {
                             size = n.ink.size.units();
@@ -3767,8 +4313,8 @@ impl BoardView {
                         .focus_bordered(false)
                         .p_0()
                         .font_family(font)
-                        .text_size(px((size * k).max(9.0)))
-                        .line_height(px((size * line * k).max(12.0)))
+                        .text_size(px((size * k).max(least)))
+                        .line_height(px((size * line * k).max(least * 1.35)))
                         .when(bold, |el| el.font_weight(FontWeight::SEMIBOLD))
                         .when(centred, |el| el.text_center())
                         .text_color(colour),
@@ -3792,6 +4338,10 @@ impl BoardView {
         {
             let c = self.curve(&e.from, &e.to, window)?;
             pts.extend((0..=8).map(|i| to_screen(bezier(&c, i as f32 / 8.0))));
+        }
+        if let Some(c) = &self.cropping {
+            let r = self.screen(c.part, window);
+            return Some(r);
         }
         for n in b.nodes.iter().filter(|n| self.sel.contains(&n.id)) {
             if n.kind == NodeKind::Arrow {
@@ -3929,6 +4479,7 @@ impl BoardView {
                             item: item.clone(),
                             from: ev.position,
                             far: false,
+                            shelf: false,
                         });
                         cx.notify();
                     }),
@@ -3948,7 +4499,7 @@ impl BoardView {
                 .absolute()
                 .right(theme::r(14.0))
                 .top(theme::r(14.0))
-                .w(theme::r(184.0))
+                .w(theme::r(TRAY_PX))
                 .max_h(gpui::relative(0.8))
                 .p(theme::r(10.0))
                 .flex()
@@ -3977,6 +4528,9 @@ impl BoardView {
         )
     }
 }
+
+/// How wide To place is, in design px.
+const TRAY_PX: f32 = 184.0;
 
 /// Beside a picture opened from a board: its name, your words and where it belongs.
 pub fn picture_panel(
@@ -4021,16 +4575,31 @@ pub fn picture_panel(
 }
 
 /// Screen units to one of a picture's pixels when it fills `node` and is cut to it.
-fn cover_scale(node: Rect, (iw, ih): (u32, u32)) -> f32 {
-    (node.w / iw.max(1) as f32).max(node.h / ih.max(1) as f32)
+fn cover_scale(node: Rect, (iw, ih): (u32, u32), crop: Option<inline_core::Crop>) -> f32 {
+    let [_, _, w, _] = arrange::part_shown(
+        crop,
+        (iw.max(1) as f32, ih.max(1) as f32),
+        node.w / node.h.max(1.0),
+    );
+    node.w / (w * iw.max(1) as f32).max(1.0)
 }
 
 /// A board point over a picture node, in the picture's own pixels, as it's drawn: filling
 /// the node and cut to it.
-fn on_picture(node: Rect, (iw, ih): (u32, u32), p: (f32, f32)) -> (f32, f32) {
-    let s = cover_scale(node, (iw, ih));
-    let ox = node.x + (node.w - iw as f32 * s) / 2.0;
-    let oy = node.y + (node.h - ih as f32 * s) / 2.0;
+fn on_picture(
+    node: Rect,
+    (iw, ih): (u32, u32),
+    crop: Option<inline_core::Crop>,
+    p: (f32, f32),
+) -> (f32, f32) {
+    let s = cover_scale(node, (iw, ih), crop);
+    let [x, y, ..] = arrange::part_shown(
+        crop,
+        (iw.max(1) as f32, ih.max(1) as f32),
+        node.w / node.h.max(1.0),
+    );
+    let ox = node.x - x * iw as f32 * s;
+    let oy = node.y - y * ih as f32 * s;
     (
         ((p.0 - ox) / s).clamp(0.0, iw as f32),
         ((p.1 - oy) / s).clamp(0.0, ih as f32),
@@ -4165,11 +4734,18 @@ mod tests {
         // A wide picture in a square node is cut at its sides.
         let node = r(100.0, 100.0, 200.0, 200.0);
         let pic = (400, 200);
-        assert_eq!(on_picture(node, pic, (200.0, 200.0)), (200.0, 100.0));
+        assert_eq!(on_picture(node, pic, None, (200.0, 200.0)), (200.0, 100.0));
         // The node's left edge is a quarter of the way into the picture.
-        assert_eq!(on_picture(node, pic, (100.0, 100.0)), (100.0, 0.0));
+        assert_eq!(on_picture(node, pic, None, (100.0, 100.0)), (100.0, 0.0));
         // Past the picture, it stops at its edge.
-        assert_eq!(on_picture(node, pic, (0.0, 400.0)), (0.0, 200.0));
+        assert_eq!(on_picture(node, pic, None, (0.0, 400.0)), (0.0, 200.0));
+        // Only its right half shows, so the middle of the node is three quarters across.
+        let square = r(100.0, 100.0, 200.0, 200.0);
+        let half = Some([0.5, 0.0, 0.5, 1.0]);
+        assert_eq!(
+            on_picture(square, (400, 200), half, (200.0, 200.0)),
+            (300.0, 100.0)
+        );
     }
 
     fn r(x: f32, y: f32, w: f32, h: f32) -> Rect {

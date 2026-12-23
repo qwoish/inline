@@ -14,6 +14,8 @@ use gpui::{
 };
 use inline_core::{NoteFilter, Target};
 
+use super::actions::{Act, acts_for};
+use super::places::Named;
 use super::{ActivePage, MainWindow};
 use crate::assets;
 use crate::components::page_list::{ListGroup, ListRow, PageList};
@@ -49,17 +51,20 @@ pub(super) struct ShellUi {
     side: sidebar::SideMoves,
     /// The sidebar shows what's hidden, faint, until Done.
     finding_hidden: bool,
+    /// The categories you made.
+    pub own: super::categories::Categories,
 }
 
 /// What a toast's Undo brings back when it was a sidebar row that was hidden.
-const UNHIDE: &str = "sidebar-show:";
+pub(super) const UNHIDE: &str = "sidebar-show:";
 
 /// The library: what belongs to no one place.
-pub(super) const LIBRARY: [Address; 6] = [
+pub(super) const LIBRARY: [Address; 7] = [
     Address::Messages,
     Address::Notes,
     Address::Saved,
     Address::Boards,
+    Address::Spellbook,
     Address::Tools,
     Address::History,
 ];
@@ -76,6 +81,7 @@ impl ShellUi {
             found_scroll: ScrollHandle::new(),
             side: Default::default(),
             finding_hidden: false,
+            own: Default::default(),
         }
     }
 
@@ -87,6 +93,7 @@ impl ShellUi {
     /// A note changed, so the list beside the page is read again when it's next drawn.
     pub fn notes_changed(&mut self) {
         self.notes = None;
+        self.own.notes_changed();
     }
 }
 
@@ -100,6 +107,12 @@ pub(super) enum MenuFor {
     Item(String),
     /// Which board to put this item on.
     Boards(String),
+    /// Which of your categories to put this place in.
+    Categories(Address),
+    /// What to add to one of your categories, by its key.
+    AddTo(String),
+    /// A word in the Spellbook, by its id.
+    Spell(String),
 }
 
 /// What a right-click offers.
@@ -128,7 +141,21 @@ pub(super) enum MenuPick {
     /// Put the sidebar back in the order it came in.
     FirstOrder,
     CopyPicture,
+    /// Open a picture on the board Drawings with the pen ready.
+    DrawOn,
+    /// Change a word in the Spellbook.
+    Edit,
+    /// A word with what it does.
+    CopyWhole,
     ShowInFolder,
+    /// Put it in a category of your own.
+    PutInCategory,
+    /// The category at this place in the list of them.
+    Category(usize),
+    NewCategory,
+    Make(Make),
+    /// Something that's in Inline already.
+    Find,
 }
 
 /// How many boards "Put on a board" lists, most recently changed first.
@@ -150,6 +177,8 @@ enum GoTo {
     Item(String, String),
     /// A saved website or picture.
     Saved(String),
+    /// Something to do, or a setting.
+    Do(Act),
 }
 
 /// What's typed, split into where to look and what for.
@@ -173,7 +202,7 @@ fn look_in(query: &str) -> (Option<Kind>, &str) {
 
 /// How well a name answers what's typed: 0 starts with it, 1 has a word that does, 2 has it
 /// somewhere, None not at all.
-fn name_match(name: &str, query: &str) -> Option<u8> {
+pub(super) fn name_match(name: &str, query: &str) -> Option<u8> {
     let (name, query) = (name.to_lowercase(), query.to_lowercase());
     if name.starts_with(&query) {
         Some(0)
@@ -186,7 +215,7 @@ fn name_match(name: &str, query: &str) -> Option<u8> {
 }
 
 /// A sidebar key, with where it goes, its name and its picture. A heading has only its key.
-type SidePlace = (String, Option<(Address, String, Lead)>);
+pub(super) type SidePlace = (String, Option<(Address, String, Lead)>);
 
 impl MainWindow {
     // ---- Where the window is -------------------------------------------------------------
@@ -200,11 +229,13 @@ impl MainWindow {
             ActivePage::Profile => profile(ProfileView::Guide),
             ActivePage::Gallery => profile(ProfileView::References),
             ActivePage::Workflows => profile(ProfileView::Workflows),
+            ActivePage::ProfileBoards => profile(ProfileView::Boards),
             ActivePage::AgentView => profile(ProfileView::Agent),
             ActivePage::Plugin(id) => Address::Plugin(id.clone()),
             ActivePage::Tool => Address::Tool(self.tools.open.clone()?),
             ActivePage::Tools => Address::Tools,
             ActivePage::History => Address::History,
+            ActivePage::Spellbook => Address::Spellbook,
             ActivePage::Projects => Address::Projects,
             ActivePage::Profiles => Address::Profiles,
             ActivePage::Project(n) => Address::Project(n.clone(), false),
@@ -538,6 +569,7 @@ impl MainWindow {
                     ProfileView::Guide => self.active_page = ActivePage::Profile,
                     ProfileView::References => self.open_gallery(cx),
                     ProfileView::Workflows => self.open_workflows(cx),
+                    ProfileView::Boards => self.open_profile_boards(cx),
                     ProfileView::Agent => self.active_page = ActivePage::AgentView,
                 }
                 self.scroll_handle.set_offset(Point::default());
@@ -570,6 +602,10 @@ impl MainWindow {
                 self.leave_page_state();
                 self.active_page = ActivePage::Tools;
                 cx.notify();
+            }
+            Address::Spellbook => {
+                self.leave_page_state();
+                self.open_spellbook(window, cx);
             }
             Address::History => {
                 self.leave_page_state();
@@ -689,6 +725,9 @@ impl MainWindow {
 
     /// Whether this toast's Undo brings a sidebar row back.
     pub(super) fn unhide_picked(&mut self, op: &str, cx: &mut Context<Self>) -> bool {
+        if self.category_back(op, cx) {
+            return true;
+        }
         let Some(key) = op.strip_prefix(UNHIDE) else {
             return false;
         };
@@ -925,7 +964,7 @@ impl MainWindow {
     // ---- The sidebar's places --------------------------------------------------------------
 
     /// Every place the sidebar can hold, in the order it starts in, headings among them.
-    fn side_places(&self) -> Vec<SidePlace> {
+    pub(super) fn side_places(&self) -> Vec<SidePlace> {
         let picture = |t: Target| match self.place_cover(&t) {
             Some(c) => Lead::Cover(c),
             None => Lead::Letter,
@@ -967,7 +1006,8 @@ impl MainWindow {
                 Lead::Icon(crate::components::title_bar::kind_icon(kind)),
             )
         }));
-        // A plugin or a board joins once it's bookmarked.
+        // A plugin or a board joins once it's bookmarked or in a category of yours, and a note
+        // once it's in one.
         let boards = self
             .boards
             .list
@@ -977,17 +1017,20 @@ impl MainWindow {
             self.tool_places()
                 .into_iter()
                 .chain(boards)
-                .filter(|(a, _)| self.settings.bookmarked(&a.to_string()))
+                .filter(|(a, _)| self.settings.in_sidebar(&a.to_string()))
+                .chain(self.side_notes())
                 .filter_map(|(a, title)| {
                     let icon = place_icon(&a);
                     place(a, title, Lead::Icon(icon))
                 }),
         );
+        let own = self.settings.sidebar_own.iter();
+        out.extend(own.map(|h| (h.key.clone(), None)));
         out
     }
 
     /// The sidebar's order: as you left it, with what's new since then.
-    fn side_order(&self, places: &[SidePlace]) -> Vec<String> {
+    pub(super) fn side_order(&self, places: &[SidePlace]) -> Vec<String> {
         let natural: Vec<String> = places.iter().map(|(k, _)| k.clone()).collect();
         side::arrange(&natural, &self.settings.sidebar_order)
     }
@@ -1048,6 +1091,8 @@ impl MainWindow {
                                 // One place alone: it's lit only when you're in it.
                                 Address::Profile(..)
                                 | Address::Project(..)
+                                | Address::Board(_)
+                                | Address::Note(_)
                                 | Address::Plugin(_)
                                 | Address::Tool(_) => false,
                                 a => a.kind() == here.kind(),
@@ -1066,7 +1111,7 @@ impl MainWindow {
                     })
                     .collect();
                 Some(SideGroup {
-                    head: head.as_deref().and_then(Head::parse),
+                    head: head.as_deref().and_then(|k| self.head_of(k)),
                     hidden,
                     rows,
                 })
@@ -1083,7 +1128,7 @@ impl MainWindow {
             let group = new
                 .iter()
                 .take_while(|k| *k != key)
-                .filter_map(|k| Head::parse(k))
+                .filter_map(|k| self.head_of(k))
                 .last();
             if let Some(h) = group.filter(|_| !side::is_heading(key)) {
                 self.settings.sidebar_folded.retain(|f| f != h.fold_key());
@@ -1101,6 +1146,10 @@ impl MainWindow {
             self.keep_tabs();
             cx.notify();
         }
+    }
+
+    pub(super) fn open_menu_at(&mut self, of: MenuFor, at: Point<Pixels>) {
+        self.shell.menu = Some((of, at));
     }
 
     /// What a click on somewhere to go does, for the sidebar and for pages.
@@ -1158,6 +1207,25 @@ impl MainWindow {
             MenuPick::FirstOrder => item(assets::RESET, "Put back in the first order"),
             MenuPick::CopyPicture => item(assets::COPY, "Copy"),
             MenuPick::ShowInFolder => item(assets::PROJECTS, "Show in folder"),
+            MenuPick::DrawOn => item(assets::TOOL_PEN, "Draw on it"),
+            MenuPick::Edit => item(assets::RENAME, "Edit"),
+            MenuPick::CopyWhole => item(assets::COPY, "Copy with what it does"),
+            MenuPick::PutInCategory => item(assets::SIDE_LIST, "Put in a category"),
+            MenuPick::Category(i) => {
+                let own = self.settings.sidebar_own.get(i);
+                item(assets::SIDE_LIST, own.map_or("", |h| h.name.as_str()))
+            }
+            MenuPick::NewCategory => item(assets::PLUS, "New category"),
+            MenuPick::Make(m) => item(
+                crate::components::title_bar::kind_icon(m.kind()),
+                match m {
+                    Make::Note => "Note",
+                    Make::Board => "Board",
+                    Make::Profile => "Profile",
+                    Make::Project => "Project",
+                },
+            ),
+            MenuPick::Find => item(assets::SEARCH, "Something you have").apart(),
         }
     }
 
@@ -1179,7 +1247,7 @@ impl MainWindow {
             MenuFor::Place(a) => Some(place(a)),
             MenuFor::Side(key) => {
                 let key = key.as_deref()?;
-                match Head::parse(key) {
+                match self.head_of(key) {
                     Some(h) => Some(MenuTitle {
                         picture: None,
                         icon: None,
@@ -1189,6 +1257,17 @@ impl MainWindow {
                 }
             }
             MenuFor::Item(id) => self.item_title(id),
+            MenuFor::Spell(id) => Some(MenuTitle {
+                picture: None,
+                icon: None,
+                name: self.spell_word(id)?,
+            }),
+            MenuFor::Categories(a) => Some(place(a)),
+            MenuFor::AddTo(key) => Some(MenuTitle {
+                picture: None,
+                icon: None,
+                name: format!("Add to {}", self.settings.own_head(key)?.name),
+            }),
             MenuFor::Boards(_) => Some(MenuTitle {
                 picture: None,
                 icon: None,
@@ -1257,6 +1336,7 @@ impl MainWindow {
             return;
         }
         self.close_floats();
+        self.shell.own.adding_to = None;
         self.shell.new_tab = new_tab;
         self.search_open = true;
         self.load_local_search(cx);
@@ -1275,6 +1355,20 @@ impl MainWindow {
         });
         self.refresh_search(cx);
         cx.notify();
+    }
+
+    /// Go to anything, for something to put in one of your categories.
+    fn find_for_category(&mut self, head: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_go("", false, window, cx);
+        if !self.search_open {
+            return;
+        }
+        let name = self.settings.own_head(&head).map(|h| h.name.clone());
+        self.search_input.update(cx, |s, cx| {
+            let ask = format!("What goes in {}?", name.unwrap_or_default());
+            s.set_placeholder(ask, window, cx);
+        });
+        self.shell.own.adding_to = Some(head);
     }
 
     pub(super) fn refresh_search(&mut self, cx: &mut Context<Self>) {
@@ -1334,10 +1428,31 @@ impl MainWindow {
                     (Kind::Tools, Address::Tools),
                     (Kind::Messages, Address::Messages),
                     (Kind::History, Address::History),
+                    (Kind::Spellbook, Address::Spellbook),
                     (Kind::Settings, Address::Settings),
                 ]
                 .map(|(k, a)| place(k, k.label().into(), String::new(), a)),
             );
+        }
+
+        // Things to do and settings, once you type: those named so with the places, those
+        // meant by another word after them.
+        let (mut acts, mut meant) = (Vec::new(), Vec::new());
+        if only.is_none() && !query.is_empty() && self.shell.own.adding_to.is_none() {
+            for (rank, title, place, kind, act) in acts_for(query, self.theme_mode, name_match) {
+                let f = Found {
+                    row: GoPanelRow {
+                        kind,
+                        title,
+                        place: place.into(),
+                    },
+                    to: GoTo::Do(act),
+                };
+                match rank {
+                    Some(r) => acts.push((r, f)),
+                    None => meant.push(f),
+                }
+            }
         }
 
         let mut found: Vec<Found>;
@@ -1367,6 +1482,7 @@ impl MainWindow {
                 .into_iter()
                 .filter_map(|f| Some((name_match(&f.row.title, query)?, f)))
                 .collect();
+            named.append(&mut acts);
             named.sort_by_key(|(rank, _)| *rank);
             found = named.into_iter().map(|(_, f)| f).collect();
         }
@@ -1398,6 +1514,13 @@ impl MainWindow {
                 }
             }));
         }
+        // Before the many notes and rules that only have the words in them somewhere.
+        let at = found.iter().position(|f| {
+            matches!(f.to, GoTo::Item(..) | GoTo::Saved(_))
+                || matches!(&f.to, GoTo::Place(Address::Note(_)))
+        });
+        let at = at.unwrap_or(found.len());
+        found.splice(at..at, meant);
         found.truncate(FOUND);
         // `!n`, `!b` and `!p` also make one: first, so Enter makes it.
         let make = match only {
@@ -1499,6 +1622,27 @@ impl MainWindow {
             How::Here
         };
         self.search_open = false;
+        if let Some(head) = self.shell.own.adding_to.take() {
+            // Found from a category's +: it goes there, and you stay where you are.
+            match found.to {
+                GoTo::Make(m, name) => {
+                    self.make_in_category(m, Some(name), head, window, cx);
+                    if self.make_is_naming() {
+                        return;
+                    }
+                }
+                GoTo::Place(a) => self.put_in_category(&a, &head, cx),
+                GoTo::Item(profile, _) => {
+                    let a = Address::Profile(profile, ProfileView::Guide);
+                    self.put_in_category(&a, &head, cx)
+                }
+                GoTo::Saved(_) => self.put_in_category(&Address::Saved, &head, cx),
+                GoTo::Do(_) => {}
+            }
+            self.focus_handle.focus(window);
+            cx.notify();
+            return;
+        }
         match found.to {
             GoTo::Make(m, name) => {
                 self.make_new(m, Some(name), window, cx);
@@ -1507,6 +1651,12 @@ impl MainWindow {
                 }
             }
             GoTo::Place(a) => self.go_to(&a, how, window, cx),
+            GoTo::Do(act) => {
+                self.focus_handle.focus(window);
+                self.act(act, window, cx);
+                cx.notify();
+                return;
+            }
             GoTo::Item(profile, id) => {
                 self.go_to(
                     &Address::Profile(profile.clone(), ProfileView::Guide),
@@ -1687,7 +1837,24 @@ impl MainWindow {
                 this.keyboard_focus = false;
                 this.toggle_names(window, cx);
             })))
+            .on_own(
+                {
+                    let view = cx.entity().downgrade();
+                    Rc::new(move |key, ev, _, cx| {
+                        let key = key.to_string();
+                        let _ = view.update(cx, |this, cx| {
+                            this.shell.menu = Some((MenuFor::AddTo(key), ev.position()));
+                            cx.notify();
+                        });
+                    })
+                },
+                Box::new(cx.listener(|this, _, window, cx| {
+                    this.keyboard_focus = false;
+                    this.new_category(window, cx);
+                })),
+            )
             .on_add_project(Box::new(cx.listener(|this, _, window, cx| {
+                this.shell.own.adding_to = None;
                 this.browse_project_folders(window, cx)
             })))
             .on_add_profile(Box::new(cx.listener(|this, _, window, cx| {
@@ -1747,10 +1914,17 @@ impl MainWindow {
                     .position(|p| matches!(p, MenuPick::Remove | MenuPick::Delete))
                     .unwrap_or(picks.len());
                 picks.insert(at, MenuPick::Hide);
+                if side::is_heading(key) {
+                    if key.starts_with(side::OWN) {
+                        picks.insert(0, MenuPick::Rename);
+                        picks.push(MenuPick::Remove);
+                    }
+                    picks.insert(at.min(1), MenuPick::NewCategory);
+                }
                 picks
             }
             MenuFor::Side(None) => {
-                let mut picks = Vec::new();
+                let mut picks = vec![MenuPick::NewCategory];
                 if !self.settings.sidebar_hidden.is_empty() && !self.shell.finding_hidden {
                     picks.push(MenuPick::ShowHidden);
                 }
@@ -1766,6 +1940,19 @@ impl MainWindow {
                 let n = self.boards.list.len().min(MENU_BOARDS);
                 let mut picks: Vec<MenuPick> = (0..n).map(MenuPick::Board).collect();
                 picks.push(MenuPick::NewBoard);
+                picks
+            }
+            MenuFor::Spell(id) => self.spell_picks(id),
+            MenuFor::Categories(_) => {
+                let n = self.settings.sidebar_own.len();
+                let mut picks: Vec<MenuPick> = (0..n).map(MenuPick::Category).collect();
+                picks.push(MenuPick::NewCategory);
+                picks
+            }
+            MenuFor::AddTo(_) => {
+                let make = [Make::Board, Make::Note, Make::Profile, Make::Project];
+                let mut picks: Vec<MenuPick> = make.map(MenuPick::Make).into();
+                picks.push(MenuPick::Find);
                 picks
             }
         };
@@ -1795,7 +1982,8 @@ impl MainWindow {
                 };
                 match (&of, pick) {
                     (MenuFor::Side(Some(key)), MenuPick::Hide) => {
-                        let name = Head::parse(key)
+                        let name = this
+                            .head_of(key)
                             .map(|h| h.label().to_string())
                             .or_else(|| Address::parse(key).map(|a| this.title_of(&a)))
                             .unwrap_or_default();
@@ -1809,12 +1997,40 @@ impl MainWindow {
                     }
                     (MenuFor::Side(_), MenuPick::ShowHidden) => this.shell.finding_hidden = true,
                     (MenuFor::Side(_), MenuPick::Names(_)) => this.toggle_names(window, cx),
-                    (MenuFor::Side(_), MenuPick::FirstOrder) => {
-                        this.settings.sidebar_order.clear();
-                        this.keep_tabs();
+                    (MenuFor::Side(_), MenuPick::FirstOrder) => this.first_order(cx),
+                    (MenuFor::Side(_), MenuPick::NewCategory) => {
+                        this.new_category(window, cx);
+                    }
+                    (MenuFor::Side(Some(key)), MenuPick::Rename) => {
+                        this.start_rename(Named::Category(key.clone()), window, cx)
+                    }
+                    (MenuFor::Side(Some(key)), MenuPick::Remove) => this.remove_category(key, cx),
+                    (MenuFor::Spell(id), pick) => this.spell_pick(id, pick, window, cx),
+                    (MenuFor::Place(a), MenuPick::PutInCategory) => {
+                        this.shell.menu = Some((MenuFor::Categories(a.clone()), at));
+                    }
+                    (MenuFor::Categories(a), MenuPick::Category(i)) => {
+                        let own = this.settings.sidebar_own.get(i);
+                        if let Some(key) = own.map(|h| h.key.clone()) {
+                            this.put_in_category(a, &key, cx);
+                        }
+                    }
+                    (MenuFor::Categories(a), MenuPick::NewCategory) => {
+                        let key = this.new_category(window, cx);
+                        this.put_in_category(a, &key, cx);
+                    }
+                    (MenuFor::AddTo(key), MenuPick::Make(what)) => {
+                        this.make_in_category(what, None, key.clone(), window, cx)
+                    }
+                    (MenuFor::AddTo(key), MenuPick::Find) => {
+                        this.find_for_category(key.clone(), window, cx)
                     }
                     (MenuFor::Item(id), MenuPick::CopyPicture) => this.copy_item(id, cx),
                     (MenuFor::Item(id), MenuPick::ShowInFolder) => this.show_item(id, cx),
+                    (MenuFor::Item(id), MenuPick::DrawOn) => {
+                        let on = this.vault.draw_on_item(id);
+                        this.draw_on(on, window, cx)
+                    }
                     (MenuFor::Item(id), MenuPick::Rename) => this.rename_item(id, window, cx),
                     (MenuFor::Item(id), MenuPick::Remove) => this.remove_item(id, cx),
                     (MenuFor::Place(a), MenuPick::OpenInTab) => {

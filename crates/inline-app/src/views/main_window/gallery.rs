@@ -5,7 +5,10 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{AppContext, Context, Entity, ExternalPaths, IntoElement, Subscription, Window};
+use gpui::{
+    AppContext, Context, Entity, ExternalPaths, IntoElement, ParentElement, Styled, Subscription,
+    Window, div,
+};
 use gpui_component::input::{InputEvent, InputState};
 use inline_core::{ImageInput, secrets};
 
@@ -549,15 +552,32 @@ impl MainWindow {
                 .collect();
             if !tiles.is_empty() {
                 // In the guide's column, so the pictures start on the cover's edge.
-                out.push(guide_part(
+                let part = guide_part(
                     kind.heading(),
                     None,
                     pal,
                     Wall::new(pal, tiles)
                         .within(guide_width(window))
                         .on_select(on_select.clone())
-                        .on_menu(self.item_menu_handler(cx)),
-                ));
+                        .on_menu(self.item_menu_handler(cx))
+                        .picking(self.picking(cx)),
+                );
+                // Select sits across from the first heading, over nothing else.
+                let select = out.is_empty().then(|| {
+                    div()
+                        .absolute()
+                        .top(theme::r(-4.0))
+                        .right_0()
+                        .child(self.select_button(cx))
+                });
+                out.push(
+                    div()
+                        .relative()
+                        .w_full()
+                        .child(part)
+                        .children(select)
+                        .into_any_element(),
+                );
             }
         }
         out

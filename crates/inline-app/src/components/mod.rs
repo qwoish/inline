@@ -32,6 +32,7 @@ pub mod profile_menu;
 pub mod project_page;
 pub mod quick_note;
 pub mod recorder;
+pub mod remind_panel;
 pub mod request_page;
 pub mod rule_row;
 pub mod search_panel;
@@ -39,6 +40,7 @@ pub mod settings_page;
 pub mod side_cover;
 pub mod side_motion;
 pub mod sidebar;
+pub mod spells;
 pub mod things;
 pub mod title_bar;
 pub mod tool_page;
@@ -58,6 +60,7 @@ pub use action_menu::{ActionMenu, MenuItem, MenuTitle};
 pub use agent_view::{AgentLine, AgentSheet};
 pub use board::{BoardEvent, BoardView, picture_panel};
 pub use capture_panel::{CaptureKind, CaptureMenu, CapturePanelView, MenuRow};
+pub use clip_grid::{ClipAction, ClipBar, ClipHandler, pick_tick};
 pub use gallery::{AddPhotoCard, PhotoPanel};
 pub use go_panel::{GoPanel, GoPanelRow, name_panel};
 pub use guide::{
@@ -84,7 +87,7 @@ pub use things::{Mini, at_the_edges, grid, page_stack};
 pub use title_bar::{TitleBar, TitleBarAnchors, TitleBarTab};
 pub use tool_page::read_colour;
 pub use tool_page::{ToolMedia, ToolPage, ToolPart, ToolResult};
-pub use wall::{TileFace, TileMenuHandler, Viewer, Wall, WallTile};
+pub use wall::{Picking, TileFace, TileMenuHandler, Viewer, Wall, WallTile};
 pub use written::{NotePaper, NoteTitle, PenBar, SpotHandler, Written, note_width};
 
 /// `Copy #7k2m`: the short id you give an agent to point it at this.

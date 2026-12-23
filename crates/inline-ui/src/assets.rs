@@ -78,6 +78,8 @@ const ICON_TRASH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="
 const ICON_RESET: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.25 9a6 6 0 1 1 .5 4"/><path d="M3.5 5.25 4.25 9l3.75-.75"/></svg>"##;
 // A clock running backwards.
 const ICON_HISTORY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 10a6.5 6.5 0 1 0 2-4.7L3.5 7"/><path d="M3.5 3.5V7H7"/><path d="M10 6.6V10l2.4 1.6"/></svg>"##;
+// An open book with a spark over it.
+const ICON_SPELLBOOK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 9.5C8.4 8.2 6 7.8 3 8v8c3-.2 5.4.2 7 1.5 1.6-1.3 4-1.700 7-1.500V8c-3-.2-5.400.2-7 1.500z"/><path d="M10 9.500v8"/><path d="M10 2.200v3.600M8.200 4h3.600"/></svg>"##;
 const ICON_BOOKMARK_FULL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="black" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.25 3.5h7.5a1 1 0 0 1 1 1v12l-4.75-3.25-4.75 3.25v-12a1 1 0 0 1 1-1z"/></svg>"##;
 // A board's own, from the agreed mock.
 const ICON_BOARDS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3.5" width="14" height="13" rx="2.75"/><rect x="5.75" y="6.25" width="4.25" height="3.25" rx=".75"/><path d="M7.875 9.5v3.25h3.375"/><circle fill="black" cx="13.25" cy="12.75" r="1.6"/></svg>"##;
@@ -103,6 +105,13 @@ const ICON_SLOPPY_1: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBo
 const ICON_SLOPPY_2: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 14.5c2-2.5 3 .5 5-2.5s2.5-.5 4-3 2.5-1 4-3.5M3.75 13c1.75-1 3.25-.25 4.75-2.5s3-1.5 4.25-3.5 2.75-1.5 3.75-2.5"/></svg>"##;
 const ICON_EDGE_SHARP: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 15.5V5h10.5"/></svg>"##;
 const ICON_EDGE_ROUND: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 15.5V10a5 5 0 0 1 5-5h5.5"/></svg>"##;
+const ICON_LINE_UP_LEFT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 3.5v13"/><rect x="6.75" y="5" width="9.25" height="3.5" rx="1"/><rect x="6.75" y="11.5" width="5.25" height="3.5" rx="1"/></svg>"##;
+const ICON_LINE_UP_CENTRE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5V5M10 8.5v3M10 15v1.5"/><rect x="4.5" y="5" width="11" height="3.5" rx="1"/><rect x="7" y="11.5" width="6" height="3.5" rx="1"/></svg>"##;
+const ICON_LINE_UP_RIGHT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3.5v13"/><rect x="4" y="5" width="9.25" height="3.5" rx="1"/><rect x="8" y="11.5" width="5.25" height="3.5" rx="1"/></svg>"##;
+const ICON_LINE_UP_TOP: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 4h13"/><rect x="5" y="6.75" width="3.5" height="9.25" rx="1"/><rect x="11.5" y="6.75" width="3.5" height="5.25" rx="1"/></svg>"##;
+const ICON_LINE_UP_MIDDLE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 10H5M8.5 10h3M15 10h1.5"/><rect x="5" y="4.5" width="3.5" height="11" rx="1"/><rect x="11.5" y="7" width="3.5" height="6" rx="1"/></svg>"##;
+const ICON_LINE_UP_BOTTOM: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 16h13"/><rect x="5" y="4" width="3.5" height="9.25" rx="1"/><rect x="11.5" y="8" width="3.5" height="5.25" rx="1"/></svg>"##;
+const ICON_TOOL_MARKER: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7 11.5 13.25 3.75l3 2.5L10 14z"/><path d="M7 11.5 5.5 15.75 10 14"/><path d="M3.5 17h13"/></svg>"##;
 const ICON_ALIGN_LEFT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5h12M4 10h8M4 14.5h10"/></svg>"##;
 const ICON_ALIGN_CENTER: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5h12M6 10h8M5 14.5h10"/></svg>"##;
 const ICON_ALIGN_RIGHT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5h12M8 10h8M6 14.5h10"/></svg>"##;
@@ -145,6 +154,7 @@ pub const BOOKMARK_FULL: &str = "icons/bookmark-full.svg";
 pub const PROFILES: &str = "icons/profiles.svg";
 pub const PROJECTS: &str = "icons/projects.svg";
 pub const HISTORY: &str = "icons/history.svg";
+pub const SPELLBOOK: &str = "icons/spellbook.svg";
 pub const TOOLS: &str = "icons/tools.svg";
 pub const SETTINGS: &str = "icons/settings.svg";
 pub const PLUS: &str = "icons/plus.svg";
@@ -187,6 +197,13 @@ pub const SLOPPY_1: &str = "icons/sloppy-1.svg";
 pub const SLOPPY_2: &str = "icons/sloppy-2.svg";
 pub const EDGE_SHARP: &str = "icons/edge-sharp.svg";
 pub const EDGE_ROUND: &str = "icons/edge-round.svg";
+pub const LINE_UP_LEFT: &str = "icons/line-up-left.svg";
+pub const LINE_UP_CENTRE: &str = "icons/line-up-centre.svg";
+pub const LINE_UP_RIGHT: &str = "icons/line-up-right.svg";
+pub const LINE_UP_TOP: &str = "icons/line-up-top.svg";
+pub const LINE_UP_MIDDLE: &str = "icons/line-up-middle.svg";
+pub const LINE_UP_BOTTOM: &str = "icons/line-up-bottom.svg";
+pub const TOOL_MARKER: &str = "icons/tool-marker.svg";
 pub const ALIGN_LEFT: &str = "icons/align-left.svg";
 pub const ALIGN_CENTER: &str = "icons/align-center.svg";
 pub const ALIGN_RIGHT: &str = "icons/align-right.svg";
@@ -230,6 +247,7 @@ impl AssetSource for InlineAssets {
             PROFILES => Some(ICON_PROFILES),
             PROJECTS => Some(ICON_PROJECTS),
             HISTORY => Some(ICON_HISTORY),
+            SPELLBOOK => Some(ICON_SPELLBOOK),
             TOOLS => Some(ICON_TOOLS),
             SETTINGS => Some(ICON_SETTINGS),
             PLUS => Some(ICON_PLUS),
@@ -267,6 +285,13 @@ impl AssetSource for InlineAssets {
             SLOPPY_2 => Some(ICON_SLOPPY_2),
             EDGE_SHARP => Some(ICON_EDGE_SHARP),
             EDGE_ROUND => Some(ICON_EDGE_ROUND),
+            LINE_UP_LEFT => Some(ICON_LINE_UP_LEFT),
+            LINE_UP_CENTRE => Some(ICON_LINE_UP_CENTRE),
+            LINE_UP_RIGHT => Some(ICON_LINE_UP_RIGHT),
+            LINE_UP_TOP => Some(ICON_LINE_UP_TOP),
+            LINE_UP_MIDDLE => Some(ICON_LINE_UP_MIDDLE),
+            LINE_UP_BOTTOM => Some(ICON_LINE_UP_BOTTOM),
+            TOOL_MARKER => Some(ICON_TOOL_MARKER),
             ALIGN_LEFT => Some(ICON_ALIGN_LEFT),
             ALIGN_CENTER => Some(ICON_ALIGN_CENTER),
             ALIGN_RIGHT => Some(ICON_ALIGN_RIGHT),
@@ -304,6 +329,7 @@ impl AssetSource for InlineAssets {
             PROFILES.into(),
             PROJECTS.into(),
             HISTORY.into(),
+            SPELLBOOK.into(),
             TOOLS.into(),
             SETTINGS.into(),
             PLUS.into(),
@@ -340,6 +366,13 @@ impl AssetSource for InlineAssets {
             SLOPPY_2.into(),
             EDGE_SHARP.into(),
             EDGE_ROUND.into(),
+            LINE_UP_LEFT.into(),
+            LINE_UP_CENTRE.into(),
+            LINE_UP_RIGHT.into(),
+            LINE_UP_TOP.into(),
+            LINE_UP_MIDDLE.into(),
+            LINE_UP_BOTTOM.into(),
+            TOOL_MARKER.into(),
             ALIGN_LEFT.into(),
             ALIGN_CENTER.into(),
             ALIGN_RIGHT.into(),
@@ -352,6 +385,11 @@ impl AssetSource for InlineAssets {
             CAPTION_CLOSE.into(),
         ])
     }
+}
+
+/// The fonts a board's words are drawn in, as files, for drawing it without a window.
+pub fn fonts() -> [&'static [u8]; 5] {
+    [SANS_400, SANS_600, HAND, NUNITO, COMIC_SHANNS]
 }
 
 /// Registers the embedded Geist and Geist Mono typefaces with GPUI.
