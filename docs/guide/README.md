@@ -136,6 +136,8 @@ Skills are folders your AI tools read by themselves, and each tool only sees its
 - **Link it to a profile** with **+ Profile**: every agent that loads that profile is then told about it, whatever tool it runs in.
 - **Copy** gives you a line to paste to an agent, so it uses that skill now.
 - **Use it for** is a note in your own words, which agents read too. **Group** moves it, or makes a group of your own.
+- **New or changed** comes up when a skill arrived or was changed since you last looked, whoever did it, and Windows says so once. The sheet
+  says what's inside, such as how many scripts an agent could run. That's a fact and no verdict: many good skills have scripts.
 
 Inline never changes the skills themselves. Agents can do all of this with `inl skill` (`inl skill list video`, `inl skill set impeccable --link ui`).
 
@@ -207,6 +209,17 @@ They're under Plugins; Settings › Plugins turns each off.
   - **Playing and cutting:** click a clip in Saved › Recordings. Space plays. Drag the red line, press `B` to cut there, point at
     a piece and click **Drop**, then **Save as new video**. The first video stays as it is.
 - **Skills:** every skill your AI tools have, see [Skills](#skills).
+- **PC Inspector:** what starts with your PC, also what Windows' own list leaves out: background services, scheduled tasks and store apps. Click
+  one to see what it is, who made it and what happens when it's off. Its switch turns it off or on again, nothing is ever removed. Windows
+  asks you first for the ones that belong to the whole PC, and a few can only be changed in Windows' own Settings, which it opens. Windows says so when something new
+  starts to start with your PC, or when something you switched off is back. **What's running** has your memory by app, and which app opened it.
+- **Ghost:** floats over every other app, and isn't in your recordings unless you want it there. `Ctrl+Alt+O` shows it and puts it away.
+  - **Picture:** drop one on the page, choose one or click one you copied. Set how solid it is and its size, then drag it where you want it;
+    the wheel makes it bigger or smaller. With **Clicks go through it** you work in what's under it, such as Blender. The key puts it away then.
+  - **Script:** paste what you want to say. It scrolls by itself at your speed; point at it to start, wait or go back to the top.
+  - A game in exclusive fullscreen draws over it. In a borderless window it shows.
+- **Colours:** `Ctrl+Alt+P`, then click a colour anywhere on the screen. The arrows move a pixel at a time. It's copied as `#hex` and kept on the
+  page, where a click copies it again. Name it, or give it to a project: its agents are told those colours when a chat starts.
 - **Clipboard:** the pictures you copied. Click one to see it big: the wheel zooms, dragging moves it, `←` and `→` go to the next. Press
   `Select` at the top (or hold `Shift` or `Ctrl`) to pick several, then copy them together, put them on a board or keep them
   as references from the bar at the foot.
