@@ -6,6 +6,13 @@ pub const WHATS_NEW: &[(&str, &[&str])] = &[
     (
         "0.25.0",
         &[
+            "Inline has a new icon. Settings, Appearance has a dark one too.",
+            "Add on a project: references, a board or a profile. Its pictures show in the sidebar instead of a letter, and agents see them when they start there.",
+            "Choose which profiles a project reads right on its page, or from the profile's side. Right-click a board to say which project or profile it belongs to.",
+            "Edit project is a new page: five short parts, each with a line on what it's for.",
+            "Agents can wake each other, also from another account or app: one waits in the background without using anything, and a message to it starts it again.",
+            "The little white lines under a name in the sidebar are gone. The pictures still turn when you point at it.",
+            "PC Inspector: switching things off no longer stalls, and one that takes long doesn't hold up the others.",
             "Drag a plugin's card onto the sidebar and it stays there, where you drop it. Drop it on the tabs to open it. Ctrl+Z takes it back out.",
             "Add on a profile starts with Reference now, and a picture you add is one unless you say otherwise. Picked several? Add all takes them in one go.",
             "Videos as references can be ten minutes long and any size: of a big one Inline keeps a smaller copy.",

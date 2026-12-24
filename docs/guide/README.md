@@ -74,6 +74,7 @@ the others. Bookmark it and it becomes a wide cover at the top of its group: fol
 - **Your own categories:** the **+** at the sidebar's foot makes one, and you name it. Its **+** makes a board, a note, a
   profile or a project in it, or finds something you have. You can also right-click anything and pick **Put in a category**. Removing a
   category leaves what's in it where it was.
+- **Inline's icon** in the taskbar, the tray and Start is light or dark: Settings › Appearance.
 - **The Library** has Knock, Notes, Saved, Boards, Spellbook, Plugins and History. Settings › Appearance turns each on or off, and has the
   bigger keys if you like those more. `Ctrl+K` finds a hidden page all the same.
 - **Hide** anything from its right-click menu. To get it back, right-click empty space in the sidebar, pick **Show
@@ -122,6 +123,22 @@ want it again: save it as *god rays*, with a picture.
 for its own page: **Copy** puts it on your clipboard, and a picture you drop or paste there belongs to it. Drop a picture on the wall to
 start a new word with it. In Saved and References, a right-click offers **Put in the Spellbook**. Agents can save words for you, with pictures and tags, and look yours up
 (`inl word add "god rays" --means "…" --tag light --picture rays.png`, or a whole list with `inl word import words.json`). If you don't want it, turn it off in Settings › Appearance.
+
+## How projects, profiles and boards go together
+
+- A **profile** is how you like one kind of work done, in every project. A **project** is one thing you're making. A **board** is ground to lay pictures and notes on.
+- **A project reads profiles.** On its page, **Choose** beside "Agents here also read" lists them all: tick the ones that fit. Main is always read. A profile has the same
+  list from its side: **Projects that read this**.
+- **A board belongs to a project or a profile, or to nothing.** Right-click it, then **Choose where it belongs**. Every project has one of its own on its Board tab.
+- **References for one project** go on that project: **Add**, then Reference, or drop or paste pictures on its page. Agents see them when they start there, and the
+  project shows them in the sidebar instead of its letter. References for every project of a kind go on the profile.
+
+## Agents that talk to each other
+
+Two agents on this PC can write to each other through Inline, also from different accounts or apps, as long as both are connected to it. Each takes a name when it
+starts (`inl agent start lead`), and is told who else is working and how to be woken: it keeps `inl msg wait` running in the background and stops. Nothing is used while
+it waits. When someone writes to it, the wait ends, the agent wakes, answers, and starts the wait again. You can tell any agent: "take a name in Inline and wait for messages."
+An app that can't run commands in the background (a plain chat) can still send and read messages, but nothing wakes it.
 
 ## An orchestrator for a project
 
@@ -212,7 +229,7 @@ They're under Plugins; Settings › Plugins turns each off.
     a piece and click **Drop**, then **Save as new video**. The first video stays as it is.
 - **Skills:** every skill your AI tools have, see [Skills](#skills).
 - **PC Inspector:** what starts with your PC, also what Windows' own list leaves out: background services, scheduled tasks and store apps. Click
-  one to see what it is, who made it and what happens when it's off. Its switch turns it off or on again, nothing is ever removed. Windows
+  one to see what it is, who made it and what happens when it's off. Its switch turns it off or on again, nothing is ever removed, and you can switch several without waiting for each. Windows
   asks you first for the ones that belong to the whole PC. What your PC needs isn't listed, so you can't stop it by accident: Windows' own
   services, drivers (NVIDIA, sound, Bluetooth), virus protection and what a VPN or your network hangs on. A few of the rest can only be changed in Windows' own Settings, which it opens. Windows says so when something new
   starts to start with your PC, or when something you switched off is back. **What's running** has your memory by app, and which app opened it.
