@@ -8,7 +8,9 @@ You tell Claude Code you hate tiny grey text. Tomorrow Codex does it again, beca
 what you've said in one place: your rules, the pictures you like, your projects. Every agent you connect reads it when a
 chat starts, in any tool.
 
-- **Made for Windows.** A native app in Rust, with no browser inside. It installs without admin rights and sits by the clock.
+- **Made for Windows.** A native app that installs without admin rights and sits by the clock.
+- **Built with GPUI.** Written in Rust and drawn on your graphics card by [GPUI](https://www.gpui.rs), the framework behind
+  the Zed editor. There's no browser hiding inside.
 - **Yours.** Everything is plain files in a folder on your PC. No account, and nothing to pay.
 - **Quiet.** It never calls an AI model and never goes online by itself. Your agents come to it.
 
@@ -21,26 +23,26 @@ chat starts, in any tool.
 Say it once, in any chat. The agent saves it as a rule, you press Accept, and it counts everywhere from then on. Rules
 live in profiles, one for each kind of work, so what you want from an interface doesn't get in the way of a 3D scene.
 
-<img src="docs/pictures/rules.webp" alt="A profile called Interfaces: how to work, then three things you don't want, each in your own words" width="100%">
+<p><img src="docs/pictures/rules.webp" alt="A profile called Interfaces: how to work, then three things you don't want, each in your own words" width="100%"></p>
 
 ### References
 
 Keep a picture or a short clip with the reason you kept it. Agents get both, so you never describe the same look twice.
 
-<img src="docs/pictures/references.webp" alt="A profile called Illustration with a wall of twelve reference pictures" width="100%">
+<p><img src="docs/pictures/references.webp" alt="A profile called Illustration with a wall of twelve reference pictures" width="100%"></p>
 
 ### Who's working
 
 Every agent you've connected stands in one room. You see what each is doing and which one needs you, and answer right there.
 They can write to each other too, also across tools: a message wakes the one that was waiting for it.
 
-<img src="docs/pictures/knock.webp" alt="The Knock page: five agents drawn as small animals, two of them with a question for you" width="100%">
+<p><img src="docs/pictures/knock.webp" alt="The Knock page: five agents drawn as small animals, two of them with a question for you" width="100%"></p>
 
 ### Boards
 
 Open ground for pictures, notes and arrows. Agents see what you put there, and can put their work beside it.
 
-<img src="docs/pictures/board.webp" alt="A board called The first night, with paintings, handwritten notes and arrows between them" width="100%">
+<p><img src="docs/pictures/board.webp" alt="A board called The first night, with paintings, handwritten notes and arrows between them" width="100%"></p>
 
 There's also a screen recorder, a clipboard that keeps your pictures, notes over whatever you're doing, a list of
 everything that starts with your PC, and more. The [guide](docs/guide/README.md) goes through all of it.
@@ -97,7 +99,7 @@ Found a bug, or want something changed? Open an issue. A pull request is welcome
 Inline is free software under the [GNU General Public License, version 3 or later](LICENSE). Use it, change it and pass it
 on. If you give out a version of your own, its source goes with it under the same licence, so the next person has what you had.
 
-It's drawn with [GPUI](https://www.gpui.rs) and [gpui-component](https://github.com/longbridge/gpui-component). Every library
+It's built on [GPUI](https://www.gpui.rs) and [gpui-component](https://github.com/longbridge/gpui-component). Every library
 and its licence is in [THIRD-PARTY.txt](THIRD-PARTY.txt); the fonts' and brand marks' are beside them in
 [`crates/inline-ui/assets`](crates/inline-ui/assets).
 
