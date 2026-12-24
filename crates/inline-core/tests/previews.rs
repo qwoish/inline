@@ -386,6 +386,7 @@ fn a_kept_preview_outlives_the_clearing_and_the_others_go_with_their_board_nodes
         Some("project:market"),
         "of the project"
     );
+    assert!(saved.is_shared(), "a reference is one agents see");
 
     let month = 31 * 24 * 60 * 60 * 1000;
     user.clear_old_messages(now_ms() + month).unwrap();

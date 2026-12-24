@@ -245,7 +245,7 @@ They're under Plugins; Settings › Plugins turns each off.
   page, where a click copies it again. Name it, or give it to a project: its agents are told those colours when a chat starts.
 - **Clipboard:** the pictures you copied. Click one to see it big: the wheel zooms, dragging moves it, `←` and `→` go to the next. Press
   `Select` at the top (or hold `Shift` or `Ctrl`) to pick several, then copy them together, put them on a board or keep them
-  as references from the bar at the foot.
+  as references of a project or a profile, from the bar at the foot.
 
 ## Drag pictures into another app
 

@@ -2368,7 +2368,7 @@ impl Vault {
         Ok(self.note_saved(&n, Some(op), msg.into()))
     }
 
-    fn note_saved(&self, n: &Note, op: Option<String>, message: String) -> Saved {
+    pub(crate) fn note_saved(&self, n: &Note, op: Option<String>, message: String) -> Saved {
         Saved {
             kind: n
                 .saved_kind()

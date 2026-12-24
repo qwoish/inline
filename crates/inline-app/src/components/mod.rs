@@ -69,7 +69,7 @@ pub use action_menu::{ActionMenu, MenuItem, MenuTitle};
 pub use agent_view::{AgentLine, AgentSheet};
 pub use board::{BoardEvent, BoardView, picture_panel};
 pub use capture_panel::{CaptureKind, CaptureMenu, CapturePanelView, MenuRow};
-pub use clip_grid::{ClipAction, ClipBar, ClipHandler, pick_tick};
+pub use clip_grid::{ClipAction, ClipBar, ClipHandler, pick_tick, reference_items};
 pub use gallery::{AddPhotoCard, PhotoPanel};
 pub use go_panel::{GoPanel, GoPanelRow, name_panel};
 pub use guide::{

@@ -56,7 +56,7 @@ pub fn take(key: &str) -> Option<Bounds<Pixels>> {
 pub type Area = (f32, f32, f32, f32);
 
 /// Dims the whole window except `lit`, and takes every click so the app underneath waits.
-pub fn shade(pal: Palette, night: bool, lit: Option<Area>, window: &Window) -> AnyElement {
+pub fn shade(night: bool, lit: Option<Area>) -> AnyElement {
     let dark = gpui::black().opacity(if night {
         theme::TOUR_SHADE_NIGHT
     } else {
@@ -89,17 +89,6 @@ pub fn shade(pal: Palette, night: bool, lit: Option<Area>, window: &Window) -> A
                 .right_0()
                 .top(theme::r(y))
                 .h(theme::r(h)),
-        )
-        // The lit part's edge, so it reads as picked out rather than left over.
-        .child(
-            div()
-                .absolute()
-                .left(theme::r(x))
-                .top(theme::r(y))
-                .w(theme::r(w))
-                .h(theme::r(h))
-                .border(theme::hairline(window) * 2.0)
-                .border_color(pal.text.opacity(0.85)),
         )
         .into_any_element()
 }

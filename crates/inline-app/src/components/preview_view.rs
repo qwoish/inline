@@ -270,7 +270,7 @@ impl PreviewView {
                 let place = if self.project_title.is_empty() {
                     "Saved".to_string()
                 } else {
-                    format!("Saved, as a picture of {}", self.project_title)
+                    format!("{}, as a reference", self.project_title)
                 };
                 cx.emit(PreviewEvent::Said(format!(
                     "Version {} is kept in {place}.",
@@ -493,7 +493,7 @@ impl PreviewView {
         let has_marks = self.marks.get(&self.version).is_some_and(|m| !m.is_empty());
         float_panel(pal, window)
             .id("preview-tools")
-            .occlude()
+            .block_mouse_except_scroll()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .p(theme::r(5.0))
             .flex()

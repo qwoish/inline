@@ -10,7 +10,7 @@ use gpui::{
     Window, div, prelude::FluentBuilder,
 };
 use gpui_component::input::{InputEvent, InputState};
-use inline_core::{ImageInput, NewReference, PhotoKind, is_clip, secrets};
+use inline_core::{ImageInput, NewReference, PhotoKind, Target, is_clip, secrets};
 
 use super::{ActivePage, MainWindow};
 use crate::clip_view::ClipView;
@@ -241,14 +241,27 @@ impl MainWindow {
         cx.notify();
     }
 
-    fn move_selected_photo(&mut self, target_profile: &str, cx: &mut Context<Self>) {
+    /// To another profile, or for `project:<name>` a copy among that project's references.
+    fn move_selected_photo(&mut self, target: &str, cx: &mut Context<Self>) {
         let Some(photo) = self.selected_photo() else {
             return;
         };
         self.gallery.move_picker_open = false;
-        match self.vault.move_item(&photo.item_id, target_profile) {
+        let project = target.strip_prefix("project:");
+        let done = match project {
+            Some(p) => self.vault.keep_reference(
+                &Target::Project(p.into()),
+                &photo.text,
+                photo.detail.as_deref(),
+                Some(ImageInput::Path(photo.image_path.clone())),
+            ),
+            None => self.vault.move_item(&photo.item_id, target),
+        };
+        match done {
             Ok(saved) => {
-                self.advance_after_removal(&photo.id);
+                if project.is_none() {
+                    self.advance_after_removal(&photo.id);
+                }
                 self.reload_from_vault(cx);
                 self.push_toast(
                     saved.message.trim_end_matches('.').to_string(),
@@ -1005,11 +1018,12 @@ impl MainWindow {
         let pal = self.theme_mode.palette();
         let can_step = self.page.photos.len() > 1;
         let move_targets = self.gallery.move_picker_open.then(|| {
-            self.page
-                .switcher
-                .iter()
-                .filter(|e| e.name != self.page.profile_name)
-                .map(|e| (e.name.clone(), e.title.clone()))
+            self.move_places(photo.clip.is_some())
+                .into_iter()
+                .map(|(to, title)| match to {
+                    Target::Profile(name) => (name, title),
+                    to => (to.to_string(), format!("Also in {title}")),
+                })
                 .collect::<Vec<_>>()
         });
         let img_path = photo.image_path.clone();

@@ -1788,7 +1788,7 @@ impl RenderOnce for Sidebar {
                 .bottom_0()
                 .right(-theme::s4())
                 .w(theme::s8())
-                .occlude()
+                .block_mouse_except_scroll()
                 .cursor(gpui::CursorStyle::ResizeLeftRight)
                 .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
                     cx.stop_propagation();

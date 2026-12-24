@@ -8,6 +8,7 @@ use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, svg,
 };
+use inline_core::Target;
 
 use crate::assets;
 use crate::components::picture_page::PictureEvent;
@@ -345,6 +346,29 @@ pub fn clip_menu(
         .into_any_element()
 }
 
+/// The places a picture can be kept in as a reference, for a menu: projects, then profiles.
+/// `also` says a project only gets a copy, in a menu that moves things.
+pub fn reference_items(places: &[(Target, String)], also: bool) -> Vec<MenuItem> {
+    let project = |t: &Target| matches!(t, Target::Project(_));
+    let mut before = None;
+    places
+        .iter()
+        .map(|(to, title)| {
+            let item = match to {
+                Target::Project(_) if also => {
+                    MenuItem::new(assets::PROJECTS, format!("Also in {title}"))
+                }
+                Target::Project(_) => MenuItem::new(assets::PROJECTS, title.clone()),
+                _ => MenuItem::new(assets::PROFILES, title.clone()),
+            };
+            let new_kind = before
+                .replace(project(to))
+                .is_some_and(|b| b != project(to));
+            if new_kind { item.apart() } else { item }
+        })
+        .collect()
+}
+
 /// What's done with the pictures picked, floating over the foot of the page, with the menu
 /// one of its buttons opens.
 #[derive(IntoElement)]
@@ -355,10 +379,10 @@ pub struct ClipBar {
     pub hint: &'static str,
     /// What's picked can go on a board.
     pub board: bool,
-    /// The words on the button that puts it in a profile, when it can go in one.
+    /// The words on the button that keeps it as a reference, when it can be one.
     pub keep: Option<&'static str>,
     pub remove: &'static str,
-    /// The boards or profiles to choose from, and which button it belongs to.
+    /// The boards, projects or profiles to choose from, and which button it belongs to.
     pub menu: Option<(ClipAction, Vec<MenuItem>)>,
     pub on: ClipHandler,
 }
@@ -385,7 +409,8 @@ impl RenderOnce for ClipBar {
         let roomy = theme::layout_width(window) > 860.0;
         let bar = float_panel(pal, window)
             .id("clip-bar")
-            .occlude()
+            // The wheel still turns the page behind it.
+            .block_mouse_except_scroll()
             .p(theme::r(6.0))
             .pl(theme::s16())
             .flex()

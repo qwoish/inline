@@ -1126,6 +1126,13 @@ fn run(cli: Cli) -> Result<i32, Error> {
                     &need(title, "--title")?,
                     body.as_deref(),
                 )?,
+                Some(SaveKind::Reference) if profile.is_none() && about.is_some() => {
+                    let about = inline_core::Target::parse(&about.unwrap_or_default())?;
+                    let words = summary.or(body);
+                    let image = file.or(image).map(ImageInput::Path);
+                    let title = need(title, "--title")?;
+                    v.keep_reference(&about, &title, words.as_deref(), image)?
+                }
                 Some(SaveKind::Reference) => v.add_reference(inline_core::NewReference {
                     profile: need(profile, "--profile")?,
                     title: need(title, "--title")?,

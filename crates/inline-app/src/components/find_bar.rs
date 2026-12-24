@@ -66,7 +66,7 @@ impl RenderOnce for FindBar {
             .child(
                 float_panel(pal, window)
                     .id("find-bar")
-                    .occlude()
+                    .block_mouse_except_scroll()
                     .p(theme::r(6.0))
                     .pl(theme::s12())
                     .flex()

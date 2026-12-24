@@ -552,13 +552,16 @@ impl Vault {
             return Ok(item.clone());
         }
         let v = self.pick_version(&p, version)?;
-        let saved = self.save_item(NewSaved {
+        let new = NewSaved {
             title: Some(p.title.clone()),
             image: Some(ImageInput::Path(v.path.clone())),
-            about: p.project.as_ref().map(|n| format!("project:{n}")),
             body: v.caption.clone().unwrap_or_default(),
             ..Default::default()
-        })?;
+        };
+        let saved = match &p.project {
+            Some(name) => self.keep_for_project(name, new)?,
+            None => self.save_item(new)?,
+        };
         let mut doc = Doc::default();
         doc.set("preview", p.id.clone());
         doc.set("version", v.n as u64);

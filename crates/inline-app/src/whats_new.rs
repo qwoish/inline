@@ -4,6 +4,15 @@
 /// A version, and what's new in it.
 pub const WHATS_NEW: &[(&str, &[&str])] = &[
     (
+        "0.26.1",
+        &[
+            "Keep as reference offers your projects too: in the Clipboard, in Saved and in Quick capture. Move to, on a profile's references, can put one in a project as well.",
+            "An agent's work kept as a reference is one agents see now.",
+            "The wheel scrolls the page while the mouse is over a pill, a button or a bar on it.",
+            "The tour has no white line around the lit part any more.",
+        ],
+    ),
+    (
         "0.26.0",
         &[
             "Knock is a room now. Every agent that's here stands in it as a little animal: behind a laptop it's working, waving it needs you, asleep it waits for a message.",

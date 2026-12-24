@@ -114,7 +114,7 @@ fn tools() -> Vec<Tool> {
                     "summary": {"type": "string", "description": "Reference: the one line agents see."},
                     "user_said": {"type": "string", "description": "Reference: the user's exact words about it, if they gave any."},
                     "when": {"type": "string", "description": "Profile: when agents should load it."},
-                    "about": {"type": "string", "description": "Note, letter, website, picture: project:<name>, profile:<name> or id:<id>. A letter needs a project or profile."},
+                    "about": {"type": "string", "description": "Note, letter, website, picture: project:<name>, profile:<name> or id:<id>. A letter needs a project or profile. Reference: project:<name> instead of a profile, for a picture only that project uses."},
                     "share": {"type": "boolean", "description": "Let agents find it. Notes default to private; websites and pictures saved by agents default to shared unless share is false."},
                     "remind": {"type": "string", "description": "Note: when it comes back to the user, YYYY-MM-DD or YYYY-MM-DD HH:MM in their local time."},
                     "url": {"type": "string", "description": "Website: HTTP or HTTPS address."},
@@ -566,6 +566,22 @@ impl Server {
                         remind: arg(args, "remind"),
                         image,
                     })?;
+                    return text(format!("{} Id {}.", saved.message, saved.id));
+                }
+                if let ("reference", None, Some(about)) =
+                    (&*kind, arg(args, "profile"), arg(args, "about"))
+                {
+                    let image = arg(args, "file")
+                        .map(|f| ImageInput::from_arg(&f))
+                        .transpose()?;
+                    let saved = v.keep_reference(
+                        &inline_core::Target::parse(&about)?,
+                        &need(args, "title")?,
+                        arg(args, "summary")
+                            .or_else(|| arg(args, "body"))
+                            .as_deref(),
+                        image,
+                    )?;
                     return text(format!("{} Id {}.", saved.message, saved.id));
                 }
                 let profile = need(args, "profile")?;

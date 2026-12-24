@@ -9,7 +9,7 @@ use gpui::{
     KeyDownEvent, ParentElement, Render, Styled, Subscription, Window, div,
 };
 use gpui_component::input::{self as input, InputEvent, InputState};
-use inline_core::{AddRule, ImageInput, Level, NewNote, Saved, Vault, secrets};
+use inline_core::{AddRule, ImageInput, Level, NewNote, Saved, Target, Vault, secrets};
 
 use crate::clipboard::{self, CapturedImage, ClipboardTracker};
 use crate::components::{
@@ -124,6 +124,8 @@ fn memory_image_conflict(kind: CaptureKind, has_image: bool) -> bool {
 enum Pick {
     Kind(CaptureKind),
     Profile(usize),
+    /// A project that keeps the reference, instead of a profile.
+    Project(String),
     /// A Note's subject; None for Loose.
     About(Option<String>),
     Letter(String),
@@ -162,6 +164,8 @@ pub struct CaptureWindow {
     about: Option<String>,
     letter_to: Option<String>,
     note_to: Option<String>,
+    /// The project a Reference goes to; None: the profile picked.
+    refer_to: Option<String>,
     menu: Option<CaptureMenu>,
     picks: Vec<Pick>,
     anchors: (Anchor, Anchor),
@@ -327,6 +331,7 @@ impl CaptureWindow {
             about: None,
             letter_to: None,
             note_to: None,
+            refer_to: None,
             menu: None,
             picks: Vec::new(),
             anchors: (Anchor::default(), Anchor::default()),
@@ -425,6 +430,7 @@ impl CaptureWindow {
     /// what you picked last.
     fn apply_start(&mut self, start: CaptureStart, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(about) = start.about {
+            self.refer_to = about.strip_prefix("project:").map(Into::into);
             self.about = Some(about.clone());
             self.letter_to = Some(about);
         }
@@ -515,6 +521,10 @@ impl CaptureWindow {
                 "to agents in".into(),
                 place(&self.letter_to).unwrap_or_else(|| "a project".into()),
             ),
+            CaptureKind::Reference if self.refer_to.is_some() => {
+                let project = self.refer_to.as_ref().map(|p| format!("project:{p}"));
+                ("in".into(), place(&project).unwrap_or_default())
+            }
             CaptureKind::AddToNote => {
                 let title = self.note_to.as_ref().map(|id| {
                     self.all_notes
@@ -623,11 +633,20 @@ impl CaptureWindow {
                     extra_px = theme::CAPTURE_MENU_SEARCH_PX;
                 }
                 _ => {
+                    let refer = self.kind == CaptureKind::Reference;
+                    let to = self.refer_to.as_deref().filter(|_| refer);
+                    let projects = self.places.iter().filter(|_| refer);
+                    for (p, name) in
+                        projects.filter_map(|p| Some((p, p.about.strip_prefix("project:")?)))
+                    {
+                        let cur = to == Some(name);
+                        row(p.label.clone(), 0, cur, false, Pick::Project(name.into()));
+                    }
                     for (i, p) in self.profiles.iter().enumerate() {
                         row(
                             p.title.clone(),
                             p.depth,
-                            i == self.profile_idx,
+                            i == self.profile_idx && to.is_none(),
                             false,
                             Pick::Profile(i),
                         );
@@ -708,7 +727,11 @@ impl CaptureWindow {
         self.close_menu(window, cx);
         match pick {
             Pick::Kind(k) => self.set_kind(k, window, cx),
-            Pick::Profile(i) => self.profile_idx = i,
+            Pick::Profile(i) => {
+                self.profile_idx = i;
+                self.refer_to = None;
+            }
+            Pick::Project(name) => self.refer_to = Some(name),
             Pick::About(a) => self.about = a,
             Pick::Letter(a) => self.letter_to = Some(a),
             Pick::Note(id) => self.note_to = Some(id),
@@ -1132,14 +1155,14 @@ impl CaptureWindow {
                 screenshot: img_input,
             }),
             CaptureKind::Memory => self.vault.save_memory(&profile, &title, why_opt.as_deref()),
-            CaptureKind::Reference => self.vault.save_reference(
-                &profile,
-                &title,
-                why_opt.as_deref(),
-                why_opt.as_deref(),
-                img_input,
-                None,
-            ),
+            CaptureKind::Reference => {
+                let to = match &self.refer_to {
+                    Some(project) => Target::Project(project.clone()),
+                    None => Target::Profile(profile),
+                };
+                let why = why_opt.as_deref();
+                self.vault.keep_reference(&to, &title, why, img_input)
+            }
             CaptureKind::Website | CaptureKind::SavedPicture => {
                 let website = self.kind == CaptureKind::Website;
                 self.vault.save_item(inline_core::NewSaved {

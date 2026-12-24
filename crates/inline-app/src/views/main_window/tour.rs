@@ -355,7 +355,6 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let step = self.tour.step?;
-        let pal = self.theme_mode.palette();
         let night = self.theme_mode == ThemeMode::Night;
         let key = match step {
             1 => Some("profiles"),
@@ -379,6 +378,13 @@ impl MainWindow {
                             f32::from(b.size.width) / unit,
                             f32::from(b.size.height) / unit,
                         )
+                    });
+                    // A whole page is lit to its own edge: past it a strip of the window
+                    // would stand around it like a line.
+                    let pad = theme::TOUR_LIT_PAD_PX;
+                    let found = found.map(|(x, y, w, h)| match key {
+                        "page" => (x + pad, y + pad, w - 2.0 * pad, h - 2.0 * pad),
+                        _ => (x, y, w, h),
                     });
                     if found != cell.get() {
                         cell.set(found);
@@ -433,7 +439,7 @@ impl MainWindow {
             div()
                 .absolute()
                 .inset_0()
-                .child(tour::shade(pal, night, lit, window))
+                .child(tour::shade(night, lit))
                 .children(measure)
                 .when(key.is_none() || lit.is_some(), |el| el.child(placed))
                 .into_any_element(),
@@ -556,7 +562,7 @@ impl MainWindow {
                 .right(back)
                 .right(next("Next")),
             4 => numbered(TourCard::new(pal, "Knock"))
-                .line("Agents say here what they're working on, ask you things and wait for your answer. Reply right here; they get it straight away.")
+                .line("Every agent that starts on this PC stands here as an animal, with what it's working on. When one asks you something, answer right here and it gets it straight away.")
                 .note("The bell at the top right counts what's waiting for you.")
                 .left(skip)
                 .right(back)

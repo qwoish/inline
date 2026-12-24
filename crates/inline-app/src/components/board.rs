@@ -4172,7 +4172,7 @@ impl BoardView {
         Some(
             div()
                 .id("board-owner")
-                .occlude()
+                .block_mouse_except_scroll()
                 .absolute()
                 .left(theme::r(16.0))
                 .top(theme::r(14.0))
@@ -4208,7 +4208,7 @@ impl BoardView {
             .child(
                 float_panel(pal, window)
                     .id("board-dock")
-                    .occlude()
+                    .block_mouse_except_scroll()
                     .p(theme::r(5.0))
                     .flex()
                     .items_center()
@@ -4475,7 +4475,7 @@ impl BoardView {
                 .child(
                     float_panel(pal, window)
                         .id("board-ctx")
-                        .occlude()
+                        .block_mouse_except_scroll()
                         .p(theme::r(4.0))
                         .flex()
                         .items_center()

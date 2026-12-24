@@ -538,3 +538,60 @@ fn a_reference_added_by_hand_is_laid_in_its_frame() {
     assert!(board.tray.is_empty());
     assert_eq!(v.place_pictures(&target).unwrap().len(), 1);
 }
+
+#[test]
+fn a_picture_can_be_kept_for_a_project_from_anywhere() {
+    use inline_core::{ImageInput, NewSaved, Target};
+    let w = World::new();
+    w.project("");
+    let v = w.vault();
+    v.give_project_board("current").unwrap();
+    let png = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/inline-128.png"
+    ))
+    .unwrap();
+    let project = Target::Project("current".into());
+    let places = v.reference_places();
+    assert_eq!(places[0].0, project, "projects come first");
+    assert!(places.iter().any(|(t, _)| matches!(t, Target::Profile(_))));
+
+    // A copied picture, with a line about it.
+    let image = || Some(ImageInput::Bytes(png.clone()));
+    let kept = v
+        .keep_reference(&project, "Copied", Some("The low sun"), image())
+        .unwrap();
+    assert!(kept.message.contains("as a reference"));
+    assert!(v.keep_reference(&project, "Words", None, None).is_err());
+
+    // One in Saved becomes the project's as it is; one that belongs elsewhere stays there.
+    let save = |title: &str, about: Option<&str>| {
+        v.save_item(NewSaved {
+            title: Some(title.into()),
+            about: about.map(Into::into),
+            share: Some(false),
+            image: image(),
+            ..Default::default()
+        })
+        .unwrap()
+        .id
+    };
+    let loose = save("Loose", None);
+    let other = save("Of main", Some("profile:main"));
+    assert_eq!(v.saved_to_project(&loose, "current").unwrap().id, loose);
+    assert_eq!(v.saved_to_project(&loose, "current").unwrap().op, None);
+    let copy = v.saved_to_project(&other, "current").unwrap().id;
+    assert_ne!(copy, other);
+    let still = v.find_note(&format!("id:{other}")).unwrap();
+    assert_eq!(still.about(), Some(Target::Profile("main".into())));
+
+    let on = v.place_board(&project).unwrap();
+    for id in [&kept.id, &loose, &copy] {
+        let nodes = on.nodes.iter().filter(|n| n.item.as_ref() == Some(id));
+        assert_eq!(nodes.count(), 1, "once on the board");
+    }
+    let text = w.start_in(&w.repo).text;
+    for title in ["Copied", "Loose", "Of main"] {
+        assert!(text.contains(title), "agents are told of {title}");
+    }
+}

@@ -5,13 +5,15 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{AnyElement, ClipboardItem, Context, IntoElement, Window};
-use inline_core::{ImageInput, count_word};
+use inline_core::{ImageInput, Target, count_word};
 
 use super::clips::{clip_file, is_clip_id};
 use super::{ActivePage, MainWindow};
 use crate::assets;
 use crate::components::clip_grid::pick;
-use crate::components::{Button, ClipAction, ClipBar, ClipHandler, MenuItem, Picking};
+use crate::components::{
+    Button, ClipAction, ClipBar, ClipHandler, MenuItem, Picking, reference_items,
+};
 
 #[derive(Default)]
 pub(super) struct PicksUi {
@@ -25,8 +27,8 @@ pub(super) struct PicksUi {
 enum Offer {
     /// Boards by file name, then a new one.
     Boards(Vec<(String, String)>),
-    /// Profiles by name: to keep a copy in, or to move to.
-    Profiles(Vec<(String, String)>),
+    /// Projects and profiles: to keep a copy in, or a profile to move to.
+    References(Vec<(Target, String)>),
 }
 
 /// One of the picked things.
@@ -39,6 +41,8 @@ struct Picked {
     url: Option<String>,
     /// Saved's own, not a profile's.
     saved: bool,
+    /// Its picture is a video's frames.
+    clip: bool,
 }
 
 /// `1 thing`, `three things`.
@@ -81,6 +85,7 @@ impl MainWindow {
                         file: Some(p.image_path.clone()),
                         url: None,
                         saved: p.is_saved,
+                        clip: p.clip.is_some(),
                     });
                 }
                 if let Some(file) = clip_file(id) {
@@ -91,6 +96,7 @@ impl MainWindow {
                         file: Some(file),
                         url: None,
                         saved: false,
+                        clip: false,
                     });
                 }
                 Some(Picked {
@@ -100,6 +106,7 @@ impl MainWindow {
                     file: self.saved_file(id),
                     url: self.saved_url(id),
                     saved: true,
+                    clip: false,
                 })
             })
             .collect()
@@ -171,12 +178,7 @@ impl MainWindow {
                 items.push(MenuItem::new(assets::PLUS, "New board").apart());
                 (ClipAction::Boards, items)
             }
-            Offer::Profiles(all) => (
-                ClipAction::References,
-                all.iter()
-                    .map(|(_, t)| MenuItem::new(assets::PROFILES, t.clone()))
-                    .collect(),
-            ),
+            Offer::References(all) => (ClipAction::References, reference_items(all, gallery)),
         });
         // A recording is a file outside Inline: it goes on no board and in no profile. A
         // saved picture shown among the References belongs to Saved, so it doesn't move.
@@ -258,20 +260,12 @@ impl MainWindow {
             }
             ClipAction::References => {
                 self.picks.menu = match self.picks.menu {
-                    Some(Offer::Profiles(_)) => None,
-                    _ => {
-                        let here = (self.active_page == ActivePage::Gallery)
-                            .then(|| self.page.profile_name.clone());
-                        Some(Offer::Profiles(
-                            self.vault
-                                .profile_list()
-                                .unwrap_or_default()
-                                .into_iter()
-                                .filter(|p| Some(&p.name) != here.as_ref())
-                                .map(|p| (p.name, p.title))
-                                .collect(),
-                        ))
+                    Some(Offer::References(_)) => None,
+                    _ if self.active_page == ActivePage::Gallery => {
+                        let clips = self.picked().iter().any(|p| p.clip);
+                        Some(Offer::References(self.move_places(clips)))
                     }
+                    _ => Some(Offer::References(self.vault.reference_places())),
                 }
             }
             ClipAction::Copy => {
@@ -281,9 +275,9 @@ impl MainWindow {
             ClipAction::Remove => self.remove_picked(cx),
             ClipAction::Choose(i) => match self.picks.menu.take() {
                 Some(Offer::Boards(all)) => self.picked_to_board(all.get(*i).cloned(), cx),
-                Some(Offer::Profiles(all)) => {
+                Some(Offer::References(all)) => {
                     if let Some(to) = all.get(*i) {
-                        self.picked_to_profile(to, cx);
+                        self.picked_to_references(to, cx);
                     }
                 }
                 None => {}
@@ -337,24 +331,41 @@ impl MainWindow {
         }
     }
 
-    /// References move; Saved's pictures stay and are kept there as well.
-    fn picked_to_profile(&mut self, to: &(String, String), cx: &mut Context<Self>) {
+    /// Where a profile's references can go: the other profiles, and as a copy in a project.
+    /// Projects keep pictures only, so a video isn't offered one.
+    pub(super) fn move_places(&self, clips: bool) -> Vec<(Target, String)> {
+        let here = Target::Profile(self.page.profile_name.clone());
+        let mut all = self.vault.reference_places();
+        all.retain(|(to, _)| *to != here && !(clips && matches!(to, Target::Project(_))));
+        // Moving is what the button says, so what moves comes first.
+        all.sort_by_key(|(to, _)| matches!(to, Target::Project(_)));
+        all
+    }
+
+    /// References move to another profile. Anything else stays and is kept there as well.
+    fn picked_to_references(&mut self, to: &(Target, String), cx: &mut Context<Self>) {
         let picked = self.picked();
         let n = picked.len();
-        let done = if self.active_page == ActivePage::Gallery {
+        let gallery = self.active_page == ActivePage::Gallery;
+        let done = if let (true, Target::Profile(profile)) = (gallery, &to.0) {
             let ids: Vec<String> = picked.into_iter().map(|p| p.item).collect();
             self.vault
-                .move_items(&ids, &to.0)
+                .move_items(&ids, profile)
                 .map(|s| (format!("Moved {} to {}", things(n), to.1), s.op))
         } else {
             let mut last = None;
             let mut each = picked.iter().filter_map(|p| Some((p, p.file.as_ref()?)));
             each.try_for_each(|(p, file)| {
-                let image = Some(ImageInput::Path(file.clone()));
-                last = Some(
-                    self.vault
-                        .save_reference(&to.0, &p.title, None, None, image, None)?,
-                );
+                last = Some(match &to.0 {
+                    // It's in Inline already: it becomes the project's as it is.
+                    Target::Project(project) if p.saved => {
+                        self.vault.saved_to_project(&p.id, project)?
+                    }
+                    to => {
+                        let image = Some(ImageInput::Path(file.clone()));
+                        self.vault.keep_reference(to, &p.title, None, image)?
+                    }
+                });
                 Ok(())
             })
             // Each is a change of its own; Ctrl+Z takes them back one by one.

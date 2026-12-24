@@ -341,7 +341,7 @@ impl ProfileIndex {
         .bg(theme::mix(pal.surface_hi, pal.control_hi, h));
         self.goes(el, p.at(ProfileView::Guide))
             // It stands on a piece that opens something else.
-            .occlude()
+            .block_mouse_except_scroll()
             .on_hover(on_hover)
             .map(|el| match p.pictures.first() {
                 Some(path) => el.pl(theme::r(10.0)).child(

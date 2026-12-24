@@ -97,7 +97,7 @@ impl RenderOnce for ToastStack {
             let has_close = close.is_some();
             let card = float_panel(pal, window)
                 .id(ElementId::NamedInteger("toast".into(), toast_id))
-                .occlude()
+                .block_mouse_except_scroll()
                 .when_some(on_point, |el, cb| {
                     el.on_hover(move |on, window, cx| cb(on, window, cx))
                 })

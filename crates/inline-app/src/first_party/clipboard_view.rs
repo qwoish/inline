@@ -12,13 +12,13 @@ use gpui::{
     ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder,
 };
-use inline_core::{Clip, ImageInput, Vault, size_words};
+use inline_core::{Clip, ImageInput, Target, Vault, size_words};
 use inline_ui::plugin::{Plugin, PluginContext, PluginInfo, Top, listener};
 
 use super::{allowed, draw_on, say};
 use crate::assets;
 use crate::components::clip_grid::{
-    ClipAction, ClipBar, ClipGrid, ClipHandler, ClipTile, clip_menu, pick,
+    ClipAction, ClipBar, ClipGrid, ClipHandler, ClipTile, clip_menu, pick, reference_items,
 };
 use crate::components::picture_page::{PictureEvent, PicturePage, STEP, Zoom};
 use crate::components::{Button, ButtonKind, MenuItem, PageTop, empty_state};
@@ -52,8 +52,8 @@ impl gpui::Global for VaultGeneration {}
 enum Offer {
     /// Boards by file name, then a new one.
     Boards(Vec<(String, String)>),
-    /// Profiles by name, then Saved.
-    References(Vec<(String, String)>),
+    /// Projects and profiles, then Saved.
+    References(Vec<(Target, String)>),
 }
 
 /// The one picture that's shown big.
@@ -193,10 +193,7 @@ impl Plugin for ClipboardPlugin {
                 (ClipAction::Boards, items)
             }
             Offer::References(all) => {
-                let mut items: Vec<MenuItem> = all
-                    .iter()
-                    .map(|(_, t)| MenuItem::new(assets::PROFILES, t.clone()))
-                    .collect();
+                let mut items = reference_items(all, false);
                 items.push(MenuItem::new(assets::SAVED, "Only in Saved").apart());
                 (ClipAction::References, items)
             }
@@ -519,14 +516,7 @@ impl ClipboardPlugin {
             ClipAction::References => {
                 self.menu = match self.menu {
                     Some(Offer::References(_)) => None,
-                    _ => Some(Offer::References(
-                        vault
-                            .profile_list()
-                            .unwrap_or_default()
-                            .into_iter()
-                            .map(|p| (p.name, p.title))
-                            .collect(),
-                    )),
+                    _ => Some(Offer::References(vault.reference_places())),
                 }
             }
             ClipAction::Remove => {
@@ -636,29 +626,25 @@ impl ClipboardPlugin {
         Ok((words, done.op))
     }
 
-    /// Into this profile's references, or only into Saved.
+    /// Into this project's or profile's references, or only into Saved.
     fn to_references(
         &self,
         vault: &Vault,
-        profile: Option<&(String, String)>,
+        place: Option<&(Target, String)>,
     ) -> inline_core::Result<(String, Option<String>)> {
         let mut last = None;
         let wanted = self.wanted();
         for c in wanted.iter().filter_map(|n| self.clip(n)) {
-            last = Some(match profile {
-                Some((p, _)) => vault.save_reference(
-                    p,
-                    &c.title(),
-                    None,
-                    None,
-                    Some(ImageInput::Path(c.path.clone())),
-                    None,
-                )?,
+            last = Some(match place {
+                Some((to, _)) => {
+                    let image = Some(ImageInput::Path(c.path.clone()));
+                    vault.keep_reference(to, &c.title(), None, image)?
+                }
                 None => vault.save_clip(c)?,
             });
         }
         let n = wanted.len();
-        let place = profile.map_or("Saved", |(_, title)| title);
+        let place = place.map_or("Saved", |(_, title)| title);
         // Each is a change of its own, so only one can be taken back here.
         let undo = last.filter(|_| n == 1).and_then(|s| s.op);
         Ok((format!("Kept {} in {place}.", pictures(n)), undo))

@@ -223,7 +223,7 @@ impl RenderOnce for Button {
             .when(self.keyboard && self.on_click.is_some(), |el| {
                 keyboard_target(el, pal, window)
             })
-            .when(self.occlude, |el| el.occlude())
+            .when(self.occlude, |el| el.block_mouse_except_scroll())
             .on_hover(on_hover)
             .when_some(tooltip, |el, (label, keys)| {
                 el.tooltip(move |_, cx| tooltip_view(label.clone(), keys, pal, cx))
@@ -255,7 +255,8 @@ pub fn icon_button(
     let (h, on_hover) = motion::hover(id.clone(), window, cx);
     div()
         .id(id)
-        .occlude()
+        // A button on a page never stops the wheel from turning that page.
+        .block_mouse_except_scroll()
         .flex_shrink_0()
         .size(theme::ctl_height())
         .flex()
