@@ -140,6 +140,9 @@ starts (`inl agent start lead`), and is told who else is working and how to be w
 it waits. When someone writes to it, the wait ends, the agent wakes, answers, and starts the wait again. You can tell any agent: "take a name in Inline and wait for messages."
 An app that can't run commands in the background (a plain chat) can still send and read messages, but nothing wakes it.
 
+**Knock shows who's here.** Every agent that starts on this PC stands there as a little animal, also before it has a name. Behind a laptop: working. Waving: it needs you, and
+what it needs is right under the room. Asleep: it waits for a message. Holding a tick: finished. Click one to read and write with it; on its page, a click on the animal gives it another.
+
 ## An orchestrator for a project
 
 If you have one agent you talk a whole project through with, give it a name: **Orchestrator** at the top right of the project's page. The next

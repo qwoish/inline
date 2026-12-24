@@ -894,7 +894,7 @@ pub const SETTINGS: &[SettingInfo] = &[
         "earlier_after",
         Group::Agents,
         "Move an agent to Earlier",
-        "On the Knock page, an agent that's said nothing for this long moves from Working now to Earlier.",
+        "On the Knock page, an agent that's said nothing for this long moves to Earlier.",
         "knock quiet idle working past",
     ),
     info(

@@ -21,6 +21,7 @@ mod frontmatter;
 mod gallery;
 mod ghost;
 pub mod gitconfig;
+mod here;
 mod history;
 pub mod install;
 mod item_cache;
@@ -92,6 +93,7 @@ pub use frontmatter::Doc;
 pub use gallery::{Photo, PhotoKind};
 pub use ghost::{FAINTEST, GhostChoices, GhostKind, GhostSlider, LEADING, LINES};
 pub use gitconfig::GitEnv;
+pub use here::{Caller, Chats, FIGURES, Here, figure_for, next_figure, tool_name};
 pub use history::{HistoryEntry, HistoryKind, OwnChange};
 pub use knock::{
     KnockAgent, KnockDone, KnockLease, KnockPresence, KnockQueued, KnockQuiet, KnockStatus,

@@ -1099,8 +1099,9 @@ pub const PAPER_MIN_PX: f32 = 520.0;
 /// A conversation's column on the Messages page, and the widest one of your messages gets.
 pub const CHAT_COLUMN_PX: f32 = 680.0;
 pub const CHAT_BUBBLE_MAX_PX: f32 = 470.0;
-/// The Knock page's column: agents working now, and earlier.
-pub const KNOCK_COLUMN_PX: f32 = 760.0;
+/// The Knock page's column, and the room beside it on a narrow page.
+pub const KNOCK_COLUMN_PX: f32 = 860.0;
+pub const KNOCK_PAD_PX: f32 = 24.0;
 /// A version's picture in a conversation: the newest big, earlier ones small.
 pub fn chat_picture(big: bool) -> (Rems, Rems) {
     if big {

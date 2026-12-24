@@ -11,6 +11,7 @@ pub mod board;
 pub mod capture_panel;
 pub mod clip_grid;
 pub mod colours_page;
+pub mod figures;
 pub mod find_bar;
 pub mod gallery;
 pub mod ghost;

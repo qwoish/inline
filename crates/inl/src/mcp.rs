@@ -25,6 +25,8 @@ pub struct Server {
     root: PathBuf,
     /// The name this session took with the agent tool. Later calls are made as it.
     named: Arc<std::sync::Mutex<Option<String>>>,
+    /// The chat that opened this server, for who's here.
+    caller: inline_core::Caller,
 }
 
 fn schema(mut v: Value) -> Arc<JsonObject> {
@@ -345,11 +347,14 @@ impl Server {
         Server {
             root,
             named: Arc::default(),
+            caller: inline_core::Caller::of_this_process(),
         }
     }
 
     fn vault(&self, agent: &str, folder: Option<String>) -> inline_core::Result<Vault> {
-        let v = Vault::open(&self.root)?.with_agent(agent);
+        let v = Vault::open(&self.root)?
+            .with_agent(agent)
+            .with_caller(self.caller.clone());
         Ok(match folder {
             Some(f) => v.with_cwd(f),
             None => v,
@@ -367,6 +372,7 @@ impl Server {
         match name {
             "start" => {
                 let v = vault()?;
+                let _ = v.check_in(None, false);
                 text(v.start()?.text)
             }
             "load_plugin" => {
@@ -982,14 +988,20 @@ impl ServerHandler for Server {
         let args = request.arguments.unwrap_or_default();
         // Off the runtime's thread, so a get_review wait doesn't stall the connection.
         let root = self.root.clone();
-        let named = self.named.clone();
+        let (named, caller) = (self.named.clone(), self.caller.clone());
         let agent = named.lock().ok().and_then(|n| n.clone()).unwrap_or(agent);
         let name = request.name.to_string();
-        let outcome =
-            tokio::task::spawn_blocking(move || Server { root, named }.run(&agent, &name, &args))
-                .await
-                .map_err(|e| inline_core::Error::Io(format!("tool call stopped: {e}")))
-                .and_then(|r| r);
+        let outcome = tokio::task::spawn_blocking(move || {
+            Server {
+                root,
+                named,
+                caller,
+            }
+            .run(&agent, &name, &args)
+        })
+        .await
+        .map_err(|e| inline_core::Error::Io(format!("tool call stopped: {e}")))
+        .and_then(|r| r);
         let result = match outcome {
             Ok(content) => CallToolResult::success(content),
             Err(e) => CallToolResult::error(vec![ContentBlock::text(e.to_string())]),

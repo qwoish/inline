@@ -278,7 +278,12 @@ enum AgentCmd {
         doing: Option<String>,
     },
     /// Say what you're working on now, in one line.
-    Doing { text: String },
+    Doing {
+        text: String,
+        /// The animal you're drawn as on the Knock page, such as cat.
+        #[arg(long)]
+        animal: Option<String>,
+    },
     /// You're done: what you did, in a few words, and a report file if you wrote one.
     Done {
         summary: String,
@@ -866,9 +871,17 @@ fn warn(problems: &[String]) {
     }
 }
 
-/// The cwd a Claude Code hook sends on stdin, if any. Waits briefly so a
+/// What a Claude Code hook sends on stdin.
+struct HookInput {
+    cwd: PathBuf,
+    /// The chat was just compacted.
+    compacted: bool,
+    chat: Option<String>,
+}
+
+/// What a Claude Code hook sends on stdin, if anything. Waits briefly so a
 /// stdin that never closes can't hang the session start.
-fn hook_input() -> Option<(PathBuf, bool)> {
+fn hook_input() -> Option<HookInput> {
     if std::io::stdin().is_terminal() {
         return None;
     }
@@ -882,7 +895,16 @@ fn hook_input() -> Option<(PathBuf, bool)> {
     let v: serde_json::Value = serde_json::from_str(&input).ok()?;
     let cwd = v.get("cwd")?.as_str().map(PathBuf::from)?;
     let compacted = v.get("source").and_then(|s| s.as_str()) == Some("compact");
-    Some((cwd, compacted))
+    let chat = v
+        .get("session_id")
+        .and_then(|s| s.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string);
+    Some(HookInput {
+        cwd,
+        compacted,
+        chat,
+    })
 }
 
 fn exe() -> Result<PathBuf, Error> {
@@ -931,10 +953,18 @@ fn run(cli: Cli) -> Result<i32, Error> {
         Cmd::Start { hook, folder } => {
             let mut v = open()?;
             let input = if hook { hook_input() } else { None };
-            let compacted = input.as_ref().is_some_and(|(_, c)| *c);
-            if let Some(f) = folder.or(input.map(|(f, _)| f)) {
+            let compacted = input.as_ref().is_some_and(|i| i.compacted);
+            let mut caller = inline_core::Caller::of_this_process();
+            if let Some(i) = input {
+                caller.chat = i.chat.or(caller.chat);
+                v = v.with_cwd(i.cwd);
+            }
+            if let Some(f) = folder {
                 v = v.with_cwd(f);
             }
+            v = v.with_caller(caller);
+            // Who's here is only for looking at: it never stops a chat from starting.
+            let _ = v.check_in(None, hook);
             let r = v.start()?;
             warn(&r.problems);
             if json {
@@ -1696,7 +1726,8 @@ fn agent_cmd(v: Vault, cmd: AgentCmd, json: bool) -> Result<i32, Error> {
         v.with_agent("agent".to_string())
     } else {
         v
-    };
+    }
+    .with_caller(inline_core::Caller::of_this_process());
     let show = |a: &inline_core::AgentSession, said: String| -> Result<(), Error> {
         if json {
             print_json(&serde_json::json!({"agent": a, "message": said}))
@@ -1715,8 +1746,11 @@ fn agent_cmd(v: Vault, cmd: AgentCmd, json: bool) -> Result<i32, Error> {
             );
             show(&a, said)?;
         }
-        AgentCmd::Doing { text } => {
-            let a = v.agent_doing(&text)?;
+        AgentCmd::Doing { text, animal } => {
+            let mut a = v.agent_doing(&text)?;
+            if let Some(f) = animal {
+                a = v.set_agent_figure(&a.name, &f)?;
+            }
             show(&a, format!("{} is working on: {}", a.name, a.doing))?;
         }
         AgentCmd::Done { summary, report } => {

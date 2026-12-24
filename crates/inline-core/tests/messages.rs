@@ -670,3 +670,112 @@ fn taking_a_name_says_who_is_there_and_how_to_be_woken() {
     w.agent("LEAD-1").finish_agent("Led", None).unwrap();
     assert!(!w.agent("LOOK-1").agent_hello(&b, false).contains("LEAD-1"));
 }
+
+#[cfg(windows)]
+#[test]
+fn an_agent_is_seen_before_it_has_a_name_and_known_again_later() {
+    use inline_core::{Caller, FIGURES};
+    let w = World::new();
+    let sleeper = || {
+        std::process::Command::new("ping")
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let (mut one, mut two) = (sleeper(), sleeper());
+    let chat = |id: &str, pid: u32| {
+        w.agent("claude-code")
+            .with_caller(Caller::of_process(Some(id), pid))
+    };
+    // Two chats start: both are here, without a name, as two different animals.
+    chat("aaa", one.id()).check_in(None, true).unwrap();
+    chat("bbb", two.id()).check_in(None, true).unwrap();
+    let o = w.user().agents_overview(None, &[]);
+    assert_eq!((o.arrived.len(), o.working.len()), (2, 0));
+    assert_eq!(o.arrived[0].tool, "claude-code");
+    assert_ne!(o.arrived[0].figure, o.arrived[1].figure);
+
+    // One takes a name: it's the same animal, and no longer a stranger.
+    let a = chat("aaa", one.id()).start_agent("fix", "Fixing").unwrap();
+    assert_eq!(a.figure.as_deref(), Some(o.arrived[0].figure.as_str()));
+    let o = w.user().agents_overview(None, &[]);
+    assert_eq!((o.arrived.len(), o.working.len()), (1, 1));
+    assert_eq!(o.working[0].figure, a.figure.clone().unwrap());
+
+    // Compacted, it's told its own name; the other one is still asked for one.
+    let start = chat("aaa", one.id()).start().unwrap().text;
+    assert!(start.contains("You're FIX-1 in this chat"), "{start}");
+    assert!(
+        chat("bbb", two.id())
+            .start()
+            .unwrap()
+            .text
+            .contains("Take a name")
+    );
+
+    // A new chat in the same window takes the old one's place.
+    chat("ccc", two.id()).check_in(None, true).unwrap();
+    let o = w.user().agents_overview(None, &[]);
+    assert_eq!(o.arrived.len(), 1);
+    assert_eq!(o.arrived[0].chat.as_deref(), Some("ccc"));
+
+    // Closed: the nameless one is gone, the named one moves to Earlier.
+    for c in [&mut one, &mut two] {
+        c.kill().unwrap();
+        c.wait().unwrap();
+    }
+    let o = w.user().agents_overview(None, &[]);
+    assert_eq!(
+        (o.arrived.len(), o.working.len(), o.earlier.len()),
+        (0, 0, 1)
+    );
+
+    // Opened again tomorrow, it's back under its name.
+    let mut again = sleeper();
+    chat("aaa", again.id()).check_in(None, true).unwrap();
+    let o = w.user().agents_overview(None, &[]);
+    assert_eq!((o.arrived.len(), o.working.len()), (0, 1));
+    assert_eq!(o.working[0].name, "FIX-1");
+    // Its animal can be changed, to one there is.
+    let other = FIGURES
+        .iter()
+        .find(|f| Some(**f) != a.figure.as_deref())
+        .unwrap();
+    w.user().set_agent_figure("fix-1", other).unwrap();
+    assert!(w.user().set_agent_figure("fix-1", "dragon").is_err());
+    assert_eq!(
+        &w.user().agents_overview(None, &[]).working[0].figure,
+        other
+    );
+    again.kill().unwrap();
+    again.wait().unwrap();
+
+    // The user is nobody's agent.
+    w.user()
+        .with_caller(Caller::of_process(Some("mine"), std::process::id()))
+        .check_in(None, false)
+        .unwrap();
+    assert!(w.user().here().is_empty());
+}
+
+#[test]
+fn an_agent_that_waits_for_a_message_shows_as_waiting() {
+    let w = World::new();
+    w.agent("codex").start_agent("lead", "Leading").unwrap();
+    let me = w.agent("LEAD-1");
+    let wait = std::thread::spawn(move || {
+        me.wait_messages(Some(std::time::Duration::from_secs(20)), None)
+    });
+    let mut seen = false;
+    for _ in 0..100 {
+        seen = w.user().agents_overview(None, &[]).working[0].listening;
+        if seen {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(seen);
+    w.user().send_message("LEAD-1", None, "Go on.").unwrap();
+    assert_eq!(wait.join().unwrap().unwrap().len(), 1);
+}

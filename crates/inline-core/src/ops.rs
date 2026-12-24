@@ -250,6 +250,13 @@ pub(crate) fn item_doc(id: &str) -> Doc {
 /// Asks an agent to take a name for its session (Knock).
 const NAME_TEXT: &str = "# Your name\nTake a name for this session, so the user can tell you apart from other agents (you have one from before the chat was compacted? Keep it): `inl agent start <word> \"what you're doing\"`, or the agent tool's start, with one word for the work, such as fix. It gives you a name like FIX-3: after that call inl with `--agent FIX-3`, and use `--chat FIX-3` in Knock. With it you hear who else is working, how to write to them, and how to be woken when someone writes to you. Say what you're on with `inl agent doing`, and when you finish, `inl agent done \"what you did\"`.\n";
 
+/// The same for a chat that took a name before it was compacted, or closed and opened again.
+fn still_called(name: &str) -> String {
+    format!(
+        "# Your name\nYou're {name} in this chat, as before. Go on calling inl with `--agent {name}`, and use `--chat {name}` in Knock. Were you waiting for messages? Start `inl msg wait --agent {name}` in the background again. Say what you're on with `inl agent doing`, and when you finish, `inl agent done \"what you did\"`.\n"
+    )
+}
+
 impl Vault {
     /// Main, then the profiles linked to the current folder, then the folder's
     /// project and its account check. Main always comes first and is the same
@@ -303,7 +310,10 @@ impl Vault {
         // and before letters, so what comes before keeps its bytes.
         let me = self.me();
         if me != crate::YOU && self.agent_session(&me).is_err() {
-            texts.push(NAME_TEXT.to_string());
+            texts.push(match self.my_chats_name() {
+                Some(name) => still_called(&name),
+                None => NAME_TEXT.to_string(),
+            });
         }
         // Letters come last, so Main, the project and its check keep their bytes.
         if !letters.is_empty() {

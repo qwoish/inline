@@ -372,6 +372,7 @@ mod tests {
             finished_ms: None,
             summary: String::new(),
             report: None,
+            figure: None,
         };
         desk.session = Some(a.clone());
         assert_eq!(standing(&desk, 1300), "On the Spellbook, five minutes ago.");

@@ -24,6 +24,8 @@ pub struct Vault {
     lock_timeout: std::time::Duration,
     /// Where plugin caches go, when not the default (tests).
     cache_root: Option<PathBuf>,
+    /// The chat that's calling, for who's here (Knock).
+    caller: crate::Caller,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -278,6 +280,7 @@ impl Vault {
             git_env: None,
             lock_timeout: crate::store::DEFAULT_LOCK_TIMEOUT,
             cache_root: None,
+            caller: crate::Caller::default(),
         };
         vault.prepare_open()?;
         Ok(vault)
@@ -317,6 +320,16 @@ impl Vault {
     }
 
     /// The folder the agent is working in; decides linked and locked profiles.
+    /// Says which chat is calling, so it shows on the Knock page.
+    pub fn with_caller(mut self, caller: crate::Caller) -> Vault {
+        self.caller = caller;
+        self
+    }
+
+    pub(crate) fn caller(&self) -> &crate::Caller {
+        &self.caller
+    }
+
     pub fn with_cwd(mut self, cwd: impl Into<PathBuf>) -> Vault {
         self.cwd = crate::util::absolute(&cwd.into());
         self

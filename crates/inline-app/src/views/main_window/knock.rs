@@ -1,9 +1,11 @@
-//! Knock: every agent in one place. The page lists who's working
-//! now, those waiting for you first, and who worked earlier. An agent's own page holds
+//! Knock: every agent in one place. Everyone who's here now stands in
+//! one room, those waiting for you first, with what they need under it, then who worked
+//! earlier. An agent's own page holds
 //! everything between you and it: its words and yours, its pictures, the boards it points
 //! you to, its reviews, what it asked in Knock's bar, and its report.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use gpui::{
     AnyElement, AppContext, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement,
@@ -15,7 +17,9 @@ use inline_core::{AgentRow, AgentState, Message, Wait, YOU};
 
 use super::messages::{clock, now_ms, others, said_at};
 use super::{ActivePage, MainWindow};
-use crate::components::agents::{AgentCard, Ask, PastAgentRow, face};
+use crate::components::agents::{AskRow, Click, PAGE_DOT, PastAgentRow, Room, Standing};
+use crate::components::figures::{Pose, figure};
+use crate::components::motion;
 use crate::components::{Button, ButtonKind, How, empty_state};
 use crate::tabs::Address;
 use crate::theme::{self, TextStyled};
@@ -25,13 +29,18 @@ const EARLIER_SHOWN: usize = 8;
 /// The most of an agent's question a card shows; its page has all of it.
 const ASK_CHARS: usize = 220;
 
-/// "started 13:31", or nothing when Inline doesn't know: an agent that only waits in
-/// Knock's bar comes without a time.
-fn started(ms: u64) -> String {
-    if ms == 0 {
-        String::new()
-    } else {
-        format!("started {}", said_at(ms))
+/// The figures move this often, and every so many of those Inline looks who left.
+const BEAT: Duration = Duration::from_millis(650);
+const LOOK_EVERY: usize = 9;
+
+/// What an agent's figure does.
+fn pose_of(a: &AgentRow) -> Pose {
+    match a.state {
+        _ if !a.waits.is_empty() => Pose::Asking,
+        AgentState::Working if a.listening => Pose::Waiting,
+        AgentState::Working => Pose::Working,
+        AgentState::Finished(_) => Pose::Finished,
+        AgentState::Quiet(_) => Pose::Gone,
     }
 }
 
@@ -48,12 +57,23 @@ pub(super) fn input_words(seconds: u32) -> String {
     }
 }
 
+/// A click for the pieces in `components/agents.rs`, which know nothing of the window.
+fn click(
+    cx: &mut Context<MainWindow>,
+    f: impl Fn(&mut MainWindow, &mut Window, &mut Context<MainWindow>) + 'static,
+) -> Click {
+    std::rc::Rc::new(cx.listener(move |this, _, window, cx| f(this, window, cx)))
+}
+
 impl MainWindow {
     /// Reads who's working again, from what's in the vault and what Knock's bar said last.
     pub(super) fn recompute_agents(&mut self) {
+        self.messages.chats = self.vault.chats();
         let k = &self.messages.knock;
         self.messages.overview = inline_core::agents_overview(
             &self.vault.agent_sessions(),
+            &self.messages.chats,
+            &self.messages.listening,
             &self.messages.convs,
             &self.vault.reviews(),
             k.status.as_ref(),
@@ -136,12 +156,105 @@ impl MainWindow {
     fn agent_sub(&self, a: &AgentRow) -> String {
         let mut parts = Vec::new();
         if !a.tool.is_empty() && !a.tool.eq_ignore_ascii_case(&a.name) {
-            parts.push(a.tool.clone());
+            parts.push(inline_core::tool_name(&a.tool));
         }
         if let Some(p) = self.project_title(a.project.as_deref()) {
             parts.push(p);
         }
         parts.join(" · ")
+    }
+
+    /// Moves the figures while the Knock page is in front of you, and looks now and then
+    /// whether anyone left: a chat that's closed says nothing by itself.
+    fn keep_knock_moving(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.messages.moving.is_some() {
+            return;
+        }
+        self.messages.moving = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(BEAT).await;
+                let go = this.update_in(cx, |this, window, cx| {
+                    if !matches!(this.active_page, ActivePage::Messages(_))
+                        || !window.is_window_active()
+                    {
+                        this.messages.moving = None;
+                        return false;
+                    }
+                    this.messages.beat = this.messages.beat.wrapping_add(1);
+                    let look = this.messages.beat.is_multiple_of(LOOK_EVERY);
+                    if look && this.vault.chats() != this.messages.chats {
+                        this.recompute_agents();
+                        cx.notify();
+                    } else if !motion::reduce_motion(cx) {
+                        cx.notify();
+                    }
+                    true
+                });
+                if !matches!(go, Ok(true)) {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// Which of its two pictures a figure shows.
+    fn beat(&self, cx: &gpui::App) -> usize {
+        if motion::reduce_motion(cx) {
+            0
+        } else {
+            self.messages.beat
+        }
+    }
+
+    /// Everyone here now: agents with a name, then those that just came.
+    fn standing(&self, cx: &mut Context<Self>) -> Vec<Standing> {
+        let o = &self.messages.overview;
+        let mut out: Vec<Standing> = o
+            .working
+            .iter()
+            .map(|a| {
+                let name = a.name.clone();
+                let doing = if a.has_input_until.is_some() {
+                    "Has your mouse and keyboard".to_string()
+                } else {
+                    a.doing.clone()
+                };
+                Standing {
+                    name: a.name.clone().into(),
+                    doing: doing.into(),
+                    sub: self.agent_sub(a).into(),
+                    figure: a.figure.clone(),
+                    pose: pose_of(a),
+                    tip: None,
+                    on_open: Some(click(cx, move |this, window, cx| {
+                        this.go(Address::Agent(name.clone()), window, cx)
+                    })),
+                }
+            })
+            .collect();
+        out.extend(o.arrived.iter().map(|h| {
+            let place = self.project_title(h.project.as_deref()).unwrap_or_else(|| {
+                std::path::Path::new(&h.folder)
+                    .file_name()
+                    .map(|f| f.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            });
+            let project = h.project.clone();
+            Standing {
+                name: inline_core::tool_name(&h.tool).into(),
+                doing: format!("Started {}", said_at(h.since_ms)).into(),
+                sub: place.into(),
+                figure: h.figure.clone(),
+                pose: Pose::Working,
+                tip: Some(format!("No name yet. It works in {}", h.folder).into()),
+                on_open: project.map(|p| {
+                    click(cx, move |this, window, cx| {
+                        this.go(Address::Project(p.clone()), window, cx)
+                    })
+                }),
+            }
+        }));
+        out
     }
 
     /// Every message to or from an agent, oldest first.
@@ -404,69 +517,68 @@ impl MainWindow {
             );
         }
 
-        if !o.working.is_empty() {
-            let mut cards = div().w_full().flex().flex_col().gap(theme::s8());
-            for (i, a) in o.working.iter().enumerate() {
-                let mut asks = Vec::new();
-                for (_, w) in &a.waits {
-                    asks.push(match w {
-                        Wait::Message { text, .. } => {
-                            let name = a.name.clone();
-                            let short = inline_core::one_line(text);
-                            let short = if short.chars().count() > ASK_CHARS {
-                                let cut: String = short.chars().take(ASK_CHARS).collect();
-                                format!("“{}…”", cut.trim_end())
-                            } else {
-                                format!("“{short}”")
-                            };
-                            Ask::new(
-                                short,
-                                "Reply",
-                                cx.listener(move |this, _, window, cx| {
-                                    this.go(Address::Agent(name.clone()), window, cx)
-                                }),
-                            )
-                        }
-                        Wait::Review { id, title } => {
-                            let id = id.clone();
-                            Ask::new(
-                                format!("Wants your review: {title}"),
-                                "Review",
-                                cx.listener(move |this, _, window, cx| {
-                                    this.go(Address::Request(id.clone()), window, cx)
-                                }),
-                            )
-                        }
-                        Wait::Input { seconds } => Ask::new(
-                            input_words(*seconds),
-                            "Answer in Knock's bar",
-                            cx.listener(|this, _, _, cx| this.open_knock(cx)),
-                        ),
-                    });
-                }
-                // When it asked, if Inline knows; else when it started.
-                let asked = a
-                    .waits
-                    .iter()
-                    .find(|(_, w)| !matches!(w, Wait::Input { .. }))
-                    .map(|(ms, _)| *ms);
-                let when = match asked {
-                    Some(ms) => format!("asked {}", said_at(ms)),
-                    None => started(a.started_ms),
-                };
-                let name = a.name.clone();
-                cards = cards.child(
-                    AgentCard::new(SharedString::from(format!("agent-card-{i}")), pal, &a.name)
-                        .sub(self.agent_sub(a))
-                        .doing(a.doing.clone())
-                        .when(when)
-                        .asks(asks)
-                        .on_open(cx.listener(move |this, _, window, cx| {
+        let here = self.standing(cx);
+        let anyone = !here.is_empty();
+        col = col.child(
+            div()
+                .pt(theme::s16())
+                .child(Room::new(pal, here, self.beat(cx))),
+        );
+
+        // What they need from you, the oldest first.
+        let mut asks: Vec<(u64, AskRow)> = Vec::new();
+        for (i, a) in o.working.iter().enumerate() {
+            for (j, (ms, w)) in a.waits.iter().enumerate() {
+                let (text, button, on) = match w {
+                    Wait::Message { text, .. } => {
+                        let name = a.name.clone();
+                        let short = inline_core::one_line(text);
+                        let short = if short.chars().count() > ASK_CHARS {
+                            let cut: String = short.chars().take(ASK_CHARS).collect();
+                            format!("{}…", cut.trim_end())
+                        } else {
+                            short
+                        };
+                        let on = click(cx, move |this, window, cx| {
                             this.go(Address::Agent(name.clone()), window, cx)
-                        })),
-                );
+                        });
+                        (short, "Reply", on)
+                    }
+                    Wait::Review { id, title } => {
+                        let id = id.clone();
+                        let on = click(cx, move |this, window, cx| {
+                            this.go(Address::Request(id.clone()), window, cx)
+                        });
+                        (format!("Wants your review: {title}"), "Review", on)
+                    }
+                    Wait::Input { seconds } => (
+                        input_words(*seconds),
+                        "Answer in Knock's bar",
+                        click(cx, |this, _, cx| this.open_knock(cx)),
+                    ),
+                };
+                asks.push((
+                    *ms,
+                    AskRow {
+                        id: SharedString::from(format!("knock-ask-{i}-{j}")),
+                        pal,
+                        name: a.name.clone().into(),
+                        text: text.into(),
+                        when: match w {
+                            Wait::Input { .. } => SharedString::default(),
+                            _ => said_at(*ms).into(),
+                        },
+                        button: button.into(),
+                        on,
+                    },
+                ));
             }
-            col = col.child(heading("Working now")).child(cards);
+        }
+        if !asks.is_empty() {
+            asks.sort_by_key(|(ms, _)| *ms);
+            col = col
+                .child(heading("Needs you"))
+                .children(asks.into_iter().map(|(_, a)| a));
         }
 
         if !o.earlier.is_empty() {
@@ -493,6 +605,7 @@ impl MainWindow {
                         SharedString::from(format!("agent-past-{i}")),
                         pal,
                         &a.name,
+                        (a.figure.clone(), matches!(a.state, AgentState::Finished(_))),
                         what,
                         when,
                         i == 0,
@@ -517,11 +630,8 @@ impl MainWindow {
             }
         }
 
-        if o.working.is_empty() && o.earlier.is_empty() && o.other_requests == 0 {
-            col = col.child(div().pt(theme::s24()).child(empty_state(
-                "When an agent starts work, it shows here.",
-                pal,
-            )));
+        if anyone {
+            self.keep_knock_moving(window, cx);
         }
 
         div()
@@ -1016,7 +1126,6 @@ impl MainWindow {
                     )
                 })
         });
-        let past = row.is_some_and(|a| !a.working());
         div()
             .w_full()
             .max_w(theme::r(theme::CHAT_COLUMN_PX))
@@ -1048,7 +1157,7 @@ impl MainWindow {
                     .flex()
                     .items_center()
                     .gap(theme::s12())
-                    .child(face(name, true, past, pal, window))
+                    .child(self.agent_figure(name, row, window, cx))
                     .child(
                         div()
                             .flex()
@@ -1070,6 +1179,39 @@ impl MainWindow {
                     ),
             )
             .children(status)
+    }
+
+    /// The animal at the top of an agent's page. A click gives it another one.
+    fn agent_figure(
+        &self,
+        name: &str,
+        row: Option<&AgentRow>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let pal = self.theme_mode.palette();
+        let kind = row.map_or_else(|| inline_core::figure_for(name, &[]), |a| a.figure.clone());
+        let pose = row.map_or(Pose::Gone, pose_of);
+        let drawn = figure(&kind, pose, self.beat(cx) % 2 == 1, PAGE_DOT, pal);
+        // Only one with a name has a file to keep it in.
+        if self.vault.agent_session(name).is_err() {
+            return div().child(drawn).into_any_element();
+        }
+        let (name, next) = (name.to_string(), inline_core::next_figure(&kind));
+        crate::components::keyboard_target(div().id("agent-figure"), pal, window)
+            .cursor_pointer()
+            .rounded(theme::r(10.0))
+            .hover(|s| s.bg(pal.surface_hi))
+            .tooltip(move |_, cx| crate::components::tooltip_view("Another animal", None, pal, cx))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                match this.vault.set_agent_figure(&name, &next) {
+                    Ok(_) => this.recompute_agents(),
+                    Err(e) => this.push_toast(e.to_string(), None, None, cx),
+                }
+                cx.notify();
+            }))
+            .child(drawn)
+            .into_any_element()
     }
 
     /// The raised box at the foot of an agent's page, with its round send.

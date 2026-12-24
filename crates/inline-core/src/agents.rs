@@ -47,6 +47,9 @@ pub struct AgentSession {
     /// A report file it pointed to.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub report: Option<String>,
+    /// The animal it's drawn as.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub figure: Option<String>,
 }
 
 impl AgentSession {
@@ -55,7 +58,7 @@ impl AgentSession {
     }
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -103,6 +106,7 @@ fn read(doc: &Doc) -> Option<AgentSession> {
         finished_ms: doc.get_u64("finished_ms"),
         summary: doc.body.trim().to_string(),
         report: s("report"),
+        figure: s("figure").filter(|f| crate::FIGURES.contains(&f.as_str())),
     })
 }
 
@@ -128,6 +132,9 @@ fn fill_doc(doc: &mut Doc, a: &AgentSession) {
     match a.report.as_deref() {
         Some(r) => doc.set("report", r.to_string()),
         None => doc.remove("report"),
+    }
+    if let Some(f) = &a.figure {
+        doc.set("figure", f.clone());
     }
     doc.set("at", now_rfc3339());
     doc.body = if a.summary.is_empty() {
@@ -214,8 +221,10 @@ impl Vault {
             .unwrap_or(0)
             + 1;
         let now = now_ms();
+        let name = lead.unwrap_or_else(|| format!("{word}-{next}"));
+        let figure = Some(self.figure_of_new(&name));
         let a = AgentSession {
-            name: lead.unwrap_or_else(|| format!("{word}-{next}")),
+            name,
             tool: who(self.agent()),
             project,
             doing,
@@ -224,6 +233,7 @@ impl Vault {
             finished_ms: None,
             summary: String::new(),
             report: None,
+            figure,
         };
         self.commit_locked(
             &lock,
@@ -233,6 +243,8 @@ impl Vault {
             vec![Change::write(rel_of(&a.name), write_doc(&a).to_text()?).if_unchanged(None)],
             None,
         )?;
+        // Who's here is only for looking at: it never stops an agent from starting.
+        let _ = self.check_in(Some(&a.name), false);
         Ok(a)
     }
 
@@ -276,6 +288,7 @@ impl Vault {
     /// Says what the caller is working on now. A finished agent that says so is working again.
     pub fn agent_doing(&self, doing: &str) -> Result<AgentSession> {
         let doing = doing_line(doing)?;
+        let _ = self.check_in(Some(&self.me()), false);
         self.change_my_session("agent_doing", |a| {
             if !doing.is_empty() {
                 a.doing = doing;
@@ -283,6 +296,20 @@ impl Vault {
             a.updated_ms = now_ms();
             a.finished_ms = None;
         })
+    }
+
+    /// Gives an agent another animal.
+    pub fn set_agent_figure(&self, name: &str, figure: &str) -> Result<AgentSession> {
+        let figure = figure.trim().to_ascii_lowercase();
+        if !crate::FIGURES.contains(&figure.as_str()) {
+            return Err(Error::Invalid(format!(
+                "There's no {figure}. Pick one of: {}.",
+                crate::FIGURES.join(", ")
+            )));
+        }
+        self.clone()
+            .with_agent(name.trim())
+            .change_my_session("agent_figure", |a| a.figure = Some(figure))
     }
 
     /// The caller is done: what it did, and a report file if it wrote one.
@@ -408,6 +435,11 @@ pub struct AgentRow {
     pub has_input_until: Option<i64>,
     pub summary: String,
     pub report: Option<String>,
+    /// The animal it's drawn as. Two working at once have the same one only by choice, or
+    /// when there are more agents than animals.
+    pub figure: String,
+    /// It waits for a message, and one wakes it.
+    pub listening: bool,
 }
 
 impl AgentRow {
@@ -425,6 +457,8 @@ impl AgentRow {
 pub struct AgentsOverview {
     pub working: Vec<AgentRow>,
     pub earlier: Vec<AgentRow>,
+    /// Here, but without a name yet.
+    pub arrived: Vec<crate::Here>,
     /// Requests in Knock's bar Inline can't put with an agent: questions asked there.
     pub other_requests: u32,
 }
@@ -440,8 +474,11 @@ fn key(name: &str) -> String {
 }
 
 /// Puts what Inline and Knock's bar know into one list of agents.
+#[allow(clippy::too_many_arguments)] // each is a list Inline already has.
 pub fn agents_overview(
     sessions: &[AgentSession],
+    chats: &crate::Chats,
+    listening: &[String],
     convs: &[crate::Conversation],
     reviews: &[crate::Review],
     knock: Option<&crate::KnockStatus>,
@@ -472,6 +509,10 @@ pub fn agents_overview(
             has_input_until: None,
             summary: String::new(),
             report: None,
+            figure: String::new(),
+            listening: listening
+                .iter()
+                .any(|l| l.eq_ignore_ascii_case(name.trim())),
         });
         rows.len() - 1
     };
@@ -488,6 +529,7 @@ pub fn agents_overview(
         r.last_ms = r.last_ms.max(a.updated_ms);
         r.summary = a.summary.clone();
         r.report = a.report.clone();
+        r.figure = a.figure.clone().unwrap_or_default();
         match a.finished_ms {
             Some(f) => {
                 finished.insert(i, f);
@@ -615,7 +657,10 @@ pub fn agents_overview(
             AgentState::Working
         } else if let Some(f) = fin {
             AgentState::Finished(f)
-        } else if named_open.contains(&i) && now_ms.saturating_sub(r.last_ms) < quiet_after_ms {
+        } else if named_open.contains(&i)
+            && !chats.closed.iter().any(|n| n.eq_ignore_ascii_case(&r.name))
+            && now_ms.saturating_sub(r.last_ms) < quiet_after_ms
+        {
             AgentState::Working
         } else {
             AgentState::Quiet(r.last_ms)
@@ -634,9 +679,27 @@ pub fn agents_overview(
         (None, None) => b.started_ms.cmp(&a.started_ms),
     });
     earlier.sort_by_key(|a| std::cmp::Reverse(a.last_ms));
+    // Those in the chats without a name yet, unless the name is known: then it's in the lists.
+    let arrived: Vec<crate::Here> = chats
+        .open
+        .iter()
+        .filter(|h| h.name.is_none() && now_ms.saturating_sub(h.seen_ms) < quiet_after_ms)
+        .cloned()
+        .collect();
+    // An animal for those that never got one, such as agents from before there were any.
+    let mut taken: Vec<String> = working.iter().map(|r| r.figure.clone()).collect();
+    taken.extend(arrived.iter().map(|h| h.figure.clone()));
+    for r in working.iter_mut().filter(|r| r.figure.is_empty()) {
+        r.figure = crate::figure_for(&r.name, &taken);
+        taken.push(r.figure.clone());
+    }
+    for r in earlier.iter_mut().filter(|r| r.figure.is_empty()) {
+        r.figure = crate::figure_for(&r.name, &[]);
+    }
     AgentsOverview {
         working,
         earlier,
+        arrived,
         other_requests,
     }
 }
@@ -678,6 +741,12 @@ impl Vault {
     ) -> AgentsOverview {
         agents_overview(
             &self.agent_sessions(),
+            &self.chats(),
+            &self
+                .listening()
+                .into_iter()
+                .map(|l| l.agent)
+                .collect::<Vec<_>>(),
             &self.conversations(),
             &self.reviews(),
             knock,

@@ -47,6 +47,11 @@ pub(super) struct MessagesUi {
     /// when you open one or a message comes.
     pub(super) talk_scroll: ScrollHandle,
     pub(super) talk_shown: (String, usize),
+    /// Which chats were open when `overview` was made.
+    pub chats: inline_core::Chats,
+    /// Moves the figures while the Knock page shows, and how often it did.
+    pub moving: Option<gpui::Task<()>>,
+    pub beat: usize,
     /// Every agent on the Knock page.
     pub overview: AgentsOverview,
     /// What Knock's bar said last.

@@ -75,6 +75,7 @@ fn passing(action: &str) -> bool {
             | "keep_clip"
             | "start_agent"
             | "agent_doing"
+            | "agent_figure"
             | "finish_agent"
             | "ack"
             | "ack_message"
