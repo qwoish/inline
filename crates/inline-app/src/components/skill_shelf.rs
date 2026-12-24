@@ -214,9 +214,10 @@ impl SkillShelf {
         let body = if rows.is_empty() {
             shelves::nothing(self.none.clone(), pal)
         } else {
+            let words = shelves::words_px(self.width_px, self.open.is_some(), 0.0);
             uniform_list("skill-list", rows.len(), move |range, window, cx| {
                 range
-                    .map(|i| skill_row(&rows[i], pal, &on, window, cx))
+                    .map(|i| skill_row(&rows[i], words, pal, &on, window, cx))
                     .collect()
             })
             .size_full()
@@ -452,12 +453,20 @@ impl SkillShelf {
 
 fn skill_row(
     s: &SkillRow,
+    words: f32,
     pal: Palette,
     on: &SkillHandler,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     let id = ElementId::Name(format!("skill-{}", s.name).into());
+    let cut = |t: &str, style, px| SharedString::from(theme::cut_to(t, style, px, window));
+    let end = SharedString::from(s.news.map_or_else(|| s.linked.clone(), str::to_string));
+    // The name goes first: what's beside it gets at most half.
+    let end = cut(&end, theme::SMALL, words / 2.0);
+    let beside = theme::text_width(&end, theme::SMALL, window) + 12.0;
+    let name = cut(&s.name, theme::BODY_STRONG, words - beside);
+    let says = cut(&s.says, theme::SMALL, words);
     let (on, open) = (on.clone(), SkillEvent::Open(s.name.clone()));
     let row = shelves::line(
         id,
@@ -486,17 +495,14 @@ fn skill_row(
                             .truncate()
                             .text_token(theme::BODY_STRONG)
                             .text_color(pal.text)
-                            .child(SharedString::from(s.name.clone())),
+                            .child(name),
                     )
                     .child(
                         div()
                             .flex_shrink_0()
                             .text_token(theme::SMALL)
                             .text_color(if s.news.is_some() { pal.text } else { pal.ink })
-                            .child(match s.news {
-                                Some(n) => SharedString::from(n),
-                                None => SharedString::from(s.linked.clone()),
-                            }),
+                            .child(end),
                     ),
             )
             .child(
@@ -505,7 +511,7 @@ fn skill_row(
                     .truncate()
                     .text_token(theme::SMALL)
                     .text_color(pal.muted)
-                    .child(SharedString::from(s.says.clone())),
+                    .child(says),
             ),
         )
         .into_any_element()

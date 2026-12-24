@@ -81,7 +81,11 @@ impl MainWindow {
                 let _ = platform::recycle(&old);
                 let _ = old.parent().map(std::fs::remove_dir);
             }
-            let all = recordings(&folder);
+            let mut all = recordings(&folder);
+            // One that was cut off, by a crash or the PC going off, becomes a video again.
+            if all.iter().filter(|r| inline_record::mend(&r.path)).count() > 0 {
+                all = recordings(&folder);
+            }
             let files: Vec<PathBuf> = all.iter().map(|r| r.path.clone()).collect();
             let stills = thumbs.ensure_all(&files);
             (all, stills)

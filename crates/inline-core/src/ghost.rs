@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Result};
+use crate::store::Change;
+use crate::{Error, Result, Vault};
 
 /// How solid it may be: any fainter and it can't be found again.
 pub const FAINTEST: f32 = 0.1;
@@ -176,14 +177,32 @@ impl GhostChoices {
     }
 }
 
-/// The script, in the plugin's own folder of the vault.
-pub fn ghost_script(data: &Path) -> String {
-    fs::read_to_string(data.join("script.md")).unwrap_or_default()
-}
+/// Where the script is: in the plugin's own folder of the vault.
+const SCRIPT: &str = "plugins/ghost/data/script.md";
 
-pub fn save_ghost_script(data: &Path, text: &str) -> Result<()> {
-    fs::create_dir_all(data).map_err(|e| Error::io(data.display(), e))?;
-    crate::util::atomic_write(&data.join("script.md"), text.as_bytes())
+impl Vault {
+    /// The script. Empty when there's none yet.
+    pub fn ghost_script(&self) -> Result<String> {
+        match fs::read(self.path(SCRIPT)) {
+            Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+            Err(e) => Err(Error::io(SCRIPT, e)),
+        }
+    }
+
+    /// Saves the script. What was there before, yours or someone else's, is in History.
+    pub fn save_ghost_script(&self, text: &str) -> Result<()> {
+        let lock = self.write_lock()?;
+        self.commit_locked(
+            &lock,
+            "save_script",
+            vec![],
+            vec!["plugin:ghost".into()],
+            vec![Change::write(SCRIPT, text)],
+            None,
+        )
+        .map(|_| ())
+    }
 }
 
 #[cfg(test)]
@@ -227,8 +246,19 @@ mod tests {
         fs::write(&file, r#"{"solid":-4,"text":900}"#).unwrap();
         let c = GhostChoices::read(&file);
         assert_eq!((c.solid, c.text), (FAINTEST, 64.0));
-        save_ghost_script(dir.path(), "Hello\n\nthere").unwrap();
-        assert_eq!(ghost_script(dir.path()), "Hello\n\nthere");
+    }
+
+    #[test]
+    fn a_script_changed_by_something_else_is_in_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        assert_eq!(vault.ghost_script().unwrap(), "");
+        vault.save_ghost_script("Mine").unwrap();
+        fs::write(vault.path(SCRIPT), "Theirs").unwrap();
+        assert_eq!(vault.ghost_script().unwrap(), "Theirs");
+        vault.save_ghost_script("Mine again").unwrap();
+        vault.undo(None).unwrap();
+        assert_eq!(vault.ghost_script().unwrap(), "Theirs");
     }
 
     #[test]

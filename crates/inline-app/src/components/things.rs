@@ -12,6 +12,7 @@ use gpui::{
 };
 
 use crate::assets;
+use crate::components::sidebar::{SideDrag, SideMoves};
 use crate::components::{GoHandler, GoMenuHandler, goes_to, keyboard_target, motion};
 use crate::tabs::Address;
 use crate::theme::{self, Palette, TextStyled, ThemeMode};
@@ -119,6 +120,8 @@ pub struct ThingCard {
     /// A board drawn big, this wide in design px, as on the Boards page.
     board_px: Option<f32>,
     key: SharedString,
+    /// It can be held and put in the sidebar.
+    drag: Option<(SideDrag, SideMoves)>,
 }
 
 impl ThingCard {
@@ -138,6 +141,7 @@ impl ThingCard {
             tall: false,
             board_px: None,
             key: key.into(),
+            drag: None,
         }
     }
 
@@ -154,6 +158,12 @@ impl ThingCard {
     /// Pins a tool to the front of the shelf, or lets it go.
     pub fn on_star(mut self, f: StarHandler) -> Self {
         self.star = Some(f);
+        self
+    }
+
+    /// Lets it be dragged into the sidebar.
+    pub fn drag(mut self, drag: SideDrag, moving: SideMoves) -> Self {
+        self.drag = Some((drag, moving));
         self
     }
 
@@ -181,6 +191,10 @@ impl RenderOnce for ThingCard {
             .min_w_0()
             .cursor_pointer()
             .on_hover(on_hover);
+        let shell = match self.drag {
+            Some((drag, moving)) => drag.held_by(shell, moving),
+            None => shell,
+        };
         let height = if self.tall {
             theme::thing_height_tall()
         } else {

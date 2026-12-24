@@ -17,8 +17,8 @@ use crate::clip_view::ClipView;
 use crate::clipboard::{CapturedImage, ClipboardTracker};
 use crate::components::gallery::DescribeBox;
 use crate::components::{
-    AddPhotoCard, Button, PhotoPanel, StrHandler, TileFace, Viewer, Wall, WallTile, guide_part,
-    guide_width,
+    AddPhotoCard, Button, PhotoPanel, StrHandler, TileFace, Viewer, Wall, WallTile, empty_state,
+    guide_part, guide_width,
 };
 use crate::model::PhotoEntry;
 use crate::platform;
@@ -105,9 +105,6 @@ impl GalleryUi {
 
 impl MainWindow {
     pub(super) fn open_gallery(&mut self, cx: &mut Context<Self>) {
-        if !self.page.has_photos() {
-            return;
-        }
         self.active_page = ActivePage::Gallery;
         self.review_mode = false;
         self.search_open = false;
@@ -338,7 +335,8 @@ impl MainWindow {
         self.gallery.move_picker_open = false;
         self.gallery.confirm_remove = false;
         self.gallery.add_image = Some(image);
-        self.gallery.add_kind = PhotoKind::Disliked;
+        // A reference needs no words, so nothing holds you up; the other two are a click away.
+        self.gallery.add_kind = PhotoKind::Reference;
         self.gallery.add_name = None;
         self.gallery.add_error = None;
         self.gallery.add_input.update(cx, |s, cx| {
@@ -366,26 +364,38 @@ impl MainWindow {
         if let Some((image, path)) = first {
             let rest: Vec<PathBuf> = pictures.collect();
             self.begin_add_photo(image, window, cx);
-            // Several at once are references far more often than several dislikes.
-            if !rest.is_empty() {
-                self.gallery.add_kind = PhotoKind::Reference;
-            }
             self.gallery.add_name = Some(name_of(&path));
             self.gallery.add_queue = rest;
         }
         if !clips.is_empty() {
-            self.add_clips(clips, window, cx);
+            self.add_references(clips, 0, window, cx);
         }
         true
     }
 
-    /// Reading a clip takes a moment, so it's done aside; the last one opens for its words.
-    fn add_clips(&mut self, clips: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Pictures and clips as references, just as they are. Reading a clip takes a moment, so
+    /// it's done aside; one alone opens for its words. `already` were added just before.
+    fn add_references(
+        &mut self,
+        files: Vec<PathBuf>,
+        already: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (vault, profile) = (self.vault.clone(), self.page.profile_name.clone());
         let title = self.page.title.clone();
-        self.push_toast("Reading the clip\u{2026}".into(), None, None, cx);
+        let big = |p: &PathBuf| std::fs::metadata(p).is_ok_and(|m| m.len() > 100 << 20);
+        if files.iter().any(|p| is_clip(p)) {
+            let says = match files.iter().any(big) {
+                true => "Making a smaller copy of the clip. A long one takes a minute.",
+                false => "Reading the clip\u{2026}",
+            };
+            self.push_toast(says.into(), None, None, cx);
+        }
+        let alone = files.len() + already == 1;
         cx.spawn_in(window, async move |this, cx| {
-            for path in clips {
+            let mut added = already;
+            for path in files {
                 let new = NewReference {
                     profile: profile.clone(),
                     title: name_of(&path),
@@ -398,6 +408,7 @@ impl MainWindow {
                     .spawn(async move { vault.add_reference(new) })
                     .await;
                 let _ = this.update_in(cx, |view, _, cx| match made {
+                    Ok(_) if !alone => added += 1,
                     Ok(saved) => {
                         view.reload_from_vault(cx);
                         view.push_toast(
@@ -418,8 +429,28 @@ impl MainWindow {
                     Err(e) => view.push_toast(e.to_string(), None, None, cx),
                 });
             }
+            let _ = this.update_in(cx, |view, _, cx| {
+                if added > already {
+                    view.reload_from_vault(cx);
+                    view.ensure_gallery_thumbs(cx);
+                    view.push_toast(format!("Added {added} to {title}"), None, None, cx);
+                }
+            });
         })
         .detach();
+    }
+
+    /// The card's picture, and every other one that was picked with it, without a card each.
+    fn add_them_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rest = std::mem::take(&mut self.gallery.add_queue);
+        self.gallery.add_kind = PhotoKind::Reference;
+        self.save_add_photo(window, cx);
+        if self.gallery.add_image.is_some() {
+            // It wasn't saved, and the card says why.
+            self.gallery.add_queue = rest;
+            return;
+        }
+        self.add_references(rest, 1, window, cx);
     }
 
     // ---- The user's words about a reference ----------------------------------------------
@@ -586,7 +617,14 @@ impl MainWindow {
     }
 
     pub(super) fn browse_profile_photo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.file_picker_allowed || self.gallery.add_image.is_some() {
+        if self.gallery.add_image.is_some() {
+            // One is waiting already: it's at the top of the page.
+            self.active_page = ActivePage::Gallery;
+            self.scroll_handle.set_offset(gpui::Point::default());
+            cx.notify();
+            return;
+        }
+        if !self.file_picker_allowed {
             return;
         }
         let profile = self.page.profile_name.clone();
@@ -597,8 +635,20 @@ impl MainWindow {
             prompt: Some("Choose pictures or clips".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = reply.await else {
-                return;
+            let paths = match reply.await {
+                Ok(Ok(Some(paths))) => paths,
+                Ok(Err(e)) => {
+                    let _ = this.update(cx, |view, cx| {
+                        view.push_toast(
+                            format!("Windows couldn't pick a file: {e}"),
+                            None,
+                            None,
+                            cx,
+                        )
+                    });
+                    return;
+                }
+                _ => return,
             };
             let _ = this.update_in(cx, |view, window, cx| {
                 if view.page.profile_name != profile
@@ -608,25 +658,23 @@ impl MainWindow {
                         ActivePage::Profile
                             | ActivePage::Gallery
                             | ActivePage::Workflows
+                            | ActivePage::ProfileBoards
                             | ActivePage::AgentView
                     )
                 {
                     return;
                 }
                 if paths.iter().any(|p| is_image_file(p) || is_clip(p)) {
-                    if matches!(
-                        view.active_page,
-                        ActivePage::AgentView | ActivePage::Workflows
-                    ) {
-                        view.active_page = if view.page.has_photos() {
-                            ActivePage::Gallery
-                        } else {
-                            ActivePage::Profile
-                        };
-                    }
+                    view.active_page = ActivePage::Gallery;
                     view.add_files(&paths, window, cx);
                 } else {
-                    view.push_toast("Choose a picture or a clip.".into(), None, None, cx);
+                    view.push_toast(
+                        "Pick a PNG, JPG, GIF or WebP picture, or an MP4, MOV, MKV or WebM video."
+                            .into(),
+                        None,
+                        None,
+                        cx,
+                    );
                 }
             });
         })
@@ -772,6 +820,13 @@ impl MainWindow {
                 this.gallery.add_kind = *PhotoKind::ORDER.get(*i).unwrap_or(&PhotoKind::Disliked);
                 cx.notify();
             }))
+            .and_all(
+                match self.gallery.add_queue.len() {
+                    0 => 0,
+                    rest => rest + 1,
+                },
+                cx.listener(|this, _, window, cx| this.add_them_all(window, cx)),
+            )
             .on_cancel(cx.listener(|this, _, window, cx| this.cancel_add_photo(window, cx)))
             .on_save(cx.listener(|this, _, window, cx| this.save_add_photo(window, cx)))
             .into_any_element(),
@@ -790,6 +845,28 @@ impl MainWindow {
             this.select_photo(id, cx);
         }));
         let mut out = Vec::new();
+        if !self.page.has_photos() {
+            // With a picture waiting in its card, the card says it all.
+            if self.gallery.add_image.is_none() {
+                out.push(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(theme::s16())
+                        .child(empty_state(
+                            format!(
+                                "No references in {} yet. Add pictures or videos agents should look at, or drop them here.",
+                                self.page.title
+                            ),
+                            pal,
+                        ))
+                        .child(self.add_reference_button(cx))
+                        .into_any_element(),
+                );
+            }
+            return out;
+        }
         for kind in inline_core::PhotoKind::ORDER {
             let tiles: Vec<WallTile> = self
                 .page
@@ -839,6 +916,9 @@ impl MainWindow {
                         .right_0()
                         .flex()
                         .gap(theme::s8())
+                        .when(first && !self.picking_now(), |el| {
+                            el.child(self.add_reference_button(cx))
+                        })
                         .when(describes, |el| el.child(self.describe_button(cx)))
                         .when(first, |el| el.child(self.select_button(cx)))
                 });
@@ -853,6 +933,15 @@ impl MainWindow {
             }
         }
         out
+    }
+
+    fn add_reference_button(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("wall-add", "Add a reference", self.theme_mode.palette())
+            .keyboard()
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.keyboard_focus = false;
+                this.browse_profile_photo(window, cx);
+            }))
     }
 
     fn describe_button(&self, cx: &mut Context<Self>) -> Button {

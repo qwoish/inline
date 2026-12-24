@@ -166,7 +166,7 @@ pub struct NewReference {
     pub title: String,
     pub summary: Option<String>,
     pub body: Option<String>,
-    /// A picture, or a video of a minute at most.
+    /// A picture, or a video of ten minutes at most.
     pub file: Option<ImageInput>,
     pub source: Option<String>,
     /// The user's own words about it.

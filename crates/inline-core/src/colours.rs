@@ -9,7 +9,7 @@ use crate::store::{Change, sha256_hex};
 use crate::util::{one_line, truncate};
 use crate::{Error, Project, Result, Vault};
 
-const FILE: &str = "colours.toml";
+pub(crate) const FILE: &str = "colours.toml";
 const TOP: &str = "# The colours you picked, as Inline's Colours page shows them.\n\n";
 /// How many of a project's colours agents are told at the start.
 const TOLD: usize = 16;
@@ -76,6 +76,12 @@ struct Picked {
     colour: Vec<Colour>,
     #[serde(flatten)]
     other: toml::Table,
+}
+
+/// The file's text as Inline writes it, for one put together by an undo (`lists.rs`).
+pub(crate) fn rewrite(text: &str) -> Option<String> {
+    let all: Picked = toml::from_str(text).ok()?;
+    Some(format!("{TOP}{}", toml::to_string_pretty(&all).ok()?))
 }
 
 impl Vault {

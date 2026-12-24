@@ -17,8 +17,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, ElementId, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement, Pixels, Render, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Transformation, Window, deferred, div, percentage,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Transformation, Window, deferred, div, percentage, point,
     prelude::FluentBuilder, svg,
 };
 
@@ -259,10 +259,65 @@ pub struct SideDrag {
     names: bool,
     /// Design px.
     width: f32,
+    /// It came from a card on a page, so it goes along with the mouse, not only up and down.
+    card: bool,
     palette: Palette,
 }
 
+/// Where the mouse holds what came from a card: near its left end.
+const CARD_GRAB_PX: f32 = 20.0;
+
 impl SideDrag {
+    /// A plugin held by its card, as the row it would be. `names` and `width` are the
+    /// sidebar's.
+    pub fn card(
+        address: &Address,
+        title: &str,
+        icon: &'static str,
+        (names, width): (bool, f32),
+        palette: Palette,
+        window: &Window,
+    ) -> Self {
+        let width = match names {
+            true => width - SIDE_PAD_L - SIDE_PAD_R,
+            false => BARE_KEY_W,
+        };
+        let room = width - ROW_PAD_L - LEAD_PX - ROW_GAP - ROW_PAD_R - 2.0;
+        Self {
+            key: address.to_string(),
+            title: theme::cut_to(title, theme::SMALL_MEDIUM, room, window).into(),
+            lead: Some(Lead::Icon(icon)),
+            kind: None,
+            tall: if names { moves::ROW_PX } else { moves::BARE_PX },
+            wide: false,
+            tile: false,
+            keys: false,
+            indent: 0.0,
+            bookmarked: false,
+            names,
+            width,
+            card: true,
+            palette,
+        }
+    }
+
+    /// Lets a card be picked up and put in the sidebar.
+    pub fn held_by<E: StatefulInteractiveElement>(self, el: E, moving: SideMoves) -> E {
+        el.on_drag(self, move |drag, under, window, cx| {
+            let grab = point(
+                theme::to_pixels(window, CARD_GRAB_PX),
+                theme::to_pixels(window, drag.tall / 2.0),
+            );
+            moving.borrow_mut().pick(drag, grab, window);
+            let (drag, from) = (drag.clone(), window.mouse_position().x);
+            cx.new(|_| SideGhost {
+                drag,
+                from,
+                off: under - grab,
+            })
+        })
+    }
+
     /// Whether it's a page, which a tab can show. A category of your own isn't.
     pub fn opens(&self) -> bool {
         place_of(&self.key).is_some()
@@ -283,6 +338,8 @@ struct SideGhost {
     drag: SideDrag,
     /// Where the mouse was when it was picked up.
     from: Pixels,
+    /// How far from the corner of what was picked up it stands.
+    off: Point<Pixels>,
 }
 
 impl Render for SideGhost {
@@ -293,7 +350,11 @@ impl Render for SideGhost {
         // Up at the tabs it comes along, since that's where it goes then.
         let bar = theme::to_pixels(window, theme::TITLE_BAR_PX);
         let below = ((window.mouse_position().y - bar) / bar).clamp(0.0, 1.0);
-        let back = (window.mouse_position().x - self.from) * (1.0 - SIDEWAYS) * below;
+        let back = match d.card {
+            true => Pixels::ZERO,
+            false => (window.mouse_position().x - self.from) * (1.0 - SIDEWAYS) * below,
+        };
+        let off = self.off;
         let still = SideMoves::default();
         let lead = d.lead.as_ref().map(|l| {
             lead_of(
@@ -308,7 +369,8 @@ impl Render for SideGhost {
             )
         });
         // The root of what's held can't be moved itself, so it's held by one that can.
-        let shifted = |el: gpui::Div| div().child(div().relative().left(-back).child(el));
+        let shifted =
+            |el: gpui::Div| div().child(div().relative().left(off.x - back).top(off.y).child(el));
         let el = div()
             .flex()
             .items_center()
@@ -709,7 +771,8 @@ impl Sidebar {
         el.on_drag(drag, move |drag, under, window, cx| {
             moving.borrow_mut().pick(drag, under, window);
             let (drag, from) = (drag.clone(), window.mouse_position().x);
-            cx.new(|_| SideGhost { drag, from })
+            let off = Point::default();
+            cx.new(|_| SideGhost { drag, from, off })
         })
     }
 
@@ -825,6 +888,7 @@ impl Sidebar {
             bookmarked: e.bookmarked,
             names: true,
             width,
+            card: false,
             palette: pal,
         };
         let el = tile_face(div().id(id.clone()), icon, &title, ink, width);
@@ -896,6 +960,7 @@ impl Sidebar {
             bookmarked: e.bookmarked,
             names: true,
             width,
+            card: false,
             palette: pal,
         };
         let el = beside_face(div().id(id), icon, &title, ink, pal);
@@ -1083,6 +1148,7 @@ impl Sidebar {
             bookmarked,
             names: true,
             width: self.width - SIDE_PAD_L - SIDE_PAD_R,
+            card: false,
             palette: pal,
         };
         if wide && let Lead::Cover(c) = &lead {
@@ -1305,6 +1371,7 @@ impl Sidebar {
                 bookmarked: false,
                 names: true,
                 width: self.width - SIDE_PAD_L - SIDE_PAD_R,
+                card: false,
                 palette: pal,
             };
             self.movable(row, drag).into_any_element()
@@ -1340,6 +1407,7 @@ impl Sidebar {
             bookmarked,
             names: false,
             width: BARE_KEY_W,
+            card: false,
             palette: pal,
         };
         let turns = lead.clone();

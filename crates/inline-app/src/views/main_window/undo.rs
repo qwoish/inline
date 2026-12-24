@@ -44,7 +44,12 @@ enum What {
 }
 
 #[derive(Default)]
-struct Steps(Vec<Step>);
+struct Steps(
+    Vec<Step>,
+    /// Changes in the vault that can't be undone any more, because what they changed was
+    /// changed again. Ctrl+Z goes past them.
+    Vec<String>,
+);
 
 impl Global for Steps {}
 
@@ -200,7 +205,9 @@ impl MainWindow {
     }
 
     fn next_undo(&self, cx: &mut Context<Self>) -> Option<OwnChange> {
-        let own = self.vault.own_change(&self.started_at).ok().flatten();
+        let past = cx.default_global::<Steps>().1.clone();
+        let own = self.vault.own_change(&self.started_at, &past);
+        let own = own.ok().flatten();
         let file = cx
             .default_global::<Steps>()
             .0
@@ -215,8 +222,11 @@ impl MainWindow {
     }
 
     fn next_redo(&self, cx: &mut Context<Self>) -> Option<OwnChange> {
-        let own = self.vault.own_undone(&self.started_at).ok().flatten();
-        let last = self.vault.own_change(&self.started_at).ok().flatten();
+        let past = cx.default_global::<Steps>().1.clone();
+        let own = self.vault.own_undone(&self.started_at, &past);
+        let own = own.ok().flatten();
+        let last = self.vault.own_change(&self.started_at, &past);
+        let last = last.ok().flatten();
         let steps = &cx.default_global::<Steps>().0;
         let newest = steps.iter().filter(|s| !s.undone).map(|s| &s.id).max();
         let own = own.filter(|o| newest.is_none_or(|n| *n < o.op));
@@ -265,10 +275,22 @@ impl MainWindow {
                     Ok((done.op, said))
                 }
                 Err(e) => {
-                    if matches!(e, Error::Conflict(_)) {
+                    let stuck = matches!(e, Error::Conflict(_));
+                    if stuck {
                         self.reload_from_vault(cx);
                     }
-                    Err(undo_problem(&e))
+                    match said {
+                        // The next press goes on to what was done before it.
+                        Some((what, true)) if stuck => {
+                            cx.default_global::<Steps>().1.push(op.to_string());
+                            Err(format!(
+                                "This can't be undone, since it was changed again after: {}. \
+                                 Ctrl+Z goes on to what you did before it.",
+                                lower_first(&what)
+                            ))
+                        }
+                        _ => Err(undo_problem(&e)),
+                    }
                 }
             },
         };

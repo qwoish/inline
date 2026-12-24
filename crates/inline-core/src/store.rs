@@ -973,6 +973,48 @@ impl Vault {
         Ok(done)
     }
 
+    /// A list's file without what `entry` did to it, when it was changed since by others too
+    /// (`lists.rs`). None when it isn't a list, or when what it was then isn't known.
+    fn list_without(
+        &self,
+        entry: &LogEntry,
+        f: &FileChange,
+        later: &[LogEntry],
+    ) -> Result<Option<Vec<u8>>> {
+        if !crate::lists::is_list(&f.path) {
+            return Ok(None);
+        }
+        let copy = |e: &LogEntry, sha: Option<&str>| -> Option<String> {
+            let op = e.op.as_deref().filter(|op| relative_path_is_safe(op))?;
+            let text = fs::read_to_string(self.path(&format!("{HISTORY}/{op}/{}", f.path))).ok()?;
+            (sha == Some(sha256_hex(text.as_bytes()).as_str())).then_some(text)
+        };
+        // The next change's own copy is what this one left behind.
+        let next = later
+            .iter()
+            .find_map(|e| Some((e, e.files.iter().find(|n| n.path == f.path)?)));
+        let Some(after) = next.and_then(|(e, _)| copy(e, f.after_sha256.as_deref())) else {
+            return Ok(None);
+        };
+        let before = match f.existed {
+            true => copy(entry, f.before_sha256.as_deref()),
+            false => Some(String::new()),
+        };
+        let now = fs::read_to_string(self.path(&f.path)).ok();
+        let (Some(before), Some(now)) = (before, now) else {
+            return Ok(None);
+        };
+        match crate::lists::without(&f.path, &before, &after, &now) {
+            Some(Ok(text)) => Ok(Some(text.into_bytes())),
+            Some(Err(name)) => Err(Error::Conflict(format!(
+                "Can't undo {} ({}): {name} was changed again since. Undo that change first so newer work isn't overwritten.",
+                entry.action,
+                entry.op.as_deref().unwrap_or("")
+            ))),
+            None => Ok(None),
+        }
+    }
+
     fn undo_op(&self, target: Option<&str>) -> Result<crate::UndoResult> {
         let lock = self.write_lock()?;
         let entries = self.log_entries()?;
@@ -1100,6 +1142,14 @@ impl Vault {
                 match cur_hash.as_deref() {
                     Some(actual) if actual == expected_after.as_str() => {}
                     Some(_) => {
+                        // A list only needs the one thing in it to be as this change left it.
+                        if let Some(bytes) =
+                            self.list_without(entry, f, &entries[entry_idx + 1..])?
+                        {
+                            changes
+                                .push(Change::write(f.path.clone(), bytes).if_unchanged(cur_hash));
+                            continue;
+                        }
                         return Err(Error::Conflict(match blame {
                             Some(l) => format!(
                                 "Can't undo {} ({op}): {} was modified by a later {} ({}). Undo that change first so newer work isn't overwritten.",

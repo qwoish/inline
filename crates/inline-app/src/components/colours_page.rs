@@ -20,6 +20,8 @@ use crate::components::{
 use crate::theme::{self, Palette, TextStyled};
 
 const SWATCH_PX: f32 = 38.0;
+/// The Copy it key at the end of a line.
+const COPY_PX: f32 = 32.0;
 const BIG_PX: f32 = 168.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,12 +90,15 @@ impl ColoursPage {
         } else {
             let (rows, on, projects) = (self.rows.clone(), self.on.clone(), self.projects.clone());
             let open = self.open.as_ref().map(|(c, _)| c.id.clone());
+            // The colour itself is on the left of the words, and Copy it on the right.
+            let beside = SWATCH_PX + 12.0 + COPY_PX;
+            let words = shelves::words_px(self.width_px, open.is_some(), beside);
             uniform_list("colour-list", rows.len(), move |range, window, cx| {
                 range
                     .map(|i| {
                         let c = &rows[i];
                         let is_open = open.as_deref() == Some(c.id.as_str());
-                        colour_row(c, is_open, &projects, pal, &on, window, cx)
+                        colour_row(c, (is_open, words), &projects, pal, &on, window, cx)
                     })
                     .collect()
             })
@@ -256,9 +261,10 @@ impl RenderOnce for ColoursPage {
     }
 }
 
+/// `words`: how wide its name may be, in design px.
 fn colour_row(
     c: &Colour,
-    open: bool,
+    (open, words): (bool, f32),
     projects: &[(String, String)],
     pal: Palette,
     on: &ColourHandler,
@@ -274,6 +280,9 @@ fn colour_row(
         false => (c.name.clone(), vec![c.hex.clone()]),
     };
     under.extend(c.project.as_ref().map(|p| title(projects, p)));
+    let cut = |t: &str, style| SharedString::from(theme::cut_to(t, style, words, window));
+    let name = cut(&name, theme::BODY_STRONG);
+    let under = cut(&under.join(" \u{00B7} "), theme::SMALL);
     let key = icon_button(
         SharedString::from(format!("colour-copy-{}", c.id)),
         assets::COPY,
@@ -301,7 +310,7 @@ fn colour_row(
                             .truncate()
                             .text_token(theme::BODY_STRONG)
                             .text_color(pal.text)
-                            .child(SharedString::from(name)),
+                            .child(name),
                     )
                     .when(!under.is_empty(), |el| {
                         el.child(
@@ -309,7 +318,7 @@ fn colour_row(
                                 .truncate()
                                 .text_token(theme::SMALL)
                                 .text_color(pal.muted)
-                                .child(SharedString::from(under.join(" \u{00B7} "))),
+                                .child(under),
                         )
                     }),
             )

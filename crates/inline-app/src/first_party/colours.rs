@@ -75,6 +75,8 @@ pub struct ColoursPlugin {
     words: String,
     rows: Rc<Vec<Colour>>,
     open: Option<(String, Entity<InputState>)>,
+    /// It was opened to fill the room beside the list, so it goes when there's none.
+    by_itself: bool,
     menu: Option<Menu>,
     list: UniformListScrollHandle,
     sheet: ScrollHandle,
@@ -105,6 +107,7 @@ impl Plugin for ColoursPlugin {
             words: String::new(),
             rows: Rc::default(),
             open: None,
+            by_itself: false,
             menu: None,
             list: UniformListScrollHandle::new(),
             sheet: ScrollHandle::new(),
@@ -169,6 +172,10 @@ impl Plugin for ColoursPlugin {
             && let Some(first) = self.rows.first().map(|c| c.id.clone())
         {
             self.open(&first, window, cx);
+            self.by_itself = true;
+        } else if self.by_itself && !room_for(width).beside && self.renamed(cx).is_none() {
+            self.open = None;
+            self.by_itself = false;
         }
         let on: ColourHandler = Rc::new(listener(cx, |this, e: &ColourEvent, w, cx| {
             this.does(e, w, cx);
@@ -398,7 +405,10 @@ impl ColoursPlugin {
                 self.show(*i);
             }
             ColourEvent::ShelfMenu => self.menu = Some(Menu::Shelf),
-            ColourEvent::Open(id) => self.open(&id.clone(), window, cx),
+            ColourEvent::Open(id) => {
+                self.open(&id.clone(), window, cx);
+                self.by_itself = false;
+            }
             ColourEvent::Close => {
                 self.keep_name(cx);
                 self.open = None;

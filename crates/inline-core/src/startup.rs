@@ -128,17 +128,26 @@ pub struct StartMemory {
 }
 
 impl StartMemory {
-    pub fn read(file: &Path) -> Self {
-        std::fs::read(file)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+    /// None yet is an empty one. One that can't be read is an error: it knows which services
+    /// you switched off, so it's never written over.
+    pub fn read(file: &Path) -> Result<Self> {
+        let bytes = match std::fs::read(file) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(Error::io(file.display(), e)),
+        };
+        serde_json::from_slice(&bytes).map_err(|e| {
+            Error::Invalid(format!(
+                "Inline can't read what you switched off, in {}: {e}",
+                file.display()
+            ))
+        })
     }
 
     pub fn save(&self, file: &Path) -> Result<()> {
         let text = serde_json::to_vec_pretty(self)
             .map_err(|e| Error::Invalid(format!("Couldn't write what starts: {e}")))?;
-        crate::util::cache_write(file, &text)
+        crate::util::atomic_write(file, &text)
     }
 
     /// Takes in what's there now. Gives what began to start since the last look, and what you
@@ -743,6 +752,7 @@ pub(crate) mod sys {
     use std::process::{Command, Stdio};
 
     use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::Globalization::{CP_OEMCP, MultiByteToWideChar};
     use windows_sys::Win32::Storage::FileSystem::{
         GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
     };
@@ -1137,8 +1147,26 @@ pub(crate) mod sys {
             .args(["/query", "/xml", "ONE"])
             .stderr(Stdio::null())
             .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .map(|o| console_text(o.stdout))
             .unwrap_or_default()
+    }
+
+    /// What a Windows tool wrote. An accent comes in the console's own old alphabet, and a
+    /// task's name has to be exact to switch it.
+    fn console_text(bytes: Vec<u8>) -> String {
+        let bytes = match String::from_utf8(bytes) {
+            Ok(s) => return s,
+            Err(e) => e.into_bytes(),
+        };
+        let Ok(len) = i32::try_from(bytes.len()) else {
+            return String::new();
+        };
+        let mut out = vec![0u16; bytes.len()];
+        // SAFETY: both buffers are as long as they're said to be; each byte makes at most one
+        // UTF-16 unit.
+        let n =
+            unsafe { MultiByteToWideChar(CP_OEMCP, 0, bytes.as_ptr(), len, out.as_mut_ptr(), len) };
+        String::from_utf16_lossy(&out[..usize::try_from(n).unwrap_or(0)])
     }
 
     pub fn change_task(path: &str, on: bool) -> bool {

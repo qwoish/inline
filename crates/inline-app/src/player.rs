@@ -52,6 +52,12 @@ struct Saving {
     stop: AtomicBool,
 }
 
+/// Whether a new video is on its way.
+pub fn is_saving(cx: &App) -> bool {
+    cx.try_global::<Kept>()
+        .is_some_and(|k| !k.saving.is_empty())
+}
+
 /// Stops what's being saved, for when Inline quits: half a video is no use.
 pub fn stop_saving(cx: &mut App) {
     for s in cx.default_global::<Kept>().saving.values() {

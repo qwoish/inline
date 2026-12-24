@@ -95,7 +95,7 @@ enum Cmd {
         /// Reference: the one line agents see. Default is the body's first line.
         #[arg(long)]
         summary: Option<String>,
-        /// Reference image or clip (a minute at most), or optional website screenshot.
+        /// Reference image or clip (ten minutes at most), or optional website screenshot.
         #[arg(long)]
         file: Option<PathBuf>,
         /// Reference: the URL it came from.

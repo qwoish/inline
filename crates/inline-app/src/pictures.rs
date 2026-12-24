@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, Asset, Bounds, ContentMask, Corners, EntityId, Image, ImageAssetLoader, ImageCacheError,
-    Img, IntoElement, ObjectFit, Pixels, RenderImage, Resource, Styled, StyledImage, Task, Window,
-    WindowId, canvas, img,
+    Img, InteractiveElement, IntoElement, ObjectFit, Pixels, RenderImage, Resource, SharedString,
+    Stateful, Styled, StyledImage, Task, Window, WindowId, canvas, img,
 };
 
 use crate::thumbs::ThumbCache;
@@ -189,6 +189,14 @@ pub fn whole(picture: Img) -> Img {
 /// One that's decoded already, and kept by whoever decoded it: a frame of a film, a cut.
 pub fn decoded(image: Arc<RenderImage>) -> Img {
     img(image)
+}
+
+/// Gives a picture an id, which is what makes a GIF play. `which` is the file or the picture
+/// itself: GPUI remembers how far a GIF is by its id, and asks the next picture with the same
+/// id for that frame, which stops the app when it has fewer. A test checks that
+/// nothing gives a picture an id of its own.
+pub fn moving(picture: Img, id: &str, which: impl std::fmt::Debug) -> Stateful<Img> {
+    picture.id(SharedString::from(format!("{id} {which:?}")))
 }
 
 /// A picture that isn't in a file yet: pasted, or just captured.

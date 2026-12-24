@@ -4,6 +4,20 @@
 /// A version, and what's new in it.
 pub const WHATS_NEW: &[(&str, &[&str])] = &[
     (
+        "0.25.0",
+        &[
+            "Drag a plugin's card onto the sidebar and it stays there, where you drop it. Drop it on the tabs to open it. Ctrl+Z takes it back out.",
+            "Add on a profile starts with Reference now, and a picture you add is one unless you say otherwise. Picked several? Add all takes them in one go.",
+            "Videos as references can be ten minutes long and any size: of a big one Inline keeps a smaller copy.",
+            "Shutting down Windows keeps what Quit keeps: half-typed words on Home, in a note, on a board and in the Spellbook.",
+            "A recording that's cut off, by a crash or the power going, still plays up to where it stopped.",
+            "Moving the mouse over a GIF on a board no longer closes Inline.",
+            "In a note, redo no longer brings old words back over what you wrote after an undo.",
+            "A word, colour or account you removed can always come back, also after others were added. Ctrl+Z skips what can't be undone any more and says which.",
+            "Settings that can't be read for a moment aren't replaced by new ones, and Windows says so when no weekly copy worked for two weeks.",
+        ],
+    ),
+    (
         "0.24.1",
         &[
             "PC Inspector leaves out what your PC needs, such as NVIDIA's drivers, sound, virus protection and what your VPN hangs on, so you can't stop it by accident.",

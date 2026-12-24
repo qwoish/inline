@@ -94,6 +94,16 @@ fn writing(action: &str) -> bool {
     matches!(action, "edit_note" | "edit_board" | "append_note")
 }
 
+/// The list something was taken out of: such a thing has no file of its own.
+fn gone_from(action: &str) -> Option<&'static str> {
+    match action {
+        "remove_spell" => Some(crate::spellbook::FILE),
+        "remove_colour" => Some(crate::colours::FILE),
+        "remove_account" => Some(crate::my_accounts::FILE),
+        _ => None,
+    }
+}
+
 /// Which changes are undone, and by what. Walking newest first, an undo that was undone
 /// itself (a redo) cancels nothing.
 fn undone(entries: &[LogEntry]) -> HashMap<&str, &str> {
@@ -151,12 +161,17 @@ impl Vault {
         let mut out: Vec<HistoryEntry> = Vec::new();
         // What each line is about, beside it.
         let mut abouts: Vec<&[String]> = Vec::new();
+        // What's in the lists now, and what was taken out of them later than the line at hand.
+        let mut there: Option<HashSet<String>> = None;
+        let mut told: HashSet<&str> = HashSet::new();
         for e in entries.iter().rev() {
             let Some(op) = e.op.as_deref() else { continue };
             if e.undoes.is_some() || e.files.is_empty() || passing(&e.action) {
                 continue;
             }
-            let took = e.files.iter().any(|f| f.deleted) || e.action == "archive_note";
+            let listed = gone_from(&e.action);
+            let took =
+                e.files.iter().any(|f| f.deleted) || e.action == "archive_note" || listed.is_some();
             if gone && !took {
                 continue;
             }
@@ -192,6 +207,10 @@ impl Vault {
                                 .as_ref()
                                 .is_some_and(|d| d.get_str("archived").is_some())
                     }
+                    _ if listed.is_some() => e.items.first().is_some_and(|i| {
+                        let there = there.get_or_insert_with(|| self.listed_now());
+                        !there.contains(&i.to_lowercase()) && told.insert(i)
+                    }),
                     _ => e
                         .files
                         .iter()
@@ -219,6 +238,20 @@ impl Vault {
         Ok(out)
     }
 
+    /// The words, colours and accounts there are, as changes to them name them.
+    fn listed_now(&self) -> HashSet<String> {
+        let words = self.spells().unwrap_or_default();
+        let colours = self.colours().unwrap_or_default();
+        let accounts = self.my_accounts().unwrap_or_default();
+        words
+            .into_iter()
+            .map(|s| format!("spell:{}", s.word))
+            .chain(colours.into_iter().map(|c| format!("colour:{}", c.hex)))
+            .chain(accounts.into_iter().map(|a| format!("account:{}", a.name)))
+            .map(|i| i.to_lowercase())
+            .collect()
+    }
+
     fn archived_before(&self, e: &LogEntry, op: &str) -> bool {
         e.files
             .first()
@@ -239,7 +272,11 @@ impl Vault {
             | "delete_profile" => "Deleted",
             "archive_note" if self.archived_before(e, op) => "Brought back",
             "archive_note" => "Archived",
-            "remove" | "remove_profile_text" | "remove_account" | "remove_spell" => "Removed",
+            "remove"
+            | "remove_profile_text"
+            | "remove_account"
+            | "remove_spell"
+            | "remove_colour" => "Removed",
             "discard" => "Declined",
             "keep" => "Accepted",
             "move" => "Moved",
@@ -249,7 +286,7 @@ impl Vault {
             "share_note" | "share_board" => "Changed who sees",
             "append_note" | "add_note_picture" | "add_voice_memo" => "Added to",
             "add_rule" | "save_memory" | "save_reference" | "save_item" | "save_account"
-            | "save_profile_text" => "Saved",
+            | "save_profile_text" | "keep_colour" => "Saved",
             "mark_picture" => "Drew on",
             "answer_review" => "Answered",
             "link_add" | "link_remove" => "Changed the links of",
@@ -401,6 +438,10 @@ impl Vault {
                     thing.picture = image;
                 }
             }
+        } else if e.action.ends_with("_account") {
+            thing.kind = HistoryKind::Account;
+            let name = e.items.first().and_then(|i| i.strip_prefix("account:"));
+            thing.title = name.unwrap_or("an account").into();
         } else if f.path.starts_with("plugins/") || f.path.ends_with("plugins.json") {
             thing.kind = HistoryKind::Plugin;
             thing.title = e
@@ -411,18 +452,38 @@ impl Vault {
         } else if f.path == crate::spellbook::FILE || f.path.starts_with("spellbook/") {
             let word = e.items.first().and_then(|i| i.strip_prefix("spell:"));
             thing.title = word.unwrap_or("the Spellbook").into();
+            thing.picture = e
+                .files
+                .iter()
+                .find(|x| is_picture(&x.path))
+                .and_then(|x| self.where_it_is(x, op, kept));
+            if e.action == "remove_spell" {
+                thing.words = self.word_then(op, &thing.title).unwrap_or_default();
+            }
         } else if f.path == crate::skills::FILE {
             let skill = e.items.first().and_then(|i| i.strip_prefix("skill:"));
             thing.title = skill.unwrap_or("your skills").into();
-        } else if e.action.ends_with("_account") {
-            thing.kind = HistoryKind::Account;
-            thing.title = "an account".into();
+        } else if f.path == crate::colours::FILE {
+            let hex = e.items.first().and_then(|i| i.strip_prefix("colour:"));
+            thing.title = hex.unwrap_or("a colour").into();
         }
         if thing.title.is_empty() {
             thing.title = crate::vault::default_title(name);
         }
         thing.doc = doc;
         thing
+    }
+
+    /// What a word did before the change `op`.
+    fn word_then(&self, op: &str, word: &str) -> Option<String> {
+        let file = format!("{HISTORY}/{op}/{}", crate::spellbook::FILE);
+        let text = fs::read_to_string(self.root().join(file)).ok()?;
+        let all = text.parse::<toml::Table>().ok()?;
+        let s = all.get("spell")?.as_array()?.iter().find(|s| {
+            let named = s.get("word").and_then(|w| w.as_str());
+            named.is_some_and(|w| w == word)
+        })?;
+        Some(s.get("means")?.as_str()?.to_string())
     }
 
     /// A changed file as it is now, or its newest copy in history.
@@ -455,7 +516,8 @@ impl Vault {
 
     /// The user's last change since `since` (a change's id) that isn't undone. Changes to a
     /// note's words or a board are left to that page's own undo.
-    pub fn own_change(&self, since: &str) -> Result<Option<OwnChange>> {
+    /// So are those in `skip`, which were tried and can't be undone.
+    pub fn own_change(&self, since: &str, skip: &[String]) -> Result<Option<OwnChange>> {
         let entries = self.log_entries()?;
         let undone = undone(&entries);
         Ok(entries
@@ -472,18 +534,23 @@ impl Vault {
                     && !passing(&e.action)
                     && !undone.contains_key(op)
                     && !writing(&e.action)
+                    && !skip.iter().any(|s| s == op)
             })
             .and_then(|e| self.own(e)))
     }
 
     /// The user's last undo since `since`, when nothing was changed after it: doing it again.
-    pub fn own_undone(&self, since: &str) -> Result<Option<OwnChange>> {
+    /// One in `skip` is as if it was never done.
+    pub fn own_undone(&self, since: &str, skip: &[String]) -> Result<Option<OwnChange>> {
         let entries = self.log_entries()?;
         let (undone, redos) = (undone(&entries), redos(&entries));
         for e in entries.iter().rev() {
             let Some(op) = e.op.as_deref() else { continue };
             if op <= since {
                 break;
+            }
+            if skip.iter().any(|s| s == op) {
+                continue;
             }
             if !caller_is_user_named(&e.agent) || e.files.is_empty() || passing(&e.action) {
                 continue;
@@ -601,9 +668,9 @@ mod tests {
         v.delete_note(&b).expect("deleted");
         let step = |back: bool| -> Option<String> {
             let next = if back {
-                v.own_change("").expect("log")
+                v.own_change("", &[]).expect("log")
             } else {
-                v.own_undone("").expect("log")
+                v.own_undone("", &[]).expect("log")
             }?;
             v.undo(Some(&next.op)).expect("undone");
             Some(next.said)
@@ -642,10 +709,10 @@ mod tests {
         let (_t, v) = vault();
         note(&v, "Old");
         let since = crate::new_change_id();
-        assert_eq!(v.own_change(&since).expect("log"), None);
+        assert_eq!(v.own_change(&since, &[]).expect("log"), None);
         note(&v, "New");
         assert_eq!(
-            v.own_change(&since).expect("log").expect("one").said,
+            v.own_change(&since, &[]).expect("log").expect("one").said,
             "Made New"
         );
     }

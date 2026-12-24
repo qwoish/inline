@@ -44,6 +44,12 @@ struct Book {
     other: toml::Table,
 }
 
+/// The file's text as Inline writes it, for one put together by an undo (`lists.rs`).
+pub(crate) fn rewrite(text: &str) -> Option<String> {
+    let all: Book = toml::from_str(text).ok()?;
+    Some(format!("{TOP}{}", toml::to_string_pretty(&all).ok()?))
+}
+
 /// What an empty Spellbook offers to start with.
 pub const STARTER_SPELLS: [(&str, &str); 12] = [
     (

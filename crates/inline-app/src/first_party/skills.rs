@@ -104,6 +104,8 @@ pub struct SkillsPlugin {
     /// What answers those words, best first, by place in `all`.
     found: Vec<usize>,
     open: Option<Open>,
+    /// It was opened to fill the room beside the list, so it goes when there's none.
+    by_itself: bool,
     menu: Option<Menu>,
     naming: Option<Entity<InputState>>,
     rows: Rc<Vec<SkillRow>>,
@@ -140,6 +142,7 @@ impl Plugin for SkillsPlugin {
             words: String::new(),
             found: Vec::new(),
             open: None,
+            by_itself: false,
             menu: None,
             naming: None,
             rows: Rc::default(),
@@ -208,6 +211,11 @@ impl Plugin for SkillsPlugin {
             && let Some(first) = self.rows.first().map(|r| r.name.clone())
         {
             self.open(&first, window, cx);
+            self.by_itself = true;
+        } else if self.by_itself && !room_for(width).beside && self.unsaved(cx).is_none() {
+            self.open = None;
+            self.by_itself = false;
+            self.lay_out(cx);
         }
         let open = self.open.as_ref().and_then(|o| {
             let skill = self.all.iter().find(|s| s.name == o.name)?.clone();
@@ -605,7 +613,10 @@ impl SkillsPlugin {
             (SkillEvent::Show(s), _) => {
                 self.show(s.clone(), cx);
             }
-            (SkillEvent::Open(name), _) => self.open(&name.clone(), window, cx),
+            (SkillEvent::Open(name), _) => {
+                self.open(&name.clone(), window, cx);
+                self.by_itself = false;
+            }
             (SkillEvent::ShelfMenu, _) => {
                 let all = self.shelves().into_iter().map(|(s, _)| s).collect();
                 self.menu = Some(Menu::Shelf(all));

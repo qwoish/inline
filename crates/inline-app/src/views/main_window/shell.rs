@@ -48,7 +48,7 @@ pub(super) struct ShellUi {
     found: Vec<Found>,
     found_scroll: ScrollHandle,
     /// What's being moved in the sidebar, and what's still sliding.
-    side: sidebar::SideMoves,
+    pub side: sidebar::SideMoves,
     /// The sidebar shows what's hidden, faint, until Done.
     finding_hidden: bool,
     /// The categories you made.
@@ -401,6 +401,9 @@ impl MainWindow {
             if let Some(b) = &self.notes.body {
                 b.input.update(cx, |s, cx| s.focus(window, cx));
             }
+            return false;
+        }
+        if !self.keep_changed_word(cx) {
             return false;
         }
         if self.edit_target.is_some() {
@@ -1016,6 +1019,11 @@ impl MainWindow {
 
     /// Every place the sidebar can hold, in the order it starts in, headings among them.
     pub(super) fn side_places(&self) -> Vec<SidePlace> {
+        self.side_places_and(None)
+    }
+
+    /// The same, with one more plugin: the one whose card is held.
+    fn side_places_and(&self, held: Option<&str>) -> Vec<SidePlace> {
         let picture = |t: Target| match self.place_cover(&t) {
             Some(c) => Lead::Cover(c),
             None => Lead::Letter,
@@ -1068,7 +1076,10 @@ impl MainWindow {
             self.tool_places()
                 .into_iter()
                 .chain(boards)
-                .filter(|(a, _)| self.settings.in_sidebar(&a.to_string()))
+                .filter(|(a, _)| {
+                    let key = a.to_string();
+                    self.settings.in_sidebar(&key) || held == Some(key.as_str())
+                })
                 .chain(self.side_notes())
                 .filter_map(|(a, title)| {
                     let icon = place_icon(&a);
@@ -1088,13 +1099,14 @@ impl MainWindow {
 
     /// The sidebar as it's drawn: while something's held, as it would be if you let go now.
     fn side_groups(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<SideGroup> {
-        let places = self.side_places();
-        let order = self.side_order(&places);
         let held = self.shell.side.borrow().held().map(str::to_string);
         let Some(held) = held else {
-            return self.side_groups_in(order, places);
+            let places = self.side_places();
+            return self.side_groups_in(self.side_order(&places), places, None);
         };
-        let base = self.side_groups_in(order.clone(), places.clone());
+        let places = self.side_places_and(Some(&held));
+        let order = self.side_order(&places);
+        let base = self.side_groups_in(order.clone(), places.clone(), Some(&held));
         let names = self.sidebar_names(window);
         let folded = &self.settings.sidebar_folded;
         let tiles = crate::components::sidebar::tiles_in(
@@ -1107,16 +1119,40 @@ impl MainWindow {
             .borrow_mut()
             .land(&base, folded, names, &tiles, window, cx);
         match landing {
-            Some(l) => self.side_groups_in(side::moved(&order, &held, &l.target, l.after), places),
+            Some(l) => {
+                let order = side::moved(&order, &held, &l.target, l.after);
+                self.side_groups_in(order, places, Some(&held))
+            }
+            // A card that isn't over the sidebar has no place in it.
+            None if !self.has_a_row(&held) => {
+                let places = self.side_places();
+                self.side_groups_in(self.side_order(&places), places, None)
+            }
             None => base,
         }
     }
 
-    fn side_groups_in(&self, mut order: Vec<String>, places: Vec<SidePlace>) -> Vec<SideGroup> {
+    /// Whether it stands in the sidebar now. Only a plugin's card can be held without.
+    fn has_a_row(&self, key: &str) -> bool {
+        let known = !matches!(
+            Address::parse(key),
+            Some(Address::Plugin(_) | Address::Tool(_))
+        );
+        (known || self.settings.in_sidebar(key)) && !self.settings.hidden(key)
+    }
+
+    /// `held`: this one shows, hidden or not.
+    fn side_groups_in(
+        &self,
+        mut order: Vec<String>,
+        places: Vec<SidePlace>,
+        held: Option<&str>,
+    ) -> Vec<SideGroup> {
+        let is_hidden = |k: &str| self.settings.hidden(k) && held != Some(k);
         let finding = self.shell.finding_hidden;
         // Before the rows are read, so one inside a hidden one doesn't step in under another.
         // Headings stay: their rows would join the group above.
-        order.retain(|k| finding || k.starts_with('#') || !self.settings.hidden(k));
+        order.retain(|k| finding || k.starts_with('#') || !is_hidden(k));
         let mut found: HashMap<String, (Address, String, Lead)> = places
             .into_iter()
             .filter_map(|(k, p)| p.map(|p| (k, p)))
@@ -1134,7 +1170,7 @@ impl MainWindow {
                 let rows = rows
                     .into_iter()
                     .filter_map(|row| {
-                        let hidden = self.settings.hidden(&row.key);
+                        let hidden = is_hidden(&row.key);
                         let (address, title, lead) = found.remove(&row.key)?;
                         let on = match &own_row {
                             Some(k) => *k == row.key,
@@ -1180,10 +1216,17 @@ impl MainWindow {
 
     /// Lets go of a held row: it stays in the gap that opened for it.
     fn side_drop(&mut self, key: &str, at: &Landing, cx: &mut Context<Self>) {
-        let order = self.side_order(&self.side_places());
+        let order = self.side_order(&self.side_places_and(Some(key)));
         let new = side::moved(&order, key, &at.target, at.after);
-        if new != order {
+        let from_a_card = !self.has_a_row(key);
+        if new != order || from_a_card {
             let was = self.settings.arranged();
+            if from_a_card {
+                if !self.settings.in_sidebar(key) {
+                    self.settings.sidebar_added.push(key.to_string());
+                }
+                self.settings.set_hidden(key, false);
+            }
             // Into a folded group: it opens, or what you just put there would be gone.
             let group = new
                 .iter()
@@ -1194,7 +1237,8 @@ impl MainWindow {
                 self.settings.sidebar_folded.retain(|f| f != h.fold_key());
             }
             self.settings.sidebar_order = new;
-            let said = format!("Moved {} in the sidebar", self.side_name(key));
+            let how = if from_a_card { "Put" } else { "Moved" };
+            let said = format!("{how} {} in the sidebar", self.side_name(key));
             self.arranged(was, said, cx);
         }
         cx.notify();
@@ -2159,7 +2203,7 @@ impl MainWindow {
 }
 
 /// The icon a place goes by where it has no picture.
-fn place_icon(a: &Address) -> &'static str {
+pub(super) fn place_icon(a: &Address) -> &'static str {
     use crate::first_party::{
         accounts, clipboard_view, colours, ghost, markup, pc, recorder, skills,
     };

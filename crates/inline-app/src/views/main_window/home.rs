@@ -7,6 +7,7 @@ use inline_core::{FieldKind, NewNote, NewSaved, Note, Target};
 
 use super::{ActivePage, MainWindow};
 use crate::components::profile_index::ProfileFace;
+use crate::components::sidebar::SideDrag;
 use crate::components::things::{Thing, ThingCard, ToolFace, at_the_edges, grid};
 use crate::components::{
     Button, ButtonKind, GoHandler, HomePage, How, PageHeader, PageTop, empty_state, guide_width,
@@ -238,7 +239,7 @@ impl MainWindow {
         )]
     }
 
-    pub(super) fn render_home(&self, cx: &mut Context<Self>) -> HomePage {
+    pub(super) fn render_home(&self, window: &Window, cx: &mut Context<Self>) -> HomePage {
         let recent = left_off(&self.recent)
             .into_iter()
             .map(|n| self.recent_card(n, cx))
@@ -299,7 +300,7 @@ impl MainWindow {
             .shelf()
             .into_iter()
             .take(4)
-            .map(|card| self.tool_card("home", card, false, cx))
+            .map(|card| self.tool_card("home", card, false, window, cx))
             .collect();
         HomePage::new(
             self.theme_mode.palette(),
@@ -463,8 +464,13 @@ impl MainWindow {
         key: &str,
         card: ShelfCard,
         tall: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let sidebar = (self.sidebar_names(window), self.sidebar_px(window));
+        let icon = super::shell::place_icon(&card.address);
+        let pal = self.theme_mode.palette();
+        let drag = SideDrag::card(&card.address, &card.name, icon, sidebar, pal, window);
         let pinned = self.settings.bookmarked(&card.address.to_string());
         let view = cx.entity().downgrade();
         ThingCard::new(
@@ -479,6 +485,7 @@ impl MainWindow {
             },
         )
         .when(tall, |c| c.tall())
+        .drag(drag, self.shell.side.clone())
         .on_go(self.go_handler(cx))
         .on_menu(self.go_menu_handler(cx))
         .on_star(Rc::new(move |address, _, cx| {
@@ -495,7 +502,7 @@ impl MainWindow {
         let mut tools: Vec<AnyElement> = self
             .shelf()
             .into_iter()
-            .map(|card| self.tool_card("shelf", card, true, cx))
+            .map(|card| self.tool_card("shelf", card, true, window, cx))
             .collect();
         let empty = tools.is_empty();
         let view = cx.entity().downgrade();

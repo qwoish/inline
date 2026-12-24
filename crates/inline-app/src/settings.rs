@@ -200,6 +200,11 @@ pub struct AppSettings {
     pub weekly_copy: bool,
     pub weekly_folder: Option<String>,
     pub weekly_copied: u64,
+    /// When you were last told that none could be made, or when you picked the folder.
+    pub weekly_told: u64,
+    /// The file is there and couldn't be read, so nothing is saved over it.
+    #[serde(skip)]
+    pub held: bool,
     /// The version that ran last, to say once what a newer one brings.
     pub version_seen: String,
     /// When Inline last looked there, in seconds since 1970, so it looks once a day.
@@ -258,6 +263,8 @@ impl Default for AppSettings {
             weekly_copy: false,
             weekly_folder: None,
             weekly_copied: 0,
+            weekly_told: 0,
+            held: false,
             version_seen: String::new(),
             update_checked: 0,
         }
@@ -328,15 +335,32 @@ impl AppSettings {
     /// out and every other one kept; the file as it was is copied beside it first, and the
     /// second value says so, to tell the user.
     pub fn load_reporting(path: &Path) -> (Self, Option<String>) {
-        let Ok(text) = fs::read_to_string(path) else {
+        let text = match read_patiently(path) {
+            Ok(Some(text)) => text,
             // No settings yet: the first start, so the tour shows.
-            return (
-                Self {
-                    tour_seen: false,
-                    ..Self::default()
-                },
-                None,
-            );
+            Ok(None) => {
+                return (
+                    Self {
+                        tour_seen: false,
+                        ..Self::default()
+                    },
+                    None,
+                );
+            }
+            // They're there, so they're never written over.
+            Err(e) => {
+                let said = format!(
+                    "Inline couldn't open your settings, so it started with its own and saves none. \
+                     Quit and start it again to get yours back. ({e})"
+                );
+                return (
+                    Self {
+                        held: true,
+                        ..Self::default()
+                    },
+                    Some(said),
+                );
+            }
         };
         match toml::from_str::<Self>(&text) {
             Ok(s) => (s.tidied(), None),
@@ -435,6 +459,7 @@ impl AppSettings {
     /// from a launch flag can't keep that flag's theme or size. A settings file that can't be
     /// read is left for you to fix.
     pub fn save_shell(&self, path: &Path) -> Result<(), String> {
+        self.may_save()?;
         let mut kept = match fs::read_to_string(path) {
             Ok(text) => toml::from_str::<Self>(&text)
                 .map_err(|e| format!("{} can't be read: {e}", path.display()))?,
@@ -553,7 +578,18 @@ impl AppSettings {
         }
     }
 
+    /// Not while your own file couldn't be read: these aren't the settings in it.
+    fn may_save(&self) -> Result<(), String> {
+        match self.held {
+            true => {
+                Err("Inline couldn't open them when it started. Quit it and start it again.".into())
+            }
+            false => Ok(()),
+        }
+    }
+
     pub fn save(&self, path: &Path) -> Result<(), String> {
+        self.may_save()?;
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)
                 .map_err(|e| format!("Could not create settings folder: {e}"))?;
@@ -564,6 +600,51 @@ impl AppSettings {
         fs::write(&tmp, body).map_err(|e| format!("Could not write settings: {e}"))?;
         fs::rename(&tmp, path).map_err(|e| format!("Could not save settings: {e}"))?;
         Ok(())
+    }
+}
+
+/// Where this run's settings are, once `main` has said.
+static AT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+pub fn use_file(path: &Path) {
+    let _ = AT.set(path.to_path_buf());
+}
+
+/// A file that's kept beside the settings, so it's never cleared as a cache is.
+pub fn beside(name: &str) -> PathBuf {
+    let at = AT.get().cloned();
+    at.unwrap_or_else(AppSettings::default_path)
+        .with_file_name(name)
+}
+
+/// The settings file's text, or None when there is none. Something else can have the file for a
+/// moment (a virus scanner, a backup), so it's tried for two seconds.
+fn read_patiently(path: &Path) -> Result<Option<String>, String> {
+    let mut tries = 0;
+    let bytes = loop {
+        match fs::read(path) {
+            Ok(b) => break b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if tries == 20 => return Err(e.to_string()),
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)),
+        }
+        tries += 1;
+    };
+    Ok(Some(as_text(bytes)))
+}
+
+/// A file saved as UTF-16, as some editors do, reads the same. Whatever else isn't UTF-8 comes
+/// out as something that isn't settings, and is copied aside like any other damaged file.
+fn as_text(bytes: Vec<u8>) -> String {
+    let wide = |b: &[u8], read: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = b.as_chunks::<2>().0.iter().map(|p| read(*p)).collect();
+        String::from_utf16_lossy(&units)
+    };
+    match &bytes[..] {
+        [0xFF, 0xFE, rest @ ..] => wide(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => wide(rest, u16::from_be_bytes),
+        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
+        _ => String::from_utf8_lossy(&bytes).into_owned(),
     }
 }
 
@@ -1053,6 +1134,8 @@ mod tests {
             weekly_copy: true,
             weekly_folder: Some(r"E:\Backups".into()),
             weekly_copied: 1_766_327_000,
+            weekly_told: 1_766_327_000,
+            held: false,
             version_seen: "0.20.0".into(),
         };
         s.save(&path).unwrap();
@@ -1152,6 +1235,28 @@ mod old_files {
         fs::remove_file(&path).unwrap();
         fs::create_dir(&path).unwrap();
         assert!(flagged.save_shell(&path).is_err());
+    }
+
+    #[test]
+    fn settings_that_cant_be_opened_are_never_written_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        // A folder can't be read as a file, like one another program holds.
+        fs::create_dir(&path).unwrap();
+        let (s, said) = AppSettings::load_reporting(&path);
+        assert!(s.held && s.tour_seen && said.is_some());
+        assert!(s.save(&path).is_err() && s.save_shell(&path).is_err());
+        fs::remove_dir(&path).unwrap();
+        assert!(s.save(&path).is_err() && !path.exists());
+
+        // Saved as UTF-16, it's the same settings.
+        let text = "hotkey = \"Ctrl+Alt+I\"\nui_scale = 1.0\n";
+        let mut bytes = vec![0xFF, 0xFE];
+        bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        fs::write(&path, bytes).unwrap();
+        let (s, said) = AppSettings::load_reporting(&path);
+        assert_eq!((s.hotkey.as_str(), said), ("Ctrl+Alt+I", None));
+        assert!(!s.held);
     }
 
     #[test]

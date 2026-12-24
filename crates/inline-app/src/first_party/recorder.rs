@@ -91,7 +91,7 @@ pub fn stop_now(cx: &mut App) -> Result<(), String> {
         let recording = matches!(this.phase, Phase::Starting | Phase::Recording);
         this.phase = Phase::Idle;
         if recording && let Some(engine) = &this.engine {
-            done = engine.stop().map(|_| ()).map_err(|e| e.to_string());
+            done = engine.stop_at_once().map(|_| ()).map_err(|e| e.to_string());
         }
     });
     done
@@ -919,9 +919,12 @@ fn test_bar() -> Option<String> {
 }
 
 /// Off the screen nothing is captured, unless the run is there to try just that
-/// (`INLINE_RECORDER_PICTURE=live`).
+/// (`INLINE_RECORDER_PICTURE=live`). A picture file stands in for the screen in any run.
 fn pretends(cx: &App) -> bool {
-    !allowed(cx).screen && std::env::var_os("INLINE_RECORDER_PICTURE").is_none_or(|p| p != "live")
+    match std::env::var_os("INLINE_RECORDER_PICTURE") {
+        Some(p) => p != "live",
+        None => !allowed(cx).screen,
+    }
 }
 
 /// A picture file in place of the screen, for a test run's page.

@@ -382,6 +382,8 @@ pub struct MainWindow {
     closing: Closing,
     /// Home's box that keeps whatever you put in it.
     catch_input: Entity<InputState>,
+    /// Writes down what's typed on Home once you stop.
+    draft_soon: Option<gpui::Task<()>>,
     _catch_sub: Subscription,
     _focus_sub: Subscription,
     /// Whether Home's Needs you list is expanded below the slim banner.
@@ -490,6 +492,18 @@ pub struct MainWindowInit {
     pub on_appearance_changed: Option<AppearanceSyncCallback>,
     pub on_open_capture: Option<OpenCaptureCallback>,
 }
+
+/// What a profile's Add offers, and what each is to `add_to_profile`.
+const ADD_TO_PROFILE: [(&str, usize); 5] = [
+    ("Reference", 3),
+    ("Rule", 0),
+    ("Workflow", 1),
+    ("Prompt", 2),
+    ("Board", 4),
+];
+
+/// How long after the last letter what's typed on Home is written down.
+const DRAFT_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
 
 impl MainWindow {
     pub fn new(
@@ -629,8 +643,16 @@ impl MainWindow {
                 .default_value(draft)
         });
         let catch_sub = cx.subscribe_in(&catch_input, window, |this, _, ev, window, cx| {
-            if let InputEvent::PressEnter { .. } = ev {
-                this.catch(window, cx);
+            match ev {
+                InputEvent::PressEnter { .. } => this.catch(window, cx),
+                // Written down a moment after you stop, so a crash doesn't lose it.
+                InputEvent::Change => {
+                    this.draft_soon = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(DRAFT_AFTER).await;
+                        let _ = this.update(cx, |this, cx| this.keep_for_next_time(cx));
+                    }));
+                }
+                _ => {}
             }
         });
 
@@ -663,7 +685,7 @@ impl MainWindow {
             ActivePage::Plugin(tab_id.clone())
         } else if opts.start_agent_view {
             ActivePage::AgentView
-        } else if (opts.start_gallery || opts.start_photo.is_some()) && page.has_photos() {
+        } else if opts.start_gallery || opts.start_photo.is_some() {
             ActivePage::Gallery
         } else if opts.start_home
             && opts.open_index.is_none()
@@ -762,6 +784,7 @@ impl MainWindow {
             shell,
             closing: init.closing,
             catch_input,
+            draft_soon: None,
             _catch_sub: catch_sub,
             _focus_sub: focus_sub,
             inbox_open: opts.start_needs_expanded,
@@ -876,7 +899,7 @@ impl MainWindow {
 
         this.tell_news(cx);
         this.rebuild_saved_entries();
-        if opts.start_gallery && this.page.has_photos() {
+        if opts.start_gallery {
             this.active_page = ActivePage::Gallery;
         }
         if let Some(pic) = opts.start_markup.clone() {
@@ -1601,15 +1624,11 @@ impl MainWindow {
                     &self.home.saved,
                 );
             }
-            if self.active_page == ActivePage::Gallery {
-                if !self.page.has_photos() {
-                    self.active_page = ActivePage::Profile;
-                    self.gallery.selected_id = None;
-                } else if let Some(ref sid) = self.gallery.selected_id
-                    && !self.page.photos.iter().any(|p| &p.id == sid)
-                {
-                    self.gallery.selected_id = None;
-                }
+            if self.active_page == ActivePage::Gallery
+                && let Some(ref sid) = self.gallery.selected_id
+                && !self.page.photos.iter().any(|p| &p.id == sid)
+            {
+                self.gallery.selected_id = None;
             }
             self.reminder_date = reminder_date;
             self.reminder_next = None;
@@ -1659,17 +1678,12 @@ impl MainWindow {
             self.review_mode = false;
         }
         if self.active_page == ActivePage::Gallery {
-            if !self.page.has_photos() {
-                self.active_page = ActivePage::Profile;
+            if let Some(ref sid) = self.gallery.selected_id
+                && !self.page.photos.iter().any(|p| &p.id == sid)
+            {
                 self.gallery.selected_id = None;
-            } else {
-                if let Some(ref sid) = self.gallery.selected_id
-                    && !self.page.photos.iter().any(|p| &p.id == sid)
-                {
-                    self.gallery.selected_id = None;
-                }
-                self.ensure_gallery_thumbs(cx);
             }
+            self.ensure_gallery_thumbs(cx);
         }
         if self.search_open {
             self.refresh_search(cx);
@@ -2977,7 +2991,7 @@ impl MainWindow {
                 && (self.page.has_workflows || self.workflows.has_draft())
             {
                 ActivePage::Workflows
-            } else if self.gallery.return_to_gallery && self.page.has_photos() {
+            } else if self.gallery.return_to_gallery {
                 ActivePage::Gallery
             } else {
                 ActivePage::Profile
@@ -4486,12 +4500,9 @@ impl MainWindow {
                 as crate::components::ClickHandler
         });
 
-        let mut mode_pages = vec![ActivePage::Profile];
-        let mut mode_labels: Vec<gpui::SharedString> = vec!["Guide".into()];
-        if has_photos {
-            mode_pages.push(ActivePage::Gallery);
-            mode_labels.push("References".into());
-        }
+        // References is always there: with none yet, it's where the first is added.
+        let mut mode_pages = vec![ActivePage::Profile, ActivePage::Gallery];
+        let mut mode_labels: Vec<gpui::SharedString> = vec!["Guide".into(), "References".into()];
         if show_workflows {
             mode_pages.push(ActivePage::Workflows);
             mode_labels.push("Workflows".into());
@@ -4570,7 +4581,7 @@ impl MainWindow {
             usize::from(self.place_shown().is_some()),
             pal,
         );
-        let cover = if self.active_page == ActivePage::Gallery {
+        let cover = if self.active_page == ActivePage::Gallery && has_photos {
             cover.action(as_board.on_select(cx.listener(|this, i: &usize, _, cx| {
                 this.keyboard_focus = false;
                 this.set_references_board(*i == 1, cx);
@@ -4641,7 +4652,7 @@ impl MainWindow {
         let pal = self.theme_mode.palette();
         let starts = [
             ("guide-add-rule", "Add a rule", 0),
-            ("guide-add-photo", "Add a photo", 3),
+            ("guide-add-photo", "Add a reference", 3),
             ("guide-add-board", "New board", 4),
         ]
         .map(|(id, says, index)| {
@@ -4711,17 +4722,13 @@ impl MainWindow {
         }
 
         if let Some(card) = self.render_add_photo_card(cx) {
-            out.push(if gallery_view {
-                guide_column(vec![card])
-            } else {
-                card
-            });
+            out.push(card);
         }
 
         if gallery_view {
             let narrow = theme::layout_width(window) < theme::PANEL_BREAKPOINT;
             if narrow && let Some(panel) = self.render_photo_panel(true, cx) {
-                out.push(guide_column(vec![panel]));
+                out.push(panel);
             } else {
                 out.extend(self.render_gallery_walls(window, cx));
             }
@@ -5198,7 +5205,7 @@ impl Render for MainWindow {
             ActivePage::Boards => frame
                 .wide()
                 .child(guide_column(self.render_boards_index(window, cx))),
-            ActivePage::Home => frame.wide().child(self.render_home(cx)),
+            ActivePage::Home => frame.wide().child(self.render_home(window, cx)),
 
             ActivePage::NewProject => frame.children(self.render_project_editor(cx)),
 
@@ -5515,15 +5522,17 @@ impl Render for MainWindow {
             let menu = crate::components::ActionMenu::new(
                 "profile-add-items",
                 pal,
-                ["Rule", "Workflow", "Prompt", "Photo", "Board"]
+                ADD_TO_PROFILE
                     .into_iter()
-                    .map(str::to_owned)
+                    .map(|(says, _)| says.to_owned())
                     .collect(),
             )
             .keyboard()
             .on_select(Rc::new(cx.listener(|this, index: &usize, window, cx| {
                 this.profile_add_open = false;
-                this.add_to_profile(*index, window, cx);
+                if let Some((_, what)) = ADD_TO_PROFILE.get(*index) {
+                    this.add_to_profile(*what, window, cx);
+                }
                 cx.notify();
             })))
             .into_any_element();

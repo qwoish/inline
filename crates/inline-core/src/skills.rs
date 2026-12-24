@@ -349,6 +349,12 @@ fn read_skill(folder: &Path) -> Option<(String, String, u64)> {
     Some((says, format!("{}{}", meta.len(), sha256_hex(&head)), ms))
 }
 
+/// The file's text as Inline writes it, for one put together by an undo (`lists.rs`).
+pub(crate) fn rewrite(text: &str) -> Option<String> {
+    let all: Book = toml::from_str(text).ok()?;
+    Some(format!("{TOP}{}", toml::to_string_pretty(&all).ok()?))
+}
+
 impl Vault {
     fn skill_file(&self) -> Result<(Book, Option<String>)> {
         let path = self.root().join(FILE);

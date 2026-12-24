@@ -36,22 +36,33 @@ const ROOMY_PX: f32 = 960.0;
 /// Only one at a time changes what's remembered: the page, or the look in the background.
 static REMEMBERING: Mutex<()> = Mutex::new(());
 
+/// It's beside the settings and not in the cache: only here is written which services you
+/// switched off, and without that Inline couldn't switch them on again.
 fn memory_file(cache: &Path) -> PathBuf {
-    cache.join("startup.json")
+    let file = crate::settings::beside("startup.json");
+    // Where it was until 0.24.1.
+    let old = cache.join("startup.json");
+    if !file.exists() && old.is_file() && std::fs::copy(&old, &file).is_ok() {
+        let _ = std::fs::remove_file(&old);
+    }
+    file
 }
 
-/// Changes what's remembered about what starts, and keeps it.
-fn remember<R>(cache: &Path, f: impl FnOnce(&mut StartMemory) -> R) -> R {
+/// Changes what's remembered about what starts, and keeps it. A file that can't be read is
+/// left as it is: `f` works with nothing remembered, and the reason comes along.
+fn remember<R>(file: &Path, f: impl FnOnce(&mut StartMemory) -> R) -> (R, Result<(), String>) {
     let _one = REMEMBERING.lock();
-    let file = memory_file(cache);
-    let was = StartMemory::read(&file);
+    let (was, read) = match StartMemory::read(file) {
+        Ok(m) => (m, Ok(())),
+        Err(e) => (StartMemory::default(), Err(e.to_string())),
+    };
     let mut now = was.clone();
     let out = f(&mut now);
-    if now != was {
-        // Nothing of yours is in it: without it, the next look learns it again.
-        let _ = now.save(&file);
-    }
-    out
+    let kept = match read {
+        Ok(()) if now != was => now.save(file).map_err(|e| e.to_string()),
+        other => other,
+    };
+    (out, kept)
 }
 
 /// What began to start since the last look, and what's on again after you switched it off.
@@ -60,14 +71,28 @@ pub fn look(cache: &Path) -> (Vec<StartItem>, Vec<StartItem>) {
     read(cache).2
 }
 
+/// What switches one: a click, Ctrl+Z or Ctrl+Shift+Z.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum By {
+    You,
+    Undo,
+    Redo,
+}
+
 type News = (Vec<StartItem>, Vec<StartItem>);
 
 fn read(cache: &Path) -> (Startup, StartMemory, News) {
-    remember(cache, |m| {
+    let (mut out, kept) = remember(&memory_file(cache), |m| {
         let all = StartPlaces::default().read(m);
         let news = m.look(&all.items);
         (all, m.clone(), news)
-    })
+    });
+    if kept.is_err() {
+        // Everything would be news.
+        out.2 = News::default();
+        out.1.fresh.clear();
+    }
+    out
 }
 
 /// How switching one went.
@@ -80,12 +105,14 @@ enum Went {
 /// Switches one and makes sure it did.
 fn switch(cache: &Path, item: &StartItem, on: bool) -> Result<Went, String> {
     let places = StartPlaces::default();
+    // One that can't be written down could be off for good.
+    StartMemory::read(&memory_file(cache)).map_err(|e| e.to_string())?;
     if let Switch::Ask(program, told) = places.switch(item, on).map_err(|e| e.to_string())?
         && !platform::run_as_admin(&program, &told)?
     {
         return Ok(Went::No);
     }
-    let now = remember(cache, |m| {
+    let (now, kept) = remember(&memory_file(cache), |m| {
         let was = m.clone();
         m.switched(item, on);
         let there = places.read(m).items.into_iter().find(|i| i.id == item.id);
@@ -96,7 +123,13 @@ fn switch(cache: &Path, item: &StartItem, on: bool) -> Result<Went, String> {
         done
     });
     match now {
-        true => Ok(Went::Changed),
+        true => kept.map(|()| Went::Changed).map_err(|e| {
+            format!(
+                "{} is {} now, but Inline couldn't write that down: {e}",
+                item.name,
+                if on { "on" } else { "off" }
+            )
+        }),
         false => Err(format!("Windows didn't change {}.", item.name)),
     }
 }
@@ -111,6 +144,8 @@ pub struct PcPlugin {
     /// What was typed after Ctrl+F.
     words: String,
     open: Option<String>,
+    /// It was opened to fill the room beside the list, so it goes when there's none.
+    by_itself: bool,
     rows: Rc<Vec<StartItem>>,
     /// The one being switched, and which way.
     switching: Option<(String, bool)>,
@@ -149,6 +184,7 @@ impl Plugin for PcPlugin {
             shelf: None,
             words: String::new(),
             open: None,
+            by_itself: false,
             rows: Rc::default(),
             switching: None,
             undo: Vec::new(),
@@ -238,8 +274,13 @@ impl Plugin for PcPlugin {
                 .into_any_element();
         }
         let width = theme::layout_width(window) - theme::PAGE_EDGE_PX * 2.0;
-        if self.open.is_none() && room_for(width).beside {
+        let beside = room_for(width).beside;
+        if self.open.is_none() && beside {
             self.open = self.rows.first().map(|i| i.id.clone());
+            self.by_itself = true;
+        } else if self.by_itself && !beside {
+            self.open = None;
+            self.by_itself = false;
         }
         let open = self.open.as_ref();
         let open = open.and_then(|id| self.items().iter().find(|i| i.id == *id).cloned());
@@ -315,15 +356,19 @@ impl Plugin for PcPlugin {
             }
             "ctrl-z" | "ctrl-shift-z" if self.switching.is_some() => true,
             "ctrl-z" | "ctrl-shift-z" => {
-                let back = key == "ctrl-z";
-                let from = if back { &mut self.undo } else { &mut self.redo };
-                let Some((id, on)) = from.pop() else {
-                    return false;
+                let by = match key {
+                    "ctrl-z" => By::Undo,
+                    _ => By::Redo,
                 };
-                let to = if back { &mut self.redo } else { &mut self.undo };
-                to.push((id.clone(), !on));
-                self.switch(&id, on, false, cx);
-                true
+                // What's gone from this PC since can't be switched.
+                while let Some((id, on)) = self.steps(by).last().cloned() {
+                    if self.items().iter().any(|i| i.id == id) {
+                        self.switch(&id, on, by, cx);
+                        return true;
+                    }
+                    self.steps(by).pop();
+                }
+                false
             }
             _ => false,
         }
@@ -341,6 +386,33 @@ impl Plugin for PcPlugin {
 }
 
 impl PcPlugin {
+    /// What Ctrl+Z, or Ctrl+Shift+Z, goes through.
+    fn steps(&mut self, by: By) -> &mut Vec<(String, bool)> {
+        match by {
+            By::Redo => &mut self.redo,
+            _ => &mut self.undo,
+        }
+    }
+
+    /// Writes down that one was switched, so it can go back. Only once it has been: after a No
+    /// to Windows' question the next Ctrl+Z tries it again.
+    fn switched(&mut self, id: String, was: bool, by: By) {
+        match by {
+            By::You => {
+                self.undo.push((id, was));
+                self.redo.clear();
+            }
+            By::Undo => {
+                self.undo.pop();
+                self.redo.push((id, was));
+            }
+            By::Redo => {
+                self.redo.pop();
+                self.undo.push((id, was));
+            }
+        }
+    }
+
     fn items(&self) -> &[StartItem] {
         self.all.as_ref().map_or(&[], |a| &a.items)
     }
@@ -452,12 +524,13 @@ impl PcPlugin {
             PcEvent::ShelfMenu => self.menu = true,
             PcEvent::Open(id) => {
                 self.open = Some(id.clone());
+                self.by_itself = false;
                 self.sheet.set_offset(gpui::Point::default());
             }
             PcEvent::Close => self.open = None,
             PcEvent::Flip(id) => {
                 if let Some(on) = self.items().iter().find(|i| i.id == *id).map(|i| i.on) {
-                    self.switch(id, !on, true, cx);
+                    self.switch(id, !on, By::You, cx);
                 }
             }
             PcEvent::ShowInFolder(id) => {
@@ -472,7 +545,7 @@ impl PcPlugin {
             PcEvent::Seen => {
                 self.memory.fresh.clear();
                 let cache = self.cache.clone();
-                remember(&cache, |m| m.fresh.clear());
+                let _ = remember(&memory_file(&cache), |m| m.fresh.clear());
                 self.shelf = None;
                 self.open = None;
                 self.lay_out();
@@ -480,9 +553,8 @@ impl PcPlugin {
         }
     }
 
-    /// Switches one in the background: Windows may ask you first. `yours`: it's a new change,
-    /// for Ctrl+Z to take back.
-    fn switch(&mut self, id: &str, on: bool, yours: bool, cx: &mut Context<Self>) {
+    /// Switches one in the background: Windows may ask you first.
+    fn switch(&mut self, id: &str, on: bool, by: By, cx: &mut Context<Self>) {
         let Some(item) = self.items().iter().find(|i| i.id == id).cloned() else {
             return;
         };
@@ -515,10 +587,7 @@ impl PcPlugin {
             this.lay_out();
             let words = match went {
                 Ok(Went::Changed) => {
-                    if yours {
-                        this.undo.push((item.id.clone(), was));
-                        this.redo.clear();
-                    }
+                    this.switched(item.id.clone(), was, by);
                     match on {
                         true => format!("{} starts with your PC again.", item.name),
                         false => format!(
@@ -543,8 +612,14 @@ mod tests {
     #[test]
     fn what_is_remembered_is_kept() {
         let dir = tempfile::tempdir().unwrap();
-        remember(dir.path(), |m| m.fresh.insert("app:x".into()));
-        assert!(remember(dir.path(), |m| m.fresh.contains("app:x")));
-        assert!(memory_file(dir.path()).is_file());
+        let file = dir.path().join("startup.json");
+        let (_, kept) = remember(&file, |m| m.fresh.insert("app:x".into()));
+        assert_eq!(kept, Ok(()));
+        assert!(remember(&file, |m| m.fresh.contains("app:x")).0);
+        // One that can't be read isn't started over.
+        std::fs::write(&file, "{ half").unwrap();
+        let (fresh, kept) = remember(&file, |m| m.fresh.insert("app:y".into()));
+        assert!(fresh && kept.is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ half");
     }
 }

@@ -144,6 +144,64 @@ impl MainWindow {
         self.spells.draft = Some(page);
     }
 
+    /// A word you were changing is saved when you go, as a rule is. False when it can't be:
+    /// then you stay on its page, and it's said why.
+    pub(super) fn keep_changed_word(&mut self, cx: &mut Context<Self>) -> bool {
+        let page = &self.spells.page;
+        if page.id.is_empty() || self.active_page != ActivePage::Spell(page.id.clone()) {
+            return true;
+        }
+        let Some(w) = &page.writing else {
+            return true;
+        };
+        let (word, means) = (w.word.read(cx).value(), w.means.read(cx).value());
+        // Gone since: there's nothing left to change.
+        let Ok(mut s) = self.vault.spell(&page.id) else {
+            return true;
+        };
+        if s.word != word.trim() || s.means != means.trim() {
+            (s.word, s.means) = (word.to_string(), means.to_string());
+            if let Err(e) = self.vault.save_spells(vec![s]) {
+                self.push_toast(e.to_string(), None, None, cx);
+                return false;
+            }
+        }
+        self.spells.page.writing = None;
+        true
+    }
+
+    /// The new word you haven't saved yet, on its page or waiting.
+    fn unsaved_word(&self, cx: &gpui::App) -> Option<(Spell, Vec<ImageInput>)> {
+        let open = self.active_page == ActivePage::Spell(String::new());
+        let page = match open {
+            true => Some(&self.spells.page),
+            false => self.spells.draft.as_ref(),
+        }?;
+        let w = page.writing.as_ref()?;
+        let (word, means) = (w.word.read(cx).value(), w.means.read(cx).value());
+        if word.trim().is_empty() && means.trim().is_empty() && page.waiting.is_empty() {
+            return None;
+        }
+        let mut s = Spell::new(word, means);
+        s.tags = page.tags.clone();
+        let pictures = page.waiting.iter();
+        let pictures = pictures.map(|p| ImageInput::Bytes(p.to_vec())).collect();
+        Some((s, pictures))
+    }
+
+    pub(super) fn has_unsaved_word(&self, cx: &gpui::App) -> bool {
+        self.unsaved_word(cx).is_some()
+    }
+
+    /// Windows is going off, so there's nobody to ask: what has a name is kept.
+    pub(super) fn keep_unsaved_word(&mut self, cx: &gpui::App) {
+        if let Some((s, pictures)) = self.unsaved_word(cx)
+            && !s.word.trim().is_empty()
+        {
+            let _ = self.vault.learn_word(s, &pictures);
+        }
+    }
+
     /// Reads them again, while they're on the page you're on.
     pub(super) fn read_spells(&mut self) {
         if !matches!(

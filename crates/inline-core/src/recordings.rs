@@ -186,13 +186,23 @@ pub fn new_recording(folder: &Path, when: &str) -> Result<PathBuf> {
         .ok_or_else(|| Error::Invalid("There are too many recordings from this minute.".into()))
 }
 
+/// A clip's name without the ` cut` or ` cut 2` it ends in, if it does.
+fn without_cut(name: &str) -> &str {
+    let plain = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    let numbered = plain
+        .strip_suffix(" cut ")
+        .filter(|_| plain.len() < name.len());
+    let of = numbered.or_else(|| name.strip_suffix(" cut"));
+    of.filter(|n| !n.trim().is_empty()).unwrap_or(name)
+}
+
 /// A file for what's left of a clip after cutting: `Recording 2026-12-22 14.05 cut.mp4` beside
 /// it, numbered if that's there already.
 pub fn cut_recording(of: &Path) -> Result<PathBuf> {
     let name = of.file_stem().map(|n| n.to_string_lossy().into_owned());
     let name = name.unwrap_or_else(|| "Recording".into());
     // One cut from a cut isn't called `cut cut`.
-    let name = name.split(" cut").next().unwrap_or(&name);
+    let name = without_cut(&name);
     (1..10_000)
         .map(|n| match n {
             1 => of.with_file_name(format!("{name} cut.mp4")),
@@ -451,6 +461,10 @@ mod tests {
         std::fs::write(&a, b"x").unwrap();
         let b = cut_recording(&a).unwrap();
         assert!(b.ends_with("Recording 2026-12-22 14.05 cut 2.mp4"));
+        let named = |n: &str| super::without_cut(n).to_string();
+        assert_eq!(named("Wood cutting demo"), "Wood cutting demo");
+        assert_eq!(named("Boss fight cut 12"), "Boss fight");
+        assert_eq!(named("Level 2"), "Level 2");
     }
 
     #[test]

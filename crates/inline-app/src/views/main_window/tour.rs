@@ -18,6 +18,7 @@ use super::{INSTALL_INL_FIRST, MainWindow, find_stable_inl_exe};
 use crate::components::settings_page::UpdateLine;
 use crate::components::tour::{self, Area, ToolChoice, ToolChoices, TourCard};
 use crate::components::{Button, ButtonKind};
+use crate::notices::{Notice, Teller};
 use crate::tabs::Address;
 use crate::theme::{self, ThemeMode};
 
@@ -108,6 +109,12 @@ pub(super) struct Copies {
 /// Whether it's time for the next one. A clock that was set back counts as time.
 fn week_is_over(last: u64, now: u64) -> bool {
     now < last || now - last >= WEEK_SECS
+}
+
+/// Whether it's time to say that no copy could be made: there was none for two weeks, and
+/// nothing was said about it for two weeks.
+fn copies_are_missed(last: u64, told: u64, now: u64) -> bool {
+    now.saturating_sub(last.max(told)) >= 2 * WEEK_SECS
 }
 
 fn weekly_copy(vault: &std::path::Path, folder: &std::path::Path, now: u64) -> Result<(), String> {
@@ -851,12 +858,33 @@ impl MainWindow {
                         view.settings.weekly_copied = now;
                         view.persist_settings();
                     }
-                    Err(why) => view.copies.problem = Some(why),
+                    Err(why) => {
+                        let (last, told) = (view.settings.weekly_copied, view.settings.weekly_told);
+                        if copies_are_missed(last, told, now) {
+                            view.settings.weekly_told = now;
+                            view.persist_settings();
+                            view.say_no_copies(&why, cx);
+                        }
+                        view.copies.problem = Some(why);
+                    }
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Nobody looks in Settings every week, so Windows says it when copies keep failing.
+    fn say_no_copies(&self, why: &str, cx: &mut Context<Self>) {
+        if self.settings.notices
+            && let Some(t) = cx.try_global::<Teller>()
+        {
+            t.show(Notice::going(
+                "settings",
+                "No copy of your folder for two weeks".into(),
+                format!("{why} It's tried again every hour. Settings has the folder it goes to."),
+            ));
+        }
     }
 
     pub(super) fn pick_copy_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -879,6 +907,7 @@ impl MainWindow {
                     view.settings.weekly_copy = true;
                     // A new folder has none yet, so its first one is made now.
                     view.settings.weekly_copied = 0;
+                    view.settings.weekly_told = now_secs();
                     view.copies.problem = None;
                     view.persist_settings();
                     view.copy_when_due(cx);
@@ -953,6 +982,10 @@ mod tests {
         assert!(!week_is_over(1_000_000, 1_000_000 + WEEK_SECS - 1));
         assert!(week_is_over(1_000_000, 1_000_000 + WEEK_SECS));
         assert!(week_is_over(2_000_000, 1_000_000), "the clock went back");
+        // Two weeks without one are said once, and again after two more.
+        assert!(!copies_are_missed(0, WEEK_SECS, 2 * WEEK_SECS));
+        assert!(copies_are_missed(WEEK_SECS, 0, 3 * WEEK_SECS));
+        assert!(!copies_are_missed(WEEK_SECS, 3 * WEEK_SECS, 4 * WEEK_SECS));
     }
 
     #[test]

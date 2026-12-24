@@ -19,6 +19,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Instant;
 
 use gpui::{
@@ -42,6 +43,12 @@ use crate::thumbs::{SMALL_MAX_W, THUMB_MAX_W, ThumbCache};
 pub use more::{copied_at, has_copied};
 pub use sheet::{Sheet, draw as draw_sheet};
 
+/// How long quitting waits for a save that's on its way.
+const MOST_TO_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
+/// How the save that was handed over last is doing.
+const SAVED: u8 = 0;
+const SAVING: u8 = 1;
+const FAILED: u8 = 2;
 /// How many pictures may decode at once. More would make one frame upload them all.
 const LOADING_AT_ONCE: usize = 4;
 /// Things by id, with where they are on the board.
@@ -454,6 +461,9 @@ pub struct BoardView {
     drag: Option<Drag>,
     queue: VecDeque<Job>,
     writing: bool,
+    /// Whether that save is still on its way to the file, for a quit that can't wait for the
+    /// answer.
+    out: Arc<AtomicU8>,
     undo: Vec<Undo>,
     redo: Vec<Undo>,
     /// Marks saved so far, and the newest one written: a save overtaken by a newer one skips
@@ -563,6 +573,7 @@ impl BoardView {
             drag: None,
             queue: VecDeque::new(),
             writing: false,
+            out: Arc::default(),
             undo: Vec::new(),
             redo: Vec::new(),
             marks_saved: 0,
@@ -891,17 +902,50 @@ impl BoardView {
         self.writing = true;
         let vault = self.vault.clone();
         let slug = self.slug.clone();
+        let out = self.out.clone();
+        out.store(SAVING, Ordering::Release);
+        // Handed over right away: `finish` waits for it without letting this thread go on.
+        let work = cx.background_spawn(async move {
+            let done = vault.edit_board(&slug, edits);
+            let how = if done.is_ok() { SAVED } else { FAILED };
+            out.store(how, Ordering::Release);
+            done
+        });
         cx.spawn(async move |this, cx| {
-            let done = cx
-                .background_spawn(async move { vault.edit_board(&slug, edits) })
-                .await;
+            let done = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.writing = false;
+                this.out.store(SAVED, Ordering::Release);
                 this.saved_job(done, record, select, cx);
                 this.pump(cx);
             });
         })
         .detach();
+    }
+
+    /// Writes what's being written on it, and everything still waiting, before Inline goes.
+    /// It's done when this comes back.
+    pub fn finish(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        self.flush_nudge(cx);
+        self.commit_pen(cx);
+        let started = std::time::Instant::now();
+        while self.out.load(Ordering::Acquire) == SAVING {
+            if started.elapsed() > MOST_TO_WAIT {
+                return Err("The board is still being saved.".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        if self.out.load(Ordering::Acquire) == FAILED {
+            return Err("The last change on the board couldn't be saved.".into());
+        }
+        while let Some(job) = self.queue.pop_front() {
+            self.stale = true;
+            if let Err(e) = self.vault.edit_board(&self.slug, job.edits) {
+                self.queue.clear();
+                return Err(e.to_string());
+            }
+        }
+        Ok(())
     }
 
     /// A save came back. What it wrote is shown, unless the file changed from outside while
@@ -3303,12 +3347,14 @@ impl BoardView {
                 let image = shown.get(&n.id).and_then(|p| pictures.get(p)).cloned();
                 let body = match image {
                     // An id lets GPUI keep a GIF's place in its frames, so it plays.
-                    Some(image) => crate::pictures::decoded(image)
-                        .id(SharedString::from(format!("board-picture-{}", n.id)))
-                        .size_full()
-                        .object_fit(ObjectFit::Cover)
-                        .rounded(s(unit::PICTURE_CORNER))
-                        .into_any_element(),
+                    Some(image) => {
+                        let (which, id) = (image.id, format!("board-picture-{}", n.id));
+                        crate::pictures::moving(crate::pictures::decoded(image), &id, which)
+                            .size_full()
+                            .object_fit(ObjectFit::Cover)
+                            .rounded(s(unit::PICTURE_CORNER))
+                            .into_any_element()
+                    }
                     None => div()
                         .size_full()
                         .rounded(s(unit::PICTURE_CORNER))

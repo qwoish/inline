@@ -571,6 +571,8 @@ pub struct AddPhotoCard {
     input: Entity<InputState>,
     error: Option<String>,
     on_kind: Option<IndexHandler>,
+    /// How many were picked together, and adding them at once.
+    all: Option<(usize, ClickHandler)>,
     on_cancel: Option<ClickHandler>,
     on_save: Option<ClickHandler>,
 }
@@ -589,6 +591,7 @@ impl AddPhotoCard {
             input,
             error: None,
             on_kind: None,
+            all: None,
             on_cancel: None,
             on_save: None,
         }
@@ -596,6 +599,16 @@ impl AddPhotoCard {
 
     pub fn error(mut self, err: Option<String>) -> Self {
         self.error = err.filter(|s| !s.trim().is_empty());
+        self
+    }
+
+    /// `n` were picked together: a button adds them all as references. None at 0.
+    pub fn and_all(
+        mut self,
+        n: usize,
+        f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.all = (n > 0).then(|| (n, Box::new(f) as ClickHandler));
         self
     }
 
@@ -678,6 +691,9 @@ impl RenderOnce for AddPhotoCard {
                     .kind(ButtonKind::Quiet)
                     .on_click_opt(self.on_cancel),
             )
+            .children(self.all.map(|(n, f)| {
+                Button::new("add-photo-all", format!("Add all {n} as references"), pal).on_click(f)
+            }))
             .child(
                 Button::new("add-photo-save", "Add", pal)
                     .kind(ButtonKind::Main)

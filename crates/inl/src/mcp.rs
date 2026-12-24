@@ -116,7 +116,7 @@ fn tools() -> Vec<Tool> {
                     "share": {"type": "boolean", "description": "Let agents find it. Notes default to private; websites and pictures saved by agents default to shared unless share is false."},
                     "remind": {"type": "string", "description": "Note: when it comes back to the user, YYYY-MM-DD or YYYY-MM-DD HH:MM in their local time."},
                     "url": {"type": "string", "description": "Website: HTTP or HTTPS address."},
-                    "file": {"type": "string", "description": "Reference, note, letter, picture (required), website (optional screenshot): an image file path, or base64 image data. A reference also takes a video file of a minute at most."},
+                    "file": {"type": "string", "description": "Reference, note, letter, picture (required), website (optional screenshot): an image file path, or base64 image data. A reference also takes a video file of ten minutes at most (over 100 MB, a smaller copy is kept)."},
                     "image": {"type": "string", "description": "Alias for file on picture or website."},
                     "tags": {"type": "array", "items": {"type": "string"}, "description": "Word: what kind it is, such as light."},
                     "source": {"type": "string", "description": "Reference: the URL it came from, if from the web."}

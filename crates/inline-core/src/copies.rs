@@ -6,8 +6,9 @@
 //! temporary name and renamed when complete, so a half-made copy never looks like a copy.
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
@@ -16,6 +17,10 @@ use crate::{Error, Result};
 
 /// How many copies are kept unless the caller says otherwise.
 pub const KEEP_COPIES: usize = 3;
+
+/// How often, and how far apart, a file that another program has is tried again.
+const TRIES: usize = 20;
+const AGAIN: Duration = Duration::from_millis(100);
 
 const PREFIX: &str = "Vault ";
 const SUFFIX: &str = " UTC.zip";
@@ -75,7 +80,7 @@ pub fn make_copy(vault: &Path, into: &Path, now_secs: u64, keep: usize) -> Resul
             .open(&path)
         {
             Ok(_) => break (name, path),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => n += 1,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists && n < 1000 => n += 1,
             Err(e) => return Err(Error::io(path.display(), e)),
         }
     };
@@ -166,7 +171,28 @@ fn inside(a: &Path, b: &Path) -> bool {
 fn left_out(rel: &str) -> bool {
     rel == ".inline/history"
         || rel.starts_with(".inline/history/")
+        || rel == ".inline/write.pending"
         || (rel.starts_with(".inline/") && rel.ends_with(".lock"))
+        // What Inline is halfway through writing: it has the real name a moment later.
+        || rel
+            .rsplit('/')
+            .next()
+            .is_some_and(|n| n.starts_with('.') && n.ends_with(".tmp"))
+}
+
+/// Opens a file or a folder to copy. One that another program has for a moment, or that's on
+/// its way out, is tried again. None when it's gone.
+fn patiently<T>(path: &Path, open: impl Fn(&Path) -> std::io::Result<T>) -> Result<Option<T>> {
+    let mut tries = 0;
+    loop {
+        match open(path) {
+            Ok(t) => return Ok(Some(t)),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) if tries == TRIES => return Err(Error::io(path.display(), e)),
+            Err(_) => std::thread::sleep(AGAIN),
+        }
+        tries += 1;
+    }
 }
 
 fn write_zip(vault: &Path, part: &Path) -> Result<()> {
@@ -175,10 +201,15 @@ fn write_zip(vault: &Path, part: &Path) -> Result<()> {
     let mut stack = vec![(vault.to_path_buf(), String::new())];
     let mut buf = vec![0u8; 64 * 1024];
     while let Some((dir, rel)) = stack.pop() {
-        let mut entries: Vec<_> = fs::read_dir(&dir)
-            .map_err(|e| Error::io(dir.display(), e))?
-            .flatten()
-            .collect();
+        // One that went away while the copy was made isn't part of the vault any more.
+        let list = match patiently(&dir, |d| fs::read_dir(d))? {
+            Some(l) => l,
+            None if rel.is_empty() => {
+                return Err(Error::NotFound(format!("{} isn't there.", dir.display())));
+            }
+            None => continue,
+        };
+        let mut entries: Vec<_> = list.flatten().collect();
         entries.sort_by_key(|e| e.file_name());
         for e in entries {
             let name = e.file_name().to_string_lossy().to_string();
@@ -201,7 +232,9 @@ fn write_zip(vault: &Path, part: &Path) -> Result<()> {
                 continue;
             }
             let path = e.path();
-            let mut src = fs::File::open(&path).map_err(|err| Error::io(path.display(), err))?;
+            let Some(mut src) = patiently(&path, |p| fs::File::open(p))? else {
+                continue;
+            };
             let size = src.metadata().map(|m| m.len()).unwrap_or(0);
             let opts = SimpleFileOptions::default()
                 .compression_method(CompressionMethod::Deflated)
@@ -290,6 +323,47 @@ mod tests {
             fs::read_to_string(vault.join("notes/Grocery ünï/list.md")).expect("still"),
             "milk"
         );
+    }
+
+    #[test]
+    fn a_copy_is_made_while_the_vault_is_written_to() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let root = place("busy");
+        let vault = root.join("v");
+        fs::create_dir_all(vault.join(".inline")).expect("vault");
+        fs::create_dir_all(vault.join("notes/going")).expect("notes");
+        fs::write(vault.join("a.md"), "a").expect("a");
+        fs::write(vault.join(".inline/write.pending"), "x").expect("pending");
+        fs::write(vault.join(".spellbook.toml.01ABC.tmp"), "x").expect("half");
+        fs::write(vault.join("mine.tmp"), "kept").expect("mine");
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                // A file and a folder that come and go.
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = fs::create_dir_all(vault.join("notes/going"));
+                    let _ = fs::write(vault.join("notes/going/b.md"), "b");
+                    let _ = fs::remove_dir_all(vault.join("notes/going"));
+                }
+            });
+            for n in 0..40 {
+                let made = make_copy(&vault, &root.join("copies"), 1_766_327_405 + n, 2);
+                let copy = match made {
+                    Ok(c) => c,
+                    Err(e) => {
+                        stop.store(true, Ordering::Relaxed);
+                        panic!("{e}");
+                    }
+                };
+                let has = names(&copy.path);
+                assert!(has.contains(&"a.md".into()) && has.contains(&"mine.tmp".into()));
+                assert!(
+                    !has.iter()
+                        .any(|n| n.contains("pending") || n.contains("01ABC"))
+                );
+            }
+            stop.store(true, Ordering::Relaxed);
+        });
     }
 
     #[test]

@@ -26,6 +26,7 @@ use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
     RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
+use windows::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy};
 use windows::Win32::System::Threading::{
     AttachThreadInput, CreateMutexW, GetCurrentThreadId, OpenProcess,
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
@@ -47,8 +48,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetPropW, SetWindowLongPtrW,
     SetWindowPlacement, SetWindowPos, ShowWindow, SystemParametersInfoW, WINDOWPLACEMENT, WM_CHAR,
-    WM_DEADCHAR, WM_DISPLAYCHANGE, WM_KEYDOWN, WM_KEYUP, WM_NCDESTROY, WM_SYSCHAR, WM_SYSDEADCHAR,
-    WM_SYSKEYDOWN, WM_SYSKEYUP, WPF_RESTORETOMAXIMIZED, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    WM_DEADCHAR, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_KEYDOWN, WM_KEYUP, WM_NCDESTROY,
+    WM_QUERYENDSESSION, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WPF_RESTORETOMAXIMIZED, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR, w};
 
@@ -590,6 +592,48 @@ pub fn watch_window(raw_hwnd: isize, main: Option<async_channel::Sender<AppEvent
     }
 }
 
+/// The window that listens, and what it does then.
+type SessionEnds = (isize, Box<dyn Fn(bool)>);
+
+thread_local! {
+    static SESSION_ENDS: RefCell<Option<SessionEnds>> = const { RefCell::new(None) };
+}
+
+/// What to do when Windows goes off or signs you out: once when it asks (false), and once when
+/// it's sure (true). It has to be done when it comes back, so it runs right there, on the
+/// window's own thread.
+pub fn on_session_end(raw_hwnd: isize, f: impl Fn(bool) + 'static) {
+    SESSION_ENDS.with(|s| *s.borrow_mut() = Some((raw_hwnd, Box::new(f))));
+}
+
+/// Whether this window is the one that listens for the end of the session.
+fn hears_the_end(hwnd: HWND) -> bool {
+    SESSION_ENDS.with(|s| {
+        s.try_borrow()
+            .is_ok_and(|s| s.as_ref().is_some_and(|(h, _)| *h == hwnd.0 as isize))
+    })
+}
+
+fn session_ends(hwnd: HWND, now: bool) {
+    // SAFETY: our own window; the reason is NUL-terminated and copied by Windows.
+    unsafe {
+        if now {
+            let _ = ShutdownBlockReasonCreate(hwnd, w!("Keeping what you were writing"));
+        }
+        // Never a panic into Windows: GPUI would be in the middle of something else.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            SESSION_ENDS.with(|s| {
+                if let Some((_, f)) = s.borrow().as_ref() {
+                    f(now);
+                }
+            });
+        }));
+        if now {
+            let _ = ShutdownBlockReasonDestroy(hwnd);
+        }
+    }
+}
+
 /// # Safety
 /// Called by Windows with the pointer [`watch_window`] left, which is never freed.
 unsafe extern "system" fn window_hook_proc(
@@ -607,6 +651,16 @@ unsafe extern "system" fn window_hook_proc(
         }
         if msg == WM_NCDESTROY {
             let _ = RemovePropW(hwnd, MAIN_MARK);
+        }
+        if matches!(msg, WM_QUERYENDSESSION | WM_ENDSESSION) && hears_the_end(hwnd) {
+            if msg == WM_QUERYENDSESSION {
+                session_ends(hwnd, false);
+                return LRESULT(1);
+            }
+            if wparam.0 != 0 {
+                session_ends(hwnd, true);
+            }
+            return LRESULT(0);
         }
         if let Some(tx) = &*(kept as *const Option<async_channel::Sender<AppEvent>>) {
             if msg == ask_show() {

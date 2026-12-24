@@ -154,8 +154,8 @@ impl RenderOnce for UnmadeStage {
                 .into_any_element(),
             Some(InStrip { shown: Some(p), .. }) => {
                 let (w, h) = fits(p.size, (across - 2.0 * MARGIN, high - 2.0 * MARGIN));
-                crate::pictures::show(p.path)
-                    .id("unmade-picture")
+                let picture = crate::pictures::show(p.path.clone());
+                crate::pictures::moving(picture, "unmade-picture", &p.path)
                     .w(theme::r(w))
                     .h(theme::r(h))
                     .rounded(theme::r_ctl())

@@ -13,9 +13,7 @@ use gpui::{
     WindowHandle, WindowKind, WindowOptions, div, point,
 };
 use gpui_component::input::{InputEvent, InputState};
-use inline_core::{
-    GhostChoices, GhostKind, GhostSlider, LINES, Vault, ghost_script, save_ghost_script,
-};
+use inline_core::{GhostChoices, GhostKind, GhostSlider, LINES, Vault};
 use inline_ui::plugin::{Plugin, PluginContext, PluginInfo, Top, background, contain, listener};
 
 use super::clipboard_view::VaultGeneration;
@@ -77,7 +75,8 @@ pub fn put_away(cx: &mut App) {
 
 pub struct GhostPlugin {
     vault: Option<Vault>,
-    data: PathBuf,
+    /// The vault as it was when the script was last read.
+    script_at: Option<u64>,
     file: PathBuf,
     choices: GhostChoices,
     /// The choices as they're written down.
@@ -123,17 +122,16 @@ impl Plugin for GhostPlugin {
         cx.set_global(Here(here));
         let file = ctx.cache.join("ghost.json");
         let choices = GhostChoices::read(&file);
-        let text = SharedString::from(ghost_script(&ctx.data));
         let mut this = Self {
             vault: Vault::open(&ctx.vault).ok(),
-            data: ctx.data,
             file,
             saved: choices.clone(),
             picture: None,
             trouble: None,
             script: None,
-            saved_text: text.clone(),
-            text,
+            saved_text: SharedString::default(),
+            text: SharedString::default(),
+            script_at: None,
             copied: Vec::new(),
             read_at: None,
             showing: false,
@@ -153,6 +151,7 @@ impl Plugin for GhostPlugin {
             choices,
         };
         this.look_at_picture();
+        this.read_script(cx);
         this
     }
 
@@ -185,6 +184,14 @@ impl Plugin for GhostPlugin {
     fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.rem = window.rem_size();
         self.read_copied(cx);
+        self.read_script(cx);
+        if let Some(input) = &self.script
+            && self.text == self.saved_text
+            && input.read(cx).value() != self.text
+        {
+            let now = self.text.clone();
+            input.update(cx, |input, cx| input.set_value(now, window, cx));
+        }
         if self.script.is_none() {
             let was = self.text.clone();
             let made = cx.new(|cx| {
@@ -393,10 +400,29 @@ impl GhostPlugin {
             self.saved = self.choices.clone();
         }
         if self.text != self.saved_text {
-            match save_ghost_script(&self.data, &self.text) {
+            let saved = match &self.vault {
+                Some(v) => v.save_ghost_script(&self.text).map_err(|e| e.to_string()),
+                None => Err("Inline couldn't open its folder, so your script isn't saved.".into()),
+            };
+            match saved {
                 Ok(()) => self.saved_text = self.text.clone(),
-                Err(e) => say(e.to_string(), None, cx),
+                Err(e) => say(e, None, cx),
             }
+        }
+    }
+
+    /// Reads the script again when something in the vault changed: another program may have
+    /// written it. What you typed and isn't saved yet stays.
+    fn read_script(&mut self, cx: &mut Context<Self>) {
+        let now = (cx.try_global::<VaultGeneration>().copied())
+            .unwrap_or_default()
+            .0;
+        if self.script_at.replace(now) == Some(now) || self.text != self.saved_text {
+            return;
+        }
+        if let Some(Ok(text)) = self.vault.as_ref().map(Vault::ghost_script) {
+            self.text = text.into();
+            self.saved_text = self.text.clone();
         }
     }
 
@@ -416,6 +442,7 @@ impl GhostPlugin {
             cx.notify();
             return;
         }
+        self.read_script(cx);
         if !self.has_something() {
             return;
         }

@@ -103,8 +103,11 @@ impl MainWindow {
             self.push_toast(format!("The recording wasn't saved: {e}"), None, None, cx);
         }
         crate::first_party::ghost::put_away(cx);
-        crate::player::stop_saving(cx);
         let mut waiting = !self.ready_to_leave(window, cx);
+        if let Err(e) = self.finish_boards(cx) {
+            self.push_toast(e, None, None, cx);
+            waiting = true;
+        }
         if !waiting && let Some(said) = self.not_kept(cx) {
             self.push_toast(said, None, None, cx);
             waiting = true;
@@ -118,6 +121,26 @@ impl MainWindow {
             );
         }
         !waiting && !memo_lost
+    }
+
+    /// Windows is about to go off or sign you out. Asked first (`now` is false), when something
+    /// can still call it off, then told: after that there's no more time.
+    pub fn session_ends(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_for_next_time(cx);
+        self.save_note_body(cx);
+        self.keep_changed_word(cx);
+        if self.edit_target.is_some() {
+            self.save_edit(window, cx);
+        }
+        let _ = self.finish_boards(cx);
+        if !now {
+            return;
+        }
+        self.keep_unsaved_word(cx);
+        let cache = self.vault.plugin_cache_dir(voice::ID);
+        let _ = voice::stop_now(&self.vault, &cache, cx);
+        let _ = crate::first_party::recorder::stop_now(cx);
+        crate::first_party::ghost::put_away(cx);
     }
 
     /// Where the window is and what's typed on Home, written to the settings file.
@@ -166,6 +189,17 @@ impl MainWindow {
         }
         if self.saved.has_unsaved_form(cx) {
             return Some("There's a form in Saved you haven't saved.".into());
+        }
+        if self.settings.held && !self.settings.home_draft.is_empty() {
+            return Some(
+                "What's typed on Home can't be kept: Inline couldn't open your settings.".into(),
+            );
+        }
+        if self.has_unsaved_word(cx) {
+            return Some("There's a new word in the Spellbook you haven't saved.".into());
+        }
+        if crate::player::is_saving(cx) {
+            return Some("Your new video isn't finished.".into());
         }
         if self.messages.has_unsent(cx) {
             return Some("There's a message you haven't sent.".into());

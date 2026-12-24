@@ -442,6 +442,7 @@ fn main() {
     }
 
     let settings_path = cli.settings.unwrap_or_else(AppSettings::default_path);
+    settings::use_file(&settings_path);
     let (mut settings, settings_problem) = AppSettings::load_reporting(&settings_path);
     cli.launch.settings_problem = settings_problem;
     settings::apply_themes(&settings, &settings::themes_dir(&settings_path));
@@ -766,6 +767,16 @@ fn main() {
             ),
             shown: std::cell::Cell::new(offscreen),
         };
+        let (ending, quick_ending) = (cx.to_async(), quick.clone());
+        if let Some(hwnd) = place.hwnd {
+            platform::on_session_end(hwnd, move |now| {
+                let mut cx = ending.clone();
+                let _ = cx.update(|cx| quick_ending.ready_to_quit(cx));
+                on_main(main_window, &mut cx, |m, window, cx| {
+                    m.session_ends(now, window, cx)
+                });
+            });
+        }
         let show_now = !cli.minimized && !cli.offscreen;
         cx.spawn(async move |cx| {
             if show_now {
@@ -891,6 +902,8 @@ fn main() {
                                 t.close();
                             }
                         });
+                        // Half a video is no use.
+                        let _ = cx.update(player::stop_saving);
                         clipboard_for_shutdown.shutdown();
                         if !cli.offscreen {
                             let _ = clipboard::cleanup_legacy_temp_previews(&std::env::temp_dir());

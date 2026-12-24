@@ -12,7 +12,7 @@ use crate::store::{Change, sha256_hex};
 use crate::util::one_line;
 use crate::{Error, Result, Vault};
 
-const FILE: &str = "plugins/accounts/data/accounts.toml";
+pub(crate) const FILE: &str = "plugins/accounts/data/accounts.toml";
 const TOP: &str =
     "# Your accounts, as Inline's Accounts page shows them. No passwords belong in here.\n\n";
 /// The most `inl start` says about them, in characters.
@@ -47,6 +47,12 @@ struct Book {
     account: Vec<MyAccount>,
     #[serde(flatten)]
     other: toml::Table,
+}
+
+/// The file's text as Inline writes it, for one put together by an undo (`lists.rs`).
+pub(crate) fn rewrite(text: &str) -> Option<String> {
+    let all: Book = toml::from_str(text).ok()?;
+    Some(format!("{TOP}{}", toml::to_string_pretty(&all).ok()?))
 }
 
 impl MyAccount {

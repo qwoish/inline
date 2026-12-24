@@ -28,6 +28,7 @@ mod knock;
 mod knowledge;
 mod lead;
 mod links;
+mod lists;
 mod manage;
 mod markup;
 mod media;
@@ -89,9 +90,7 @@ pub use declined::Declined;
 pub use error::{Error, Result};
 pub use frontmatter::Doc;
 pub use gallery::{Photo, PhotoKind};
-pub use ghost::{
-    FAINTEST, GhostChoices, GhostKind, GhostSlider, LEADING, LINES, ghost_script, save_ghost_script,
-};
+pub use ghost::{FAINTEST, GhostChoices, GhostKind, GhostSlider, LEADING, LINES};
 pub use gitconfig::GitEnv;
 pub use history::{HistoryEntry, HistoryKind, OwnChange};
 pub use knock::{

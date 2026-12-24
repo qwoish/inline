@@ -244,6 +244,15 @@ impl MainWindow {
         e
     }
 
+    /// Everything written on every open board, in its file.
+    pub(super) fn finish_boards(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        let open: Vec<_> = self.boards.open.values().map(|(e, _)| e.clone()).collect();
+        for b in open {
+            b.update(cx, |b, cx| b.finish(cx))?;
+        }
+        Ok(())
+    }
+
     /// Opens a board, and says whether it's there to open.
     pub(super) fn open_board(
         &mut self,
@@ -965,7 +974,9 @@ impl MainWindow {
         match &self.active_page {
             ActivePage::Gallery => {
                 let t = format!("profile:{}", self.page.profile_name);
-                self.settings.boards_for.contains(&t).then_some(t)
+                // A picture waiting to be added is on the page, and so is where to add the first.
+                let on_page = self.gallery.add_image.is_some() || !self.page.has_photos();
+                (!on_page && self.settings.boards_for.contains(&t)).then_some(t)
             }
             ActivePage::Project(n) if self.boards.project_board => Some(format!("project:{n}")),
             _ => None,
