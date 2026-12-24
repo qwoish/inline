@@ -34,17 +34,14 @@ fn first_use_builds_main_and_ui_from_seed() {
     let (tmp, v) = vault();
     assert_eq!(v.profile_names().unwrap(), ["main", "me", "ui"]);
     let ui = v.load("ui").unwrap();
-    let notes_app = ui
+    let much = ui
         .rules
         .iter()
-        .find(|r| r.text().contains("notes app"))
+        .find(|r| r.text().contains("Too much on screen"))
         .unwrap();
-    assert_eq!(notes_app.level(), Some(Level::Avoid));
-    assert_eq!(
-        notes_app.doc.get_str("user_said").as_deref(),
-        Some("too much like a notes app")
-    );
-    assert_eq!(notes_app.doc.get_str("screenshot"), None);
+    assert_eq!(much.level(), Some(Level::Avoid));
+    assert_eq!(much.doc.get_str("user_said"), None);
+    assert_eq!(much.doc.get_str("screenshot"), None);
     // Seeded rules are the user's own, so none waits for review.
     assert!(ui.rules.iter().all(|r| !r.is_proposed()));
     assert!(tmp.path().join(".inline/log.jsonl").is_file());
@@ -64,7 +61,7 @@ fn an_older_vault_gets_me_only_when_asked() {
     assert!(
         preview.files[0]
             .1
-            .contains("## My machines\n- One Windows 11 desktop.\n")
+            .contains("## How to talk to me\n- Plain words and short sentences.")
     );
     assert!(
         !tmp.path().join("profiles/me").exists(),
@@ -388,7 +385,7 @@ fn discard_drops_a_proposed_rule_and_its_screenshot_and_undo_restores_them() {
         .unwrap();
     let refs = tmp.path().join("profiles/ui/references");
     let count = |d: &Path| fs::read_dir(d).unwrap().count();
-    assert_eq!(count(&refs), 3); // the seeded mock, the screenshot .md and .png
+    assert_eq!(count(&refs), 2); // the screenshot .md and .png
 
     // A live rule can't be discarded or kept.
     let live = v.load("ui").unwrap().rules[0].id.clone();
@@ -398,12 +395,12 @@ fn discard_drops_a_proposed_rule_and_its_screenshot_and_undo_restores_them() {
     let r = v.discard(&saved.id).unwrap();
     assert_eq!(r.message, "Discarded.");
     assert!(!Path::new(&saved.path).exists());
-    assert_eq!(count(&refs), 1);
+    assert_eq!(count(&refs), 0);
     assert!(matches!(v.get(&saved.id), Err(Error::NotFound(_))));
 
     v.undo(Some(&saved.id)).unwrap();
     assert!(Path::new(&saved.path).exists());
-    assert_eq!(count(&refs), 3);
+    assert_eq!(count(&refs), 2);
     assert!(
         v.load("ui")
             .unwrap()
@@ -543,12 +540,12 @@ fn edit_profile_when_and_bullets_and_filtered_search() {
     assert!(how.lines().next().unwrap().contains("Always sketch first."));
 
     // Filtered search: in:ui is:dislike by:you
-    let hits = v.search_filtered("in:ui is:dislike pill").unwrap();
+    let hits = v.search_filtered("in:ui is:dislike button").unwrap();
     assert!(!hits.is_empty());
     assert!(
         hits.iter()
             .all(|h| h.profile == "ui" && h.section == "Dislikes")
     );
-    let by_hits = v.search_filtered("by:you notes").unwrap();
+    let by_hits = v.search_filtered("by:you screen").unwrap();
     assert!(!by_hits.is_empty());
 }

@@ -302,32 +302,35 @@ mod tests {
         assert_eq!(names, ["main", "ui", "me"]);
         let me = &ps[2];
         let headings: Vec<_> = me.sections.iter().map(|(h, _)| h.as_str()).collect();
-        assert_eq!(
-            headings,
-            ["How I work", "My machines", "My tools", "How to talk to me"]
-        );
+        assert_eq!(headings, ["How I work", "How to talk to me"]);
         assert!(me.rules.is_empty());
         let main = &ps[0];
         assert_eq!(main.when, "Every agent reads this first, every session.");
         let headings: Vec<_> = main.sections.iter().map(|(h, _)| h.as_str()).collect();
-        assert_eq!(headings, ["How to work", "Skills", "Ask first"]);
-        let (_, text, said) = &main.rules[0];
-        assert!(text.starts_with("Inflate plans"));
-        assert!(
-            said.as_deref()
-                .unwrap_or("")
-                .starts_with("this doesn't have to be")
+        assert_eq!(headings, ["How to work", "Ask first"]);
+        assert!(main.rules[0].1.starts_with("Inflate plans"));
+        // It's for anyone, so it quotes nobody and names nobody's folders.
+        let quoted = ps.iter().flat_map(|p| &p.rules).any(|r| r.2.is_some());
+        assert!(!quoted && !SEED.contains("Users\\"));
+    }
+
+    /// The parts a seed can have, in one of a test's own.
+    #[test]
+    fn quotes_and_references_are_read() {
+        let ps = parse(
+            "## UI\n\n**When:** Screens.\n\n### Dislikes\n- Layouts like a notes app. **You said** \"too much like a notes app\" \
+             *(screenshot: the first mock)*\n\n### References\n- Approved mock: https://example.com/mock (source in `mock/`)\n",
         );
-        let ui = &ps[1];
+        let ui = &ps[0];
         // The screenshot notes are dropped: there are no screenshots yet.
         assert!(ui.rules.iter().all(|(_, t, _)| !t.contains("screenshot")));
-        let notes_app = ui
+        let notes = ui
             .rules
             .iter()
             .find(|(_, t, _)| t.contains("notes app"))
             .unwrap();
-        assert_eq!(notes_app.2.as_deref(), Some("too much like a notes app"));
+        assert_eq!(notes.2.as_deref(), Some("too much like a notes app"));
         assert_eq!(ui.references.len(), 1);
-        assert_eq!(ui.references[0].0, "Approved Inline mock");
+        assert_eq!(ui.references[0].0, "Approved mock");
     }
 }

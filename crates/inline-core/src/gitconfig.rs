@@ -732,8 +732,8 @@ mod tests {
     #[test]
     fn globs_like_wildmatch() {
         assert!(glob("**/work/**", "C:/x/work/repo/.git"));
-        assert!(glob("C:/work/**", "C:/work/current/.git"));
-        assert!(!glob("C:/work/**", "C:/workX/current/.git"));
+        assert!(glob("C:/forge/**", "C:/forge/current/.git"));
+        assert!(!glob("C:/forge/**", "C:/forgeX/current/.git"));
         assert!(glob("**/.git", "C:/a/.git"));
         assert!(glob("feature/*", "feature/x"));
         assert!(!glob("feature/*", "feature/x/y"));

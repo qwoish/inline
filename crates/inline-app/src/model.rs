@@ -1130,19 +1130,12 @@ mod tests {
         let labels: Vec<&str> = ui_page.sections.iter().map(|s| s.label.as_str()).collect();
         assert_eq!(
             labels,
-            vec![
-                "How to work",
-                "Likes",
-                "Dislikes",
-                "Never",
-                "Ask me first",
-                "References",
-            ]
+            vec!["How to work", "Dislikes", "Never", "Ask me first",]
         );
         // Seeded rules read as part of setting Inline up; agent rules name the agent.
-        let seeded_dislike = &ui_page.sections[2].rows[0];
+        let seeded_dislike = &ui_page.sections[1].rows[0];
         assert_eq!(seeded_dislike.who, "From when you set Inline up.");
-        let agent_rule = ui_page.sections[2]
+        let agent_rule = ui_page.sections[1]
             .rows
             .iter()
             .find(|r| r.is_new)
