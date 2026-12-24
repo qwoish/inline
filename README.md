@@ -8,11 +8,10 @@ You tell Claude Code you hate tiny grey text. Tomorrow Codex does it again, beca
 what you've said in one place: your rules, the pictures you like, your projects. Every agent you connect reads it when a
 chat starts, in any tool.
 
-- **Made for Windows.** A native app that installs without admin rights and sits by the clock.
-- **Built with GPUI.** Written in Rust and drawn on your graphics card by [GPUI](https://www.gpui.rs), the framework behind
-  the Zed editor. There's no browser hiding inside.
-- **Yours.** Everything is plain files in a folder on your PC. No account, and nothing to pay.
-- **Quiet.** It never calls an AI model and never goes online by itself. Your agents come to it.
+- **Made for Windows.** A native app, written in Rust and drawn on your graphics card with [GPUI](https://www.gpui.rs), the
+  framework behind the Zed editor.
+- **Works with your agents.** Claude Code, Codex, Cursor, and any other tool that speaks MCP.
+- **Yours.** Everything is plain files in a folder on your PC, so you can open them, back them up or take them with you.
 
 [Download for Windows](../../releases/latest) · [The guide](docs/guide/README.md) · [Write a plugin](docs/guide/PLUGINS.md)
 
