@@ -15,5 +15,7 @@ This is the crate as published on crates.io (Apache-2.0), used through `[patch.c
 - `src/input/element.rs`: what was found stays marked while another window has the keys, the one it is at more strongly.
 - `src/input/search.rs`: `find`, `find_step` and `find_end`, so the app's own Ctrl+F bar can search a text; a text that
   isn't `searchable` lets Ctrl+F through to the app.
+- `src/history.rs`: something new forgets what was undone, and is a step of its own. Before, redo put an old change into
+  text that no longer fitted it.
 
 Moving to a newer gpui-component: take the new crate, check whether these are fixed there, and carry over what isn't.

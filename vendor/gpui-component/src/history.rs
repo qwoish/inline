@@ -31,6 +31,7 @@ pub struct History<I: HistoryItem> {
     group_interval: Option<Duration>,
     grouping: bool,
     unique: bool,
+    apart: bool,
 }
 
 impl<I> History<I>
@@ -48,6 +49,7 @@ where
             group_interval: None,
             grouping: false,
             unique: false,
+            apart: false,
         }
     }
 
@@ -83,7 +85,9 @@ where
     /// Increment the version number if the last change was made more than `GROUP_INTERVAL` milliseconds ago.
     fn inc_version(&mut self) -> usize {
         let t = Instant::now();
-        if !self.grouping && Some(self.last_changed_at.elapsed()) > self.group_interval {
+        // INLINE: what comes right after an undo or a redo is a step of its own.
+        let apart = std::mem::take(&mut self.apart);
+        if apart || !self.grouping && Some(self.last_changed_at.elapsed()) > self.group_interval {
             self.version += 1;
         }
 
@@ -99,6 +103,8 @@ where
     /// Push a new change to the history.
     pub fn push(&mut self, item: I) {
         let version = self.inc_version();
+        // INLINE: what was undone fits the text as it was before this change, not after it.
+        self.redos.clear();
 
         if self.undos.len() >= self.max_undos {
             self.undos.remove(0);
@@ -106,7 +112,6 @@ where
 
         if self.unique {
             self.undos.retain(|c| *c != item);
-            self.redos.retain(|c| *c != item);
         }
 
         let mut item = item;
@@ -132,6 +137,7 @@ where
 
     /// Undo the last change and return the changes that were undone.
     pub fn undo(&mut self) -> Option<Vec<I>> {
+        self.apart = true;
         if let Some(first_change) = self.undos.pop() {
             let mut changes = vec![first_change.clone()];
             // pick the next all changes with the same version
@@ -155,6 +161,7 @@ where
 
     /// Redo the last undone change and return the changes that were redone.
     pub fn redo(&mut self) -> Option<Vec<I>> {
+        self.apart = true;
         if let Some(first_change) = self.redos.pop() {
             let mut changes = vec![first_change.clone()];
             // pick the next all changes with the same version
@@ -227,19 +234,13 @@ mod tests {
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].tab_index, 2);
 
+        let changes = history.redo().unwrap();
+        assert_eq!(changes[0].tab_index, 2);
+        history.undo().unwrap();
+
+        // INLINE: something new forgets what was undone.
         history.push(5.into());
-
-        let changes = history.redo().unwrap();
-        assert_eq!(changes[0].tab_index, 2);
-
-        let changes = history.redo().unwrap();
-        assert_eq!(changes[0].tab_index, 1);
-
-        let changes = history.undo().unwrap();
-        assert_eq!(changes[0].tab_index, 1);
-
-        let changes = history.undo().unwrap();
-        assert_eq!(changes[0].tab_index, 2);
+        assert!(history.redo().is_none());
 
         let changes = history.undo().unwrap();
         assert_eq!(changes[0].tab_index, 5);
@@ -275,22 +276,16 @@ mod tests {
         assert_eq!(changes[0].tab_index, 1);
 
         assert_eq!(history.redos().len(), 1);
-        // Push duplicate, should be ignored
-        history.push(2.into());
-
-        assert_eq!(history.undos().len(), 2);
-        assert_eq!(history.redos().len(), 1);
-
         // Redo the last undone change
         let changes = history.redo().unwrap();
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].tab_index, 1);
 
-        // Push another item
+        // INLINE: something new forgets what was undone.
+        history.undo().unwrap();
         history.push(3.into());
-
-        // Check the version and undo stack
-        assert_eq!(history.version(), 7);
+        assert_eq!(history.redos().len(), 0);
+        history.push(1.into());
         assert_eq!(history.undos().len(), 4);
 
         // Undo all changes
@@ -301,5 +296,66 @@ mod tests {
         // Check the undo stack is empty and redo stack has all changes
         assert_eq!(history.undos().len(), 0);
         assert_eq!(history.redos().len(), 4);
+    }
+
+    /// INLINE: a text changed at random, with undo and redo in between, never comes out wrong.
+    #[test]
+    fn undo_and_redo_mixed_with_typing_keep_the_text_whole() {
+        #[derive(Clone, PartialEq)]
+        struct Edit(usize, String, String, usize);
+        impl HistoryItem for Edit {
+            fn version(&self) -> usize {
+                self.3
+            }
+            fn set_version(&mut self, version: usize) {
+                self.3 = version;
+            }
+        }
+        let mut n = 7u32;
+        let mut next = |below: usize| {
+            n = n.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (n >> 16) as usize % below
+        };
+        // Everything within a second is one step, as in a text field.
+        let mut history: History<Edit> = History::new().group_interval(Duration::from_secs(1));
+        let mut text = String::from("Try one light first, then maybe a rim.");
+        let mut states = vec![text.clone()];
+        let mut at = 0;
+        for round in 0..600 {
+            match next(4) {
+                0 => {
+                    if let Some(edits) = history.undo() {
+                        for e in edits {
+                            text.replace_range(e.0..e.0 + e.2.len(), &e.1);
+                        }
+                        at -= 1;
+                    }
+                }
+                1 => {
+                    if let Some(edits) = history.redo() {
+                        for e in edits {
+                            text.replace_range(e.0..e.0 + e.1.len(), &e.2);
+                        }
+                        at += 1;
+                    }
+                }
+                _ => {
+                    // A step of a few edits.
+                    history.apart = true;
+                    for _ in 0..1 + next(4) {
+                        let from = next(text.len() + 1);
+                        let to = from + next(text.len() - from + 1).min(5);
+                        let new = format!("{round}.");
+                        let old = text[from..to].to_string();
+                        text.replace_range(from..to, &new);
+                        history.push(Edit(from, old, new, 0));
+                    }
+                    states.truncate(at + 1);
+                    states.push(text.clone());
+                    at += 1;
+                }
+            }
+            assert_eq!(text, states[at], "round {round}");
+        }
     }
 }
