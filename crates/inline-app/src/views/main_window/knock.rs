@@ -20,7 +20,7 @@ use super::{ActivePage, MainWindow};
 use crate::components::agents::{AskRow, Click, PAGE_DOT, PastAgentRow, Room, Standing};
 use crate::components::figures::{Pose, figure};
 use crate::components::motion;
-use crate::components::{Button, ButtonKind, How, empty_state};
+use crate::components::{Button, ButtonKind, How};
 use crate::tabs::Address;
 use crate::theme::{self, TextStyled};
 
@@ -32,6 +32,16 @@ const ASK_CHARS: usize = 220;
 /// The figures move this often, and every so many of those Inline looks who left.
 const BEAT: Duration = Duration::from_millis(650);
 const LOOK_EVERY: usize = 9;
+
+/// "started 13:31", or nothing when Inline doesn't know: an agent that only waits in
+/// Knock's bar comes without a time.
+fn started(ms: u64) -> String {
+    if ms == 0 {
+        String::new()
+    } else {
+        format!("started {}", said_at(ms))
+    }
+}
 
 /// What an agent's figure does.
 fn pose_of(a: &AgentRow) -> Pose {
@@ -249,7 +259,7 @@ impl MainWindow {
                 tip: Some(format!("No name yet. It works in {}", h.folder).into()),
                 on_open: project.map(|p| {
                     click(cx, move |this, window, cx| {
-                        this.go(Address::Project(p.clone()), window, cx)
+                        this.go(Address::Project(p.clone(), false), window, cx)
                     })
                 }),
             }
@@ -839,6 +849,7 @@ impl MainWindow {
             }
         }
 
+        self.keep_knock_moving(window, cx);
         let foot = self.agent_box(&name, raised, window, cx);
         let head = self.agent_head(&name, &sub, row.as_ref(), window, cx);
         let column = |el: gpui::Div| {
@@ -1049,7 +1060,7 @@ impl MainWindow {
         name: &str,
         sub: &str,
         row: Option<&AgentRow>,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let pal = self.theme_mode.palette();
@@ -1191,7 +1202,11 @@ impl MainWindow {
     ) -> AnyElement {
         let pal = self.theme_mode.palette();
         let kind = row.map_or_else(|| inline_core::figure_for(name, &[]), |a| a.figure.clone());
-        let pose = row.map_or(Pose::Gone, pose_of);
+        // Its bubble would hang over the name, and the page says what it needs.
+        let pose = match row.map_or(Pose::Gone, pose_of) {
+            Pose::Asking => Pose::Working,
+            p => p,
+        };
         let drawn = figure(&kind, pose, self.beat(cx) % 2 == 1, PAGE_DOT, pal);
         // Only one with a name has a file to keep it in.
         if self.vault.agent_session(name).is_err() {

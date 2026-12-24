@@ -217,6 +217,10 @@ impl Vault {
         self.agent_session(&name).ok().map(|a| a.name)
     }
 
+    pub(crate) fn my_chats_project(&self) -> Option<String> {
+        self.my_chat(&self.all_here())?.project
+    }
+
     /// Puts the caller on the Knock page. Nothing happens for the user, or when Inline can't
     /// tell who calls. `name` is the one it took; `alone` says the tool runs one chat in a
     /// process, so an earlier chat in the same one is over.

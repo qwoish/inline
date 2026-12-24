@@ -4,6 +4,16 @@
 /// A version, and what's new in it.
 pub const WHATS_NEW: &[(&str, &[&str])] = &[
     (
+        "0.26.0",
+        &[
+            "Knock is a room now. Every agent that's here stands in it as a little animal: behind a laptop it's working, waving it needs you, asleep it waits for a message.",
+            "Agents show up by themselves when they start on this PC, also before they have a name, and leave when their chat is closed.",
+            "What agents need from you is one short list under the room, with a button for each.",
+            "Click the animal on an agent's page to give it another one.",
+            "After a long chat is shortened, an agent is told its own name again, so it goes on as the same one.",
+        ],
+    ),
+    (
         "0.25.0",
         &[
             "Inline has a new icon. Settings, Appearance has a dark one too.",

@@ -21,7 +21,7 @@ const IN_A_ROW: usize = 5;
 /// A dot of a figure in the room, on an agent's page, and in the list of earlier ones.
 const ROOM_DOT: f32 = 4.5;
 pub const PAGE_DOT: f32 = 3.0;
-const LIST_DOT: f32 = 1.5;
+const LIST_DOT: f32 = 2.0;
 
 /// One agent in the room.
 pub struct Standing {
@@ -108,6 +108,31 @@ fn room_width(window: &Window) -> f32 {
     (theme::layout_width(window) - 2.0 * theme::KNOCK_PAD_PX).min(theme::KNOCK_COLUMN_PX) - 12.0
 }
 
+/// Words over two lines at most, each within `wide` design px, with a … when there are more.
+/// GPUI cuts a centred last line at both ends instead.
+fn two_lines(text: &str, wide: f32, window: &Window) -> Vec<SharedString> {
+    let mut first = String::new();
+    let mut words = text.split_whitespace().peekable();
+    while let Some(w) = words.peek() {
+        let with = if first.is_empty() {
+            (*w).to_string()
+        } else {
+            format!("{first} {w}")
+        };
+        if !first.is_empty() && theme::text_width(&with, theme::SMALL, window) > wide {
+            break;
+        }
+        first = with;
+        words.next();
+    }
+    let rest = words.collect::<Vec<_>>().join(" ");
+    [first, rest]
+        .into_iter()
+        .filter(|l| !l.is_empty())
+        .map(|l| theme::cut_to(&l, theme::SMALL, wide, window).into())
+        .collect()
+}
+
 fn standing(
     a: Standing,
     at: usize,
@@ -164,8 +189,11 @@ fn standing(
                 .text_center()
                 .text_token(theme::SMALL)
                 .text_color(pal.ink)
-                .line_clamp(2)
-                .child(a.doing),
+                .children(
+                    two_lines(&a.doing, wide - 18.0, window)
+                        .into_iter()
+                        .map(|t| div().w_full().whitespace_nowrap().child(t)),
+                ),
         )
         .child(line(a.sub, pal.muted).text_token(theme::SMALL));
     el.when_some(a.tip, |el, t| {

@@ -208,7 +208,11 @@ impl Vault {
         }
         let word = name_word(word)?;
         let doing = doing_line(doing)?;
-        let project = self.match_project(self.cwd()).map(|m| m.project.name);
+        // It may have gone to another folder since its chat started.
+        let project = self
+            .match_project(self.cwd())
+            .map(|m| m.project.name)
+            .or_else(|| self.my_chats_project());
         let lock = self.write_lock()?;
         // Under the lock, so two agents starting at once get different numbers.
         let next = self
@@ -687,8 +691,9 @@ pub fn agents_overview(
         .cloned()
         .collect();
     // An animal for those that never got one, such as agents from before there were any.
+    // Those without a name don't count: they come and go, and nobody's animal should change
+    // with them.
     let mut taken: Vec<String> = working.iter().map(|r| r.figure.clone()).collect();
-    taken.extend(arrived.iter().map(|h| h.figure.clone()));
     for r in working.iter_mut().filter(|r| r.figure.is_empty()) {
         r.figure = crate::figure_for(&r.name, &taken);
         taken.push(r.figure.clone());

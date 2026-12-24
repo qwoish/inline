@@ -45,6 +45,7 @@ enum Ears {
     Round,
     Big,
     Curl,
+    Folded,
     None,
 }
 
@@ -174,7 +175,7 @@ fn look(kind: &str) -> Look {
             fur: 0xe0a3a8,
             dark: 0xc07f86,
             light: 0xf1c9cb,
-            ears: Ears::Cat,
+            ears: Ears::Folded,
             inner: 0xc07f86,
             bill: 0xcd878e,
             ..PLAIN
@@ -335,11 +336,18 @@ fn draw(kind: &str, pose: Pose, second: bool, night: bool) -> Sheet {
             s.fill(11, y - 2, 2, 2, p.fur);
             s.dot(13, y - 3, p.fur);
         }
-        Ears::None => {}
+        // Drawn after the head, which they hang over.
+        Ears::Folded | Ears::None => {}
     }
     // Its head.
     s.soft(5, y, 14, 10, p.fur);
     s.fill(6, y + 9, 12, 1, p.dark);
+    if p.ears == Ears::Folded {
+        for (x, tip) in [(4, 4), (15, 18)] {
+            s.fill(x, y - 1, 5, 2, p.dark);
+            s.fill(tip, y + 1, 2, 2, p.dark);
+        }
+    }
     if p.stripes {
         s.fill(9, y, 1, 2, p.dark);
         s.fill(11, y, 2, 3, p.dark);
