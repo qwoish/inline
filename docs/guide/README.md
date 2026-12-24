@@ -46,9 +46,10 @@ from anywhere, Knock, your library, and where your files are. Skip or Esc leaves
 
 A reference is a picture or a short clip that agents work from. They're on a profile's **References** tab.
 
-- **Add** them from **Add**, by pasting, or by dropping files on the profile. Pick **Reference** on the card. Drop many at once
-  and they come one after another.
-- **Clips:** a video of a minute or less (it needs ffmpeg on your PC). Agents read its frames with their times; you see it play.
+- **Add** them with **Add › Reference**, by pasting, or by dropping files on the profile. The card takes a few words if you like, and
+  **Liked** or **Disliked** makes it a rule about your taste instead. Pick many at once and they come one after another, or **Add all**.
+- **Clips:** a video of ten minutes or less (it needs ffmpeg on your PC). Agents read its frames with their times; you see it play. Of one over
+  100 MB, Inline keeps a smaller copy. Yours stays as it is.
 - **Say what it is.** Open a reference and write a few words. If you want, tap what you like about it, like **Shape** or **Light**. Agents are told
   your words count most. **Describe** takes you through every reference without words: Enter saves and shows the next one.
 - Agents get all of a profile's references: yours with words and the newest in full, the others by name.
@@ -66,6 +67,7 @@ the others. Bookmark it and it becomes a wide cover at the top of its group: fol
 
 - **Move** anything: hold it with the left button and drag. A heading takes what's under it along.
 - **Open one in a tab** by dragging it up onto the tabs. It lands between the two you hold it over.
+- **Keep a plugin there** by dragging its card from the Plugins page, or from Home, onto the sidebar. **Hide** takes it out again.
 - **Bookmark** a project, a profile or a plugin from its right-click menu. It goes to the top of its group and stays there
   when you fold the group.
 - **Fold** a group, or a profile with others inside it, with the arrow at its name.
@@ -266,6 +268,7 @@ places.
 | Your vault: profiles, notes, pictures, boards | `%USERPROFILE%\Inline` | `vault\` |
 | Copies of the vault | `%USERPROFILE%\Inline copies` | `vault copies\` |
 | Settings and themes | `%APPDATA%\Inline\settings.toml`, `%APPDATA%\Inline\themes` | `data\` |
+| What PC Inspector switched off, and how it was | `%APPDATA%\Inline\startup.json` | `data\` |
 | Cache, thumbnails and the crash log (safe to delete) | `%LOCALAPPDATA%\Inline` | `data\cache`, `data\thumbs` |
 | The programs | `%LOCALAPPDATA%\Programs\Inline` | beside the `portable` file |
 
@@ -285,6 +288,7 @@ folder aside, and unzip the copy in its place.
 
 **A copy every week**, in the same place in Settings, makes another one in a folder you pick, such as one on another drive. The
 newest four are kept, in a folder named *Inline weekly copies*. When the drive is out, it's made once it's back.
+After two weeks without one, Windows tells you.
 
 ## Set up someone else's Inline
 
