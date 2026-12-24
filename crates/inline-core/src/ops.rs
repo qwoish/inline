@@ -10,6 +10,7 @@ use serde::Serialize;
 
 use crate::frontmatter::Doc;
 use crate::links::{Holder, Target};
+use crate::render::PROFILES_PART;
 use crate::store::Change;
 use crate::util::{image_ext, mime_for_ext, new_id, now_rfc3339, one_line, slug, truncate};
 use crate::vault::{PROFILE_FILE, check_profile_name, default_title};
@@ -38,6 +39,20 @@ pub struct StartResult {
     /// Files that couldn't be read. Shown on stderr, never sent as guidance.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<String>,
+    /// The same in parts, for a place that takes only so much.
+    #[serde(skip)]
+    pub(crate) parts: StartParts,
+}
+
+/// What `start` is made of, for [`hook_text`] to choose from.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct StartParts {
+    /// This chat's own: its name, the project and what it keeps, letters and messages.
+    own: String,
+    /// Main and the linked profiles, by name.
+    profiles: Vec<(String, String)>,
+    /// ` --agent <name>`, for the commands it names.
+    flag: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -297,6 +312,7 @@ impl Vault {
             problems.extend(p.problems.iter().cloned());
             texts.push(self.render_with_saved(&p, Some(&shared_saved_pics))?);
         }
+        let guidance = texts.len();
         let mut account = None;
         if let Some(m) = &matched {
             let mut t = self.project_text(&m.project);
@@ -323,17 +339,29 @@ impl Vault {
         // An agent without a name for this session is asked to take one, after the project
         // and before letters, so what comes before keeps its bytes.
         let me = self.me();
-        if me != crate::YOU && self.agent_session(&me).is_err() {
-            texts.push(match self.my_chats_name() {
-                Some(name) => still_called(&name),
+        let nameless = me != crate::YOU && self.agent_session(&me).is_err();
+        let mut named = None;
+        if nameless {
+            named = self.my_chats_name();
+            texts.push(match &named {
+                Some(name) => still_called(name),
                 None => NAME_TEXT.to_string(),
             });
         }
+        // The name comes first where there's little room.
+        let mut own = texts[guidance..].to_vec();
+        own.rotate_right(usize::from(nameless));
+        // Letters and messages leave Main at least this much of it.
+        let own_used = |own: &[String]| {
+            let used = own.join("\n").chars().count();
+            used.max(crate::notes::START_CHARS - OWN_CHARS)
+        };
         // Letters come last, so Main, the project and its check keep their bytes.
         if !letters.is_empty() {
             // Letters never push start past what Claude Code takes from a start hook.
             let used = texts.join("\n").chars().count();
             texts.push(self.start_letters_text(&letters, used));
+            own.push(self.start_letters_text(&letters, own_used(&own)));
         }
         // Then messages for this agent, within what start may still hold.
         let messages = if self.me() == crate::YOU {
@@ -344,12 +372,31 @@ impl Vault {
         if !messages.is_empty() {
             let used = texts.join("\n").chars().count();
             texts.push(self.start_messages_text(&messages, used));
+            let short = self.start_messages_text(&messages, own_used(&own));
+            // Those it reads here aren't handed over again between its steps.
+            self.heard(
+                messages
+                    .iter()
+                    .filter(|m| texts.last().is_some_and(|t| t.contains(&m.id)))
+                    .filter(|m| short.contains(&m.id)),
+            );
+            own.push(short);
         }
         let mut items: Vec<String> = project.iter().cloned().collect();
         items.extend(letters.iter().map(|n| n.id.clone()));
         items.extend(messages.iter().map(|m| m.id.clone()));
         self.log_read("start", names.clone(), items, None);
+        let parts = StartParts {
+            own: own.join("\n"),
+            profiles: names
+                .iter()
+                .cloned()
+                .zip(texts.iter().take(guidance).cloned())
+                .collect(),
+            flag: crate::messages::agent_flag(named.as_deref().unwrap_or(self.agent())),
+        };
         Ok(StartResult {
+            parts,
             text: texts.join("\n"),
             profiles: names,
             knowledge,
@@ -376,6 +423,31 @@ impl Vault {
         let items = letters.into_iter().map(|n| n.id).collect();
         self.log_read("load", vec![p.name.clone()], items, None);
         Ok(text)
+    }
+
+    /// Only these `##` parts of a profile, by their headings: what a start text that had to
+    /// be short left out.
+    pub fn load_sections(&self, name: &str, sections: &[String]) -> Result<String> {
+        let text = self.load_profile(name)?;
+        let all = parts_of(&text);
+        let mut out = String::new();
+        for want in sections {
+            let want = want.trim().trim_start_matches('#').trim();
+            let Some((_, part)) = all.iter().find(|(h, _)| h.eq_ignore_ascii_case(want)) else {
+                let there: Vec<&str> = all
+                    .iter()
+                    .map(|(h, _)| *h)
+                    .filter(|h| !h.is_empty())
+                    .collect();
+                return Err(Error::NotFound(format!(
+                    "{name} has no part called {want}. It has: {}.",
+                    there.join(", ")
+                )));
+            };
+            out.push_str(part.trim_end());
+            out.push_str("\n\n");
+        }
+        Ok(format!("{}\n", out.trim_end()))
     }
 
     /// A reference's full text and image, a rule's or memory's details, or a shared
@@ -1678,21 +1750,136 @@ fn rule_details(rule: &Item) -> String {
     t.trim_end().to_string()
 }
 
-/// The text a Claude Code SessionStart hook prints: a short preface, then `start`.
-pub fn hook_text(start: &StartResult) -> String {
-    format!(
-        "Inline: the user's shared guidance, loaded at session start. Follow it. \
+/// The most a start hook prints. Claude Code takes 10,000 characters from a hook; of anything
+/// longer the agent sees the first 2,000 and a file's name.
+pub const HOOK_CHARS: usize = 9_800;
+/// About how much of that is for a chat's own part when not everything fits.
+const OWN_CHARS: usize = 4_000;
+/// Kept free for the line saying what isn't there.
+const REST_CHARS: usize = 600;
+/// Characters as Claude Code counts them.
+fn size(s: &str) -> usize {
+    s.chars().map(char::len_utf16).sum()
+}
+
+/// A rendered profile in its `##` parts, each by its heading. The first one, before any
+/// heading, has none.
+fn parts_of(text: &str) -> Vec<(&str, &str)> {
+    let mut starts = vec![0];
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        if at > 0 && (line.starts_with("## ") || line.starts_with("# ")) {
+            starts.push(at);
+        }
+        at += line.len();
+    }
+    starts
+        .iter()
+        .enumerate()
+        .map(|(i, &from)| {
+            let part = &text[from..starts.get(i + 1).copied().unwrap_or(text.len())];
+            let head = part.lines().next().unwrap_or("");
+            (head.strip_prefix("## ").unwrap_or("").trim(), part)
+        })
+        .collect()
+}
+
+/// `start` after `head`, in what a hook may print. When it doesn't all fit, the chat's own part
+/// comes first, then the parts of Main there's room for, and a last line says how to read the
+/// others.
+fn fitted(head: &str, start: &StartResult) -> String {
+    let whole = format!("{head}{}", start.text);
+    if size(&whole) <= HOOK_CHARS {
+        return whole;
+    }
+    let StartParts {
+        own,
+        profiles,
+        flag,
+    } = &start.parts;
+    let mut out = format!("{head}{own}");
+    let most = HOOK_CHARS - REST_CHARS;
+    if size(&out) > most {
+        const CUT: &str = "\n(Cut here: `inl start` has all of it.)\n";
+        let mut left = most - size(CUT);
+        out = out
+            .chars()
+            .take_while(|c| {
+                let fits = left >= c.len_utf16();
+                left = left.saturating_sub(c.len_utf16());
+                fits
+            })
+            .collect();
+        out.push_str(CUT);
+    }
+    let mut rest = Vec::new();
+    for (name, text) in profiles {
+        let parts = parts_of(text);
+        let mut left = most.saturating_sub(size(&out) + 1);
+        // The list of profiles first, then the others in their order.
+        let mut fits: Vec<bool> = vec![false; parts.len()];
+        let first = parts.iter().position(|(h, _)| *h == PROFILES_PART);
+        for i in first
+            .into_iter()
+            .chain((0..parts.len()).filter(|i| Some(*i) != first))
+        {
+            if size(parts[i].1) <= left {
+                left -= size(parts[i].1);
+                fits[i] = true;
+            }
+        }
+        // A profile that isn't Main is read whole or not at all.
+        let missing: Vec<&str> = parts
+            .iter()
+            .zip(&fits)
+            .filter(|(_, f)| !**f)
+            .map(|((h, _), _)| *h)
+            .collect();
+        if missing.is_empty() || (name == "main" && fits.first() == Some(&true)) {
+            out.push('\n');
+            for ((_, part), _) in parts.iter().zip(&fits).filter(|(_, f)| **f) {
+                out.push_str(part);
+            }
+        }
+        if missing.is_empty() {
+            continue;
+        }
+        let mut load = format!("`inl load{flag} {name}");
+        if name == "main" && fits.first() == Some(&true) {
+            for h in &missing {
+                load.push_str(&format!(" --section \"{h}\""));
+            }
+        }
+        load.push('`');
+        rest.push(load);
+    }
+    if !rest.is_empty() {
+        let mut last = format!(
+            "\n# Not shown here\nThis text may only be so long, and part of the guidance didn't fit. Read it now, before your next step: {}.\n",
+            rest.join(", then ")
+        );
+        if size(&out) + size(&last) > HOOK_CHARS {
+            last = format!(
+                "\n# Not shown here\nPart of the guidance didn't fit. Read it now, before your next step: `inl load{flag} main`.\n"
+            );
+        }
+        out.push_str(&last);
+    }
+    out
+}
+
+const HOOK_HEAD: &str = "Inline: the user's shared guidance, loaded at session start. Follow it. \
 Load a profile listed under Profiles with the inline MCP tool load_profile (or `inl load <name>`) \
-before work in that area. start has already run for this chat, so don't run it again.\n\n{}",
-        start.text
-    )
+before work in that area. start has already run for this chat, so don't run it again.\n\n";
+
+/// The text a Claude Code SessionStart hook prints: a short preface, then `start`, never more
+/// than [`HOOK_CHARS`].
+pub fn hook_text(start: &StartResult) -> String {
+    fitted(HOOK_HEAD, start)
 }
 
 /// The same after Claude Code compacted the chat: first what to read again.
 pub fn hook_text_compacted(start: &StartResult) -> String {
-    format!(
-        "{}{}",
-        crate::Knowledge::after_compaction(start.knowledge.as_ref()),
-        hook_text(start)
-    )
+    let again = crate::Knowledge::after_compaction(start.knowledge.as_ref());
+    fitted(&format!("{again}{HOOK_HEAD}"), start)
 }

@@ -20,7 +20,7 @@ use crate::frontmatter::Doc;
 use crate::notes::START_CHARS;
 use crate::store::Change;
 use crate::util::{atomic_write, count_word, new_id, now_rfc3339, one_line, slug, truncate};
-use crate::{Error, Result, Vault};
+use crate::{Error, Here, Result, Vault};
 
 pub const ACTIVITY_DIR: &str = "activity";
 pub const MESSAGES_DIR: &str = "activity/messages";
@@ -31,6 +31,8 @@ pub const PREVIEWS_DIR: &str = "activity/previews";
 pub const MESSAGE_CHARS: usize = 8_000;
 /// About how long one message may be in `start` text.
 const START_MESSAGE_CHARS: usize = 1_500;
+/// About how much an agent is handed at once between two of its steps; more comes after the next.
+const STEP_CHARS: usize = 6_000;
 /// A conversation everyone has answered is cleared this long after its last message.
 pub const KEEP_DAYS: u64 = 30;
 /// How often a waiting command says it's still there.
@@ -649,6 +651,18 @@ impl Vault {
         )?;
         drop(lock);
         let heard_now = to == YOU || heard_before || hears(&self.listening());
+        let between_steps = || {
+            self.here().iter().any(|h| {
+                h.hears
+                    && match to {
+                        ANYONE => {
+                            h.name.as_deref().is_none_or(|n| !same(n, from))
+                                && (project.is_none() || h.project.as_deref() == project)
+                        }
+                        to => same(h.name.as_deref().unwrap_or(&h.tool), to),
+                    }
+            })
+        };
         let whom = match to {
             YOU => "the user".to_string(),
             ANYONE => "any agent".to_string(),
@@ -658,6 +672,8 @@ impl Vault {
             format!("Sent to the user as {id}. Their answer comes back to `inl msg wait`.")
         } else if heard_now {
             format!("Sent to {whom} as {id}. It's listening now.")
+        } else if between_steps() {
+            format!("Sent to {whom} as {id}. It gets it after its next step.")
         } else {
             format!("Sent to {whom} as {id}. It shows at their next session start.")
         };
@@ -750,6 +766,90 @@ impl Vault {
         out
     }
 
+    /// Notes that the caller's chat has these messages now, so [`Vault::between_steps`]
+    /// doesn't hand them over again.
+    pub(crate) fn heard<'a>(&self, messages: impl Iterator<Item = &'a Message>) {
+        let mut new: Vec<String> = messages.map(|m| m.id.clone()).collect();
+        if new.is_empty() {
+            return;
+        }
+        let Some(mut h) = self.this_chat() else {
+            return;
+        };
+        new.retain(|id| !h.given.contains(id));
+        if !new.is_empty() {
+            h.given.extend(new);
+            // Handing one over twice is better than an error where an agent works.
+            let _ = self.write_here(&h);
+        }
+    }
+
+    /// What came for the caller's chat since it last looked, for a tool that asks after each
+    /// step an agent takes. Each message is handed over once, under the name the chat took.
+    /// Empty when there's nothing new, or while the agent's own wait runs: that one hands it
+    /// over.
+    pub fn between_steps(&self) -> String {
+        let Some(h) = self.this_chat() else {
+            return String::new();
+        };
+        if !h.hears {
+            let _ = self.write_here(&Here {
+                hears: true,
+                ..h.clone()
+            });
+        }
+        let name = h
+            .name
+            .as_deref()
+            .and_then(|n| self.agent_session(n).ok())
+            .map(|a| a.name);
+        let v = match &name {
+            Some(n) => self.clone().with_agent(n.clone()),
+            None => self.clone(),
+        };
+        let me = v.me();
+        let open = v.messages_for_me();
+        if open.iter().all(|m| h.given.contains(&m.id))
+            || v.listening().iter().any(|l| same(&l.agent, &me))
+        {
+            return String::new();
+        }
+        // Read again: a wait that just ended wrote down what it handed over before it left.
+        let Some(mut h) = self.this_chat() else {
+            return String::new();
+        };
+        let mut out = String::new();
+        let mut now = Vec::new();
+        for m in open.iter().filter(|m| !h.given.contains(&m.id)) {
+            let block = message_block(&v, m, v.agent(), false);
+            if !out.is_empty() && out.chars().count() + block.chars().count() > STEP_CHARS {
+                break;
+            }
+            out.push_str(&block);
+            out.push('\n');
+            now.push(m.id.clone());
+        }
+        if now.is_empty() {
+            return String::new();
+        }
+        // What's answered needs no remembering.
+        h.given.retain(|id| open.iter().any(|m| m.id == *id));
+        h.given.extend(now.iter().cloned());
+        // Without this written down the same words would come after every step.
+        if self.write_here(&h).is_err() {
+            return String::new();
+        }
+        self.log_read("message_between_steps", Vec::new(), now.clone(), None);
+        format!(
+            "{} arrived in Inline while you were working.\n\n{out}",
+            if now.len() == 1 {
+                "A message for you".to_string()
+            } else {
+                format!("{} messages for you", count_word(now.len()))
+            }
+        )
+    }
+
     /// Waits for what's for the caller and returns it, oldest first: at once when something
     /// unanswered is already there, else as soon as it arrives. `after` skips messages up to
     /// and including that id. An empty list means the wait ran out; `None` waits for good.
@@ -773,6 +873,7 @@ impl Vault {
         let found = pick(self);
         let deadline = timeout.map(|t| Instant::now() + t);
         if !found.is_empty() || timeout.is_some_and(|t| t.is_zero()) {
+            self.heard(found.iter());
             self.log_read("wait_message", Vec::new(), ids(&found), None);
             return Ok(found);
         }
@@ -807,6 +908,7 @@ impl Vault {
                 read_all = Instant::now();
                 let found = pick(self);
                 if !found.is_empty() {
+                    self.heard(found.iter());
                     self.log_read("wait_message", Vec::new(), ids(&found), None);
                     return Ok(found);
                 }
@@ -822,10 +924,7 @@ impl Vault {
     /// Messages for this agent at session start, after letters, within what start may hold.
     pub(crate) fn start_messages_text(&self, messages: &[Message], used: usize) -> String {
         let agent = self.agent();
-        let flag = match agent {
-            "" | "cli" | "mcp" => String::new(),
-            a => format!(" --agent {a}"),
-        };
+        let flag = agent_flag(agent);
         let room = START_CHARS.saturating_sub(used + 1);
         let mut out = String::from(
             "# Messages for you\nAnswer each one as it says, or with the MCP tool message (action reply or ack, and its id).\n",
@@ -946,6 +1045,14 @@ fn from_words(m: &Message) -> String {
     }
 }
 
+/// ` --agent <name>`, for the commands an agent is told to run.
+pub(crate) fn agent_flag(agent: &str) -> String {
+    match agent {
+        "" | "cli" | "mcp" => String::new(),
+        a => format!(" --agent {a}"),
+    }
+}
+
 /// How an agent answers: by `inl` with its name, or by the MCP tool.
 fn how(agent: &str, mcp: bool) -> (String, String, String) {
     if mcp {
@@ -955,10 +1062,7 @@ fn how(agent: &str, mcp: bool) -> (String, String, String) {
             "the message tool with action wait, after {id}".into(),
         );
     }
-    let flag = match agent {
-        "" | "cli" | "mcp" => String::new(),
-        a => format!(" --agent {a}"),
-    };
+    let flag = agent_flag(agent);
     (
         format!("`inl msg reply{flag} {{id}} \"…\"`"),
         format!("`inl msg ack{flag} {{id}}`"),
@@ -978,10 +1082,14 @@ fn message_block(vault: &Vault, m: &Message, agent: &str, mcp: bool) -> String {
         _ => "",
     };
     let text = if m.text.chars().count() > START_MESSAGE_CHARS {
+        let all = if mcp {
+            format!("the message tool with action show, id {},", m.id)
+        } else {
+            format!("`inl msg show{} {}`", agent_flag(agent), m.id)
+        };
         format!(
-            "{}\n(Cut: show {} has all of it.)",
-            truncate(&m.text, START_MESSAGE_CHARS),
-            m.id
+            "{}\n(Cut: {all} has all of it.)",
+            truncate(&m.text, START_MESSAGE_CHARS)
         )
     } else {
         m.text.clone()

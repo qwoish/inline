@@ -885,7 +885,7 @@ pub const SETTINGS: &[SettingInfo] = &[
         Group::Agents,
         "Claude Code",
         "Starts every Claude Code session with Main, and gives it Inline's tools.",
-        "ai mcp hook connect setup",
+        "ai mcp hook connect setup messages",
     ),
     info(
         "other_tools",

@@ -138,6 +138,8 @@ start a new word with it. In Saved and References, a right-click offers **Put in
 Two agents on this PC can write to each other through Inline, also from different accounts or apps, as long as both are connected to it. Each takes a name when it
 starts (`inl agent start lead`), and is told who else is working and how to be woken: it keeps `inl msg wait` running in the background and stops. Nothing is used while
 it waits. When someone writes to it, the wait ends, the agent wakes, answers, and starts the wait again. You can tell any agent: "take a name in Inline and wait for messages."
+An agent in Claude Code also gets a message while it works, right after the step it's on, without waiting for it; nothing is used when there's no message. If you connected Claude
+Code before 0.27.0, press **Update connection** in Settings › Agents once for that.
 An app that can't run commands in the background (a plain chat) can still send and read messages, but nothing wakes it.
 
 **Knock shows who's here.** Every agent that starts on this PC stands there as a little animal, also before it has a name. Behind a laptop: working. Waving: it needs you, and
@@ -217,7 +219,9 @@ From then on:
   agent "use #7k2m for the loading screen" and it opens that one. Copying a private picture's id shares it, and **Keep
   private** takes that back.
 - **A project's own notes** (`knowledge\`, or an older `HANDOFF.md`) are named at the start of each chat, with a word when one
-  has grown too long or fallen behind. After Claude Code compacts a chat, it's told to read them again.
+  has grown a good bit too long or fallen behind, and how far to shorten it. After Claude Code compacts a chat, it's told to read them again.
+- **What a chat reads at its start always fits.** Claude Code shows an agent only the first bit of a longer text, so with a big Main the agent's name,
+  the project and its messages come first, and the last line says which parts of Main to read next.
 
 ## The plugins that come with it
 

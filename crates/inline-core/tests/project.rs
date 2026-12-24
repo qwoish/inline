@@ -447,9 +447,13 @@ fn start_names_the_projects_knowledge_and_says_what_to_tidy() {
     write(&game.join(".git").join("logs").join("HEAD"), &log);
     let text = v.start().unwrap().text;
     assert!(
-        text.contains("- STATUS.md is about 7800 characters"),
+        text.contains("- STATUS.md is about 7800 characters")
+            && text.contains("Bring it down to about 5000 in one go"),
         "{text}"
     );
+    // A little over isn't worth a word.
+    write(&kept.join("STATUS.md"), &"Did a thing.\n".repeat(520));
+    assert!(!v.start().unwrap().text.contains("STATUS.md is about"));
     assert!(text.contains("- STATUS.md hasn't changed in the last 7 commits"));
     let _ = fs::remove_dir_all(game);
 }
@@ -594,4 +598,66 @@ fn a_picture_can_be_kept_for_a_project_from_anywhere() {
     for title in ["Copied", "Loose", "Of main"] {
         assert!(text.contains(title), "agents are told of {title}");
     }
+}
+
+#[test]
+fn what_a_start_hook_prints_always_fits() {
+    let w = World::new();
+    let game = somewhere_to_work("full-start");
+    write(&game.join("knowledge").join("STATUS.md"), "The lamp jumps.");
+    write(&game.join("knowledge").join("PURPOSE.md"), "A lamp.");
+    let v = w.vault().with_cwd(&game).with_agent("claude-code");
+    let short = v.start().unwrap();
+    assert!(inline_core::hook_text(&short).ends_with(&short.text));
+
+    // Main grows past what a hook may print.
+    for i in 0..60 {
+        for level in ["always", "never"] {
+            write(
+                &w.vault.join(format!("profiles/main/rules/{level}-{i}.md")),
+                &format!(
+                    "---\nid: 01JF3C000000000000000{}{i:04}\nlevel: {level}\nstatus: kept\n---\n{level} {i}: {}\n",
+                    if level == "never" { 0 } else { 1 },
+                    "a rule that takes its room ".repeat(4)
+                ),
+            );
+        }
+    }
+    w.vault()
+        .send_message("claude-code", None, "Look at the lamp.")
+        .unwrap();
+    let start = v.start().unwrap();
+    assert!(start.text.chars().count() > inline_core::HOOK_CHARS);
+    for text in [
+        inline_core::hook_text(&start),
+        inline_core::hook_text_compacted(&start),
+    ] {
+        let units = text.encode_utf16().count();
+        assert!(units <= inline_core::HOOK_CHARS, "{units}");
+        // The name, what the project keeps and the messages are in the first bit.
+        let main = text.find("# Main\n").expect("Main's first lines");
+        for early in ["Take a name", "STATUS.md`", "> Look at the lamp."] {
+            assert!(text.find(early).is_some_and(|at| at < main), "{early}");
+        }
+        assert!(text.contains("## Profiles (load with load_profile)"));
+        // The last line names what isn't there, and that command gives it.
+        let last = text.trim_end().lines().last().unwrap();
+        assert!(
+            last.contains("`inl load --agent claude-code main --section \"Never\""),
+            "{last}"
+        );
+        let missing: Vec<String> = last
+            .split("--section \"")
+            .skip(1)
+            .map(|s| s.split('"').next().unwrap().to_string())
+            .collect();
+        for m in &missing {
+            assert!(!text.contains(&format!("## {m}\n")), "{m}");
+        }
+        let rest = v.load_sections("main", &missing).unwrap();
+        assert!(rest.contains("never 59: "), "{rest}");
+    }
+    let odd = v.load_sections("main", &["Nothing".into()]).unwrap_err();
+    assert!(odd.to_string().contains("It has: "), "{odd}");
+    let _ = fs::remove_dir_all(game);
 }

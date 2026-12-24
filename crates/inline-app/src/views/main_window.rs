@@ -459,6 +459,7 @@ pub struct MainWindow {
     started_at: String,
     next_toast_id: u64,
     claude_connected: bool,
+    claude_older: bool,
     others_connected: Vec<setup::Tool>,
     claude_connecting: bool,
     claude_preview: Option<String>,
@@ -848,6 +849,7 @@ impl MainWindow {
             started_at: inline_core::new_change_id(),
             next_toast_id: 1,
             claude_connected,
+            claude_older: !claude_connected && claude_hook_there(),
             others_connected: Vec::new(),
             claude_connecting: false,
             claude_preview: None,
@@ -2325,6 +2327,7 @@ impl MainWindow {
             settings_path: self.settings_path.clone(),
             themes_dir: crate::settings::themes_dir(&self.settings_path),
             claude_connected: self.claude_connected,
+            claude_older: self.claude_older,
             others_connected: self.others_connected.clone(),
             claude_connecting: self.claude_connecting,
             claude_preview: self.claude_preview.clone(),
@@ -2474,6 +2477,7 @@ impl MainWindow {
 
     fn look_who_is_connected(&mut self) {
         self.claude_connected = check_claude_connected();
+        self.claude_older = !self.claude_connected && claude_hook_there();
         let home = inline_core::home();
         self.others_connected = [setup::Tool::Codex, setup::Tool::Cursor]
             .into_iter()
@@ -5194,6 +5198,11 @@ fn find_stable_inl_exe() -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Inline's hook is in Claude Code's settings, whatever else is or isn't.
+fn claude_hook_there() -> bool {
+    setup::claude_code_hook_exe(&ClaudePaths::default_paths()).is_some()
 }
 
 fn check_claude_connected() -> bool {

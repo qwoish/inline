@@ -779,3 +779,91 @@ fn an_agent_that_waits_for_a_message_shows_as_waiting() {
     w.user().send_message("LEAD-1", None, "Go on.").unwrap();
     assert_eq!(wait.join().unwrap().unwrap().len(), 1);
 }
+
+#[test]
+fn a_message_reaches_an_agent_between_its_steps_once() {
+    use inline_core::Caller;
+    let w = World::new();
+    let chat = |tool: &str| {
+        w.agent(tool)
+            .with_caller(Caller::of_process(Some("chat-a"), std::process::id()))
+    };
+    // A chat that never checked in hears nothing, and nothing goes wrong.
+    assert_eq!(chat("claude-code").between_steps(), "");
+    chat("claude-code").check_in(None, true).unwrap();
+    let a = chat("claude-code").start_agent("fix", "Fixing").unwrap();
+    // Nobody asks after its steps yet: the sender hears the old words.
+    let sent = w.user().send_message(&a.name, None, "One.").unwrap();
+    assert!(
+        sent.message.contains("next session start"),
+        "{}",
+        sent.message
+    );
+
+    // The hook runs under the tool's name, and finds the one the chat took.
+    let got = chat("claude-code").between_steps();
+    assert!(got.starts_with("A message for you arrived"), "{got}");
+    assert!(got.contains("> One."), "{got}");
+    assert!(got.contains(&format!("inl msg reply --agent FIX-1 {}", sent.id)));
+    // Once is enough, also while it isn't answered.
+    assert_eq!(chat("claude-code").between_steps(), "");
+
+    // The next sender hears that it arrives soon.
+    let two = w.user().send_message("fix-1", None, "Two.").unwrap();
+    assert!(
+        two.message.contains("after its next step"),
+        "{}",
+        two.message
+    );
+    // Its own wait, or a new start, hands it over just as well.
+    let waited = chat(&a.name)
+        .wait_messages(Some(Duration::ZERO), None)
+        .unwrap();
+    assert_eq!(waited.len(), 2);
+    assert_eq!(chat("claude-code").between_steps(), "");
+    w.user().send_message("fix-1", None, "Three.").unwrap();
+    assert!(chat(&a.name).start().unwrap().text.contains("> Three."));
+    assert_eq!(chat("claude-code").between_steps(), "");
+
+    // Another agent's message isn't its business.
+    w.user().send_message("LOOK-1", None, "Not you.").unwrap();
+    assert_eq!(chat("claude-code").between_steps(), "");
+    // Many long ones come in parts, none lost.
+    let long = "A long message about the arch. ".repeat(60);
+    let ids: Vec<String> = (0..7)
+        .map(|_| w.user().send_message("fix-1", None, &long).unwrap().id)
+        .collect();
+    let mut all = String::new();
+    for _ in 0..7 {
+        let part = chat("claude-code").between_steps();
+        assert!(part.chars().count() < 8_000);
+        all.push_str(&part);
+    }
+    for id in &ids {
+        assert_eq!(all.matches(&format!("({id})")).count(), 1);
+        assert!(all.contains(&format!("`inl msg show --agent FIX-1 {id}` has all of it")));
+    }
+    assert_eq!(chat("claude-code").between_steps(), "");
+}
+
+#[test]
+fn a_running_wait_hands_the_message_over_itself() {
+    use inline_core::Caller;
+    let w = World::new();
+    let me = std::process::id();
+    let v = w
+        .agent("claude-code")
+        .with_caller(Caller::of_process(Some("chat-a"), me));
+    v.check_in(None, true).unwrap();
+    let a = v.start_agent("fix", "Fixing").unwrap();
+    w.user().send_message(&a.name, None, "Hello.").unwrap();
+    let file = w.vault.join(format!("activity/listening/fix-1-{me}.json"));
+    write(
+        &file,
+        &format!(r#"{{"agent":"FIX-1","since":"2026-12-20T10:00:00Z","pid":{me}}}"#),
+    );
+    assert_eq!(v.between_steps(), "");
+    // That wait was stopped before it could: the message still arrives.
+    fs::remove_file(&file).unwrap();
+    assert!(v.between_steps().contains("> Hello."));
+}

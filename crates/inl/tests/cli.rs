@@ -1171,3 +1171,62 @@ fn agents_inl() -> Command {
         .env_remove("INLINE_AGENT");
     c
 }
+
+#[test]
+fn the_step_hook_hands_over_a_message_and_never_stands_in_the_way() {
+    use std::io::Write;
+    let tmp = tempfile::tempdir().unwrap();
+    let vault = tmp.path().join("vault");
+    let hook = |args: &[&str], input: &str| {
+        let mut child = user_inl()
+            .arg("--vault")
+            .arg(&vault)
+            .args(args)
+            .args(["--hook", "--agent", "claude-code"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(0));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let input = |more: &str| {
+        serde_json::json!({
+            "session_id": "chat-a",
+            "cwd": tmp.path(),
+            "hook_event_name": "PostToolBatch",
+            // A tool can answer a lot.
+            "tool_calls": [{"tool_name": "Read", "tool_response": "x".repeat(2_000_000)}],
+        })
+        .to_string()
+        .replacen('{', &format!("{{{more}"), 1)
+    };
+    let step = |input: &str| hook(&["msg", "new"], input);
+    hook(&["start"], &input(r#""source":"startup","#));
+    assert_eq!(step(&input("")), "");
+    assert!(
+        inl(
+            &vault,
+            &["msg", "send", "--to", "claude-code", "Say \"hi\"."]
+        )
+        .status
+        .success()
+    );
+    // A helper it started isn't the one to read it, and what can't be read changes nothing.
+    assert_eq!(step(&input(r#""agent_id":"helper","#)), "");
+    assert_eq!(step("not json"), "");
+    let got: serde_json::Value = serde_json::from_str(&step(&input(""))).unwrap();
+    let got = &got["hookSpecificOutput"];
+    assert_eq!(got["hookEventName"], "PostToolBatch");
+    let text = got["additionalContext"].as_str().unwrap();
+    assert!(text.contains("> Say \"hi\"."), "{text}");
+    assert_eq!(step(&input("")), "");
+}

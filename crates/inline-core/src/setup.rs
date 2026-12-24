@@ -401,24 +401,54 @@ pub fn is_cargo_target_path(path: &Path) -> bool {
     false
 }
 
-/// Main in context at every session start, `inl mcp` registered at user scope,
+/// The event Claude Code runs a hook for after each of an agent's steps.
+const STEP_EVENT: &str = "PostToolBatch";
+
+/// Inline's hooks in Claude Code: the event, what `inl` is called with, and what it does.
+const OUR_HOOKS: [(&str, &[&str], &str); 2] = [
+    (
+        "SessionStart",
+        &["start", "--hook", "--agent", "claude-code"],
+        "puts Main into every new Claude Code session",
+    ),
+    (
+        STEP_EVENT,
+        &["msg", "new", "--hook", "--agent", "claude-code"],
+        "hands an agent new messages while it works",
+    ),
+];
+
+/// Whether this `inl` has the command the step hook calls. An older one would end with an
+/// error after every step, and Claude Code stops an agent for that. One that can't be run at
+/// all does no harm.
+fn knows_steps(exe: &Path) -> bool {
+    let beside_us = std::env::current_exe()
+        .ok()
+        .is_some_and(|me| me.parent().is_some() && me.parent() == exe.parent());
+    if beside_us || !exe.is_file() {
+        return true;
+    }
+    let mut c = std::process::Command::new(exe);
+    c.args(["msg", "new", "--help"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    crate::util::no_window(&mut c)
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Main in context at every session start, new messages after an agent's steps, `inl mcp`
+/// registered at user scope,
 /// and the temporary copy of Main removed from the global CLAUDE.md.
 pub fn claude_code(paths: &ClaudePaths, exe: &Path, register_mcp: bool) -> Result<Plan> {
     let mut plan = Plan::default();
     let exe_s = exe.to_string_lossy().into_owned();
 
-    // 1. The SessionStart hook in ~/.claude/settings.json.
+    // 1. The hooks in ~/.claude/settings.json.
     let settings_path = paths.dir.join("settings.json");
     let old = read_opt(&settings_path)?;
     let mut settings = read_json(&settings_path, old.as_deref())?;
-    let ours = json!({
-        "hooks": [{
-            "type": "command",
-            "command": exe_s,
-            "args": ["start", "--hook", "--agent", "claude-code"],
-            "timeout": 10
-        }]
-    });
     let root = settings
         .as_object_mut()
         .ok_or_else(|| Error::Invalid("settings.json isn't a JSON object".into()))?;
@@ -426,25 +456,42 @@ pub fn claude_code(paths: &ClaudePaths, exe: &Path, register_mcp: bool) -> Resul
     let hooks = hooks
         .as_object_mut()
         .ok_or_else(|| Error::Invalid("settings.json \"hooks\" isn't an object".into()))?;
-    let list = hooks.entry("SessionStart").or_insert_with(|| json!([]));
-    let list = list
-        .as_array_mut()
-        .ok_or_else(|| Error::Invalid("settings.json \"SessionStart\" isn't a list".into()))?;
-    let already = list.contains(&ours);
-    if !already {
+    let mut added = Vec::new();
+    for (event, args, does) in OUR_HOOKS {
+        let ours = json!({
+            "hooks": [{
+                "type": "command",
+                "command": exe_s,
+                "args": args,
+                "timeout": 10
+            }]
+        });
+        let there = hooks
+            .get(event)
+            .and_then(Value::as_array)
+            .is_some_and(|l| l.contains(&ours));
+        if there || (event == STEP_EVENT && !knows_steps(exe)) {
+            continue;
+        }
+        let list = hooks.entry(event).or_insert_with(|| json!([]));
+        let list = list
+            .as_array_mut()
+            .ok_or_else(|| Error::Invalid(format!("settings.json \"{event}\" isn't a list")))?;
         list.retain(|g| {
             !g.get("hooks")
                 .and_then(Value::as_array)
                 .is_some_and(|hs| hs.iter().any(is_our_hook))
         });
         list.push(ours);
+        added.push(format!("a {event} hook that {does}"));
+    }
+    if !added.is_empty() {
         let new = json_text(&settings, old.as_deref())?;
         plan.steps.push(Step::File {
             path: settings_path,
             old,
             new,
-            why: "Add a SessionStart hook that puts Main into every new Claude Code session."
-                .into(),
+            why: format!("Add {}.", added.join(", and ")),
         });
     }
 
@@ -808,7 +855,7 @@ fn json_server_remove(path: &Path, name: &str) -> Result<Option<Step>> {
     }))
 }
 
-/// Takes Inline out of Claude Code: its hook at every start, and its MCP server.
+/// Takes Inline out of Claude Code: its hooks, and its MCP server.
 pub fn claude_code_remove(paths: &ClaudePaths) -> Result<Plan> {
     let mut plan = Plan::default();
     let path = paths.dir.join("settings.json");
@@ -816,22 +863,27 @@ pub fn claude_code_remove(paths: &ClaudePaths) -> Result<Plan> {
     let mut settings = read_json(&path, old.as_deref())?;
     let mut any = false;
     if let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) {
-        if let Some(list) = hooks.get_mut("SessionStart").and_then(Value::as_array_mut) {
+        for (event, ..) in OUR_HOOKS {
+            let Some(list) = hooks.get_mut(event).and_then(Value::as_array_mut) else {
+                continue;
+            };
+            let mut here = false;
             for group in list.iter_mut() {
                 if let Some(hs) = group.get_mut("hooks").and_then(Value::as_array_mut) {
                     let before = hs.len();
                     hs.retain(|h| !is_our_hook(h));
-                    any |= hs.len() != before;
+                    here |= hs.len() != before;
                 }
             }
-            if any {
+            if here {
+                any = true;
                 list.retain(|g| {
                     g.get("hooks")
                         .and_then(Value::as_array)
                         .is_none_or(|h| !h.is_empty())
                 });
                 if list.is_empty() {
-                    hooks.shift_remove("SessionStart");
+                    hooks.shift_remove(event);
                 }
             }
         }
@@ -844,7 +896,7 @@ pub fn claude_code_remove(paths: &ClaudePaths) -> Result<Plan> {
             new: json_text(&settings, old.as_deref())?,
             path,
             old,
-            why: "Take out the hook that puts Main into every new Claude Code session.".into(),
+            why: "Take out Inline's hooks: Main in every new Claude Code session, and new messages while an agent works.".into(),
         });
     }
     let there = read_opt(&paths.json)?
@@ -1045,7 +1097,11 @@ mod tests {
         );
         // Keys stay in their order: the new hook goes after the existing ones.
         let keys: Vec<_> = v["hooks"].as_object().unwrap().keys().cloned().collect();
-        assert_eq!(keys, ["Stop", "SessionStart"]);
+        assert_eq!(keys, ["Stop", "SessionStart", "PostToolBatch"]);
+        assert_eq!(
+            v["hooks"]["PostToolBatch"][0]["hooks"][0]["args"],
+            json!(["msg", "new", "--hook", "--agent", "claude-code"])
+        );
         assert_eq!(fs::read_to_string(dir.join("CLAUDE.md")).unwrap(), "");
         let backups = fs::read_dir(&dir)
             .unwrap()
@@ -1066,6 +1122,49 @@ mod tests {
         let v: Value =
             serde_json::from_str(&fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
         assert_eq!(v["hooks"]["SessionStart"].as_array().unwrap().len(), 1);
+        assert_eq!(v["hooks"]["PostToolBatch"].as_array().unwrap().len(), 1);
+
+        // Connected by a version that only had the first hook: the other one is added.
+        let mut older = v.clone();
+        older["hooks"]
+            .as_object_mut()
+            .unwrap()
+            .shift_remove("PostToolBatch");
+        fs::write(dir.join("settings.json"), older.to_string()).unwrap();
+        let plan = claude_code(&paths, Path::new(r"D:\inl.exe"), false).unwrap();
+        assert_eq!(plan.steps.len(), 1);
+        assert!(!plan.describe().contains("SessionStart hook"));
+        plan.apply().unwrap();
+        assert!(
+            claude_code(&paths, Path::new(r"D:\inl.exe"), false)
+                .unwrap()
+                .is_empty()
+        );
+
+        // Taken out, both go and what was there before stays.
+        claude_code_remove(&paths).unwrap().apply().unwrap();
+        let v: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
+        let keys: Vec<_> = v["hooks"].as_object().unwrap().keys().cloned().collect();
+        assert_eq!(keys, ["Stop"]);
+    }
+
+    #[test]
+    fn an_older_inl_gets_no_step_hook() {
+        // Any program that doesn't know the command stands in for one.
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = ClaudePaths {
+            dir: tmp.path().join(".claude"),
+            json: tmp.path().join(".claude.json"),
+        };
+        let old = if cfg!(windows) {
+            PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\where.exe")
+        } else {
+            PathBuf::from("/bin/false")
+        };
+        claude_code(&paths, &old, false).unwrap().apply().unwrap();
+        let text = fs::read_to_string(paths.dir.join("settings.json")).unwrap();
+        assert!(text.contains("SessionStart") && !text.contains("PostToolBatch"));
     }
 
     #[test]

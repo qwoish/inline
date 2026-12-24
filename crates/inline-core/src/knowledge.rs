@@ -9,8 +9,8 @@ use std::time::UNIX_EPOCH;
 use crate::gitconfig::Repo;
 use crate::util::absolute;
 
-/// The files of a `knowledge` folder: how long each may get, in characters, and what to do
-/// with one that's longer. The first two are read at the start of a chat.
+/// The files of a `knowledge` folder: how long each is meant to be, in characters, and what to
+/// do with one that's a good bit longer. The first two are read at the start of a chat.
 const FILES: [(&str, u64, &str); 4] = [
     (
         "PURPOSE.md",
@@ -98,12 +98,13 @@ impl Knowledge {
         let Ok(meta) = fs::metadata(dir.join(name)) else {
             return false;
         };
-        if meta.len() > most {
+        // A little over is fine: a file asked for again a day after it was cut is a nuisance.
+        if meta.len() > most + most / 6 {
             self.tidy.push(format!(
-                "{name} is about {} characters; {} is plenty. {}.",
+                "{name} is about {} characters. {}. Bring it down to about {} in one go, so it has room to grow.",
                 meta.len(),
-                most,
-                capital(how)
+                capital(how),
+                (most - most / 6) / 100 * 100
             ));
         }
         let changed = meta

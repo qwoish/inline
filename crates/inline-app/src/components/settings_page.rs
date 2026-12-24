@@ -152,6 +152,8 @@ pub struct SettingsViewData {
     pub settings_path: PathBuf,
     pub themes_dir: PathBuf,
     pub claude_connected: bool,
+    /// Connected by an older version, which had less to offer.
+    pub claude_older: bool,
     /// Codex and Cursor, when Inline is in them.
     pub others_connected: Vec<inline_core::setup::Tool>,
     pub claude_connecting: bool,
@@ -953,7 +955,13 @@ impl RenderOnce for SettingsPage {
                             )
                             .into_any_element()
                     } else {
-                        Button::new("set-claude-connect", "Connect…", pal)
+                        let label = if d.claude_older {
+                            sentence = "Connected by an older version. Update it, and agents also get new messages while they work.".into();
+                            "Update connection…"
+                        } else {
+                            "Connect…"
+                        };
+                        Button::new("set-claude-connect", label, pal)
                             .on_click_opt(preview_h.take())
                             .into_any_element()
                     }

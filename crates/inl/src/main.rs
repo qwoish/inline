@@ -48,7 +48,12 @@ enum Cmd {
         folder: Option<PathBuf>,
     },
     /// A profile, rendered as agents receive it.
-    Load { profile: String },
+    Load {
+        profile: String,
+        /// Only this part of it, by its heading. Can be given more than once.
+        #[arg(long)]
+        section: Vec<String>,
+    },
     /// Search rules, references and memory.
     Search {
         query: String,
@@ -265,6 +270,13 @@ enum MsgCmd {
         /// Skip messages up to and including this id: the ones you already have.
         #[arg(long)]
         after: Option<String>,
+    },
+    /// What arrived since this chat last looked, each message once. For a tool that can run a
+    /// command after an agent's steps.
+    New {
+        /// Format for a Claude Code PostToolBatch hook (reads the hook's JSON on stdin).
+        #[arg(long)]
+        hook: bool,
     },
 }
 
@@ -891,17 +903,34 @@ fn warn(problems: &[String]) {
     }
 }
 
-/// What a Claude Code hook sends on stdin.
+/// What a Claude Code hook sends on stdin. The rest of it, such as everything a tool answered,
+/// is skipped.
+#[derive(serde::Deserialize)]
 struct HookInput {
     cwd: PathBuf,
-    /// The chat was just compacted.
-    compacted: bool,
-    chat: Option<String>,
+    /// Why a session starts: `compact` right after the chat was compacted.
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    session_id: Option<String>,
+    /// Set when a helper the agent started is the one working.
+    #[serde(default)]
+    agent_id: Option<String>,
 }
 
-/// What a Claude Code hook sends on stdin, if anything. Waits briefly so a
-/// stdin that never closes can't hang the session start.
-fn hook_input() -> Option<HookInput> {
+impl HookInput {
+    fn compacted(&self) -> bool {
+        self.source.as_deref() == Some("compact")
+    }
+
+    fn chat(&self) -> Option<String> {
+        self.session_id.clone().filter(|s| !s.trim().is_empty())
+    }
+}
+
+/// What a Claude Code hook sends on stdin, if anything. Waits only so long, so a
+/// stdin that never closes can't hold an agent up.
+fn hook_input(wait: Duration) -> Option<HookInput> {
     if std::io::stdin().is_terminal() {
         return None;
     }
@@ -911,20 +940,7 @@ fn hook_input() -> Option<HookInput> {
         let _ = std::io::stdin().read_to_string(&mut s);
         let _ = tx.send(s);
     });
-    let input = rx.recv_timeout(Duration::from_millis(300)).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&input).ok()?;
-    let cwd = v.get("cwd")?.as_str().map(PathBuf::from)?;
-    let compacted = v.get("source").and_then(|s| s.as_str()) == Some("compact");
-    let chat = v
-        .get("session_id")
-        .and_then(|s| s.as_str())
-        .filter(|s| !s.trim().is_empty())
-        .map(str::to_string);
-    Some(HookInput {
-        cwd,
-        compacted,
-        chat,
-    })
+    serde_json::from_str(&rx.recv_timeout(wait).ok()?).ok()
 }
 
 fn exe() -> Result<PathBuf, Error> {
@@ -1008,11 +1024,15 @@ fn run(cli: Cli) -> Result<i32, Error> {
     match cli.cmd {
         Cmd::Start { hook, folder } => {
             let mut v = open()?;
-            let input = if hook { hook_input() } else { None };
-            let compacted = input.as_ref().is_some_and(|i| i.compacted);
+            let input = if hook {
+                hook_input(Duration::from_millis(300))
+            } else {
+                None
+            };
+            let compacted = input.as_ref().is_some_and(HookInput::compacted);
             let mut caller = inline_core::Caller::of_this_process();
             if let Some(i) = input {
-                caller.chat = i.chat.or(caller.chat);
+                caller.chat = i.chat().or(caller.chat);
                 v = v.with_cwd(i.cwd);
             }
             if let Some(f) = folder {
@@ -1038,8 +1058,13 @@ fn run(cli: Cli) -> Result<i32, Error> {
                 );
             }
         }
-        Cmd::Load { profile } => {
-            let text = open()?.load_profile(&profile)?;
+        Cmd::Load { profile, section } => {
+            let v = open()?;
+            let text = if section.is_empty() {
+                v.load_profile(&profile)?
+            } else {
+                v.load_sections(&profile, &section)?
+            };
             if json {
                 print_json(&serde_json::json!({"profile": profile, "text": text}))?;
             } else {
@@ -1575,6 +1600,15 @@ fn run(cli: Cli) -> Result<i32, Error> {
         },
         Cmd::Note { cmd } => return note(open()?, cmd, json),
         Cmd::Board { cmd } => return board(open()?, cmd, json),
+        Cmd::Msg {
+            cmd: MsgCmd::New { hook: true },
+        } => {
+            // Whatever goes wrong here, the agent's work goes on: nothing is said, and the exit
+            // code stays 0, as any other could stop it.
+            if let Ok(v) = open() {
+                between_steps_hook(v);
+            }
+        }
         Cmd::Msg { cmd } => return msg(open()?, cmd, json),
         Cmd::Agent { cmd } => return agent_cmd(open()?, cmd, json),
         Cmd::Preview {
@@ -1861,6 +1895,7 @@ fn agent_cmd(v: Vault, cmd: AgentCmd, json: bool) -> Result<i32, Error> {
 }
 
 fn msg(v: Vault, cmd: MsgCmd, json: bool) -> Result<i32, Error> {
+    let v = v.with_caller(inline_core::Caller::of_this_process());
     let line = |m: &inline_core::Message| {
         let to = if m.to == inline_core::ANYONE {
             "anyone".to_string()
@@ -1964,8 +1999,33 @@ fn msg(v: Vault, cmd: MsgCmd, json: bool) -> Result<i32, Error> {
             }
             return Ok(if found.is_empty() { 7 } else { 0 });
         }
+        MsgCmd::New { .. } => print!("{}", v.between_steps()),
     }
     Ok(0)
+}
+
+/// Hands an agent what arrived while it was working, after a step it took. Prints nothing at
+/// all when there's nothing new.
+fn between_steps_hook(v: Vault) {
+    let Some(input) = hook_input(Duration::from_secs(5)) else {
+        return;
+    };
+    // A helper an agent started works on its own: messages are for the one that leads the chat.
+    if input.agent_id.is_some() {
+        return;
+    }
+    let mut caller = inline_core::Caller::of_this_process();
+    caller.chat = input.chat().or(caller.chat);
+    let text = v.with_cwd(input.cwd).with_caller(caller).between_steps();
+    if !text.is_empty() {
+        println!(
+            "{}",
+            serde_json::json!({"hookSpecificOutput": {
+                "hookEventName": "PostToolBatch",
+                "additionalContext": text,
+            }})
+        );
+    }
 }
 
 fn board(v: Vault, cmd: BoardCmd, json: bool) -> Result<i32, Error> {

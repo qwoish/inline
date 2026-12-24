@@ -13,6 +13,9 @@ pub const WHATS_NEW: &[(&str, &[&str])] = &[
             "Disconnect, in Settings, Agents, takes Inline out of Claude Code, Codex or Cursor again.",
             "Inline starts on a new Windows without anything else installed, and on the N editions.",
             "Updates are near the top of About, and older versions fold away.",
+            "A message reaches a Claude Code agent while it works, right after the step it's on. Connected before? Press Update connection in Settings, Agents.",
+            "What an agent reads at its start always fits now: its name, the project and its messages come first, and what's left out is named with how to read it.",
+            "The reminder to shorten a project's STATUS comes later, and says how far to go.",
         ],
     ),
     (

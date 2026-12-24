@@ -106,6 +106,12 @@ pub struct Here {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub figure: String,
+    /// Its tool looks for messages after each of its steps, so one written now reaches it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hears: bool,
+    /// Messages it was handed and hasn't answered yet, so none comes twice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub given: Vec<String>,
 }
 
 impl Here {
@@ -211,6 +217,16 @@ impl Vault {
             .map(|h| (*h).clone())
     }
 
+    /// The caller's chat, read from its own file when its tool says which one it is.
+    pub(crate) fn this_chat(&self) -> Option<Here> {
+        let by_id = self.caller().chat.as_ref().and_then(|chat| {
+            let h: Here =
+                serde_json::from_slice(&fs::read(self.here_file(&slug(chat))).ok()?).ok()?;
+            (h.chat.as_ref() == Some(chat)).then_some(h)
+        });
+        by_id.or_else(|| self.my_chat(&self.all_here()))
+    }
+
     /// The name this chat took, when it's still working under it.
     pub fn my_chats_name(&self) -> Option<String> {
         let name = self.my_chat(&self.all_here())?.name?;
@@ -285,6 +301,8 @@ impl Vault {
                     process: caller.process,
                     name: named.map(|a| a.name),
                     figure,
+                    hears: false,
+                    given: Vec::new(),
                 }
             }
         };
@@ -292,7 +310,7 @@ impl Vault {
         Ok(Some(h))
     }
 
-    fn write_here(&self, h: &Here) -> Result<()> {
+    pub(crate) fn write_here(&self, h: &Here) -> Result<()> {
         let bytes = serde_json::to_vec(h)
             .map_err(|e| crate::Error::Invalid(format!("can't write who's here: {e}")))?;
         atomic_write(&self.here_file(&h.key), &bytes)

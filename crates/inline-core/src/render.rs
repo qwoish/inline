@@ -11,6 +11,8 @@ pub const LIST_CAP: usize = 12;
 /// References beyond `LIST_CAP` are listed by name, so none is out of sight; past this many
 /// search has the rest.
 const NAMED_CAP: usize = 60;
+/// The heading over the list of profiles in Main.
+pub(crate) const PROFILES_PART: &str = "Profiles (load with load_profile)";
 
 impl Vault {
     /// Renders a profile as agents receive it.
@@ -164,7 +166,7 @@ impl Vault {
                 format!("- {child}: {when}")
             });
         }
-        push_lines(&mut out, "Profiles (load with load_profile)", &links);
+        push_lines(&mut out, PROFILES_PART, &links);
         if profile.name == "main" {
             push_lines(
                 &mut out,

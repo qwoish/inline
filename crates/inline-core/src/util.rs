@@ -121,7 +121,6 @@ pub(crate) fn days_between(from: &str, to: &str) -> Option<i64> {
     Some(day_number(to)? - day_number(from)?)
 }
 
-/// A short file-name slug: lowercase words joined by `-`, at most 48 characters.
 /// Runs a console program without a window of its own. The desktop app has no console, so
 /// without this every program it starts (ffmpeg, cargo, claude) would flash one.
 pub fn no_window(cmd: &mut std::process::Command) -> &mut std::process::Command {
@@ -133,6 +132,7 @@ pub fn no_window(cmd: &mut std::process::Command) -> &mut std::process::Command 
     cmd
 }
 
+/// A short file-name slug: lowercase words joined by `-`, at most 48 characters.
 pub fn slug(text: &str) -> String {
     let mut out = String::new();
     for word in text
