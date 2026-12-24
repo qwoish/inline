@@ -1639,7 +1639,61 @@ pub fn room_on_display(raw_hwnd: Option<isize>) -> (f32, f32) {
 /// Runs one of Windows' own tools as administrator and waits for it. Windows asks you first;
 /// `false` when you said no. It can wait as long as you do, so call it in the background.
 pub fn run_as_admin(program: &str, told: &str) -> Result<bool, String> {
+    // SAFETY: only reads what our own process may do.
+    if unsafe { windows::Win32::UI::Shell::IsUserAnAdmin() }.as_bool() {
+        return run_as_we_are(program, told);
+    }
+    // Two questions from Windows at once is one too many.
+    static ASKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ASKING.lock();
+    ask_and_run(program, told)
+}
+
+/// Inline may do everything already, as on a PC with Windows' questions off, so the tool is
+/// started plainly. Going through the shell all the same could hang for a quarter of a minute.
+fn run_as_we_are(program: &str, told: &str) -> Result<bool, String> {
+    use std::os::windows::process::CommandExt;
+    const LONGEST: std::time::Duration = std::time::Duration::from_secs(10);
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let failed = |e: std::io::Error| format!("Windows couldn't do that: {e}");
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+    let mut child = std::process::Command::new(format!("{root}\\System32\\{program}"))
+        .raw_arg(told)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(failed)?;
+    let since = std::time::Instant::now();
+    loop {
+        match child.try_wait().map_err(failed)? {
+            Some(code) if code.success() => return Ok(true),
+            Some(_) => return Err("Windows didn't change it.".into()),
+            None if since.elapsed() > LONGEST => {
+                let _ = child.kill();
+                return Err("Windows took too long, so it's as it was.".into());
+            }
+            None => std::thread::sleep(std::time::Duration::from_millis(10)),
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_tool_says_whether_it_worked() {
+    let at = std::time::Instant::now();
+    assert_eq!(run_as_we_are("reg.exe", "query HKCU\\Software"), Ok(true));
+    assert!(run_as_we_are("reg.exe", "query \"HKCU\\Software\\Not there\"").is_err());
+    assert!(run_as_we_are("no-such-tool.exe", "").is_err());
+    assert!(at.elapsed().as_secs() < 10);
+}
+
+fn ask_and_run(program: &str, told: &str) -> Result<bool, String> {
     use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED};
+    use windows::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+    };
     use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
     use windows::Win32::UI::Shell::SEE_MASK_NOCLOSEPROCESS;
     use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
@@ -1649,16 +1703,23 @@ pub fn run_as_admin(program: &str, told: &str) -> Result<bool, String> {
     let told = windows::core::HSTRING::from(told);
     let mut info = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI,
+        // This thread has no message loop, so the shell has to finish before it returns.
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
         lpVerb: windows::core::w!("runas"),
         lpFile: PCWSTR(file.as_ptr()),
         lpParameters: PCWSTR(told.as_ptr()),
         nShow: SW_HIDE.0,
         ..Default::default()
     };
-    // SAFETY: The strings outlive the call. The handle Windows gives is ours and closed here.
+    // SAFETY: COM is set up for this thread, as the shell asks, and taken down after. The strings
+    // outlive the call. The handle Windows gives is ours and closed here.
     unsafe {
-        if let Err(e) = ShellExecuteExW(&mut info) {
+        let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let ran = ShellExecuteExW(&mut info);
+        if com.is_ok() {
+            CoUninitialize();
+        }
+        if let Err(e) = ran {
             if e.code() == ERROR_CANCELLED.to_hresult() {
                 return Ok(false);
             }

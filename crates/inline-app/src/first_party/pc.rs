@@ -82,8 +82,13 @@ enum By {
 type News = (Vec<StartItem>, Vec<StartItem>);
 
 fn read(cache: &Path) -> (Startup, StartMemory, News) {
+    // Windows is asked first, so a switch never waits for that.
+    let places = StartPlaces::default();
+    let before = StartMemory::read(&memory_file(cache)).unwrap_or_default();
+    let all = places.read(&before);
     let (mut out, kept) = remember(&memory_file(cache), |m| {
-        let all = StartPlaces::default().read(m);
+        // Something was switched meanwhile.
+        let all = if *m == before { all } else { places.read(m) };
         let news = m.look(&all.items);
         (all, m.clone(), news)
     });
@@ -102,7 +107,7 @@ enum Went {
     No,
 }
 
-/// Switches one and makes sure it did.
+/// Switches one and makes sure it did. Only that one is asked about after, not the whole list.
 fn switch(cache: &Path, item: &StartItem, on: bool) -> Result<Went, String> {
     let places = StartPlaces::default();
     // One that can't be written down could be off for good.
@@ -112,26 +117,17 @@ fn switch(cache: &Path, item: &StartItem, on: bool) -> Result<Went, String> {
     {
         return Ok(Went::No);
     }
-    let (now, kept) = remember(&memory_file(cache), |m| {
-        let was = m.clone();
-        m.switched(item, on);
-        let there = places.read(m).items.into_iter().find(|i| i.id == item.id);
-        let done = there.is_none_or(|i| i.on == on);
-        if !done {
-            *m = was;
-        }
-        done
-    });
-    match now {
-        true => kept.map(|()| Went::Changed).map_err(|e| {
-            format!(
-                "{} is {} now, but Inline couldn't write that down: {e}",
-                item.name,
-                if on { "on" } else { "off" }
-            )
-        }),
-        false => Err(format!("Windows didn't change {}.", item.name)),
+    if places.is_on(item).is_some_and(|now| now != on) {
+        return Err(format!("Windows didn't change {}.", item.name));
     }
+    let (_, kept) = remember(&memory_file(cache), |m| m.switched(item, on));
+    kept.map(|()| Went::Changed).map_err(|e| {
+        format!(
+            "{} is {} now, but Inline couldn't write that down: {e}",
+            item.name,
+            if on { "on" } else { "off" }
+        )
+    })
 }
 
 pub struct PcPlugin {
@@ -147,8 +143,10 @@ pub struct PcPlugin {
     /// It was opened to fill the room beside the list, so it goes when there's none.
     by_itself: bool,
     rows: Rc<Vec<StartItem>>,
-    /// The one being switched, and which way.
-    switching: Option<(String, bool)>,
+    /// The ones being switched, and which way. One that takes long doesn't hold up the others.
+    switching: Vec<(String, bool)>,
+    /// How many were switched, so a list read before that isn't shown after it.
+    flips: usize,
     /// What you switched, for Ctrl+Z and Ctrl+Shift+Z: its id and how it was.
     undo: Vec<(String, bool)>,
     redo: Vec<(String, bool)>,
@@ -186,7 +184,8 @@ impl Plugin for PcPlugin {
             open: None,
             by_itself: false,
             rows: Rc::default(),
-            switching: None,
+            switching: Vec::new(),
+            flips: 0,
             undo: Vec::new(),
             redo: Vec::new(),
             menu: false,
@@ -354,21 +353,28 @@ impl Plugin for PcPlugin {
                 cx.notify();
                 true
             }
-            "ctrl-z" | "ctrl-shift-z" if self.switching.is_some() => true,
             "ctrl-z" | "ctrl-shift-z" => {
                 let by = match key {
                     "ctrl-z" => By::Undo,
                     _ => By::Redo,
                 };
                 // What's gone from this PC since can't be switched.
-                while let Some((id, on)) = self.steps(by).last().cloned() {
-                    if self.items().iter().any(|i| i.id == id) {
+                let here: Vec<String> = self.items().iter().map(|i| i.id.clone()).collect();
+                self.steps(by).retain(|(id, _)| here.contains(id));
+                // One that's on its way back already isn't the next.
+                let busy: Vec<String> = self.switching.iter().map(|(id, _)| id.clone()).collect();
+                let next = self
+                    .steps(by)
+                    .iter()
+                    .rev()
+                    .find(|(id, _)| !busy.contains(id));
+                match next.cloned() {
+                    Some((id, on)) => {
                         self.switch(&id, on, by, cx);
-                        return true;
+                        true
                     }
-                    self.steps(by).pop();
+                    None => !busy.is_empty(),
                 }
-                false
             }
             _ => false,
         }
@@ -397,19 +403,18 @@ impl PcPlugin {
     /// Writes down that one was switched, so it can go back. Only once it has been: after a No
     /// to Windows' question the next Ctrl+Z tries it again.
     fn switched(&mut self, id: String, was: bool, by: By) {
+        if by == By::You {
+            self.redo.clear();
+        } else {
+            // Not always the last: a slow one can be done after a later one.
+            let steps = self.steps(by);
+            if let Some(at) = steps.iter().rposition(|(i, _)| *i == id) {
+                steps.remove(at);
+            }
+        }
         match by {
-            By::You => {
-                self.undo.push((id, was));
-                self.redo.clear();
-            }
-            By::Undo => {
-                self.undo.pop();
-                self.redo.push((id, was));
-            }
-            By::Redo => {
-                self.redo.pop();
-                self.undo.push((id, was));
-            }
+            By::Undo => self.redo.push((id, was)),
+            _ => self.undo.push((id, was)),
         }
     }
 
@@ -471,12 +476,16 @@ impl PcPlugin {
         if std::mem::replace(&mut self.reading, true) {
             return;
         }
-        let cache = self.cache.clone();
+        let (cache, flips) = (self.cache.clone(), self.flips);
         background(
             cx,
             move || read(&cache),
-            |this, (all, memory, _), cx| {
+            move |this, (all, memory, _), cx| {
                 this.reading = false;
+                if this.flips != flips && this.all.is_some() {
+                    // It may not know what was switched since: the next one does.
+                    return;
+                }
                 this.read_at = Some(Instant::now());
                 this.all = Some(all);
                 this.memory = memory;
@@ -559,7 +568,7 @@ impl PcPlugin {
             return;
         };
         // A test run changes nothing on the PC it runs on.
-        if self.switching.is_some() || !allowed(cx).screen {
+        if self.switching.iter().any(|(i, _)| i == id) || !allowed(cx).screen {
             return;
         }
         if item.from_store() {
@@ -568,7 +577,8 @@ impl PcPlugin {
             }
             return;
         }
-        self.switching = Some((id.to_string(), on));
+        self.switching.push((id.to_string(), on));
+        self.flips += 1;
         cx.notify();
         let cache = self.cache.clone();
         let was = item.on;
@@ -576,14 +586,21 @@ impl PcPlugin {
             let item = item.clone();
             move || {
                 let went = switch(&cache, &item, on);
-                (went, read(&cache))
+                (went, StartMemory::read(&memory_file(&cache)))
             }
         };
-        background(cx, work, move |this, (went, (all, memory, _)), cx| {
-            this.switching = None;
-            this.read_at = Some(Instant::now());
-            this.all = Some(all);
-            this.memory = memory;
+        background(cx, work, move |this, (went, memory), cx| {
+            this.switching.retain(|(i, _)| *i != item.id);
+            this.flips += 1;
+            if let Ok(m) = memory {
+                this.memory = m;
+            }
+            if matches!(went, Ok(Went::Changed))
+                && let Some(all) = &mut this.all
+                && let Some(i) = all.items.iter_mut().find(|i| i.id == item.id)
+            {
+                i.on = on;
+            }
             this.lay_out();
             let words = match went {
                 Ok(Went::Changed) => {

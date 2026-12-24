@@ -669,6 +669,16 @@ impl StartPlaces {
         g.out
     }
 
+    /// Whether this one starts now, asked of Windows for it alone. None when it isn't there.
+    pub fn is_on(&self, item: &StartItem) -> Option<bool> {
+        match &item.kept {
+            Kept::Marked { machine, key, name } => Some(sys::marked_on(*machine, key, name)),
+            Kept::Task(path) => sys::task_on(path),
+            Kept::Service { name, .. } => sys::service_start(name).map(|s| s == 2),
+            Kept::Store => Some(item.on),
+        }
+    }
+
     fn read_folders(&self, g: &mut Gather) {
         const AT: &str = "Microsoft\\Windows\\Start Menu\\Programs\\Startup";
         for (machine, var) in [(false, "APPDATA"), (true, "ProgramData")] {
@@ -1151,6 +1161,27 @@ pub(crate) mod sys {
             .unwrap_or_default()
     }
 
+    /// One task, by its path: whether it's on.
+    pub fn task_on(path: &str) -> Option<bool> {
+        let o = system("schtasks.exe")
+            .args(["/query", "/xml", "/tn", path])
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        let xml = console_text(o.stdout);
+        let settings = super::inside(&xml, "Settings")?;
+        Some(super::inside(settings, "Enabled") != Some("false"))
+    }
+
+    /// How a service starts: 2 with the PC, 3 when it's asked for.
+    pub fn service_start(name: &str) -> Option<u32> {
+        Key::open(
+            true,
+            &format!("SYSTEM\\CurrentControlSet\\Services\\{name}"),
+        )?
+        .number("Start")
+    }
+
     /// What a Windows tool wrote. An accent comes in the console's own old alphabet, and a
     /// task's name has to be exact to switch it.
     fn console_text(bytes: Vec<u8>) -> String {
@@ -1226,6 +1257,12 @@ pub(crate) mod sys {
     }
     pub fn tasks_xml() -> String {
         String::new()
+    }
+    pub fn task_on(_: &str) -> Option<bool> {
+        None
+    }
+    pub fn service_start(_: &str) -> Option<u32> {
+        None
     }
     pub fn change_task(_: &str, _: bool) -> bool {
         false
@@ -1382,6 +1419,41 @@ mod tests {
 
     /// In a key of its own, never in the real list.
     #[cfg(windows)]
+    /// What each one says alone is what the whole list says. Only reads.
+    #[test]
+    #[ignore = "reads this PC"]
+    fn one_alone_says_the_same() {
+        let places = StartPlaces::default();
+        let all = places.read(&StartMemory::default()).items;
+        for i in &all {
+            let t = std::time::Instant::now();
+            let now = places.is_on(i);
+            println!("{} {now:?} {:?}", i.id, t.elapsed());
+            // Of two with one name, a task can't be asked for by it.
+            assert_eq!(now, Some(i.on), "{}", i.id);
+        }
+        assert!(!all.is_empty());
+    }
+
+    /// How long this PC takes, by part. Only reads.
+    #[test]
+    #[ignore = "reads this PC"]
+    fn how_long_a_look_takes() {
+        for _ in 0..3 {
+            let t = std::time::Instant::now();
+            let xml = sys::tasks_xml();
+            println!("tasks {:?} ({} KB)", t.elapsed(), xml.len() / 1024);
+            let t = std::time::Instant::now();
+            println!("services {} {:?}", sys::services().len(), t.elapsed());
+            let t = std::time::Instant::now();
+            let n = StartPlaces::default()
+                .read(&StartMemory::default())
+                .items
+                .len();
+            println!("all of it, {n}: {:?}", t.elapsed());
+        }
+    }
+
     #[test]
     fn an_app_is_switched_off_and_on_as_task_manager_does() {
         let own = format!("Software\\InlineAuditTest\\startup-{}", std::process::id());

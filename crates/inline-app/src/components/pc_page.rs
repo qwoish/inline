@@ -82,8 +82,8 @@ pub struct StartPage {
     /// What's said in place of rows, when there are none.
     pub none: &'static str,
     pub open: Option<StartItem>,
-    /// The one being switched, and which way.
-    pub switching: Option<(String, bool)>,
+    /// The ones being switched, and which way.
+    pub switching: Vec<(String, bool)>,
     pub list: UniformListScrollHandle,
     pub sheet: ScrollHandle,
     pub shelf_at: Anchor,
@@ -94,7 +94,7 @@ pub struct StartPage {
 /// Its line under the name: who made it and how it starts, or what's wrong with it.
 fn under(i: &StartItem) -> String {
     if i.gone {
-        return "Its program isn't there any more".into();
+        return "Left behind by a program that was removed".into();
     }
     let how = match i.kind {
         StartKind::App => "App",
@@ -118,16 +118,16 @@ fn told(i: &StartItem) -> String {
         out += " Windows' own list doesn't show it.";
     }
     if i.gone {
-        out += " Its program isn't there any more, so this does nothing now.";
+        out += " The program it opens was removed from this PC and left this behind, so it does nothing now.";
     }
     out
 }
 
-fn switch(i: &StartItem, switching: &Option<(String, bool)>, pal: Palette) -> AnyElement {
-    let on = match switching {
-        Some((id, to)) if *id == i.id => *to,
-        _ => i.on,
-    };
+fn switch(i: &StartItem, switching: &[(String, bool)], pal: Palette) -> AnyElement {
+    let on = switching
+        .iter()
+        .find(|(id, _)| *id == i.id)
+        .map_or(i.on, |(_, to)| *to);
     Toggle::new(format!("pc-toggle-{}", i.id), on, pal).into_any_element()
 }
 
@@ -190,7 +190,7 @@ impl StartPage {
                 .text_color(pal.muted)
                 .child(t)
         };
-        let busy = matches!(&self.switching, Some((id, _)) if *id == i.id);
+        let busy = self.switching.iter().any(|(id, _)| *id == i.id);
         let main = match (i.from_store(), i.on) {
             (true, _) => "Open Windows' list",
             _ if busy => "Switching\u{2026}",
@@ -325,7 +325,7 @@ const SWITCH_PX: f32 = 58.0;
 fn start_row(
     i: &StartItem,
     (open, words): (bool, f32),
-    switching: &Option<(String, bool)>,
+    switching: &[(String, bool)],
     pal: Palette,
     on: &PcHandler,
     window: &mut Window,
