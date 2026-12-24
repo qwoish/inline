@@ -488,7 +488,7 @@ mod tests {
     }
 
     /// Two seconds of a dark page being scrolled, then still. `INLINE_VIDEO_OUT` says where
-    /// it goes, for `the test kit`, which measures the greys.
+    /// it goes, for a script that measures the greys.
     #[test]
     #[ignore = "needs a graphics card, and writes the file the script measures"]
     fn a_dark_page_scrolled() {

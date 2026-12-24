@@ -1915,7 +1915,7 @@ pub mod sound {
 }
 
 /// Where in Inline's own program this is called from, nearest first, as places in the file.
-/// They mean the same on every PC, so `python the test kit crash` can name the
+/// They mean the same on every PC, so with the .pdb of that version they name the
 /// functions, which the program itself doesn't carry.
 pub fn places_in_code() -> String {
     use windows::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;

@@ -1,4 +1,4 @@
-//! Records from the command line, for `the test kit`.
+//! Records from the command line.
 //!
 //!     record apps
 //!     record <file> <seconds> [--display <id>] [--fps <n>] [--hide <exe>] [--sound <exe>|all|none]

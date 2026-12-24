@@ -1,4 +1,4 @@
-//! A plain window of one colour with a moving bar, for `the test kit`. It
+//! A plain window of one colour with a moving bar, to try the recorder on. It
 //! never takes the focus. Copies of this program under other names stand for other apps.
 //!
 //!     window <x> <y> <width> <height> <rrggbb> [moves]
