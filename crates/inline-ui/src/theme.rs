@@ -1082,7 +1082,9 @@ pub mod tile {
     pub const CONTROL_H: f32 = 9.0;
     pub const LABEL_W: f32 = 14.0;
     pub const LABEL_H: f32 = 2.0;
-    /// The check before the name of the theme in use.
+    /// One of Inline's own icons.
+    pub const ICON: f32 = 48.0;
+    /// The check before the name of what's in use.
     pub const CHECK: f32 = 14.0;
 }
 

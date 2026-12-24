@@ -495,7 +495,6 @@ pub struct Windows {
 /// Who the notifications are from, as Windows keeps it under
 /// `HKCU\Software\Classes\AppUserModelId`. Setup removes it when Inline is uninstalled.
 const APP: &str = "Inline.App";
-const ICON: &[u8] = include_bytes!("../../../assets/inline-128.png");
 
 impl Windows {
     pub fn start(event_tx: async_channel::Sender<AppEvent>) -> Windows {
@@ -507,6 +506,23 @@ impl Windows {
     fn tell(&self, say: Say) {
         let _ = self.tx.send(say);
     }
+}
+
+/// Notifications carry the icon that's chosen now. Each has a file of its own, since Windows
+/// remembers a picture by its path.
+pub fn wear_icon() {
+    let dark = crate::app_icon::dark();
+    let name = if dark {
+        "notice-dark.png"
+    } else {
+        "notice-light.png"
+    };
+    let icon = inline_core::cache_dir().join(name);
+    if let Some(dir) = icon.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(&icon, crate::app_icon::png(dark));
+    crate::platform::say_who_notices_are_from(APP, &icon);
 }
 
 type Shown = (Vec<String>, windows::UI::Notifications::ToastNotification);
@@ -523,12 +539,7 @@ fn talk(
     // long as Inline, so nothing takes it down again.
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     if ours {
-        let icon = inline_core::cache_dir().join("notice.png");
-        if let Some(dir) = icon.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::write(&icon, ICON);
-        crate::platform::say_who_notices_are_from(app, &icon);
+        wear_icon();
     }
     let name = windows::core::HSTRING::from(app);
     // What an Inline that ended without a word left behind.

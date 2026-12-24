@@ -67,6 +67,8 @@ pub enum Change {
     Motion(Motion),
     SidebarNames(bool),
     LibraryKeys(bool),
+    /// Inline's own icon: the dark one, or the pale one.
+    DarkIcon(bool),
     /// Hides a place of the Library, by its key, or brings it back.
     Hidden(String, bool),
     Theme {
@@ -130,6 +132,7 @@ pub struct SettingsViewData {
     pub ui_scale: f32,
     pub sidebar_names: bool,
     pub library_keys: bool,
+    pub dark_icon: bool,
     /// The Library's places: key, name, and whether it shows.
     pub library: Vec<(String, SharedString, bool)>,
     pub motion: Motion,
@@ -663,6 +666,65 @@ fn theme_tile(
         .into_any_element()
 }
 
+/// One of Inline's own icons to pick, its name under it, and a check when in use.
+fn icon_tile(
+    dark: bool,
+    chosen: bool,
+    pal: Palette,
+    on: Option<ChangeHandler>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let id = SharedString::from(if dark { "icon-dark" } else { "icon-pale" });
+    let (h, on_hover) = motion::hover(id.clone(), window, cx);
+    let line = theme::hairline(window);
+    div()
+        .id(id)
+        .flex()
+        .flex_col()
+        .gap(theme::s4())
+        .cursor_pointer()
+        .on_hover(on_hover)
+        .when_some(on, |el, f| {
+            el.on_click(move |_, win, cx| f(&Change::DarkIcon(dark), win, cx))
+        })
+        .child(
+            div()
+                .p(theme::s12())
+                .rounded(theme::r_ctl())
+                .bg(pal.well)
+                .border(if chosen { line * 2.0 } else { line })
+                .border_color(if chosen {
+                    pal.text
+                } else {
+                    theme::mix(pal.line_strong, pal.muted, h)
+                })
+                .child(
+                    crate::pictures::pasted(crate::app_icon::picture(dark))
+                        .size(theme::r(tile::ICON)),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(theme::s4())
+                .text_token(theme::SMALL_MEDIUM)
+                .text_color(pal.text)
+                .when(chosen, |el| {
+                    el.child(
+                        gpui::svg()
+                            .path(crate::assets::CHECK)
+                            .size(theme::r(tile::CHECK))
+                            .flex_none()
+                            .text_color(pal.text),
+                    )
+                })
+                .child(if dark { "Dark" } else { "Light" }),
+        )
+        .into_any_element()
+}
+
 impl RenderOnce for SettingsPage {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pal = self.palette;
@@ -925,6 +987,13 @@ impl RenderOnce for SettingsPage {
                     })
                     .into_any_element()
                 }
+                "dark_icon" => div()
+                    .flex()
+                    .gap(theme::s12())
+                    .children([false, true].map(|dark| {
+                        icon_tile(dark, dark == d.dark_icon, pal, on.clone(), window, cx)
+                    }))
+                    .into_any_element(),
                 "theme_night" | "theme_day" => {
                     let night = info.id == "theme_night";
                     let list = if night {

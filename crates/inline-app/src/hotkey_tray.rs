@@ -149,6 +149,8 @@ enum Cmd {
     Set(HotkeySlot, Option<String>, mpsc::Sender<Result<(), String>>),
     SnipStart(u32),
     SnipStop,
+    /// The tray shows the icon that's chosen now.
+    Icon,
 }
 
 /// What the thread does besides listening for snips.
@@ -178,6 +180,7 @@ struct Commands {
     rx: mpsc::Receiver<Cmd>,
     hotkeys: Hotkeys,
     listener: Option<HWND>,
+    tray: Option<TrayMenu>,
 }
 
 thread_local! {
@@ -249,19 +252,17 @@ impl HotkeyTrayHandle {
             SNIP.with(|s| *s.borrow_mut() = Some((event_tx.clone(), None)));
             let listener = create_listener_window();
 
+            let in_tray = tray.is_some();
             COMMANDS.with(|s| {
                 *s.borrow_mut() = Some(Commands {
+                    tray,
                     rx: cmd_rx,
                     hotkeys,
                     listener,
                 });
             });
 
-            let _ = status_tx.send((
-                init_errs,
-                listener.map_or(0, |h| h.0 as isize),
-                tray.is_some(),
-            ));
+            let _ = status_tx.send((init_errs, listener.map_or(0, |h| h.0 as isize), in_tray));
 
             let mut msg = MSG::default();
             // SAFETY: Dedicated Win32 message loop for the thread that created global-hotkey,
@@ -279,7 +280,6 @@ impl HotkeyTrayHandle {
                     let _ = DestroyWindow(hwnd);
                 }
             }
-            drop(tray);
             if let Some(mut c) = COMMANDS.with(|s| s.borrow_mut().take()) {
                 c.hotkeys.clear();
             }
@@ -330,6 +330,13 @@ impl HotkeyTrayHandle {
 
     pub fn snip_stop(&self) {
         let _ = self.post(Cmd::SnipStop);
+    }
+
+    /// Shows the icon that's chosen now (`app_icon`).
+    pub fn show_icon(&self) {
+        if self.in_tray {
+            let _ = self.post(Cmd::Icon);
+        }
     }
 
     pub fn shutdown(&self) {
@@ -462,7 +469,7 @@ impl Hotkeys {
 }
 
 struct TrayMenu {
-    _icon: tray_icon::TrayIcon,
+    icon: tray_icon::TrayIcon,
 }
 
 impl TrayMenu {
@@ -508,7 +515,7 @@ impl TrayMenu {
                 let _ = tx.try_send(AppEvent::TrayOpen);
             }
         }));
-        Some(Self { _icon: icon })
+        Some(Self { icon })
     }
 }
 
@@ -527,6 +534,11 @@ fn run_commands() {
                 }
                 Cmd::SnipStart(seq) => snip_listen(c.listener, Some(seq)),
                 Cmd::SnipStop => snip_listen(c.listener, None),
+                Cmd::Icon => {
+                    if let Some(tray) = &c.tray {
+                        let _ = tray.icon.set_icon(make_tray_icon());
+                    }
+                }
             }
         }
     });
@@ -636,7 +648,7 @@ unsafe extern "system" fn listener_proc(
 fn make_tray_icon() -> Option<Icon> {
     // SAFETY: Reads a size.
     let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16) as u32;
-    Icon::from_resource(1, Some((size, size))).ok()
+    Icon::from_resource(crate::app_icon::resource(), Some((size, size))).ok()
 }
 
 #[cfg(test)]

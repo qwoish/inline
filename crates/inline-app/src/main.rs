@@ -3,6 +3,7 @@
 //! Inline's desktop app (editing, Review, Remove, Search, Capture, Tray, Settings,
 //! live vault watching, single instance, start at login).
 
+mod app_icon;
 mod clip_view;
 mod clipboard;
 mod components;
@@ -461,6 +462,7 @@ fn main() {
     let root = vault.root().to_path_buf();
     let vault = vault.with_agent("app");
 
+    app_icon::choose(settings.dark_icon);
     let (event_tx, event_rx) = async_channel::unbounded::<AppEvent>();
     // The thread always runs, because the snip listens on it. Test runs (`--no-tray`) get no
     // tray icon and never register global hotkeys.
@@ -721,6 +723,7 @@ fn main() {
             let hwnd = platform::hwnd_of(window);
             main_hwnd_writer.set(hwnd);
             if let Some(hwnd) = hwnd {
+                app_icon::start(hwnd);
                 platform::watch_window(hwnd, marked.then(|| event_tx.clone()));
             }
             if offscreen {

@@ -120,6 +120,8 @@ pub struct AppSettings {
     pub project_boards: bool,
     pub quick_at: Option<(i32, i32)>,
     pub appearance: Appearance,
+    /// Inline's own icon in the taskbar, the tray, Start and notifications is the dark one.
+    pub dark_icon: bool,
     pub ui_scale: f32,
     /// Which sizing `ui_scale` was chosen under. A scale chosen before the smaller look
     /// (`LOOK_VERSION`) goes back to 100% once, since 100% is now what the user picked.
@@ -223,6 +225,7 @@ impl Default for AppSettings {
             project_boards: false,
             quick_at: None,
             appearance: Appearance::FollowWindows,
+            dark_icon: false,
             ui_scale: 1.0,
             look: 0,
             start_at_login: false,
@@ -916,6 +919,13 @@ pub const SETTINGS: &[SettingInfo] = &[
         "light colour color accent theme",
     ),
     info(
+        "dark_icon",
+        Group::Appearance,
+        "Inline's icon",
+        "In the taskbar, the tray, Start and notifications.",
+        "logo dark light pale black white app picture shortcut",
+    ),
+    info(
         "ui_scale",
         Group::Appearance,
         "Size",
@@ -1090,6 +1100,7 @@ mod tests {
             quick_note: Some("01J".into()),
             quick_at: Some((-300, 40)),
             appearance: Appearance::Night,
+            dark_icon: true,
             ui_scale: 1.25,
             look: LOOK_VERSION,
             start_at_login: true,
@@ -1455,7 +1466,7 @@ mod old_files {
     fn search_finds_settings_by_the_words_people_use() {
         let ids = |q: &str| find_settings(q).iter().map(|s| s.id).collect::<Vec<_>>();
         assert_eq!(find_settings("").len(), SETTINGS.len());
-        assert_eq!(ids("dark"), ["appearance", "theme_night"]);
+        assert_eq!(ids("dark"), ["appearance", "theme_night", "dark_icon"]);
         assert_eq!(ids("Font"), ["note_size", "ui_scale"]);
         assert_eq!(
             ids("clipboard"),
