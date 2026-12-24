@@ -497,6 +497,50 @@ pub fn guide_part(
         .into_any_element()
 }
 
+/// A part of a page you can add to: its name with the control for it at the right, a line on
+/// what it's for, then what's in it.
+pub fn kept_part(
+    label: &'static str,
+    says: &'static str,
+    control: Option<AnyElement>,
+    pal: Palette,
+    body: AnyElement,
+) -> AnyElement {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(theme::s12())
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(theme::s16())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_token(theme::LEAD_STRONG)
+                                .text_color(pal.text)
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .text_token(theme::SMALL)
+                                .text_color(pal.muted)
+                                .child(says),
+                        ),
+                )
+                .children(control.map(|c| div().flex_none().child(c))),
+        )
+        .child(body)
+        .into_any_element()
+}
+
 /// Columns side by side, or under each other when they'd each be narrower than `min_px`.
 pub fn side_by_side(columns: Vec<AnyElement>, min_px: f32, width_px: f32) -> AnyElement {
     let gap = theme::COVER_PAD_PX;

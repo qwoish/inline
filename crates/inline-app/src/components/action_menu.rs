@@ -9,6 +9,7 @@ use gpui::{
     prelude::FluentBuilder, svg,
 };
 
+use crate::assets;
 use crate::components::{IndexHandler, float_panel, keyboard_target, motion};
 use crate::theme::{self, Palette, TextStyled};
 
@@ -20,6 +21,8 @@ pub struct MenuItem {
     /// Its keys, or a number, at the right.
     hint: Option<String>,
     danger: bool,
+    /// Picked already (true) or not, for a menu you pick several from.
+    tick: Option<bool>,
     /// A line over it, to set it apart.
     apart: bool,
     /// Small icons side by side in one row instead, each with what it does. Each counts as
@@ -40,6 +43,16 @@ impl MenuItem {
     pub fn tools(tools: Vec<(&'static str, &'static str)>) -> Self {
         Self {
             tools,
+            ..Self::default()
+        }
+    }
+
+    /// One of several to pick, with a tick on those that are.
+    pub fn choice(label: impl Into<String>, on: bool) -> Self {
+        Self {
+            label: label.into(),
+            icon: Some(assets::CHECK),
+            tick: Some(on),
             ..Self::default()
         }
     }
@@ -95,6 +108,8 @@ pub struct ActionMenu {
 
 /// Design px. The line that sets an item apart, with the room round it.
 const APART_PX: f32 = 9.0;
+/// How wide a menu of names gets.
+const PICKS_PX: f32 = 320.0;
 /// The picture beside the name.
 const PICTURE_PX: f32 = 20.0;
 /// One icon in a row of them.
@@ -186,6 +201,33 @@ impl ActionMenu {
     }
 }
 
+/// A small box, ticked or empty, so a menu you pick several from looks like one.
+fn tick_box(on: bool, hover: f32, pal: Palette, window: &Window) -> AnyElement {
+    div()
+        .flex_none()
+        .size(theme::icon_small())
+        .rounded(theme::r(4.0))
+        .border(theme::hairline(window))
+        .border_color(if on {
+            pal.accent
+        } else {
+            theme::mix(pal.muted, pal.text, hover)
+        })
+        .when(on, |el| {
+            el.bg(pal.accent)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    svg()
+                        .path(assets::CHECK)
+                        .size(theme::r(12.0))
+                        .text_color(pal.on_accent),
+                )
+        })
+        .into_any_element()
+}
+
 impl RenderOnce for ActionMenu {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pal = self.palette;
@@ -196,12 +238,19 @@ impl RenderOnce for ActionMenu {
             let icon = if i.icon.is_some() { 30.0 } else { 0.0 };
             Some(theme::text_width(&i.label, theme::SMALL, window) + icon + hint + 52.0)
         });
+        // So does one you pick from by name, up to a width that still reads as a menu.
+        let names = self.items.iter().filter(|i| i.tick.is_some());
+        let names = names.map(|i| theme::text_width(&i.label, theme::SMALL, window) + 68.0);
+        let wide = wide.chain(names.map(|w| w.min(PICKS_PX)).collect::<Vec<_>>());
         let wide = wide.fold(theme::MENU_PX, f32::max);
         let head = title.map(|t| self.head(t, window));
         let mut list = float_panel(pal, window)
             .id(ElementId::Name(self.id.clone()))
             .w(theme::r(wide))
             .p(theme::menu_pad())
+            // One with more in it than the window has room for scrolls.
+            .max_h(window.viewport_size().height - theme::to_pixels(window, 16.0))
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .on_click(|_, _, cx| cx.stop_propagation())
@@ -299,7 +348,8 @@ impl RenderOnce for ActionMenu {
                             cb(&i, w, cx)
                         })
                     })
-                    .when_some(item.icon, |el, path| {
+                    .when_some(item.tick, |el, on| el.child(tick_box(on, h, pal, window)))
+                    .when_some(item.icon.filter(|_| item.tick.is_none()), |el, path| {
                         el.child(
                             svg()
                                 .path(path)
@@ -308,7 +358,11 @@ impl RenderOnce for ActionMenu {
                                 .text_color(icon_ink),
                         )
                     })
-                    .child(SharedString::from(item.label))
+                    .child(SharedString::from(if item.tick.is_some() {
+                        theme::cut_to(&item.label, theme::SMALL, PICKS_PX - 68.0, window)
+                    } else {
+                        item.label
+                    }))
                     .when_some(item.hint, |el, hint| {
                         el.child(
                             div()

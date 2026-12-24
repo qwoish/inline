@@ -32,7 +32,7 @@ impl World {
             vault: root.join("vault"),
             home: root.join("home"),
             gh: root.join("gh"),
-            repo: root.join("engine").join("current"),
+            repo: root.join("forge").join("current"),
             root,
             _tmp: tmp,
         };
@@ -76,7 +76,7 @@ impl World {
         write(
             &self.vault.join("projects").join("current.md"),
             &format!(
-                "---\ntitle: Current\npurpose: The editor app, built on the Lantern engine.\nfolders:\n  - {}\nremotes:\n  - https://github.com/octo-dev/current.git\nprofiles: [ui, nothing-here]\naccount: octo-dev\ncommit_name: octo-dev\ncommit_email: octo-dev@users.noreply.github.com\ntests: not set\ndata: not set\n{extra}---\nAsk before changing anything under engine/.\n",
+                "---\ntitle: Current\npurpose: The editor app, built on the Forge engine.\nfolders:\n  - {}\nremotes:\n  - https://github.com/octo-dev/current.git\nprofiles: [ui, nothing-here]\naccount: octo-dev\ncommit_name: octo-dev\ncommit_email: octo-dev@users.noreply.github.com\ntests: not set\ndata: not set\n{extra}---\nAsk before changing anything under engine/.\n",
                 self.repo.display()
             ),
         );
@@ -203,12 +203,12 @@ fn include_if_gitdir_and_xdg_and_env() {
         &w.home.join(".config").join("git").join("config"),
         "[user]\n\tname = from-xdg\n\temail = xdg@example.com\n",
     );
-    let engine = format!("{}/", w.root.join("engine").display()).replace('\\', "/");
+    let forge = format!("{}/", w.root.join("forge").display()).replace('\\', "/");
     w.global(&format!(
-        "[user]\n\temail = global@example.com\n[includeIf \"gitdir:{engine}\"]\n\tpath = engine.gitconfig\n[includeIf \"onbranch:release/**\"]\n\tpath = release.gitconfig\n[includeIf \"hasconfig:remote.*.url:https://github.com/**\"]\n\tpath = never.gitconfig\n{HELPER_GH}"
+        "[user]\n\temail = global@example.com\n[includeIf \"gitdir:{forge}\"]\n\tpath = forge.gitconfig\n[includeIf \"onbranch:release/**\"]\n\tpath = release.gitconfig\n[includeIf \"hasconfig:remote.*.url:https://github.com/**\"]\n\tpath = never.gitconfig\n{HELPER_GH}"
     ));
     write(
-        &w.home.join("engine.gitconfig"),
+        &w.home.join("forge.gitconfig"),
         "[user]\n\tname = octo-dev\n\temail = octo-dev@users.noreply.github.com\n",
     );
     write(
@@ -452,4 +452,89 @@ fn start_names_the_projects_knowledge_and_says_what_to_tidy() {
     );
     assert!(text.contains("- STATUS.md hasn't changed in the last 7 commits"));
     let _ = fs::remove_dir_all(game);
+}
+
+#[test]
+fn a_profile_is_tied_to_a_project_and_let_go() {
+    let w = World::new();
+    w.project("");
+    let v = w.vault();
+    v.new_profile("glass", "Glass things.", None, &[]).unwrap();
+    let before = v.project("current").unwrap();
+    let saved = v.link_profile("current", "glass", true).unwrap();
+    let after = v.project("current").unwrap();
+    assert_eq!(after.profiles(), ["ui", "nothing-here", "glass"]);
+    // Nothing else in the file changed.
+    assert_eq!(after.notes(), before.notes());
+    assert_eq!(after.facts(), before.facts());
+    assert!(w.start_in(&w.repo).text.contains("glass"));
+    // Again changes nothing, so there's nothing to undo.
+    assert!(
+        v.link_profile("current", "glass", true)
+            .unwrap()
+            .op
+            .is_none()
+    );
+    // One that's gone can be taken off, not put on.
+    v.link_profile("current", "nothing-here", false).unwrap();
+    assert!(v.link_profile("current", "nothing-here", true).is_err());
+    v.link_profile("current", "glass", false).unwrap();
+    assert_eq!(v.project("current").unwrap().profiles(), ["ui"]);
+    assert!(saved.op.is_some());
+}
+
+#[test]
+fn a_projects_references_are_named_to_agents() {
+    let w = World::new();
+    w.project("");
+    let v = w.vault();
+    // The smallest picture there is.
+    let png = [
+        &b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89"[..],
+        b"\0\0\0\rIDATx\x9cc\xf8\xcf\xc0\xf0\x1f\0\x05\0\x01\xff\x89\x99=\x1d",
+        b"\0\0\0\0IEND\xaeB`\x82",
+    ]
+    .concat();
+    let keep = |title: &str, share: bool| {
+        v.save_item(inline_core::NewSaved {
+            title: Some(title.into()),
+            about: Some("project:current".into()),
+            share: Some(share),
+            image: Some(inline_core::ImageInput::Bytes(png.clone())),
+            ..Default::default()
+        })
+        .unwrap()
+        .id
+    };
+    assert!(!w.start_in(&w.repo).text.contains("References the user"));
+    let id = keep("Harbour at dusk", true);
+    keep("Mine alone", false);
+    let text = w.start_in(&w.repo).text;
+    assert!(text.contains(&format!("Harbour at dusk ({id})")));
+    assert!(!text.contains("Mine alone"));
+}
+
+#[test]
+fn a_reference_added_by_hand_is_laid_in_its_frame() {
+    let w = World::new();
+    w.project("");
+    let v = w.vault();
+    v.give_project_board("current").unwrap();
+    let png = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/inline-128.png"
+    ));
+    let image = inline_core::ImageInput::Bytes(png.unwrap());
+    let saved = v.add_project_reference("current", "Dusk", image).unwrap();
+    let target = inline_core::Target::Project("current".into());
+    let board = v.place_board(&target).unwrap();
+    let node = board
+        .nodes
+        .iter()
+        .find(|n| n.item.as_deref() == Some(&*saved.id));
+    let frame = board.nodes.iter().find(|n| n.text == "References").unwrap();
+    let node = node.expect("on the board");
+    assert!(node.x >= frame.x && node.x + node.w <= frame.x + frame.w);
+    assert!(board.tray.is_empty());
+    assert_eq!(v.place_pictures(&target).unwrap().len(), 1);
 }

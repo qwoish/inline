@@ -1474,6 +1474,30 @@ fn a_profile_has_boards_beside_the_one_its_pictures_are_on() {
 }
 
 #[test]
+fn a_board_is_given_a_place_and_taken_from_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = user(tmp.path());
+    v.new_profile("glass", "Glass things.", None, &[]).unwrap();
+    let glass = Some("profile:glass");
+    let first = v.new_board("Ideas", None, None).unwrap();
+    let second = v.new_board("More", None, None).unwrap();
+    let (b, op) = v.link_board(&first.slug, glass).unwrap();
+    // The first is the place's own, and it's still only the user's to see.
+    assert_eq!(
+        (b.about.as_deref(), b.beside, b.shared),
+        (glass, false, false)
+    );
+    let (b, _) = v.link_board(&second.slug, glass).unwrap();
+    assert!(b.beside);
+    // The same place again changes nothing about which is which.
+    assert!(!v.link_board(&first.slug, glass).unwrap().0.beside);
+    assert_eq!(v.link_board(&second.slug, None).unwrap().0.about, None);
+    v.undo(Some(&op)).unwrap();
+    assert!(v.link_board(&first.slug, Some("profile:nothing")).is_err());
+    assert!(agent(tmp.path()).link_board(&first.slug, glass).is_err());
+}
+
+#[test]
 fn a_picture_to_draw_on_goes_on_drawings_once() {
     let tmp = tempfile::tempdir().unwrap();
     let v = user(tmp.path());

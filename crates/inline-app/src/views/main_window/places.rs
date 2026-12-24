@@ -53,6 +53,9 @@ impl MainWindow {
         if matches!(a, Address::Profile(..) | Address::Project(..)) {
             picks.push(MenuPick::NewBoard);
         }
+        if self.can_link(a) {
+            picks.push(MenuPick::Links);
+        }
         match a {
             Address::Note(id) => {
                 let pinned = self

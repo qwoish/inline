@@ -5,10 +5,12 @@
 use std::collections::HashSet;
 
 use crate::boards::{BoardEdit, NewNode, What};
-use crate::{Result, Vault};
+use crate::{ImageInput, NewSaved, Result, Saved, Vault};
 
 /// The frames, two by two.
 pub const PROJECT_FRAMES: [&str; 4] = ["References", "Designs and pieces", WORK_FRAME, "Documents"];
+/// Where the pictures it should look like go.
+const REFERENCES_FRAME: &str = PROJECT_FRAMES[0];
 /// Where previews of an agent's work go.
 pub(crate) const WORK_FRAME: &str = "Work in progress";
 
@@ -37,6 +39,47 @@ impl Vault {
         });
         me.edit_board_as(crate::boards::PLACED, &board.slug, frames.collect())?;
         Ok(true)
+    }
+
+    /// Keeps a picture as one of a project's references: agents see it, it stands for the
+    /// project where a picture is shown, and it's laid in the References frame of its board.
+    pub fn add_project_reference(
+        &self,
+        project: &str,
+        title: &str,
+        image: ImageInput,
+    ) -> Result<Saved> {
+        let about = format!("project:{}", self.project(project)?.name);
+        let saved = self.save_item(NewSaved {
+            title: Some(title.into()),
+            about: Some(about.clone()),
+            share: Some(true),
+            image: Some(image),
+            ..Default::default()
+        })?;
+        // One without that frame finds it in To place, as any board does.
+        let board = self
+            .boards()
+            .into_iter()
+            .filter(|b| b.is_place_board(&about))
+            .min_by(|a, b| a.slug.cmp(&b.slug))
+            .and_then(|b| self.find_board(&b.slug).ok());
+        let framed = board.as_ref().and_then(|b| {
+            let here = |n: &&crate::BoardNode| n.open && n.text == REFERENCES_FRAME;
+            Some((b, b.nodes.iter().find(here)?.id.clone()))
+        });
+        if let Some((b, frame)) = framed {
+            let mut seen = b.seen.clone();
+            seen.push(saved.id.clone());
+            let put = NewNode {
+                frame: Some(frame),
+                ..NewNode::new(What::Item(saved.id.clone()))
+            };
+            let edits = vec![BoardEdit::Add(put), BoardEdit::Seen { items: seen }];
+            // It's kept either way: a board that can't be written now has it wait there.
+            let _ = self.edit_board_as(crate::boards::PLACED, &b.slug, edits);
+        }
+        Ok(saved)
     }
 
     /// A project was undone: its board goes too, unless something was put on it.

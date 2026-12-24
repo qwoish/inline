@@ -9,11 +9,12 @@ use serde::Serialize;
 use crate::account::{self, AccountCheck, AccountFacts, Expected, RemoteUrl};
 use crate::frontmatter::Doc;
 use crate::gitconfig::{Config, GitEnv, Repo};
+use crate::notes::by_user;
 use crate::reach::folder_there;
 use crate::store::Change;
 use crate::util::{absolute, folder_contains, norm_folder, now_rfc3339, one_line, slug};
 use crate::vault::default_title;
-use crate::{Error, Result, Saved, Vault};
+use crate::{Error, Result, Saved, Target, Vault};
 
 pub const PROJECTS_DIR: &str = "projects";
 
@@ -523,13 +524,15 @@ impl Vault {
             ),
         }
         out.push_str(&self.colour_line(project));
+        out.push_str(&self.references_line(project));
         // One line when the project has a board agents may read: the first one about it.
         let about = format!("project:{}", project.name);
         if let Some(b) = self
             .boards()
             .into_iter()
             .filter(|b| b.shared && b.about.as_deref() == Some(about.as_str()))
-            .min_by(|a, b| a.slug.cmp(&b.slug))
+            // The one on its Board tab, before any you made beside it.
+            .min_by_key(|b| (b.beside, b.slug.clone()))
         {
             let open: Vec<String> = self
                 .find_board(&b.slug)
@@ -555,12 +558,14 @@ impl Vault {
             });
         }
         // How to hear from the user while working: one line, the same in every project.
-        let flag = match self.agent() {
-            "" | "cli" | "mcp" => String::new(),
-            a => format!(" --agent {a}"),
+        // Under its own name, or two chats of one tool would wait for the same messages.
+        let me = self.me();
+        let named = match self.agent_session(&me) {
+            Ok(a) => a.name,
+            Err(_) => "<your name>".into(),
         };
         out.push_str(&format!(
-            "Messages: if you can run a command in the background, keep `inl msg wait{flag}` running; it returns when the user or another agent writes to you. Answer, then run it again.\n"
+            "Messages: if you can run a command in the background, keep `inl msg wait --agent {named}` running; it returns when the user or another agent writes to you. Answer, then run it again.\n"
         ));
         let notes = project.notes();
         if !notes.is_empty() {
@@ -568,6 +573,30 @@ impl Vault {
             out.push('\n');
         }
         out
+    }
+
+    /// The pictures the user kept as this project's references, newest first.
+    fn references_line(&self, project: &Project) -> String {
+        const SHOWN: usize = 12;
+        let mut kept = self.saved_pictures_about(&Target::Project(project.name.clone()));
+        kept.retain(|n| self.agent_can_see_note(n) && n.by().is_none_or(|b| by_user(&b)));
+        kept.sort_by(|a, b| b.id.cmp(&a.id));
+        if kept.is_empty() {
+            return String::new();
+        }
+        let more = match kept.len().saturating_sub(SHOWN) {
+            0 => String::new(),
+            n => format!(", and {n} more in its pictures"),
+        };
+        let ids: Vec<String> = kept
+            .iter()
+            .take(SHOWN)
+            .map(|n| format!("{} ({})", n.title(), n.id))
+            .collect();
+        format!(
+            "References the user picked for how it should look, to open with get: {}{more}.\n",
+            ids.join(", ")
+        )
     }
 
     pub fn project_repositories(&self, project: &Project) -> Vec<ProjectRepository> {
@@ -612,7 +641,7 @@ impl Vault {
             ],
             None,
         )?;
-        Ok(self.project_saved(original, op, "Saved project changes.".into()))
+        Ok(self.project_saved(original, Some(op), "Saved project changes.".into()))
     }
 
     fn apply_project_edit(
@@ -934,7 +963,7 @@ impl Vault {
         drop(lock);
         // The project stands without its board, so one that fails is no reason to stop.
         let _ = self.give_project_board(&project.name);
-        Ok(self.project_saved(&project, op, "Project added.".into()))
+        Ok(self.project_saved(&project, Some(op), "Project added.".into()))
     }
 
     /// Writes a CLI draft using the repository root, when one contains the selected folder.
@@ -1008,10 +1037,15 @@ impl Vault {
             draft.account_source,
             self.path(&project.rel).display()
         );
-        Ok(self.project_saved(project, op, result))
+        Ok(self.project_saved(project, Some(op), result))
     }
 
-    fn project_saved(&self, project: &Project, op: String, message: String) -> Saved {
+    pub(crate) fn project_saved(
+        &self,
+        project: &Project,
+        op: Option<String>,
+        message: String,
+    ) -> Saved {
         Saved {
             kind: "project".into(),
             id: project.name.clone(),
@@ -1020,7 +1054,7 @@ impl Vault {
             path: self.path(&project.rel).to_string_lossy().into_owned(),
             status: None,
             screenshot: None,
-            op: Some(op),
+            op,
         }
     }
 }
@@ -1029,7 +1063,7 @@ fn account_is_unset(doc: &Doc) -> bool {
     set_value(doc, "account").is_none()
 }
 
-fn yaml_list(items: &[String]) -> yaml_serde::Value {
+pub(crate) fn yaml_list(items: &[String]) -> yaml_serde::Value {
     yaml_serde::Value::Sequence(
         items
             .iter()

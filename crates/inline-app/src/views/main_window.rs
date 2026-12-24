@@ -53,6 +53,7 @@ mod items;
 mod knock;
 mod lead;
 mod leaving;
+mod links;
 mod lookout;
 mod make;
 mod messages;
@@ -2275,6 +2276,7 @@ impl MainWindow {
             ui_scale: self.settings.ui_scale,
             sidebar_names: self.settings.sidebar_names,
             library_keys: self.settings.library_keys,
+            dark_icon: self.settings.dark_icon,
             library: shell::LIBRARY
                 .iter()
                 .map(|a| {
@@ -2504,6 +2506,10 @@ impl MainWindow {
                 }
             }
             Change::LibraryKeys(on) => self.settings.library_keys = on,
+            Change::DarkIcon(on) => {
+                self.settings.dark_icon = on;
+                crate::app_icon::change(on, self.hotkey_handle.as_deref());
+            }
             Change::Hidden(key, on) => {
                 self.set_side_hidden(&key, on, cx);
             }
@@ -4480,6 +4486,25 @@ impl MainWindow {
         }
     }
 
+    /// Add on a profile's and a project's cover: its menu hangs under it.
+    fn add_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        crate::components::anchored(
+            self.profile_add_anchor.clone(),
+            Button::new("profile-add", "Add", self.theme_mode.palette())
+                .kind(ButtonKind::Main)
+                .keyboard()
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.profile_add_open = !this.profile_add_open;
+                    this.inbox_open = false;
+                    this.search_open = false;
+                    if this.profile_add_open {
+                        this.focus_handle.focus(window);
+                    }
+                    cx.notify();
+                })),
+        )
+    }
+
     fn render_profile(&self, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let pal = self.theme_mode.palette();
         let agent_view = self.active_page == ActivePage::AgentView;
@@ -4541,21 +4566,7 @@ impl MainWindow {
                 }
             }),
         );
-        let add = crate::components::anchored(
-            self.profile_add_anchor.clone(),
-            Button::new("profile-add", "Add", pal)
-                .kind(ButtonKind::Main)
-                .keyboard()
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.profile_add_open = !this.profile_add_open;
-                    this.inbox_open = false;
-                    this.search_open = false;
-                    if this.profile_add_open {
-                        this.focus_handle.focus(window);
-                    }
-                    cx.notify();
-                })),
-        );
+        let add = self.add_button(cx);
 
         let liked = self
             .page
@@ -4873,7 +4884,9 @@ impl MainWindow {
             return Vec::new();
         }
         let target = inline_core::Target::Profile(self.page.profile_name.clone());
-        self.render_about(&target, window, cx)
+        let mut about = Vec::from_iter(self.read_in_part(window, cx));
+        about.extend(self.render_about(&target, window, cx));
+        about
     }
 }
 
@@ -4913,10 +4926,14 @@ impl MainWindow {
             .kind(assets::PROJECTS, "Project")
             .low()
             .beside(self.lead_key(window, cx));
-        if self.project_editor.is_none() {
+        if self.project_editor.is_some() {
+            for button in self.project_editor_buttons("project-cover", cx) {
+                cover = cover.action(button);
+            }
+        } else {
             // Edit stays on both views, so the switch beside it never moves. From What
             // agents read it goes back to the Overview to edit there.
-            cover = cover.tabs(modes).action(
+            cover = cover.tabs(modes).action(self.add_button(cx)).action(
                 Button::new("project-edit", "Edit project", pal)
                     .keyboard()
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -4946,9 +4963,8 @@ impl MainWindow {
         let pal = self.theme_mode.palette();
         let mut out = Vec::new();
 
-        if !agent && let Some(editor) = self.render_project_editor(cx) {
-            out.push(editor);
-            return out;
+        if !agent && self.project_editor.is_some() {
+            return self.render_project_editor(window, cx);
         }
 
         if agent {
@@ -4995,9 +5011,15 @@ impl MainWindow {
             .collect();
         let open_saved: StrHandler =
             Rc::new(cx.listener(|this, id: &str, _, cx| this.open_saved_tab(Some(id), cx)));
+        let wide = crate::components::project_page::left_width(window);
+        let tied = vec![
+            self.reads_part(&hide_name, reads, wide, cx),
+            self.boards_part(&hide_name, wide, cx),
+        ];
         out.push(
             ProjectOverview::new(pal, m, hero, fix_open)
-                .reads(reads)
+                .tied(tied)
+                .no_pictures(self.no_project_pictures(cx))
                 .hidden(self.boxes_hidden(&hide_name))
                 .on_hide(Rc::new(cx.listener(
                     move |this, b: &(String, String), _, cx| {
@@ -5050,14 +5072,16 @@ impl MainWindow {
             );
         }
         if !saved.is_empty() {
-            out.push(guide_part(
-                "Saved",
-                None,
+            out.push(crate::components::kept_part(
+                "More references",
+                "Pictures and websites kept for this project.",
+                Some(self.add_pictures_button(cx)),
                 pal,
                 Wall::new(pal, saved)
                     .within(guide_width(window))
                     .on_select(open_saved)
-                    .on_menu(self.item_menu_handler(cx)),
+                    .on_menu(self.item_menu_handler(cx))
+                    .into_any_element(),
             ));
         }
         out
@@ -5207,7 +5231,9 @@ impl Render for MainWindow {
                 .child(guide_column(self.render_boards_index(window, cx))),
             ActivePage::Home => frame.wide().child(self.render_home(window, cx)),
 
-            ActivePage::NewProject => frame.children(self.render_project_editor(cx)),
+            ActivePage::NewProject => frame
+                .wide()
+                .child(guide_column(self.render_project_editor(window, cx))),
 
             ActivePage::Projects => frame.wide().child(guide_column(self.render_place_index(
                 crate::tabs::Kind::Projects,
@@ -5517,25 +5543,35 @@ impl Render for MainWindow {
                     | ActivePage::Workflows
                     | ActivePage::ProfileBoards
                     | ActivePage::AgentView
+                    | ActivePage::Project(_)
+                    | ActivePage::ProjectAgent(_)
             ))
         .then(|| {
-            let menu = crate::components::ActionMenu::new(
-                "profile-add-items",
-                pal,
-                ADD_TO_PROFILE
-                    .into_iter()
-                    .map(|(says, _)| says.to_owned())
-                    .collect(),
-            )
-            .keyboard()
-            .on_select(Rc::new(cx.listener(|this, index: &usize, window, cx| {
-                this.profile_add_open = false;
-                if let Some((_, what)) = ADD_TO_PROFILE.get(*index) {
-                    this.add_to_profile(*what, window, cx);
-                }
-                cx.notify();
-            })))
-            .into_any_element();
+            let project = matches!(
+                self.active_page,
+                ActivePage::Project(_) | ActivePage::ProjectAgent(_)
+            );
+            let says: Vec<String> = if project {
+                links::ADD_TO_PROJECT.map(str::to_owned).into()
+            } else {
+                ADD_TO_PROFILE.map(|(says, _)| says.to_owned()).into()
+            };
+            let menu = crate::components::ActionMenu::new("profile-add-items", pal, says)
+                .keyboard()
+                .on_select(Rc::new(cx.listener(
+                    move |this, index: &usize, window, cx| {
+                        this.profile_add_open = false;
+                        if project {
+                            this.add_to_project(*index, window, cx);
+                            return;
+                        }
+                        if let Some((_, what)) = ADD_TO_PROFILE.get(*index) {
+                            this.add_to_profile(*what, window, cx);
+                        }
+                        cx.notify();
+                    },
+                )))
+                .into_any_element();
             let placed = float_at(
                 "profile-add-float",
                 self.profile_add_anchor.get(),

@@ -108,6 +108,11 @@ pub(super) enum MenuFor {
     Categories(Address),
     /// What to add to one of your categories, by its key.
     AddTo(String),
+    /// What this place is tied to: a project's profiles, a profile's projects, or where a
+    /// board belongs.
+    Links(Address),
+    /// The profiles of the project being made or edited, which are kept when it's saved.
+    EditorProfiles,
     /// A word in the Spellbook, by its id.
     Spell(String),
     /// One of the open word's pictures, by its place among them.
@@ -156,6 +161,10 @@ pub(super) enum MenuPick {
     /// The category at this place in the list of them.
     Category(usize),
     NewCategory,
+    /// Choose what it's tied to.
+    Links,
+    /// The one at this place in the list of what it can be tied to.
+    Link(usize),
     Make(Make),
     /// Something that's in Inline already.
     Find,
@@ -1329,6 +1338,8 @@ impl MainWindow {
                 item(assets::SIDE_LIST, own.map_or("", |h| h.name.as_str()))
             }
             MenuPick::NewCategory => item(assets::PLUS, "New category"),
+            // These two depend on what the menu is about: see `link_item`.
+            MenuPick::Links | MenuPick::Link(_) => MenuItem::default(),
             MenuPick::Make(m) => item(
                 crate::components::title_bar::kind_icon(m.kind()),
                 match m {
@@ -1381,6 +1392,20 @@ impl MainWindow {
                 picture: None,
                 icon: None,
                 name: format!("Add to {}", self.settings.own_head(key)?.name),
+            }),
+            MenuFor::Links(a) => Some(MenuTitle {
+                picture: None,
+                icon: None,
+                name: match a {
+                    Address::Board(_) => format!("{} belongs to", self.title_of(a)),
+                    Address::Profile(..) => format!("Projects that read {}", self.title_of(a)),
+                    _ => format!("Read in {}", self.title_of(a)),
+                },
+            }),
+            MenuFor::EditorProfiles => Some(MenuTitle {
+                picture: None,
+                icon: None,
+                name: "Agents here read".into(),
             }),
             MenuFor::Boards(_) => Some(MenuTitle {
                 picture: None,
@@ -2063,6 +2088,9 @@ impl MainWindow {
                 picks.push(MenuPick::NewBoard);
                 picks
             }
+            MenuFor::Links(_) | MenuFor::EditorProfiles => (0..self.link_choices(&of).len())
+                .map(MenuPick::Link)
+                .collect(),
             MenuFor::Spell(id) => self.spell_picks(id),
             MenuFor::SpellPicture(at) => self.spell_picture_picks(*at),
             MenuFor::Categories(_) => {
@@ -2078,7 +2106,18 @@ impl MainWindow {
                 picks
             }
         };
-        let items: Vec<MenuItem> = picks.iter().map(|p| self.menu_item(*p)).collect();
+        let choices = self.link_choices(&of);
+        let items: Vec<MenuItem> = picks
+            .iter()
+            .map(|p| match p {
+                MenuPick::Link(i) => choices
+                    .get(*i)
+                    .map_or_else(MenuItem::default, |c| MenuItem::choice(&c.name, c.on)),
+                MenuPick::Links => self.links_item(&of),
+                p => self.menu_item(*p),
+            })
+            .collect();
+        let of_what = of.clone();
         let menu = ActionMenu::new("shell-menu", self.theme_mode.palette(), items)
             .title(self.menu_title(&of));
         let count = menu.rows();
@@ -2129,6 +2168,16 @@ impl MainWindow {
                         if let Some(path) = this.item_file(id) {
                             this.item_to_spells(path, window, cx)
                         }
+                    }
+                    (MenuFor::Place(a), MenuPick::Links) => {
+                        this.shell.menu = Some((MenuFor::Links(a.clone()), at));
+                    }
+                    (MenuFor::Links(_) | MenuFor::EditorProfiles, MenuPick::Link(i)) => {
+                        // A board has one place; the others take several, so it stays open.
+                        if !matches!(&of, MenuFor::Links(Address::Board(_))) {
+                            this.shell.menu = Some((of.clone(), at));
+                        }
+                        this.pick_link_choice(&of, i, cx)
                     }
                     (MenuFor::Place(a), MenuPick::PutInCategory) => {
                         this.shell.menu = Some((MenuFor::Categories(a.clone()), at));
@@ -2189,7 +2238,12 @@ impl MainWindow {
                 }
             })))
             .into_any_element();
-        let at = point(at.x, at.y);
+        let mut at = point(at.x, at.y);
+        if matches!(of_what, MenuFor::Links(_) | MenuFor::EditorProfiles) {
+            // A menu of names can be wider than the others.
+            at.x =
+                at.x.min(window.viewport_size().width - theme::to_pixels(window, 336.0));
+        }
         let placed = menu_at("shell-menu-float", at, count, menu, window, cx);
         Some(dismiss_layer(
             "shell-menu-layer",

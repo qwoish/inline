@@ -61,8 +61,10 @@ pub struct ProjectOverview {
     on_copy: Option<StrHandler>,
     on_folder: Option<StrHandler>,
     on_hero: Option<StrHandler>,
-    /// The profiles agents read here too, as tiles.
-    reads: Vec<AnyElement>,
+    /// What it's tied to, under what agents are told: its profiles, then its boards.
+    tied: Vec<AnyElement>,
+    /// Stands where the newest picture goes until there's one.
+    no_pictures: Option<AnyElement>,
     /// What each hidden box said when it was hidden, by box.
     hidden: Vec<(String, String)>,
     on_hide: Option<HideHandler>,
@@ -80,15 +82,21 @@ impl ProjectOverview {
             on_copy: None,
             on_folder: None,
             on_hero: None,
-            reads: Vec::new(),
+            tied: Vec::new(),
+            no_pictures: None,
             hidden: Vec::new(),
             on_hide: None,
         }
     }
 
-    /// The profiles agents read here besides the project's own words.
-    pub fn reads(mut self, tiles: Vec<AnyElement>) -> Self {
-        self.reads = tiles;
+    /// The parts under what agents are told, each [`left_width`] wide.
+    pub fn tied(mut self, parts: Vec<AnyElement>) -> Self {
+        self.tied = parts;
+        self
+    }
+
+    pub fn no_pictures(mut self, el: AnyElement) -> Self {
+        self.no_pictures = Some(el);
         self
     }
 
@@ -147,6 +155,16 @@ fn lines(rows: Vec<AnyElement>) -> impl IntoElement {
         .flex_col()
         .gap(theme::s4())
         .children(rows)
+}
+
+/// How wide the left column is in design px, or the one column on a narrow page.
+pub fn left_width(window: &Window) -> f32 {
+    let room = guide_width(window);
+    if room >= theme::STATUS_TWO_FROM_PX {
+        room * 0.6
+    } else {
+        room
+    }
 }
 
 /// The separate commands in a project's tests line, which is how people write them:
@@ -309,7 +327,7 @@ impl RenderOnce for ProjectOverview {
         };
         let mut unset: Vec<&str> = Vec::new();
         if m.tests.is_none() {
-            unset.push("Which command proves a change. Until then, agents ask you.");
+            unset.push("Which command proves a change. Until then, agents find it and say which they used.");
         }
 
         let mut place = Vec::new();
@@ -386,7 +404,9 @@ impl RenderOnce for ProjectOverview {
         }
         let data = m.data.as_ref().map(|d| line(d.clone(), true, pal));
         if m.data.is_none() {
-            unset.push("Where big files and test output go. Until then, agents ask you.");
+            unset.push(
+                "Where big files go. Until then, agents keep them out of the project's folder.",
+            );
         }
         let told = if m.notes.trim().is_empty() {
             line(
@@ -415,7 +435,7 @@ impl RenderOnce for ProjectOverview {
 
         let room = guide_width(window);
         let two = room >= theme::STATUS_TWO_FROM_PX;
-        let hero_w = if two { room * 0.6 } else { room };
+        let hero_w = left_width(window);
         let hero = self.hero.map(|hero| {
             let (h, on_hover) = motion::hover("project-hero", window, cx);
             let open = self.on_hero.clone();
@@ -465,30 +485,12 @@ impl RenderOnce for ProjectOverview {
         };
         // Left: what this project is and what agents read here. Right: the facts.
         let mut left = Vec::new();
-        if let Some(hero) = hero {
-            left.push(hero.into_any_element());
+        match hero {
+            Some(hero) => left.push(hero.into_any_element()),
+            None => left.extend(self.no_pictures),
         }
         left.push(guide_part("What agents are told here", None, pal, told));
-        if !self.reads.is_empty() {
-            let tiles = crate::components::grid(
-                self.reads,
-                theme::PAPER_CARD_PX * 0.8,
-                hero_w,
-                theme::PAPER_GAP_PX,
-                false,
-            );
-            left.push(guide_part(
-                "Agents here also read",
-                None,
-                pal,
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap(theme::s12())
-                    .child(tiles),
-            ));
-        }
+        left.extend(self.tied);
         let body_line = theme::BODY.line_px * theme::BODY.size_design() / theme::BODY.size_px;
         let mut right = Vec::new();
         if m.tests.is_some() {
@@ -553,6 +555,8 @@ impl RenderOnce for ProjectOverview {
                         div()
                             .when(two, |el| el.w(theme::r(hero_w)).flex_shrink_0())
                             .when(!two, |el| el.w_full())
+                            .flex()
+                            .flex_col()
                             .child(stack(left)),
                     )
                     .child(

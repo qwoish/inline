@@ -4,12 +4,13 @@ use gpui::{AnyElement, AppContext, Context, IntoElement, PathPromptOptions, Shar
 use gpui_component::input::InputState;
 use inline_core::{Project, ProjectDraft, ProjectEdit, ProjectFacts, ProjectRepository};
 
+use super::shell::MenuFor;
 use super::{ActivePage, MainWindow};
-use crate::components::saved::{
-    saved_actions, saved_button, saved_error, saved_heading, saved_input, saved_multiline,
-    saved_surface, saved_text,
+use crate::assets;
+use crate::components::saved::{saved_input, saved_multiline, saved_muted};
+use crate::components::{
+    Button, ButtonKind, FormPart, PageHeader, ProjectForm, back_link, form_fields, form_list,
 };
-use crate::components::{Button, ButtonKind, PageHeader, back_link};
 use crate::tabs::Address;
 
 type Fact = fn(&mut ProjectFacts) -> &mut String;
@@ -45,7 +46,7 @@ pub(super) struct ProjectEditor {
     /// The rest of the file, in the order of `FACTS`.
     facts: Vec<gpui::Entity<InputState>>,
     folders: Vec<PathBuf>,
-    profiles: Vec<String>,
+    pub(super) profiles: Vec<String>,
     repositories: Vec<ProjectRepository>,
     error: Option<String>,
     conflict: bool,
@@ -330,163 +331,206 @@ impl MainWindow {
         }
     }
 
-    pub(super) fn render_project_editor(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let editor = self.project_editor.as_ref()?;
-        let pal = self.theme_mode.palette();
-        let new = matches!(editor.source, ProjectSource::New(_));
-        let mut content = Vec::new();
-        if new {
-            content.push(back_link(
-                "Home",
-                pal,
-                Box::new(cx.listener(|this, _, _, cx| this.cancel_project_edit(cx))),
-            ));
-            content.push(PageHeader::new(pal, "New project").into_any_element());
-        }
-        content.extend([
-            saved_input("Name", &editor.title, pal),
-            saved_input("Purpose", &editor.purpose, pal),
-            saved_heading("Folders", pal),
-        ]);
-        for (idx, folder) in editor.folders.iter().enumerate() {
-            let remove = Button::new(
-                SharedString::from(format!("remove-project-folder-{idx}")),
-                "Remove folder",
-                pal,
-            )
-            .keyboard()
-            .kind(ButtonKind::Quiet)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(editor) = &mut this.project_editor
-                    && idx < editor.folders.len()
-                {
-                    editor.folders.remove(idx);
-                    cx.notify();
-                }
-            }));
-            content.push(crate::components::saved::project_folder_row(
-                folder.display().to_string(),
-                remove,
-                pal,
-            ));
-        }
-        content.push(saved_actions(vec![
-            Button::new("browse-project-folders", "Browse for folders", pal)
-                .keyboard()
-                .on_click(
-                    cx.listener(|this, _, window, cx| this.browse_project_folders(window, cx)),
-                )
-                .into_any_element(),
-        ]));
-        let visible_repositories: Vec<_> = editor
-            .repositories
-            .iter()
-            .filter(|repo| {
-                let repo_str = repo.folder.to_string_lossy();
-                editor.folders.iter().any(|folder| {
-                    let folder_str = folder.to_string_lossy();
-                    inline_core::folder_contains(&repo_str, folder)
-                        || inline_core::folder_contains(&folder_str, &repo.folder)
-                })
-            })
-            .collect();
-        if !visible_repositories.is_empty() {
-            content.push(saved_heading("Repository", pal));
-            for repo in visible_repositories {
-                let branch = repo.branch.as_deref().unwrap_or("Detached HEAD");
-                let rev = repo.commit.as_deref().map(|id| &id[..id.len().min(12)]);
-                let folder = repo
-                    .folder
-                    .file_name()
-                    .unwrap_or(repo.folder.as_os_str())
-                    .to_string_lossy();
-                let summary = match rev {
-                    Some(rev) => format!("{folder} · {branch} · {rev}"),
-                    None => format!("{folder} · {branch}"),
-                };
-                content.push(saved_text(summary, pal));
+    /// Has agents load a profile in the project being edited, or not. Kept when it's saved.
+    pub(super) fn editor_profile(&mut self, name: &str, on: bool, cx: &mut Context<Self>) {
+        if let Some(editor) = &mut self.project_editor {
+            editor.profiles.retain(|p| p != name);
+            if on {
+                editor.profiles.push(name.to_string());
             }
+            cx.notify();
         }
-        for (i, (label, _, _)) in FACTS.iter().enumerate() {
-            let field = if i == 0 { saved_multiline } else { saved_input };
-            content.push(field(label, &editor.facts[i], pal));
+    }
+
+    fn drop_editor_folder(&mut self, at: usize, cx: &mut Context<Self>) {
+        if let Some(editor) = &mut self.project_editor
+            && at < editor.folders.len()
+        {
+            editor.folders.remove(at);
+            cx.notify();
         }
-        content.push(saved_heading("Associated profiles", pal));
-        let entries = self
-            .page
-            .switcher
-            .iter()
-            .filter(|profile| profile.name != "main")
-            .map(|profile| {
-                let selected = editor.profiles.contains(&profile.name);
-                let name = profile.name.clone();
-                let label = if selected {
-                    format!("✓ {}", profile.title)
-                } else {
-                    profile.title.clone()
-                };
-                Button::new(
-                    SharedString::from(format!("project-profile-{name}")),
-                    SharedString::from(label),
-                    pal,
-                )
-                .keyboard()
-                .kind(ButtonKind::Quiet)
-                .selected(selected)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(editor) = &mut this.project_editor {
-                        if editor.profiles.contains(&name) {
-                            editor.profiles.retain(|profile| profile != &name);
-                        } else {
-                            editor.profiles.push(name.clone());
-                        }
-                        cx.notify();
-                    }
-                }))
-                .into_any_element()
-            })
-            .collect();
-        content.push(saved_actions(entries));
-        if let Some(error) = &editor.error {
-            content.push(saved_error(error.clone(), pal));
-        }
-        let mut actions = vec![
-            Button::new("cancel-project-edit", "Cancel", pal)
+    }
+
+    /// Cancel and Save, which stand on the cover as well as under the fields.
+    pub(super) fn project_editor_buttons(
+        &self,
+        at: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let pal = self.theme_mode.palette();
+        let Some(editor) = &self.project_editor else {
+            return Vec::new();
+        };
+        let new = matches!(editor.source, ProjectSource::New(_));
+        let id = |what: &str| SharedString::from(format!("{at}-{what}"));
+        let mut out = vec![
+            Button::new(id("cancel"), "Cancel", pal)
                 .keyboard()
                 .kind(ButtonKind::Quiet)
                 .on_click(cx.listener(|this, _, _, cx| this.cancel_project_edit(cx)))
                 .into_any_element(),
-            Button::new("save-project-edit", "Save project", pal)
+        ];
+        if editor.conflict {
+            out.push(
+                Button::new(id("reload"), "Reload latest", pal)
+                    .keyboard()
+                    .on_click(cx.listener(|this, _, _, cx| this.reload_project_edit_latest(cx)))
+                    .into_any_element(),
+            );
+        }
+        out.push(
+            Button::new(id("save"), if new { "Make project" } else { "Save" }, pal)
                 .keyboard()
                 .kind(ButtonKind::Main)
                 .on_click(cx.listener(|this, _, _, cx| this.save_project_editor(cx)))
                 .into_any_element(),
+        );
+        out
+    }
+
+    pub(super) fn render_project_editor(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let Some(editor) = self.project_editor.as_ref() else {
+            return Vec::new();
+        };
+        let pal = self.theme_mode.palette();
+        let mut page = Vec::new();
+        if matches!(editor.source, ProjectSource::New(_)) {
+            page.push(back_link(
+                "Home",
+                pal,
+                Box::new(cx.listener(|this, _, _, cx| this.cancel_project_edit(cx))),
+            ));
+            page.push(PageHeader::new(pal, "New project").into_any_element());
+        }
+        // The fields in the order of `FACTS`, one line each but the first.
+        let fact = |i: usize| {
+            let field = if i == 0 { saved_multiline } else { saved_input };
+            field(FACTS[i].0, &editor.facts[i], pal)
+        };
+        let remove = |id: String| {
+            Button::new(SharedString::from(id), "Remove", pal)
+                .keyboard()
+                .kind(ButtonKind::Quiet)
+        };
+
+        let profiles = editor
+            .profiles
+            .iter()
+            .map(|name| {
+                let on = name.clone();
+                (
+                    self.vault.profile_title(name),
+                    remove(format!("project-drop-profile-{name}")).on_click(
+                        cx.listener(move |this, _, _, cx| this.editor_profile(&on, false, cx)),
+                    ),
+                )
+            })
+            .collect();
+        let choose = Button::new("project-choose", "Choose profiles", pal)
+            .keyboard()
+            .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
+                this.open_menu_at(MenuFor::EditorProfiles, ev.position());
+                cx.notify();
+            }));
+
+        let folders = editor
+            .folders
+            .iter()
+            .enumerate()
+            .map(|(i, folder)| {
+                (
+                    folder.display().to_string(),
+                    remove(format!("remove-project-folder-{i}")).on_click(
+                        cx.listener(move |this, _, _, cx| this.drop_editor_folder(i, cx)),
+                    ),
+                )
+            })
+            .collect();
+        let browse = Button::new("browse-project-folders", "Add a folder", pal)
+            .keyboard()
+            .on_click(cx.listener(|this, _, window, cx| this.browse_project_folders(window, cx)));
+        let mut place = vec![form_list(
+            assets::PROJECTS,
+            folders,
+            "No folder yet. It needs one.",
+            browse,
+            pal,
+            window,
+        )];
+        place.extend(editor.repositories_shown().map(|repo| {
+            let folder = repo.folder.file_name().unwrap_or(repo.folder.as_os_str());
+            let on = repo.branch.as_deref().unwrap_or("no branch");
+            let says = format!("{} is a Git repo, on {on}.", folder.to_string_lossy());
+            saved_muted(says, pal)
+        }));
+
+        let parts = vec![
+            FormPart {
+                name: "What it is",
+                says: "Its name, and one line on what it's for.",
+                fields: vec![
+                    saved_input("Name", &editor.title, pal),
+                    saved_input("Purpose", &editor.purpose, pal),
+                ],
+            },
+            FormPart {
+                name: "What agents read",
+                says: "They get your words here and are told to load these profiles. Main is always read.",
+                fields: vec![
+                    form_list(
+                        assets::PROFILES,
+                        profiles,
+                        "Only Main so far.",
+                        choose,
+                        pal,
+                        window,
+                    ),
+                    fact(0),
+                ],
+            },
+            FormPart {
+                name: "Where it is",
+                says: "An agent that starts in one of these folders is in this project.",
+                fields: place,
+            },
+            FormPart {
+                name: "How it's checked",
+                says: "Leave these empty and agents find out themselves.",
+                fields: vec![fact(1), fact(2)],
+            },
+            FormPart {
+                name: "Who it's pushed as",
+                says: "Inline warns you when Git is about to use another account.",
+                fields: vec![fact(3), form_fields(vec![fact(4), fact(5)], window)],
+            },
         ];
-        if editor.conflict {
-            actions.insert(
-                1,
-                saved_button(
-                    "reload-project-latest",
-                    "Reload latest",
-                    pal,
-                    cx.listener(|this, _, _, cx| this.reload_project_edit_latest(cx)),
-                ),
-            );
-        }
-        if let ProjectSource::Existing(project) = &editor.source {
-            let name = project.name.clone();
-            actions.push(
-                Button::new("delete-project", "Delete project", pal)
-                    .keyboard()
-                    .kind(ButtonKind::Quiet)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.delete_project(&name, window, cx)
-                    }))
-                    .into_any_element(),
-            );
-        }
-        content.push(saved_actions(actions));
-        Some(saved_surface(pal, content))
+        let away = match &editor.source {
+            ProjectSource::Existing(project) => {
+                let name = project.name.clone();
+                Some(
+                    Button::new("delete-project", "Delete project", pal)
+                        .keyboard()
+                        .kind(ButtonKind::Quiet)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.delete_project(&name, window, cx)
+                        }))
+                        .into_any_element(),
+                )
+            }
+            ProjectSource::New(_) => None,
+        };
+        page.push(
+            ProjectForm::new(pal, parts)
+                .error(editor.error.clone())
+                .away(away)
+                .done(self.project_editor_buttons("project-form", cx))
+                .into_any_element(),
+        );
+        page
     }
 }
 
@@ -499,6 +543,17 @@ fn append_unique<T: PartialEq>(values: &mut Vec<T>, next: Vec<T>) {
 }
 
 impl ProjectEditor {
+    /// The repos of the folders it still has.
+    fn repositories_shown(&self) -> impl Iterator<Item = &ProjectRepository> {
+        self.repositories.iter().filter(|repo| {
+            let top = repo.folder.to_string_lossy();
+            self.folders.iter().any(|folder| {
+                inline_core::folder_contains(&top, folder)
+                    || inline_core::folder_contains(&folder.to_string_lossy(), &repo.folder)
+            })
+        })
+    }
+
     fn facts_typed(&self, cx: &gpui::App) -> ProjectFacts {
         let mut facts = ProjectFacts::default();
         for ((_, _, put), input) in FACTS.iter().zip(&self.facts) {

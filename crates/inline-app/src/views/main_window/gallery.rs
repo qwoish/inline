@@ -705,6 +705,14 @@ impl MainWindow {
         {
             return;
         }
+        if matches!(
+            self.active_page,
+            ActivePage::Project(_) | ActivePage::ProjectAgent(_)
+        ) && self.project_editor.is_none()
+            && self.add_project_pictures(paths.paths(), window, cx)
+        {
+            return;
+        }
         if self.drop_on_spells(paths.paths(), window, cx) {
             return;
         }
@@ -1050,7 +1058,7 @@ impl MainWindow {
 }
 
 /// A file's name as a title: `hand_ref-03.png` is `Hand ref 03`.
-fn name_of(path: &Path) -> String {
+pub(super) fn name_of(path: &Path) -> String {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let words = stem.replace(['_', '-'], " ");
     let words = words.split_whitespace().collect::<Vec<_>>().join(" ");

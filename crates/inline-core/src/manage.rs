@@ -5,6 +5,7 @@
 use std::fs;
 
 use crate::ops::Names;
+use crate::project::yaml_list;
 use crate::store::{Change, sha256_hex};
 use crate::util::{now_rfc3339, one_line, slug};
 use crate::vault::{PROFILE_FILE, check_profile_name};
@@ -67,6 +68,47 @@ impl Vault {
             screenshot: None,
             op: Some(op),
         })
+    }
+
+    /// Has agents load a profile in this project (true), or not any more. Only this changes:
+    /// the rest of the project's file stays as it is.
+    pub fn link_profile(&self, project: &str, profile: &str, on: bool) -> Result<Saved> {
+        let lock = self.write_lock()?;
+        let mut p = self.project(project)?;
+        let profile = check_profile_name(profile)?;
+        // One that's gone can still be taken off.
+        let named = match self.load(&profile) {
+            Ok(found) => found.title(),
+            Err(e) if on => return Err(e),
+            Err(_) => profile.clone(),
+        };
+        let raw = self.current_doc_bytes(&p.rel, &p.doc)?;
+        let mut profiles = p.profiles();
+        profiles.retain(|n| *n != profile);
+        if on {
+            profiles.push(profile);
+        }
+        let message = if on {
+            format!("Agents in {} read {named} now.", p.title())
+        } else {
+            format!("Agents in {} don't read {named} any more.", p.title())
+        };
+        if profiles == p.profiles() {
+            return Ok(self.project_saved(&p, None, message));
+        }
+        p.doc.set("profiles", yaml_list(&profiles));
+        let op = self.commit_locked(
+            &lock,
+            "link_profile",
+            profiles,
+            vec![p.name.clone()],
+            vec![
+                Change::write(&p.rel, p.doc.to_text()?)
+                    .if_unchanged(Some(sha256_hex(raw.as_bytes()))),
+            ],
+            None,
+        )?;
+        Ok(self.project_saved(&p, Some(op), message))
     }
 
     /// Gives a profile another name for people. Its folder keeps its own, so every link to it,

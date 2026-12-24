@@ -701,7 +701,7 @@ fn part(
 }
 
 /// Agents and the app and SEED.md write as these; everything else is an agent.
-fn by_user(by: &str) -> bool {
+pub(crate) fn by_user(by: &str) -> bool {
     matches!(
         by.trim().to_ascii_lowercase().as_str(),
         "" | "cli" | "you" | "user" | "app" | "seed"

@@ -99,17 +99,19 @@ impl MainWindow {
     fn refresh_home_boards(&mut self, cx: &mut Context<Self>) {
         let shown = match self.active_page {
             ActivePage::Home => ON_HOME,
-            // The Boards page shows them all, and a profile's Boards some of them.
-            ActivePage::Boards | ActivePage::ProfileBoards => usize::MAX,
+            // The Boards page shows them all, a profile's Boards and a project some of them.
+            ActivePage::Boards | ActivePage::ProfileBoards | ActivePage::Project(_) => usize::MAX,
             _ => return,
         };
         if self.boards.home_busy {
             return;
         }
-        let place = format!("profile:{}", self.page.profile_name);
-        let mine = |b: &&BoardSummary| {
-            self.active_page != ActivePage::ProfileBoards || b.about.as_ref() == Some(&place)
+        let place = match &self.active_page {
+            ActivePage::ProfileBoards => Some(format!("profile:{}", self.page.profile_name)),
+            ActivePage::Project(name) => Some(format!("project:{name}")),
+            _ => None,
         };
+        let mine = |b: &&BoardSummary| place.is_none() || b.about == place;
         let is = |b: &BoardSummary, h: &HomeBoard| {
             h.slug == b.slug && h.stamp == b.modified && h.title == b.title
         };
@@ -590,6 +592,34 @@ impl MainWindow {
         .into_any_element()
     }
 
+    /// The boards of a place, drawn small.
+    pub(super) fn board_tiles(
+        &self,
+        about: &str,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let mut mine: Vec<&BoardSummary> = self
+            .boards
+            .list
+            .iter()
+            .filter(|b| b.about.as_deref() == Some(about))
+            .collect();
+        if mine.is_empty() {
+            return None;
+        }
+        mine.sort_by_key(|b| b.beside);
+        let tile_px = board_tile_px(width);
+        let tiles: Vec<AnyElement> = mine
+            .into_iter()
+            .map(|b| {
+                let drawn = self.boards.home.iter().find(|h| h.slug == b.slug);
+                self.board_tile(b, drawn, tile_px, cx)
+            })
+            .collect();
+        Some(grid(tiles, tile_px - 1.0, width, theme::PAPER_GAP_PX, false).into_any_element())
+    }
+
     /// A profile's Boards: the one its references are on, and the ones you made beside it.
     pub(super) fn open_profile_boards(&mut self, cx: &mut Context<Self>) {
         self.active_page = ActivePage::ProfileBoards;
@@ -610,13 +640,12 @@ impl MainWindow {
     ) -> Vec<AnyElement> {
         let pal = self.theme_mode.palette();
         let about = format!("profile:{}", self.page.profile_name);
-        let mut mine: Vec<&BoardSummary> = self
+        let mine: Vec<&BoardSummary> = self
             .boards
             .list
             .iter()
             .filter(|b| b.about.as_deref() == Some(about.as_str()))
             .collect();
-        mine.sort_by_key(|b| b.beside);
         let new = |id: &'static str, kind, cx: &mut Context<Self>| {
             let about = about.clone();
             Button::new(id, "New board", pal)
@@ -666,15 +695,7 @@ impl MainWindow {
                     .into_any_element(),
             ];
         }
-        let width = guide_width(window);
-        let tile_px = board_tile_px(width);
-        let tiles: Vec<AnyElement> = mine
-            .into_iter()
-            .map(|b| {
-                let drawn = self.boards.home.iter().find(|h| h.slug == b.slug);
-                self.board_tile(b, drawn, tile_px, cx)
-            })
-            .collect();
+        let tiles = self.board_tiles(&about, guide_width(window), cx);
         vec![
             div()
                 .flex()
@@ -683,7 +704,7 @@ impl MainWindow {
                 .children(lay_out)
                 .child(new("profile-boards-new", ButtonKind::Default, cx))
                 .into_any_element(),
-            grid(tiles, tile_px - 1.0, width, theme::PAPER_GAP_PX, false).into_any_element(),
+            tiles.unwrap_or_else(|| div().into_any_element()),
         ]
     }
 

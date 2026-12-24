@@ -1581,6 +1581,47 @@ impl Vault {
         Ok(self.read_board_file(&slug)?.0)
     }
 
+    /// Has a board belong to a profile or project (`profile:<name>`, `project:<name>`), or to
+    /// nothing. The first one a place gets is the one on its Board tab; more stand beside it.
+    /// Who sees the board stays as it was. Returns the op, for Undo.
+    pub fn link_board(&self, spec: &str, about: Option<&str>) -> Result<(Board, String)> {
+        if !self.caller_is_user() {
+            return Err(Error::Invalid(
+                "Only the user says what a board belongs to.".into(),
+            ));
+        }
+        let slug = self.board_slug(spec)?;
+        let about = about.map(|a| self.check_board_about(a)).transpose()?;
+        let beside = about.as_ref().is_some_and(|a| {
+            self.boards()
+                .iter()
+                .any(|b| b.slug != slug && b.is_place_board(a))
+        });
+        let lock = self.write_lock()?;
+        let (b, mut root, bytes) = self.read_board_file(&slug)?;
+        let mut parts = Parts::take(&mut root);
+        for key in ["about", "beside"] {
+            parts.meta.remove(key);
+        }
+        if let Some(a) = about {
+            parts.meta.insert("about".into(), json!(a));
+        }
+        if beside {
+            parts.meta.insert("beside".into(), json!(true));
+        }
+        parts.put(&mut root);
+        let op = self.commit_locked(
+            &lock,
+            "link_board",
+            vec![],
+            vec![format!("board:{}", b.id)],
+            vec![Change::write(&b.rel, to_bytes(&root)?).if_unchanged(Some(sha256_hex(&bytes)))],
+            None,
+        )?;
+        drop(lock);
+        Ok((self.read_board_file(&slug)?.0, op))
+    }
+
     /// Removes a board. Only the user may. Its pictures and notes stay in Inline, and the
     /// file goes to history, so `undo` with the returned op brings the board back.
     pub fn remove_board(&self, spec: &str) -> Result<(Board, String)> {

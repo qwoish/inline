@@ -144,25 +144,6 @@ pub fn saved_surface(pal: Palette, controls: Vec<AnyElement>) -> AnyElement {
     SavedSurface { pal, controls }.into_any_element()
 }
 
-pub fn project_folder_row(path: String, remove: Button, pal: Palette) -> AnyElement {
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(theme::s8())
-        .w_full()
-        .child(
-            div()
-                .min_w_0()
-                .flex_1()
-                .text_token(theme::BODY)
-                .text_color(pal.text)
-                .child(SharedString::from(path)),
-        )
-        .child(remove)
-        .into_any_element()
-}
-
 pub fn saved_actions(actions: Vec<AnyElement>) -> AnyElement {
     div()
         .flex()

@@ -289,7 +289,7 @@ impl Vault {
             | "save_profile_text" | "keep_colour" => "Saved",
             "mark_picture" => "Drew on",
             "answer_review" => "Answered",
-            "link_add" | "link_remove" => "Changed the links of",
+            "link_add" | "link_remove" | "link_profile" | "link_board" => "Changed the links of",
             "setup_file" => "Brought in",
             _ => "Changed",
         }

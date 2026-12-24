@@ -34,6 +34,7 @@ pub mod plugin_page;
 pub mod preview_view;
 pub mod profile_index;
 pub mod profile_menu;
+pub mod project_form;
 pub mod project_page;
 pub mod quick_note;
 pub mod recorder;
@@ -72,7 +73,7 @@ pub use gallery::{AddPhotoCard, PhotoPanel};
 pub use go_panel::{GoPanel, GoPanelRow, name_panel};
 pub use guide::{
     Cover, GuideRule, PlaceTabs, RuleShape, Steps, Vow, guide_column, guide_part, guide_width,
-    reading_column, reading_width, said_stack, side_by_side, vow_lines,
+    kept_part, reading_column, reading_width, said_stack, side_by_side, vow_lines,
 };
 pub use home_page::HomePage;
 pub use inline_editor::InlineEditor;
@@ -82,6 +83,7 @@ pub use notes::{Anchor, DatedParts, PartLook, TitleList, TitleListRow, anchored,
 pub use opened_rule::{OpenedRule, ReviewActions};
 pub use plugin_page::PluginPage;
 pub use profile_menu::SwitcherEntry;
+pub use project_form::{FormPart, ProjectForm, form_fields, form_list};
 pub use project_page::{Hero, ProjectOverview};
 pub use request_page::{LineAnchors, NOTES_PLACEHOLDER, RequestPage};
 pub use rule_row::{RuleLead, RuleRow};

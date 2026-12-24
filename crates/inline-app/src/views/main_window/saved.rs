@@ -366,6 +366,18 @@ impl MainWindow {
                     view.begin_add_photo(image.clone(), window, cx);
                     return;
                 }
+                if let Some(image) = &image
+                    && view.keep_for_project(
+                        vec![(
+                            "Picture".into(),
+                            inline_core::ImageInput::Bytes(image.to_vec()),
+                        )],
+                        window,
+                        cx,
+                    )
+                {
+                    return;
+                }
                 view.open_saved_tab(None, cx);
                 let kind = if image.is_some() {
                     SavedKind::Picture
