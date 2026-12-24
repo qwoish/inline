@@ -730,10 +730,7 @@ mod tests {
     #[gpui::test]
     fn a_drag_draws_an_arrow_and_undo_takes_it_away(cx: &mut TestAppContext) {
         let tmp = tempfile::tempdir().unwrap();
-        let png = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/pictures/shot.png"
-        );
+        let png = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/pictures/shot.png");
         std::fs::create_dir_all(tmp.path().join("pics")).unwrap();
         std::fs::copy(png, tmp.path().join("pics/shot.png")).unwrap();
         let ctx = PluginContext {

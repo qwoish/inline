@@ -8,10 +8,9 @@ fontTools (+ brotli) and merged into one file, because GPUI loads TTF.
 
 Excalifont-Regular.ttf
   Excalidraw's hand-drawn font. Name table: "Copyright (c) 2024 by Excalidraw.
-  All rights reserved." The font file names no licence; Excalidraw ships it in
-  its MIT-licensed package (github.com/excalidraw/excalidraw). See
-  DECISIONS.md: fine for this personal build; check its licence before Inline
-  is distributed.
+  All rights reserved." Its makers release it under the SIL Open Font License 1.1
+  (https://plus.excalidraw.com/excalifont, read on 24 December 2026); the
+  licence's full text is in OFL-Geist.txt beside this file.
 
 Nunito-Regular.ttf
   Copyright 2014 The Nunito Project Authors (github.com/googlefonts/nunito).

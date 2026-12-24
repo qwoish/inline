@@ -5,7 +5,7 @@ version.workspace = true
 license.workspace = true
 
 # Inline-Setup.exe: installs, updates and uninstalls Inline for one user.
-# Inline's files are appended to the built program by `the test kit package`.
+# Inline's files are appended to the built program by `scripts/build.py package`.
 [[bin]]
 name = "inline-setup"
 path = "src/main.rs"

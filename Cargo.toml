@@ -81,7 +81,7 @@ gpui-component = { path = "vendor/gpui-component" }
 [profile.release]
 codegen-units = 1
 lto = "thin"
-# Function names and lines for crash.log, in a file of their own that `the test kit package` keeps
+# Function names and lines for crash.log, in a file of their own that `scripts/build.py package` keeps
 # (dist/symbols) and nobody has to download.
 debug = "line-tables-only"
 split-debuginfo = "packed"

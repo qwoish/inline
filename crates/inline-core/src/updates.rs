@@ -1,6 +1,6 @@
 //! Updates from a folder the user picks.
 //!
-//! `the test kit package` writes a folder holding `Inline-Setup-<version>.exe` and `latest.json`
+//! `scripts/build.py package` writes a folder holding `Inline-Setup-<version>.exe` and `latest.json`
 //! (`{"version", "setup", "sha256"}`). Inline looks there, and when the version is newer it
 //! copies the setup into its cache, checks the copy's SHA-256 and runs the copy with
 //! `--update --wait <pid>`, then quits. Copying first means the file that was checked is the
