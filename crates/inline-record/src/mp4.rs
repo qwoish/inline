@@ -2,7 +2,7 @@
 //! the graphics card's encoder when it has one.
 
 use std::path::{Path, PathBuf};
-use std::sync::Once;
+use std::sync::{Mutex, Once};
 
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, ID3D11Texture2D,
@@ -11,11 +11,14 @@ use windows::Win32::Media::MediaFoundation::*;
 use windows::core::{GUID, HSTRING, Interface};
 
 use crate::gpu::{Gpu, Texture};
+use crate::recorder::{ROOM, room_in};
 use crate::sound::RATE;
 use crate::{Doing, Error, Result, SECOND};
 
 pub struct Mp4 {
     path: PathBuf,
+    /// Written in pieces that each play by themselves, until it's finished.
+    live: bool,
     writer: IMFSinkWriter,
     video: u32,
     sound: u32,
@@ -24,6 +27,19 @@ pub struct Mp4 {
     /// Waits for the encoder instead of leaving a picture out: for what isn't live.
     pub patient: bool,
     _manager: IMFDXGIDeviceManager,
+}
+
+/// The files being recorded into now: those aren't for mending.
+static LIVE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn live_files() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
+    LIVE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Drop for Mp4 {
+    fn drop(&mut self) {
+        live_files().retain(|p| *p != self.path);
+    }
 }
 
 pub(crate) fn start_media_foundation() {
@@ -102,8 +118,160 @@ fn steady_quality() -> windows::core::Result<IMFAttributes> {
     }
 }
 
+/// Whether an H.264 picture can be shown without those before it. None when it can't be told.
+fn picture_stands_alone(s: &IMFSample) -> windows::core::Result<Option<bool>> {
+    // SAFETY: the buffer is locked while its bytes are read, and they're as many as it says.
+    unsafe {
+        let buffer = s.ConvertToContiguousBuffer()?;
+        let (mut at, mut len) = (std::ptr::null_mut(), 0u32);
+        buffer.Lock(&mut at, None, Some(&mut len))?;
+        let whole = match at.is_null() {
+            true => None,
+            false => stands_alone(std::slice::from_raw_parts(at, len as usize)),
+        };
+        buffer.Unlock()?;
+        Ok(whole)
+    }
+}
+
+/// The same for the picture's bytes: its parts each begin with 0, 0, 1 and what they are, and
+/// a 5 is a picture that stands alone. None when it doesn't begin like that.
+fn stands_alone(b: &[u8]) -> Option<bool> {
+    if !b.starts_with(&[0, 0, 1]) && !b.starts_with(&[0, 0, 0, 1]) {
+        return None;
+    }
+    // What's told about the picture comes first; its first part says which kind it is.
+    let mut parts = b
+        .windows(4)
+        .filter(|w| w[..3] == [0, 0, 1])
+        .map(|w| w[3] & 31);
+    parts.find(|p| (1..=5).contains(p)).map(|p| p == 5)
+}
+
+/// The same pictures and sound in a plain MP4, which every program opens: nothing is made
+/// again, so it goes as fast as the disk does.
+fn plain(from: &Path, to: &Path, cut_off: bool) -> windows::core::Result<()> {
+    // SAFETY: Media Foundation calls on objects made here; the crate counts references.
+    unsafe {
+        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(from.as_os_str()), None)?;
+        let mut how = None;
+        MFCreateAttributes(&mut how, 2)?;
+        let how = how.ok_or_else(windows::core::Error::empty)?;
+        how.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)?;
+        how.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)?;
+        let writer = MFCreateSinkWriterFromURL(&HSTRING::from(to.as_os_str()), None, &how)?;
+        let mut to = Vec::new();
+        while let Ok(kind) = reader.GetNativeMediaType(to.len() as u32, 0) {
+            let i = to.len() as u32;
+            reader.SetStreamSelection(i, true)?;
+            reader.SetCurrentMediaType(i, None, &kind)?;
+            let stream = writer.AddStream(&kind)?;
+            writer.SetInputMediaType(stream, &kind, None)?;
+            to.push((stream, kind.GetMajorType()? == MFMediaType_Video));
+        }
+        writer.BeginWriting()?;
+        let mut left = to.len();
+        let mut any = false;
+        while left > 0 {
+            let (mut stream, mut flags, mut sample) = (0u32, 0u32, None);
+            let read = reader.ReadSample(
+                MF_SOURCE_READER_ANY_STREAM.0 as u32,
+                0,
+                Some(&mut stream),
+                Some(&mut flags),
+                None,
+                Some(&mut sample),
+            );
+            match read {
+                Ok(()) => {}
+                // The last piece of one that was cut off can be half there.
+                Err(_) if any && cut_off => break,
+                Err(e) => return Err(e),
+            }
+            any |= sample.is_some();
+            if let (Some(s), Some((to, video))) = (sample, to.get(stream as usize)) {
+                // Read back from its pieces, a picture that can't be started from is marked as
+                // one that can, and going to a moment near it shows another.
+                if *video && let Some(whole) = picture_stands_alone(&s)? {
+                    s.SetUINT32(&MFSampleExtension_CleanPoint, whole.into())?;
+                }
+                writer.WriteSample(*to, &s)?;
+            }
+            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                left -= 1;
+            }
+        }
+        writer.Finalize()
+    }
+}
+
+/// Whether a recording was cut off: it's still in pieces, and doesn't say how long it is.
+fn in_pieces(path: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let look = || -> std::io::Result<bool> {
+        let mut file = std::fs::File::open(path)?;
+        let mut at = 0u64;
+        for _ in 0..8 {
+            let mut head = [0u8; 8];
+            file.seek(SeekFrom::Start(at))?;
+            file.read_exact(&mut head)?;
+            if head[4..] == *b"moof" {
+                return Ok(true);
+            }
+            match u32::from_be_bytes([head[0], head[1], head[2], head[3]]) {
+                n if n < 8 => return Ok(false),
+                n => at += n as u64,
+            }
+        }
+        Ok(false)
+    };
+    look().unwrap_or(false)
+}
+
+/// Makes a recording that was cut off a video like any other. True when it was one and is now.
+/// One being recorded into is left alone.
+pub fn mend(path: &Path) -> bool {
+    if live_files().iter().any(|p| p == path) || !in_pieces(path) {
+        return false;
+    }
+    crate::film::begin();
+    let part = path.with_extension("part");
+    let when = std::fs::metadata(path).and_then(|m| m.modified());
+    let done = plain(path, &part, true).is_ok() && std::fs::rename(&part, path).is_ok();
+    if !done {
+        let _ = std::fs::remove_file(&part);
+        return false;
+    }
+    // It keeps its place among the others.
+    if let (Ok(when), Ok(f)) = (when, std::fs::File::options().write(true).open(path)) {
+        let _ = f.set_modified(when);
+    }
+    true
+}
+
 impl Mp4 {
+    /// A file for what's happening now. If Inline or the PC stops halfway, it plays up to
+    /// about then.
+    pub fn live(gpu: &Gpu, path: &Path, width: u32, height: u32, fps: u32) -> Result<Self> {
+        live_files().push(path.to_path_buf());
+        let made = Self::made(gpu, path, (width, height), fps, true);
+        if made.is_err() {
+            live_files().retain(|p| p != path);
+        }
+        made
+    }
+
     pub fn create(gpu: &Gpu, path: &Path, width: u32, height: u32, fps: u32) -> Result<Self> {
+        Self::made(gpu, path, (width, height), fps, false)
+    }
+
+    fn made(
+        gpu: &Gpu,
+        path: &Path,
+        (width, height): (u32, u32),
+        fps: u32,
+        live: bool,
+    ) -> Result<Self> {
         start_media_foundation();
         let made = || -> windows::core::Result<Self> {
             // SAFETY: Media Foundation calls on objects made here; the crate counts references.
@@ -118,7 +286,11 @@ impl Mp4 {
                 let how = how.ok_or_else(windows::core::Error::empty)?;
                 how.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
                 how.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)?;
-                how.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)?;
+                let container = match live {
+                    true => MFTranscodeContainerType_FMPEG4,
+                    false => MFTranscodeContainerType_MPEG4,
+                };
+                how.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &container)?;
                 how.SetUnknown(&MF_SINK_WRITER_D3D_MANAGER, &manager)?;
                 let writer =
                     MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &how)?;
@@ -181,6 +353,7 @@ impl Mp4 {
                 writer.BeginWriting()?;
                 Ok(Self {
                     path: path.to_path_buf(),
+                    live,
                     writer,
                     video,
                     sound,
@@ -265,11 +438,25 @@ impl Mp4 {
         wrote().doing("write the sound")
     }
 
-    /// Finishes the file, so any player can open it.
-    pub fn finish(self) -> Result<PathBuf> {
+    /// Finishes the file, so any player can open it. In a `hurry` a live one stays in its
+    /// pieces, which most players take.
+    pub fn finish(self, hurry: bool) -> Result<PathBuf> {
         // SAFETY: nothing is written after this.
         unsafe { self.writer.Finalize() }.doing("finish the video file")?;
-        Ok(self.path)
+        let (path, live) = (self.path.clone(), self.live);
+        // The writer holds the file until it's gone.
+        drop(self);
+        let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+        let room = path.parent().and_then(room_in);
+        let fits = room.is_none_or(|left| left > size + ROOM);
+        if live && !hurry && fits {
+            let part = path.with_extension("part");
+            // It plays as it is, so one that can't be made plain (no room, say) is left alone.
+            if plain(&path, &part, false).is_err() || std::fs::rename(&part, &path).is_err() {
+                let _ = std::fs::remove_file(&part);
+            }
+        }
+        Ok(path)
     }
 }
 
@@ -286,6 +473,20 @@ mod tests {
         assert!(bitrate(1920, 1080, 120) < hd * 2);
         assert_eq!(bitrate(100, 100, 30), 3_000_000);
     }
+
+    #[test]
+    fn a_picture_that_stands_alone_is_told_apart() {
+        assert_eq!(
+            stands_alone(&[0, 0, 0, 1, 0x67, 9, 0, 0, 1, 0x65, 1]),
+            Some(true)
+        );
+        assert_eq!(
+            stands_alone(&[0, 0, 0, 1, 9, 16, 0, 0, 1, 0x41, 1]),
+            Some(false)
+        );
+        assert_eq!(stands_alone(&[33, 16, 4, 96]), None);
+    }
+
     /// Two seconds of a dark page being scrolled, then still. `INLINE_VIDEO_OUT` says where
     /// it goes, for `the test kit`, which measures the greys.
     #[test]
@@ -335,6 +536,6 @@ mod tests {
             let next = std::time::Duration::from_millis(frame as u64 * 1000 / 60);
             std::thread::sleep(next.saturating_sub(start.elapsed()));
         }
-        file.finish().expect("finish");
+        file.finish(false).expect("finish");
     }
 }

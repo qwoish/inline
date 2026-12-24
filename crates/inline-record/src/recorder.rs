@@ -7,6 +7,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 
 use crate::gpu::{Gpu, Texture};
@@ -75,7 +76,8 @@ enum Do {
     Watch(bool),
     Start(PathBuf, Sender<Result<()>>),
     Pause(bool),
-    Stop(Sender<Result<PathBuf>>),
+    /// In a hurry when Windows is shutting down.
+    Stop(bool, Sender<Result<PathBuf>>),
 }
 
 /// The widest a picture for showing gets: about what the page shows it at.
@@ -152,14 +154,23 @@ impl Recorder {
 
     /// Stops and finishes the file. Waits for it.
     pub fn stop(&self) -> Result<PathBuf> {
-        self.ask(Do::Stop)
+        // A long one is written once more, as fast as the disk goes.
+        self.ask_for(Duration::from_secs(900), |tx| Do::Stop(false, tx))
+    }
+
+    /// Stops while Windows waits: the file plays, and [`crate::mend`] does the rest later.
+    pub fn stop_at_once(&self) -> Result<PathBuf> {
+        self.ask(|tx| Do::Stop(true, tx))
     }
 
     fn ask<T>(&self, f: impl FnOnce(Sender<Result<T>>) -> Do) -> Result<T> {
+        self.ask_for(Duration::from_secs(60), f)
+    }
+
+    fn ask_for<T>(&self, most: Duration, f: impl FnOnce(Sender<Result<T>>) -> Do) -> Result<T> {
         let (tx, rx) = mpsc::channel();
         self.tell(f(tx))?;
-        rx.recv_timeout(Duration::from_secs(60))
-            .map_err(|_| gone())?
+        rx.recv_timeout(most).map_err(|_| gone())?
     }
 
     pub fn picture(&self) -> Option<Arc<Picture>> {
@@ -255,6 +266,9 @@ impl Clock {
 /// A recording being made.
 struct Take {
     file: Mp4,
+    /// Its folder, and when the room left there was last looked at.
+    folder: PathBuf,
+    looked: i64,
     clock: Clock,
     mixer: Mixer,
 }
@@ -267,6 +281,19 @@ struct Work {
     watching: bool,
     shown: i64,
     take: Option<Take>,
+}
+
+/// Stops before the disk is full, so there's room to finish the file and for Windows.
+pub(crate) const ROOM: u64 = 500 * 1024 * 1024;
+const LOOK_AT_ROOM: i64 = 5 * SECOND;
+
+/// How much more fits where this folder is, in bytes.
+pub(crate) fn room_in(folder: &Path) -> Option<u64> {
+    let mut left = 0u64;
+    let folder = windows::core::HSTRING::from(folder.as_os_str());
+    // SAFETY: the path is NUL-terminated and `left` outlives the call.
+    unsafe { GetDiskFreeSpaceExW(&folder, Some(&mut left), None, None) }.ok()?;
+    Some(left)
 }
 
 /// The video's size for a display: its own, unless that's more than encoders take.
@@ -314,7 +341,7 @@ impl Work {
                 next = now();
             }
         }
-        let _ = self.stop();
+        let _ = self.stop(true);
     }
 
     /// How long between two pictures.
@@ -358,9 +385,9 @@ impl Work {
                     self.say(|s| s.paused = p);
                 }
             }
-            Do::Stop(tx) => {
+            Do::Stop(hurry, tx) => {
                 let done = self
-                    .stop()
+                    .stop(hurry)
                     .unwrap_or_else(|| Err(Error("Nothing is being recorded.".into())));
                 let _ = tx.send(done);
             }
@@ -416,7 +443,7 @@ impl Work {
             return Err(Error("There's no picture to record.".into()));
         };
         let (w, h) = (scene.canvas.width, scene.canvas.height);
-        let made = Mp4::create(gpu, file, w, h, self.settings.fps)?;
+        let made = Mp4::live(gpu, file, w, h, self.settings.fps)?;
         // The first picture is there before the video starts.
         for _ in 0..100 {
             if scene.draw(now()) {
@@ -428,6 +455,8 @@ impl Work {
         hear(&mut mixer, &self.settings);
         self.take = Some(Take {
             file: made,
+            folder: file.parent().unwrap_or(file).to_path_buf(),
+            looked: now(),
             clock: Clock {
                 start: now(),
                 gaps: Vec::new(),
@@ -443,7 +472,7 @@ impl Work {
     }
 
     /// Finishes the running recording, if there is one.
-    fn stop(&mut self) -> Option<Result<PathBuf>> {
+    fn stop(&mut self, hurry: bool) -> Option<Result<PathBuf>> {
         self.take.as_ref()?;
         let end = now();
         let every = self.every();
@@ -452,7 +481,7 @@ impl Work {
             self.frame(every, end);
             std::thread::sleep(Duration::from_nanos(every as u64 * 100));
         }
-        let done = self.take.take().map(|t| t.close(end));
+        let done = self.take.take().map(|t| t.close(end, hurry));
         self.ended();
         done.or_else(|| {
             // It broke in its last moment.
@@ -493,7 +522,14 @@ impl Work {
         };
         let t = now();
         let mut wrote = Ok(());
-        if scene.draw(t)
+        if t - take.looked > LOOK_AT_ROOM {
+            take.looked = t;
+            if room_in(&take.folder).is_some_and(|left| left < ROOM) {
+                wrote = Err(Error("the disk is nearly full.".into()));
+            }
+        }
+        if wrote.is_ok()
+            && scene.draw(t)
             && t - LATE <= end
             && let Some(at) = take.clock.at(t - LATE)
         {
@@ -508,7 +544,7 @@ impl Work {
         self.say(|s| s.length = Some(length));
         if let Err(e) = wrote {
             // Keep what there is.
-            let file = self.take.take().and_then(|t| t.close(now()).ok());
+            let file = self.take.take().and_then(|t| t.close(now(), false).ok());
             self.say(|s| s.broke = Some((e, file)));
             self.scene = None;
             self.ended();
@@ -558,14 +594,14 @@ impl Work {
 }
 
 impl Take {
-    fn close(mut self, end: i64) -> Result<PathBuf> {
+    fn close(mut self, end: i64, hurry: bool) -> Result<PathBuf> {
         // The last sound is still on its way.
         std::thread::sleep(Duration::from_millis(30));
         let to = self.clock.length(end) as i128 * RATE as i128 / SECOND as i128;
         let clock = &self.clock;
         let (sound, from) = self.mixer.mix_to(to as u64, |w| clock.at(w));
         let _ = self.file.sound(&sound, from);
-        self.file.finish()
+        self.file.finish(hurry)
     }
 }
 

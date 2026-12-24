@@ -449,7 +449,7 @@ fn write_pieces(
     if start == 0 {
         return Err(Error("Nothing is left of it.".into()));
     }
-    file.finish()?;
+    file.finish(false)?;
     said(1.0);
     Ok(())
 }
@@ -460,10 +460,18 @@ pub(crate) mod tests {
 
     /// Six seconds: each its own grey, and a tone in every second one.
     pub(crate) fn a_clip(path: &Path) {
+        clip(path, false, |_| {});
+    }
+
+    fn clip(path: &Path, live: bool, mut each: impl FnMut(i64)) {
         begin();
         let gpu = Gpu::new().expect("gpu");
         let canvas = gpu.texture(640, 360).expect("texture");
-        let mut file = Mp4::create(&gpu, path, 640, 360, 30).expect("file");
+        let made = match live {
+            true => Mp4::live(&gpu, path, 640, 360, 30),
+            false => Mp4::create(&gpu, path, 640, 360, 30),
+        };
+        let mut file = made.expect("file");
         file.patient = true;
         for frame in 0..180i64 {
             let second = frame / 30;
@@ -479,8 +487,9 @@ pub(crate) mod tests {
             file.sound(&both, frame as u64 * 1600).expect("sound");
             file.picture(&gpu, &canvas, frame * SECOND / 30, SECOND / 30)
                 .expect("picture");
+            each(frame);
         }
-        file.finish().expect("finish");
+        file.finish(false).expect("finish");
     }
 
     /// The grey at each of these moments, and how loud it is there.
@@ -551,5 +560,44 @@ pub(crate) mod tests {
             assert!(g.abs_diff(40 + second as u8 * 30) < 5, "{greys:?}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card or a minute without one"]
+    fn a_recording_cut_off_halfway_still_plays() {
+        let dir = std::env::temp_dir().join(format!("inline-live-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let (a, half) = (dir.join("a.mp4"), dir.join("half.mp4"));
+        clip(&a, true, |frame| {
+            // As fast as it's really recorded, or everything is still on its way.
+            std::thread::sleep(std::time::Duration::from_millis(33));
+            if frame == 150 {
+                // What the disk has when the PC stops here, five seconds in.
+                std::fs::copy(&a, &half).expect("copy");
+                assert!(!crate::mend(&a), "it's still being recorded");
+            }
+        });
+        // Its last piece is only half there.
+        let short = std::fs::metadata(&half).expect("file").len() - 3000;
+        let file = std::fs::File::options().write(true).open(&half);
+        file.expect("open").set_len(short).expect("cut");
+        assert!(crate::mend(&half) && !crate::mend(&half) && !crate::mend(&a));
+        let (length, seen) = looks(&half, &[0.5, 3.5]);
+        eprintln!("cut off: {length} {seen:?}");
+        assert!(length > 4.0, "{length}");
+        assert!(
+            seen[0].0.abs_diff(40) < 5 && seen[1].0.abs_diff(130) < 5,
+            "{seen:?}"
+        );
+        let (length, seen) = looks(&a, &[0.5, 5.5]);
+        assert!((length - 6.0).abs() < 0.08, "{length}");
+        assert!(seen[1].0.abs_diff(190) < 5 && seen[1].1 > 3000, "{seen:?}");
+        // Finished, it's a plain one: no pieces, and nothing left beside it.
+        let bytes = std::fs::read(&a).expect("read");
+        assert!(!bytes.windows(4).any(|w| w == b"moof"));
+        assert_eq!(std::fs::read_dir(&dir).expect("dir").count(), 2);
+        if std::env::var_os("INLINE_KEEP").is_none() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }
