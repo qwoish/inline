@@ -835,6 +835,10 @@ impl MainWindow {
             self.end_tour(window, cx);
             return true;
         }
+        if key == "enter" && self.tour_running() && !ev.keystroke.modifiers.modified() {
+            self.tour_enter(window, cx);
+            return true;
+        }
         if key == "escape" && self.make.open {
             self.make.open = false;
             cx.notify();

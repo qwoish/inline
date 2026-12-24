@@ -322,6 +322,7 @@ impl MainWindow {
             );
             if let Some(p) = m.preview.clone() {
                 rows.push(InboxRow {
+                    said: None,
                     stance: None,
                     label,
                     text: m.text.clone(),
@@ -402,6 +403,7 @@ impl MainWindow {
                             ),
                     );
                 rows.push(InboxRow {
+                    said: None,
                     stance: None,
                     label,
                     text: m.text.clone(),
@@ -412,6 +414,7 @@ impl MainWindow {
             }
             let reply = id.clone();
             rows.push(InboxRow {
+                said: None,
                 stance: None,
                 label,
                 text: m.text.clone(),
@@ -439,6 +442,7 @@ impl MainWindow {
         if !o.working.is_empty() || !o.earlier.is_empty() {
             let text = "Who's working, and who worked earlier.".to_string();
             rows.push(InboxRow {
+                said: None,
                 stance: None,
                 label: "Knock".into(),
                 text,

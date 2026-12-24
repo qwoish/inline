@@ -29,6 +29,22 @@ pub fn short_code(id: &str) -> String {
     format!("#{}", id.get(tail..).unwrap_or(id).to_ascii_lowercase())
 }
 
+/// Whether a path written in a file of the vault stays inside it.
+pub(crate) fn inside_the_vault(rel: &str) -> bool {
+    !rel.contains("..") && !rel.contains(':') && !rel.starts_with(['/', '\\'])
+}
+
+/// Whether a path names another computer.
+pub(crate) fn on_another_pc(path: &str) -> bool {
+    let mut c = path.chars();
+    let slash = |c: Option<char>| matches!(c, Some('/' | '\\'));
+    // `\\?\C:\…` is this one's own way of writing a long path.
+    slash(c.next()) && slash(c.next()) && !path.get(2..4).is_some_and(|s| s == "?\\")
+        || path
+            .get(..8)
+            .is_some_and(|s| s.eq_ignore_ascii_case(r"\\?\UNC\"))
+}
+
 /// How an id is asked for: `#7k2m`, or its last four alone, is a short id. Anything else is
 /// the id from its start.
 pub(crate) fn is_short_code(asked: &str) -> bool {
@@ -374,6 +390,28 @@ pub fn has_every_word(text: &str, query: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_pc_is_told_from_a_long_path() {
+        for there in [
+            r"\\nas\x.png",
+            "//nas/x.png",
+            r"/\nas\x.png",
+            r"\\?\UNC\nas\x.png",
+        ] {
+            assert!(on_another_pc(there), "{there}");
+        }
+        for here in [
+            r"C:\x.png",
+            r"\\?\C:\x.png",
+            "x.png",
+            "/x.png",
+            "/9j/4AAQ",
+            "",
+        ] {
+            assert!(!on_another_pc(here), "{here}");
+        }
+    }
 
     #[test]
     fn dates() {

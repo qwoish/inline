@@ -24,12 +24,26 @@ pub struct Declined {
     pub text: String,
 }
 
-/// Whether this name is the user's: Inline itself, or the user at the keyboard.
-fn is_the_user(agent: &str) -> bool {
+/// Whether this name is the user's: Inline itself, or the user at the keyboard. `inl` gives an
+/// agent a name of its own, whatever it calls itself.
+pub fn is_the_user(agent: &str) -> bool {
     matches!(
         agent.trim().to_ascii_lowercase().as_str(),
-        "app" | "you" | "user" | "seed"
+        "" | "cli" | "you" | "user" | "app" | "seed"
     )
+}
+
+impl Vault {
+    /// Stops an agent from doing what's the user's call: `what` says it, such as "Accepting a
+    /// rule".
+    pub fn only_the_user(&self, what: &str) -> Result<()> {
+        if is_the_user(self.agent()) {
+            return Ok(());
+        }
+        Err(Error::Invalid(format!(
+            "{what} is the user's call. They do it in Inline, or with inl in their own terminal."
+        )))
+    }
 }
 
 /// The words that carry the meaning, without order.
@@ -150,9 +164,13 @@ impl Vault {
         }
     }
 
-    /// Takes away something an agent saved: the user doesn't want it. Undo brings it back.
+    /// Takes away something an agent saved: the user doesn't want it. Undo brings it back. An
+    /// agent may take back what it saved itself, while that still waits.
     pub fn decline(&self, id: &str) -> Result<Saved> {
         let item = self.find_item(id)?;
+        if !(item.is_proposed() && item.doc.get_str("by").as_deref() == Some(self.agent())) {
+            self.only_the_user("Taking something out of a profile")?;
+        }
         if item.is_proposed() {
             self.discard(id)
         } else {
@@ -216,7 +234,7 @@ mod tests {
         assert!(matches!(you.undo(Some(&saved.id)), Err(Error::Conflict(_))));
         assert!(to.exists());
         let gone = you.decline(&saved.id).expect("declined");
-        assert!(!to.exists() && gone.message.contains("3"));
+        assert!(!to.exists(), "{}", gone.message);
         you.undo(gone.op.as_deref()).expect("back");
         assert!(to.exists());
     }

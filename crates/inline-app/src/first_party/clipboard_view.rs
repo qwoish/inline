@@ -155,6 +155,8 @@ impl Plugin for ClipboardPlugin {
             return empty_state(
                 if keeping() && allowed(cx).clipboard {
                     "Pictures you copy show up here, newest first."
+                } else if allowed(cx).clipboard {
+                    "Pictures you copy aren't kept. To have them here, turn on Keep pictures you copy in Settings › Capture."
                 } else {
                     "Pictures you copy show up here while Inline is watching the clipboard."
                 },

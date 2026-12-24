@@ -24,7 +24,7 @@ impl Client {
     }
 
     fn start_in(vault: &std::path::Path, cwd: &std::path::Path) -> Client {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_inl"))
+        let mut child = user_inl()
             .arg("--vault")
             .arg(vault)
             .arg("mcp")
@@ -291,7 +291,14 @@ fn start_load_profile_add_rule_over_stdio() {
         }),
     );
     assert_ne!(added["isError"], json!(true), "{added}");
-    assert!(text(&added).starts_with("Saved to UI as a dislike."));
+    assert!(
+        text(&added).starts_with("Proposed a dislike for UI."),
+        "{added}"
+    );
+    // What an agent says the user said still waits for the user.
+    let ui = text(&c.call("load_profile", json!({"name": "ui"})));
+    assert!(!ui.contains("No tall pills"));
+    accept_all(tmp.path());
 
     let ui = text(&c.call("load_profile", json!({"name": "ui"})));
     let line = ui
@@ -328,6 +335,7 @@ fn start_load_profile_add_rule_over_stdio() {
         }),
     );
     assert_ne!(added2["isError"], json!(true), "{added2}");
+    accept_all(tmp.path());
     let ui2 = text(&c.call("load_profile", json!({"name": "ui"})));
     let photos_line = ui2.lines().last().expect("profile ends with Photos line");
     assert!(
@@ -940,4 +948,21 @@ fn a_session_takes_a_name_and_later_calls_are_made_as_it() {
     let v = inline_core::Vault::open(tmp.path()).unwrap();
     assert_eq!(v.all_messages()[0].from, "FIX-1");
     assert_eq!(v.agent_session("FIX-1").unwrap().tool, "e2e-client");
+}
+
+/// `inl` as the user runs it: a test has no terminal, so it says so.
+fn user_inl() -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_inl"));
+    c.env("INLINE_TEST_PERSON", "1");
+    c
+}
+
+/// The user accepts every rule that waits in UI.
+fn accept_all(vault: &std::path::Path) {
+    let you = inline_core::Vault::open(vault).unwrap().with_agent("app");
+    for r in you.load("ui").unwrap().rules {
+        if r.is_proposed() {
+            you.keep(&r.id).unwrap();
+        }
+    }
 }

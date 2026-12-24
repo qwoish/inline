@@ -12,6 +12,50 @@ use crate::vault::{PROFILE_FILE, check_profile_name};
 use crate::{Error, Item, Result, Saved, Vault};
 
 impl Vault {
+    /// Rules, references and memory that share an id, as when OneDrive keeps two versions of a
+    /// file: the one made first keeps it, a copy that says the same goes, and one that says
+    /// something else gets an id of its own, so it can be told apart and removed. One change,
+    /// so Undo brings it back. Returns how many files that was.
+    pub fn sort_out_copied_items(&self) -> Result<usize> {
+        let mut by_id: std::collections::BTreeMap<String, Vec<crate::Item>> = Default::default();
+        for item in self.matching_items("", true)? {
+            if item.doc.get_str("id").is_some() {
+                let id = item.id.to_ascii_uppercase();
+                by_id.entry(id).or_default().push(item);
+            }
+        }
+        by_id.retain(|_, same| same.len() > 1);
+        if by_id.is_empty() {
+            return Ok(0);
+        }
+        let lock = self.write_lock()?;
+        let (mut changes, mut ids, mut profiles) = (Vec::new(), Vec::new(), Vec::new());
+        for (id, mut same) in by_id {
+            same.sort_by_cached_key(|i| (self.file_made(&i.rel), i.rel.clone()));
+            let mut same = same.into_iter();
+            let Some(first) = same.next() else { continue };
+            for copy in same {
+                let there = sha256_hex(self.current_doc_bytes(&copy.rel, &copy.doc)?.as_bytes());
+                let change = if copy.doc.to_text()? == first.doc.to_text()? {
+                    ids.push(id.clone());
+                    Change::delete(copy.rel.clone())
+                } else {
+                    let mut doc = copy.doc.clone();
+                    let own = crate::util::new_id();
+                    doc.set("id", own.clone());
+                    ids.push(own);
+                    Change::write(copy.rel.clone(), doc.to_text()?)
+                };
+                changes.push(change.if_unchanged(Some(there)));
+                profiles.push(copy.profile);
+            }
+        }
+        let n = changes.len();
+        profiles.dedup();
+        self.commit_locked(&lock, "new_id_for_copy", profiles, ids, changes, None)?;
+        Ok(n)
+    }
+
     /// Takes the project out of Inline. Its folders on the disk aren't touched.
     pub fn delete_project(&self, name: &str) -> Result<Saved> {
         let lock = self.write_lock()?;

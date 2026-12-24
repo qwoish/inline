@@ -34,12 +34,12 @@ pub struct Film {
 }
 
 /// Lets this thread use Media Foundation.
-pub(crate) fn begin() {
+pub(crate) fn begin() -> Result<()> {
     // SAFETY: the thread is ours, and stays in the apartment until it ends.
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
-    start_media_foundation();
+    start_media_foundation()
 }
 
 fn ticks(seconds: f64) -> i64 {
@@ -52,7 +52,7 @@ fn samples(time: i64) -> i64 {
 
 impl Film {
     pub(crate) fn open(gpu: &Gpu, path: &Path) -> Result<Self> {
-        begin();
+        begin()?;
         let opened = || -> windows::core::Result<Self> {
             // SAFETY: Media Foundation calls on objects made here; the crate counts references.
             unsafe {
@@ -464,7 +464,7 @@ pub(crate) mod tests {
     }
 
     fn clip(path: &Path, live: bool, mut each: impl FnMut(i64)) {
-        begin();
+        begin().unwrap();
         let gpu = Gpu::new().expect("gpu");
         let canvas = gpu.texture(640, 360).expect("texture");
         let made = match live {

@@ -348,7 +348,8 @@ fn a_letter_shows_on_every_start_until_acknowledged() {
     );
 
     // Re-sent, it shows again until the next acknowledgement.
-    v.resend(&letter).unwrap();
+    assert!(matches!(v.resend(&letter), Err(Error::Invalid(_))));
+    v.clone().with_agent("app").resend(&letter).unwrap();
     assert!(
         v.start()
             .unwrap()

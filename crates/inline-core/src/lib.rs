@@ -67,6 +67,7 @@ mod spellbook;
 mod startup;
 mod store;
 mod themes;
+mod this_pc;
 mod unmade;
 pub mod updates;
 mod util;
@@ -87,7 +88,7 @@ pub use colours::{Colour, read_hex, write_hex};
 pub use content_mark::{ContentChange, ContentMark};
 pub use covers::Cover;
 pub use cuts::{Cuts, Piece};
-pub use declined::Declined;
+pub use declined::{Declined, is_the_user};
 pub use error::{Error, Result};
 pub use frontmatter::Doc;
 pub use gallery::{Photo, PhotoKind};
@@ -119,7 +120,7 @@ pub use notes::{
 };
 pub use ops::{
     AddRule, GetResult, ImageInput, NewReference, ProfileSummary, Saved, StartResult, UndoResult,
-    hook_text, hook_text_compacted,
+    file_here, hook_text, hook_text_compacted,
 };
 pub use places::{
     PORTABLE_MARKER, cache_dir, default_vault, home, portable_data, portable_root,

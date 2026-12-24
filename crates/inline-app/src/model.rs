@@ -1105,7 +1105,8 @@ mod tests {
         vault
             .new_profile("ui/roblox", "Roblox UI guidelines.", Some("Roblox UI"), &[])
             .unwrap();
-        vault
+        // One from before 0.27, when an agent's rule with the user's words was live at once.
+        let live = vault
             .add_rule(inline_core::AddRule {
                 profile: "ui".into(),
                 level: Level::Avoid,
@@ -1115,6 +1116,8 @@ mod tests {
                 screenshot: None,
             })
             .unwrap();
+        let text = std::fs::read_to_string(&live.path).unwrap();
+        std::fs::write(&live.path, text.replace("status: proposed\n", "")).unwrap();
         vault
             .add_rule(inline_core::AddRule {
                 profile: "ui/roblox".into(),

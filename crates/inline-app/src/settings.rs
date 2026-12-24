@@ -184,6 +184,9 @@ pub struct AppSettings {
     pub reopen_tabs: bool,
     /// Quick capture takes a picture you copied in the last 30 seconds.
     pub attach_copied: bool,
+    /// Pictures you copy are kept on the Clipboard page. On a first start nothing is, until the
+    /// tour has said so.
+    pub keep_copied: bool,
     /// Quick capture opens after a snip, to write about it. Off, a snip only goes to the clipboard.
     pub snip_note: bool,
     /// Windows says so when an agent saves something, with Accept and Decline.
@@ -256,6 +259,7 @@ impl Default for AppSettings {
             theme_day: None,
             reopen_tabs: true,
             attach_copied: true,
+            keep_copied: true,
             snip_note: false,
             notices: true,
             keep_days: inline_core::KEEP_DAYS as u32,
@@ -275,6 +279,12 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
+    /// Whether copied pictures are kept: asked for, and the Clipboard is on.
+    pub fn keeps_copied(&self) -> bool {
+        let clipboard = crate::first_party::clipboard_view::ID;
+        self.keep_copied && !self.plugins_off.iter().any(|o| o == clipboard)
+    }
+
     /// The key for one of the hotkeys; none when it's off, or what it's for is.
     pub fn hotkey_for(&self, slot: HotkeySlot) -> Option<String> {
         let on = |plugin: &str| !self.plugins_off.iter().any(|o| o == plugin);
@@ -345,6 +355,7 @@ impl AppSettings {
                 return (
                     Self {
                         tour_seen: false,
+                        keep_copied: false,
                         ..Self::default()
                     },
                     None,
@@ -849,6 +860,13 @@ pub const SETTINGS: &[SettingInfo] = &[
         "clipboard paste screenshot image",
     ),
     info(
+        "keep_copied",
+        Group::Capture,
+        "Keep pictures you copy",
+        "They're on the Clipboard page for 30 days. One that a program marks as private, as password managers do, is never kept.",
+        "clipboard history save image screenshot privacy",
+    ),
+    info(
         "note_size",
         Group::Notes,
         "Note size",
@@ -1010,18 +1028,18 @@ pub const SETTINGS: &[SettingInfo] = &[
         "about number release build which",
     ),
     info(
-        "whats_new",
-        Group::About,
-        "What's new",
-        "",
-        "whats changed changes news version release",
-    ),
-    info(
         "updates",
         Group::About,
         "Updates",
         "Inline looks in a folder you pick for a newer version, when it starts and once a day, and asks before it updates. Nothing goes online.",
         "update upgrade version new release install folder",
+    ),
+    info(
+        "whats_new",
+        Group::About,
+        "What's new",
+        "",
+        "whats changed changes news version release",
     ),
     info(
         "program",
@@ -1134,6 +1152,7 @@ mod tests {
             theme_day: None,
             reopen_tabs: true,
             attach_copied: false,
+            keep_copied: false,
             snip_note: true,
             notices: false,
             keep_days: 0,
@@ -1178,7 +1197,9 @@ mod tests {
         assert!(loaded.weekly_copy && loaded.weekly_copied == 1_766_327_000);
         assert_eq!(loaded.weekly_folder.as_deref(), Some(r"E:\Backups"));
         assert_eq!(loaded.version_seen, "0.20.0");
-        assert!(!loaded.attach_copied && loaded.snip_note && !loaded.notices);
+        assert!(
+            !loaded.attach_copied && !loaded.keep_copied && loaded.snip_note && !loaded.notices
+        );
         assert_eq!((loaded.keep_days, loaded.earlier_after_hours), (0, 24));
         assert_eq!(loaded.motion, Motion::Less);
         assert!(!loaded.sidebar_names);
@@ -1341,10 +1362,12 @@ mod old_files {
         let path = dir.path().join("settings.toml");
         let first = AppSettings::load(&path);
         assert!(!first.tour_seen && first.update_folder.is_none());
+        // Nothing you copy is kept before the tour said so.
+        assert!(!first.keep_copied);
         // Someone who used Inline before the tour isn't shown it unasked.
         fs::write(&path, "appearance = \"night\"\nupdate_folder = \" \"\n").unwrap();
         let before = AppSettings::load(&path);
-        assert!(before.tour_seen);
+        assert!(before.tour_seen && before.keep_copied);
         assert_eq!(before.update_folder, None);
         let mut s = first;
         s.tour_seen = true;
@@ -1475,12 +1498,13 @@ mod old_files {
                 "clipboard_hotkey",
                 "snip_note",
                 "attach_copied",
+                "keep_copied",
                 "plugins"
             ]
         );
         assert_eq!(ids("shortcut screen"), ["snip_hotkey", "record_hotkey"]);
         assert_eq!(ids("update"), ["copies", "updates"]);
-        assert_eq!(ids("version"), ["version", "whats_new", "updates"]);
+        assert_eq!(ids("version"), ["version", "updates", "whats_new"]);
         assert_eq!(ids("backup"), ["copies", "weekly_copy"]);
         assert_eq!(ids("tutorial"), ["tour"]);
         assert!(ids("nothing like this").is_empty());

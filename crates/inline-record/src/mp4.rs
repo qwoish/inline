@@ -2,13 +2,14 @@
 //! the graphics card's encoder when it has one.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, Once};
+use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, ID3D11Texture2D,
 };
 use windows::Win32::Media::MediaFoundation::*;
-use windows::core::{GUID, HSTRING, Interface};
+use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+use windows::core::{GUID, HSTRING, Interface, w};
 
 use crate::gpu::{Gpu, Texture};
 use crate::recorder::{ROOM, room_in};
@@ -42,14 +43,28 @@ impl Drop for Mp4 {
     }
 }
 
-pub(crate) fn start_media_foundation() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        // SAFETY: started once and kept for the program's life.
-        unsafe {
-            let _ = MFStartup(MF_VERSION, MFSTARTUP_FULL);
-        }
+/// Gets Windows' video parts ready. An N edition of Windows comes without them, so Inline loads
+/// them only now, and calling one that isn't there would end it.
+pub(crate) fn start_media_foundation() -> Result<()> {
+    static THERE: OnceLock<bool> = OnceLock::new();
+    let there = *THERE.get_or_init(|| {
+        [w!("mfplat.dll"), w!("mfreadwrite.dll")]
+            .into_iter()
+            .all(|name| {
+                // SAFETY: Windows' own files, from its own folder, kept for the program's life.
+                unsafe { LoadLibraryExW(name, None, LOAD_LIBRARY_SEARCH_SYSTEM32) }.is_ok()
+            })
+            // SAFETY: started once and kept for the program's life.
+            && unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) }.is_ok()
     });
+    if there {
+        return Ok(());
+    }
+    Err(Error(
+        "This Windows has no video parts, as the N editions don't. Add the free Media Feature Pack: \
+         Windows Settings › System › Optional features."
+            .into(),
+    ))
 }
 
 /// Two numbers in one, as Media Foundation keeps sizes and rates.
@@ -234,7 +249,9 @@ pub fn mend(path: &Path) -> bool {
     if live_files().iter().any(|p| p == path) || !in_pieces(path) {
         return false;
     }
-    crate::film::begin();
+    if crate::film::begin().is_err() {
+        return false;
+    }
     let part = path.with_extension("part");
     let when = std::fs::metadata(path).and_then(|m| m.modified());
     let done = plain(path, &part, true).is_ok() && std::fs::rename(&part, path).is_ok();
@@ -272,7 +289,7 @@ impl Mp4 {
         fps: u32,
         live: bool,
     ) -> Result<Self> {
-        start_media_foundation();
+        start_media_foundation()?;
         let made = || -> windows::core::Result<Self> {
             // SAFETY: Media Foundation calls on objects made here; the crate counts references.
             unsafe {

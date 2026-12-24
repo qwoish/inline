@@ -24,6 +24,8 @@ pub const CLIPBOARD_FRESH_SECS: u64 = 30;
 pub struct CapturedImage {
     image: Arc<Image>,
     sequence: Option<u32>,
+    /// The program it was copied in asked for it not to be kept.
+    private: bool,
 }
 
 impl CapturedImage {
@@ -35,6 +37,7 @@ impl CapturedImage {
         Self {
             image: Arc::new(Image::from_bytes(format, bytes)),
             sequence,
+            private: false,
         }
     }
 
@@ -65,6 +68,10 @@ pub trait ClipboardSource: Send + Sync + 'static {
     fn sequence(&self) -> u32;
     fn has_image(&self) -> bool;
     fn read_rgba(&self) -> Option<(u32, u32, Vec<u8>)>;
+    /// Whether the program that copied it asked for it not to be kept.
+    fn private(&self) -> bool {
+        false
+    }
 }
 
 struct WinClipboardSource;
@@ -82,6 +89,10 @@ impl ClipboardSource for WinClipboardSource {
         let mut cb = arboard::Clipboard::new().ok()?;
         let img = cb.get_image().ok()?;
         Some((img.width as u32, img.height as u32, img.bytes.into_owned()))
+    }
+
+    fn private(&self) -> bool {
+        platform::clipboard_is_private()
     }
 }
 
@@ -139,7 +150,7 @@ impl TrackerState {
     }
 }
 
-/// Hears each newly copied picture, on the tracker's own thread.
+/// Hears each newly copied picture that may be kept, on the tracker's own thread.
 pub type OnImage = Box<dyn Fn(&CapturedImage) + Send>;
 
 #[derive(Clone)]
@@ -192,7 +203,7 @@ impl ClipboardTracker {
             return None;
         }
         *heard = Some(seq);
-        Some(img.clone())
+        (!img.private).then(|| img.clone())
     }
 
     fn with_source(source: Arc<dyn ClipboardSource>) -> Self {
@@ -278,8 +289,13 @@ fn poll_once(
 
 fn read_from_source(source: &dyn ClipboardSource, seq: u32) -> Option<CapturedImage> {
     let (w, h, rgba) = source.read_rgba()?;
+    // Asked while it's still there; poll_once lets it go if something else was copied since.
+    let private = source.private();
     let png_bytes = encode_rgba_to_png(w, h, rgba)?;
-    Some(CapturedImage::from_png_bytes(png_bytes, Some(seq)))
+    Some(CapturedImage {
+        private,
+        ..CapturedImage::from_png_bytes(png_bytes, Some(seq))
+    })
 }
 
 fn encode_rgba_to_png(width: u32, height: u32, rgba: Vec<u8>) -> Option<Vec<u8>> {

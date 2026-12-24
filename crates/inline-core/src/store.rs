@@ -1078,6 +1078,9 @@ impl Vault {
             }));
         };
         let entry = &entries[entry_idx];
+        if crate::declined::is_the_user(&entry.agent) {
+            self.only_the_user("Undoing what the user did")?;
+        }
         let op = entry.op.clone().unwrap_or_default();
         if !relative_path_is_safe(&op)
             || op.contains('/')

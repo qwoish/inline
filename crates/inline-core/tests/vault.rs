@@ -29,6 +29,11 @@ const PNG: &[u8] = &[
     0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
 ];
 
+/// The same vault, in the user's hands.
+fn you(v: &Vault) -> Vault {
+    v.clone().with_agent("app")
+}
+
 #[test]
 fn first_use_builds_main_and_ui_from_seed() {
     let (tmp, v) = vault();
@@ -80,8 +85,9 @@ fn an_older_vault_gets_me_only_when_asked() {
 }
 
 #[test]
-fn rule_with_user_said_is_live_and_its_screenshot_is_saved() {
+fn a_rule_from_the_user_is_live_and_its_screenshot_is_saved() {
     let (tmp, v) = vault();
+    let v = v.with_agent("cli");
     let shot = tmp.path().join("shot.png");
     fs::write(&shot, PNG).unwrap();
     let saved = v
@@ -107,24 +113,33 @@ fn rule_with_user_said_is_live_and_its_screenshot_is_saved() {
     assert_eq!(got.mime.as_deref(), Some("image/png"));
     let r = v.get(&saved.id.to_lowercase()).unwrap();
     assert!(r.text.contains("I don't like how the tags look"));
-    assert!(r.text.contains("test-agent"));
+    assert!(r.text.contains("cli"));
 }
 
 #[test]
-fn rule_without_user_said_waits_and_keep_makes_it_live() {
+fn a_rule_from_an_agent_waits_and_keep_makes_it_live() {
     let (_tmp, v) = vault();
     let saved = v
         .add_rule(rule(
             "ui",
             Level::Prefer,
             "Prefer 8 px spacing steps.",
-            None,
+            // What an agent says the user said is for the user to judge.
+            Some("I like 8 px steps"),
         ))
         .unwrap();
     assert_eq!(saved.status.as_deref(), Some("proposed"));
     assert!(!v.load_profile("ui").unwrap().contains("8 px spacing"));
     assert!(v.search("spacing steps", None).unwrap().is_empty());
-    v.keep(&saved.id).unwrap();
+    // An agent can't accept it, its own or another's, nor take a rule of the user's away.
+    for agent in ["test-agent", "codex"] {
+        let agent = v.clone().with_agent(agent);
+        assert!(matches!(agent.keep(&saved.id), Err(Error::Invalid(_))));
+        assert!(agent.keep_these(&[saved.id.as_str()]).is_err());
+    }
+    let kept = you(&v).keep(&saved.id).unwrap();
+    assert!(matches!(v.decline(&saved.id), Err(Error::Invalid(_))));
+    assert!(matches!(v.undo(kept.op.as_deref()), Err(Error::Invalid(_))));
     assert!(
         v.load_profile("ui")
             .unwrap()
@@ -144,7 +159,7 @@ fn unknown_frontmatter_keys_survive_a_rewrite() {
         ),
     )
     .unwrap();
-    v.keep("01JF2B00000000000000000077").unwrap();
+    you(&v).keep("01JF2B00000000000000000077").unwrap();
     let text = fs::read_to_string(&path).unwrap();
     assert_eq!(
         text,
@@ -252,6 +267,7 @@ fn every_reference_is_listed_and_the_users_words_come_first() {
 #[test]
 fn memory_is_capped_at_12() {
     let (_tmp, v) = vault();
+    let v = you(&v);
     for i in 0..14 {
         v.save_memory("ui", &format!("Fact number {i:02}."), None)
             .unwrap();
@@ -331,6 +347,7 @@ fn links_load_profiles_and_locks_hide_them() {
 #[test]
 fn search_ranks_title_matches_first() {
     let (_tmp, v) = vault();
+    let v = you(&v);
     v.save_reference(
         "ui",
         "Spacing scale",
@@ -390,7 +407,7 @@ fn discard_drops_a_proposed_rule_and_its_screenshot_and_undo_restores_them() {
     // A live rule can't be discarded or kept.
     let live = v.load("ui").unwrap().rules[0].id.clone();
     assert!(matches!(v.discard(&live), Err(Error::Invalid(_))));
-    assert!(matches!(v.keep(&live), Err(Error::Invalid(_))));
+    assert!(matches!(you(&v).keep(&live), Err(Error::Invalid(_))));
 
     let r = v.discard(&saved.id).unwrap();
     assert_eq!(r.message, "Discarded.");
@@ -422,12 +439,12 @@ fn keep_makes_a_rule_and_its_screenshot_live() {
         })
         .unwrap();
     let shot_id = saved.screenshot.unwrap();
-    v.keep(&saved.id).unwrap();
+    you(&v).keep(&saved.id).unwrap();
     let text = v.load_profile("ui").unwrap();
     assert!(text.contains(&format!("- No neon outlines. (screenshot: get {shot_id})")));
     let shot_item = v.find_item(&shot_id).unwrap();
     assert!(!shot_item.is_proposed());
-    assert!(v.keep(&saved.id).is_err());
+    assert!(you(&v).keep(&saved.id).is_err());
 }
 
 #[test]
@@ -438,14 +455,9 @@ fn live_agent_item_stays_new_until_kept_with_no_time_limit() {
     assert!(!seeded.is_new());
     assert!(!seeded.needs_review());
 
-    // Live rule added by an agent (with user_said) starts new and stays new regardless of age.
+    // A reference from an agent is live, starts new and stays new regardless of age.
     let saved = v
-        .add_rule(rule(
-            "ui",
-            Level::Avoid,
-            "Overcrowded status bars.",
-            Some("no status bars"),
-        ))
+        .save_reference("ui", "Status bars", Some("thin"), None, None, None)
         .unwrap();
     let item = v.find_item(&saved.id).unwrap();
     assert!(!item.is_proposed());
@@ -460,13 +472,13 @@ fn live_agent_item_stays_new_until_kept_with_no_time_limit() {
     assert!(v.find_item(&saved.id).unwrap().is_new());
 
     // Keep marks it reviewed through inline-core, and keeping again fails.
-    let kept = v.keep(&saved.id).unwrap();
+    let kept = you(&v).keep(&saved.id).unwrap();
     assert_eq!(kept.message, "Kept.");
     let after = v.find_item(&saved.id).unwrap();
     assert!(!after.is_new());
     assert!(after.is_reviewed());
     assert!(!after.needs_review());
-    assert!(matches!(v.keep(&saved.id), Err(Error::Invalid(_))));
+    assert!(matches!(you(&v).keep(&saved.id), Err(Error::Invalid(_))));
 }
 
 #[test]
@@ -548,4 +560,30 @@ fn edit_profile_when_and_bullets_and_filtered_search() {
     );
     let by_hits = v.search_filtered("by:you screen").unwrap();
     assert!(!by_hits.is_empty());
+}
+
+#[test]
+fn a_sync_tools_copies_are_sorted_out() {
+    let (_tmp, v) = vault();
+    let v = you(&v);
+    let add = |t: &str| v.add_rule(rule("ui", Level::Prefer, t, None)).unwrap();
+    let (same, other) = (
+        add("Prefer 8 px spacing steps."),
+        add("Round corners by 6 px."),
+    );
+    let beside = |s: &str| s.replace(".md", "-DESKTOP.md");
+    fs::copy(&same.path, beside(&same.path)).unwrap();
+    let text = fs::read_to_string(&other.path).unwrap();
+    fs::write(beside(&other.path), text.replace("6 px", "9 px")).unwrap();
+    assert!(v.remove_item(&same.id).is_err());
+
+    assert_eq!(v.sort_out_copied_items().unwrap(), 2);
+    let ui = v.load_profile("ui").unwrap();
+    assert_eq!(ui.matches("8 px spacing").count(), 1);
+    assert!(ui.contains("by 6 px") && ui.contains("by 9 px"));
+    v.remove_item(&same.id).unwrap();
+    v.remove_item(&other.id).unwrap();
+    let ui = v.load_profile("ui").unwrap();
+    assert!(!ui.contains("8 px spacing") && !ui.contains("by 6 px") && ui.contains("by 9 px"));
+    assert_eq!(v.sort_out_copied_items().unwrap(), 0);
 }

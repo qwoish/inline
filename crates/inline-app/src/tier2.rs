@@ -66,13 +66,7 @@ pub fn start(
             "{name} stopped Inline while it was starting, so it's off now."
         ));
     }
-    crate::first_party::clipboard_view::set_keeping(
-        !all_off
-            && !settings
-                .plugins_off
-                .iter()
-                .any(|o| o == crate::first_party::clipboard_view::ID),
-    );
+    crate::first_party::clipboard_view::set_keeping(!all_off && settings.keeps_copied());
     let mut running = Vec::new();
     if all_off {
         return Started { running, notes };

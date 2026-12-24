@@ -116,6 +116,12 @@ impl Plan {
                         Some(b) => format!("Updated {} (backup: {})", path.display(), b.display()),
                         None => format!("Created {}", path.display()),
                     };
+                    if new.trim().is_empty() && path.ends_with("AGENTS.md") && path.is_file() {
+                        // Only Inline's words were in it; they're in the backup.
+                        fs::remove_file(path).map_err(|e| Error::io(path.display(), e))?;
+                        done.push(note.replacen("Updated", "Removed", 1));
+                        continue;
+                    }
                     atomic_write(path, new.as_bytes())?;
                     done.push(note);
                 }
@@ -198,10 +204,67 @@ fn backup(path: &Path, stamp: &str) -> Result<Option<PathBuf>> {
 
 fn read_opt(path: &Path) -> Result<Option<String>> {
     match fs::read_to_string(path) {
-        Ok(t) => Ok(Some(t)),
+        // Some editors put a mark before the text that says which encoding it's in.
+        Ok(t) => Ok(Some(
+            t.strip_prefix('\u{feff}').map(Into::into).unwrap_or(t),
+        )),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(Error::io(path.display(), e)),
     }
+}
+
+/// A settings file as an object to change; an empty or missing one is `{}`.
+fn read_json(path: &Path, text: Option<&str>) -> Result<Value> {
+    let Some(t) = text.filter(|t| !t.trim().is_empty()) else {
+        return Ok(json!({}));
+    };
+    let v: Value = serde_json::from_str(t).map_err(|e| {
+        let comments = t
+            .lines()
+            .any(|l| l.trim_start().starts_with("//") || l.contains("/*"));
+        Error::Invalid(if comments {
+            format!(
+                "{} has comments in it, and Inline can't change the file without losing them. Take them out and try again, or add Inline by hand (inl setup mcp-snippet).",
+                path.display()
+            )
+        } else {
+            format!(
+                "{} isn't JSON Inline can read ({e}). Fix it or add Inline by hand (inl setup mcp-snippet).",
+                path.display()
+            )
+        })
+    })?;
+    if !v.is_object() {
+        return Err(Error::Invalid(format!(
+            "{} isn't a JSON object. Fix it or add Inline by hand.",
+            path.display()
+        )));
+    }
+    Ok(v)
+}
+
+/// The changed file, indented and with line ends as the old one has them.
+fn json_text(v: &Value, old: Option<&str>) -> Result<String> {
+    use serde::Serialize;
+    let old = old.unwrap_or_default();
+    let indent: String = old
+        .lines()
+        .skip(1)
+        .find(|l| !l.trim().is_empty())
+        .map(|l| l.chars().take_while(|c| matches!(c, ' ' | '\t')).collect())
+        .filter(|i: &String| !i.is_empty())
+        .unwrap_or_else(|| "  ".into());
+    let mut out = Vec::new();
+    let how = serde_json::ser::PrettyFormatter::with_indent(indent.as_bytes());
+    v.serialize(&mut serde_json::Serializer::with_formatter(&mut out, how))
+        .map_err(|e| Error::Invalid(e.to_string()))?;
+    let mut text = String::from_utf8(out).map_err(|e| Error::Invalid(e.to_string()))?;
+    text.push('\n');
+    Ok(if old.contains("\r\n") {
+        text.replace('\n', "\r\n")
+    } else {
+        text
+    })
 }
 
 /// How agents should call `inl`: the bare name when it is on PATH and is this
@@ -228,7 +291,8 @@ pub fn inl_command(exe: &Path) -> String {
     }
 }
 
-fn same_folder(a: &Path, b: &Path) -> bool {
+/// Whether two paths are one folder, however they are written.
+pub fn same_folder(a: &Path, b: &Path) -> bool {
     match (fs::canonicalize(a), fs::canonicalize(b)) {
         (Ok(a), Ok(b)) => a == b,
         _ => a == b,
@@ -346,11 +410,7 @@ pub fn claude_code(paths: &ClaudePaths, exe: &Path, register_mcp: bool) -> Resul
     // 1. The SessionStart hook in ~/.claude/settings.json.
     let settings_path = paths.dir.join("settings.json");
     let old = read_opt(&settings_path)?;
-    let mut settings: Value = match &old {
-        Some(t) if !t.trim().is_empty() => serde_json::from_str(t)
-            .map_err(|e| Error::Invalid(format!("{}: {e}", settings_path.display())))?,
-        _ => json!({}),
-    };
+    let mut settings = read_json(&settings_path, old.as_deref())?;
     let ours = json!({
         "hooks": [{
             "type": "command",
@@ -378,9 +438,7 @@ pub fn claude_code(paths: &ClaudePaths, exe: &Path, register_mcp: bool) -> Resul
                 .is_some_and(|hs| hs.iter().any(is_our_hook))
         });
         list.push(ours);
-        let mut new =
-            serde_json::to_string_pretty(&settings).map_err(|e| Error::Invalid(e.to_string()))?;
-        new.push('\n');
+        let new = json_text(&settings, old.as_deref())?;
         plan.steps.push(Step::File {
             path: settings_path,
             old,
@@ -660,15 +718,7 @@ pub fn codex(codex_dir: &Path, exe: &Path) -> Result<Plan> {
 pub fn cursor(cursor_dir: &Path, exe: &Path) -> Result<Plan> {
     let path = cursor_dir.join("mcp.json");
     let old = read_opt(&path)?;
-    let mut v: Value = match old.as_deref().map(str::trim) {
-        None | Some("") => json!({}),
-        Some(t) => serde_json::from_str(t).map_err(|e| {
-            Error::Invalid(format!(
-                "{} isn't JSON Inline can read ({e}). Fix it or add Inline by hand.",
-                path.display()
-            ))
-        })?,
-    };
+    let mut v = read_json(&path, old.as_deref())?;
     // The full path: a tool that's already open keeps its old PATH.
     let cmd = exe.to_string_lossy().into_owned();
     let want = json!({ "command": cmd, "args": ["mcp"] });
@@ -688,8 +738,7 @@ pub fn cursor(cursor_dir: &Path, exe: &Path) -> Result<Plan> {
     let mut plan = Plan::default();
     if servers.get("inline") != Some(&want) {
         servers.insert("inline".into(), want);
-        let new =
-            serde_json::to_string_pretty(&v).map_err(|e| Error::Invalid(e.to_string()))? + "\n";
+        let new = json_text(&v, old.as_deref())?;
         plan.steps.push(Step::File {
             path,
             old,
@@ -698,6 +747,236 @@ pub fn cursor(cursor_dir: &Path, exe: &Path) -> Result<Plan> {
         });
     }
     Ok(plan)
+}
+
+// ---- taking Inline out again -----------------------------------------------------------
+
+/// The text without Inline's block, or None when it isn't there.
+fn without_block(text: &str) -> Option<String> {
+    let start = text.find(BLOCK_START)?;
+    let mut end = start + text[start..].find(BLOCK_END)? + BLOCK_END.len();
+    for _ in 0..2 {
+        if text[end..].starts_with("\r\n") {
+            end += 2;
+        } else if text[end..].starts_with('\n') {
+            end += 1;
+        }
+    }
+    // The empty line put before it goes too.
+    let before = text[..start].trim_end_matches(['\r', '\n']);
+    let after = &text[end..];
+    Some(match (before.is_empty(), after.is_empty()) {
+        (true, _) => after.to_string(),
+        (false, true) => format!("{before}\n"),
+        (false, false) => format!("{}{after}", &text[..start]),
+    })
+}
+
+/// Takes Inline's block out of `<folder>/AGENTS.md`.
+pub fn agents_md_remove(folder: &Path) -> Result<Plan> {
+    let path = folder.join("AGENTS.md");
+    let mut plan = Plan::default();
+    if let Some(old) = read_opt(&path)?
+        && let Some(new) = without_block(&old)
+    {
+        plan.steps.push(Step::File {
+            path,
+            old: Some(old),
+            new,
+            why: "Take Inline's block out of AGENTS.md.".into(),
+        });
+    }
+    Ok(plan)
+}
+
+/// Takes `mcpServers.inline` out of a JSON settings file.
+fn json_server_remove(path: &Path, name: &str) -> Result<Option<Step>> {
+    let old = read_opt(path)?;
+    let mut v = read_json(path, old.as_deref())?;
+    let gone = v
+        .get_mut("mcpServers")
+        .and_then(Value::as_object_mut)
+        .and_then(|s| s.shift_remove("inline"));
+    if gone.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(Step::File {
+        new: json_text(&v, old.as_deref())?,
+        path: path.to_path_buf(),
+        old,
+        why: format!("Take Inline's tools out of {name}."),
+    }))
+}
+
+/// Takes Inline out of Claude Code: its hook at every start, and its MCP server.
+pub fn claude_code_remove(paths: &ClaudePaths) -> Result<Plan> {
+    let mut plan = Plan::default();
+    let path = paths.dir.join("settings.json");
+    let old = read_opt(&path)?;
+    let mut settings = read_json(&path, old.as_deref())?;
+    let mut any = false;
+    if let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) {
+        if let Some(list) = hooks.get_mut("SessionStart").and_then(Value::as_array_mut) {
+            for group in list.iter_mut() {
+                if let Some(hs) = group.get_mut("hooks").and_then(Value::as_array_mut) {
+                    let before = hs.len();
+                    hs.retain(|h| !is_our_hook(h));
+                    any |= hs.len() != before;
+                }
+            }
+            if any {
+                list.retain(|g| {
+                    g.get("hooks")
+                        .and_then(Value::as_array)
+                        .is_none_or(|h| !h.is_empty())
+                });
+                if list.is_empty() {
+                    hooks.shift_remove("SessionStart");
+                }
+            }
+        }
+        if any && hooks.is_empty() {
+            settings.as_object_mut().map(|o| o.shift_remove("hooks"));
+        }
+    }
+    if any {
+        plan.steps.push(Step::File {
+            new: json_text(&settings, old.as_deref())?,
+            path,
+            old,
+            why: "Take out the hook that puts Main into every new Claude Code session.".into(),
+        });
+    }
+    let there = read_opt(&paths.json)?
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .is_some_and(|v| {
+            v.get("mcpServers")
+                .is_some_and(|m| m.get("inline").is_some())
+        });
+    if there {
+        // Its own command does it, or the file is changed when Claude Code is gone.
+        if find_program("claude").is_some() {
+            plan.steps.push(Step::Run {
+                program: "claude".into(),
+                args: ["mcp", "remove", "--scope", "user", "inline"]
+                    .map(String::from)
+                    .to_vec(),
+                backup: Some(paths.json.clone()),
+                why: "Take Inline's tools out of Claude Code.".into(),
+            });
+        } else {
+            plan.steps
+                .extend(json_server_remove(&paths.json, "Claude Code")?);
+        }
+    }
+    Ok(plan)
+}
+
+/// Takes Inline out of Codex: its server in `config.toml` and its block in `AGENTS.md`.
+pub fn codex_remove(codex_dir: &Path) -> Result<Plan> {
+    let mut plan = Plan::default();
+    let path = codex_dir.join("config.toml");
+    if let Some(old) = read_opt(&path)? {
+        let ours = |l: &str| {
+            let l = l.trim();
+            l == "[mcp_servers.inline]" || l.starts_with("[mcp_servers.inline.")
+        };
+        let mut new = String::new();
+        let mut inside = false;
+        for line in old.split_inclusive('\n') {
+            if line.trim_start().starts_with('[') {
+                inside = ours(line);
+            }
+            if !inside {
+                new.push_str(line);
+            }
+        }
+        if new != old {
+            let end = new.trim_end().len();
+            new.truncate(end);
+            if !new.is_empty() {
+                new.push('\n');
+            }
+            if new.parse::<toml::Table>().is_err() {
+                return Err(Error::Invalid(format!(
+                    "{} isn't TOML Inline can read. Take [mcp_servers.inline] out by hand.",
+                    path.display()
+                )));
+            }
+            plan.steps.push(Step::File {
+                path,
+                old: Some(old),
+                new,
+                why: "Take Inline's tools out of Codex.".into(),
+            });
+        }
+    }
+    plan.steps.extend(agents_md_remove(codex_dir)?.steps);
+    Ok(plan)
+}
+
+/// Takes Inline out of Cursor's `mcp.json`.
+pub fn cursor_remove(cursor_dir: &Path) -> Result<Plan> {
+    Ok(Plan {
+        steps: json_server_remove(&cursor_dir.join("mcp.json"), "Cursor")?
+            .into_iter()
+            .collect(),
+    })
+}
+
+impl Tool {
+    /// What taking Inline out of this tool would change; nothing when it isn't in it.
+    pub fn remove(self, home: &Path) -> Result<Plan> {
+        match self {
+            Tool::ClaudeCode => claude_code_remove(&ClaudePaths {
+                dir: home.join(".claude"),
+                json: home.join(".claude.json"),
+            }),
+            Tool::Codex => codex_remove(&home.join(".codex")),
+            Tool::Cursor => cursor_remove(&home.join(".cursor")),
+        }
+    }
+
+    /// The `inl` this tool starts, if Inline is in it.
+    fn starts(self, home: &Path) -> Option<PathBuf> {
+        let server = |v: Value| Some(v.get("mcpServers")?.get("inline")?.get("command")?.clone());
+        let json = |path: PathBuf| {
+            let v = serde_json::from_str(&read_opt(&path).ok()??).ok()?;
+            Some(PathBuf::from(server(v)?.as_str()?))
+        };
+        match self {
+            Tool::ClaudeCode => json(home.join(".claude.json")).or_else(|| {
+                claude_code_hook_exe(&ClaudePaths {
+                    dir: home.join(".claude"),
+                    json: PathBuf::new(),
+                })
+            }),
+            Tool::Codex => {
+                let text = read_opt(&home.join(".codex/config.toml")).ok()??;
+                let v: toml::Table = text.parse().ok()?;
+                let c = v.get("mcp_servers")?.get("inline")?.get("command")?;
+                Some(PathBuf::from(c.as_str()?))
+            }
+            Tool::Cursor => json(home.join(".cursor/mcp.json")),
+        }
+    }
+
+    pub fn connected(self, home: &Path) -> bool {
+        self.starts(home).is_some()
+    }
+
+    /// The tools that start an `inl` from this folder: they'd call a program that's gone once
+    /// the folder is.
+    pub fn that_start_from(dir: &Path, home: &Path) -> Vec<Tool> {
+        Tool::ALL
+            .into_iter()
+            .filter(|t| {
+                t.starts(home)
+                    .and_then(|exe| exe.parent().map(|d| same_folder(d, dir)))
+                    .unwrap_or(false)
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -956,5 +1235,84 @@ mod tests {
         let e = cursor(&dir, &exe).unwrap_err();
         assert!(e.to_string().contains("isn't JSON"), "{e}");
         assert!(Tool::Cursor.found(tmp.path()) && !Tool::Codex.found(tmp.path()));
+    }
+
+    #[test]
+    fn a_mark_before_the_text_and_the_files_own_layout_are_kept_in_mind() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = Path::new("C:/apps/inl.exe");
+        let file = tmp.path().join("mcp.json");
+        fs::write(
+            &file,
+            "\u{feff}{\r\n\t\"mcpServers\": {\r\n\t\t\"other\": {}\r\n\t}\r\n}\r\n",
+        )
+        .unwrap();
+        cursor(tmp.path(), exe).unwrap().apply().unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.starts_with("{\r\n\t\"mcpServers\": {\r\n\t\t\"other\": {}"));
+        assert!(cursor(tmp.path(), exe).unwrap().is_empty());
+
+        fs::write(&file, "{\n  // mine\n  \"mcpServers\": {}\n}\n").unwrap();
+        let e = cursor(tmp.path(), exe).unwrap_err().to_string();
+        assert!(e.contains("has comments in it"), "{e}");
+    }
+
+    #[test]
+    fn what_connecting_put_in_comes_out_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let exe = home.join("apps/inl.exe");
+        let (codex_dir, cursor_dir) = (home.join(".codex"), home.join(".cursor"));
+        for d in [
+            &codex_dir,
+            &cursor_dir,
+            &home.join(".claude"),
+            &home.join("apps"),
+        ] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let before = [
+            (codex_dir.join("config.toml"), "model = \"x\"\n"),
+            (codex_dir.join("AGENTS.md"), "# Mine\n\nBe kind.\n"),
+            (
+                cursor_dir.join("mcp.json"),
+                "{\n  \"mcpServers\": {\n    \"other\": {}\n  }\n}\n",
+            ),
+            (
+                home.join(".claude/settings.json"),
+                "{\n  \"model\": \"x\",\n  \"theme\": \"dark\"\n}\n",
+            ),
+        ];
+        for (path, text) in &before {
+            fs::write(path, text).unwrap();
+        }
+        let claude = ClaudePaths {
+            dir: home.join(".claude"),
+            json: home.join(".claude.json"),
+        };
+        codex(&codex_dir, &exe).unwrap().apply().unwrap();
+        cursor(&cursor_dir, &exe).unwrap().apply().unwrap();
+        claude_code(&claude, &exe, false).unwrap().apply().unwrap();
+        assert_eq!(Tool::that_start_from(&home.join("apps"), home), Tool::ALL);
+        assert!(Tool::that_start_from(&home.join("elsewhere"), home).is_empty());
+
+        for t in Tool::ALL {
+            assert!(t.connected(home), "{}", t.name());
+            t.remove(home).unwrap().apply().unwrap();
+            assert!(!t.connected(home) && t.remove(home).unwrap().is_empty());
+        }
+        for (path, text) in &before {
+            assert_eq!(
+                &fs::read_to_string(path).unwrap(),
+                text,
+                "{}",
+                path.display()
+            );
+        }
+        // A file that only had Inline's words goes away.
+        fs::remove_file(codex_dir.join("AGENTS.md")).unwrap();
+        codex(&codex_dir, &exe).unwrap().apply().unwrap();
+        Tool::Codex.remove(home).unwrap().apply().unwrap();
+        assert!(!codex_dir.join("AGENTS.md").exists());
     }
 }

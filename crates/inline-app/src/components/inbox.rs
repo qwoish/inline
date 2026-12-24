@@ -39,6 +39,8 @@ pub struct InboxRow {
     pub stance: Option<Stance>,
     pub label: String,
     pub text: String,
+    /// What the agent says the user said, under it: only the user can tell whether they did.
+    pub said: Option<String>,
     pub buttons: Vec<(String, crate::components::ClickHandler)>,
     pub extra: Option<AnyElement>,
 }
@@ -190,6 +192,16 @@ pub fn inbox_panel(pal: Palette, lines: Vec<InboxLine>, window: &Window, _: &App
                         .text_color(pal.text)
                         .child(SharedString::from(row.text)),
                 )
+                .when_some(row.said, |el, said| {
+                    el.child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .text_token(theme::SMALL)
+                            .text_color(pal.muted)
+                            .child(SharedString::from(said)),
+                    )
+                })
                 .child(buttons)
                 .when_some(row.extra, |el, extra| el.child(extra)),
         );

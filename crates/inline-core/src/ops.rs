@@ -95,6 +95,17 @@ pub struct ProfileSummary {
     pub proposed: usize,
 }
 
+/// A file an agent names. Not one on another computer: only looking for it would tell that
+/// computer who's asking.
+pub fn file_here(path: &str) -> Result<PathBuf> {
+    if crate::util::on_another_pc(path) {
+        return Err(Error::Invalid(
+            "That's a file on another computer. Copy it to this one first.".into(),
+        ));
+    }
+    Ok(PathBuf::from(path))
+}
+
 /// A screenshot or image: a file path, or image bytes.
 #[derive(Debug, Clone)]
 pub enum ImageInput {
@@ -106,6 +117,9 @@ impl ImageInput {
     /// A path to an existing file, else base64 image data (a `data:` URI is fine).
     pub fn from_arg(arg: &str) -> Result<ImageInput> {
         let arg = arg.trim();
+        if arg.len() < 1024 {
+            file_here(arg)?;
+        }
         if arg.len() < 1024 && PathBuf::from(arg).is_file() {
             return Ok(ImageInput::Path(PathBuf::from(arg)));
         }
@@ -604,7 +618,8 @@ impl Vault {
         })
     }
 
-    /// Adds a rule. With `user_said` it is live at once; without, it is `proposed`.
+    /// Adds a rule. The user's own is live at once. An agent's is `proposed` until the user
+    /// accepts it, also when it says the user said so: nobody but the user can know that.
     pub fn add_rule(&self, input: AddRule) -> Result<Saved> {
         let lock = self.write_lock()?;
         let profile = self.load_visible(&input.profile)?;
@@ -629,10 +644,7 @@ impl Vault {
                 there.id
             )));
         }
-        let proposed = input
-            .user_said
-            .as_deref()
-            .is_none_or(|s| s.trim().is_empty());
+        let proposed = !crate::declined::is_the_user(self.agent());
         let now = now_rfc3339();
         let rule_id = new_id();
         let base = slug(&text);
@@ -717,6 +729,11 @@ impl Vault {
         let id = new_id();
         let mut doc = item_doc(&id);
         doc.set("title", title.clone());
+        // Its title is in every start of its profile, so an agent's waits as a rule does.
+        let proposed = !crate::declined::is_the_user(self.agent());
+        if proposed {
+            doc.set("status", "proposed");
+        }
         doc.set("created", now_rfc3339());
         doc.set("by", self.agent().to_string());
         doc.body = body
@@ -736,10 +753,16 @@ impl Vault {
         Ok(Saved {
             kind: "memory".into(),
             id,
-            message: format!("Saved to {} as memory.", profile.title()),
+            message: match proposed {
+                true => format!(
+                    "Proposed as memory for {}. The user accepts or declines it in Inline, so don't ask about it in the chat.",
+                    profile.title()
+                ),
+                false => format!("Saved to {} as memory.", profile.title()),
+            },
             profile: profile.name,
             path: self.path(&rel).to_string_lossy().into_owned(),
-            status: None,
+            status: proposed.then(|| "proposed".to_string()),
             screenshot: None,
             op: Some(op),
         })
@@ -1035,6 +1058,7 @@ impl Vault {
     /// Approves a proposed item (making it live) or marks a newly added agent item reviewed.
     /// Other frontmatter keys and the body are kept untouched.
     pub fn keep(&self, id: &str) -> Result<Saved> {
+        self.only_the_user("Accepting what an agent saved")?;
         let item = self.find_item(id)?;
         if !item.needs_review() {
             return Err(Error::Invalid(format!(
@@ -1054,6 +1078,7 @@ impl Vault {
     /// Keeps several at once, as one change that Undo takes back whole. What someone else
     /// already kept or dropped is passed over.
     pub fn keep_these(&self, ids: &[&str]) -> Result<Saved> {
+        self.only_the_user("Accepting what an agent saved")?;
         let lock = self.write_lock()?;
         let (mut first, mut profiles, mut items) = (None, Vec::new(), Vec::new());
         let mut changes: Vec<Change> = Vec::new();
@@ -1103,6 +1128,9 @@ impl Vault {
     pub fn discard(&self, id: &str) -> Result<Saved> {
         let lock = self.write_lock()?;
         let (item, related) = self.proposed_with_screenshot(id)?;
+        if item.doc.get_str("by").as_deref() != Some(self.agent()) {
+            self.only_the_user("Declining what another agent saved")?;
+        }
         let items = related.iter().map(|i| i.id.clone()).collect();
         let changes = self.removals(&related)?;
         let op = self.commit_locked(

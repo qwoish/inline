@@ -1,6 +1,6 @@
 Inline is free software under the GNU General Public License, version 3 or later (LICENSE).
-It's built with the libraries below. Each keeps its own licence. The fonts' and brand marks' licences are
-beside them in crates/inline-ui/assets.
+It's built with the libraries below. Each keeps its own licence. The fonts' licences are in OFL-Geist.txt and
+FONTS-board.txt; the brand marks' are at the end.
 
 adler2 2.0.1: 0BSD OR MIT OR Apache-2.0  https://github.com/oyvindln/adler2
 aho-corasick 1.1.5: Unlicense OR MIT  https://github.com/BurntSushi/aho-corasick
@@ -16664,3 +16664,40 @@ freely, subject to the following restrictions:
    misrepresented as being the original software.
 
 3. This notice may not be removed or altered from any source distribution.
+
+====================================================================================================
+Brand marks
+
+The drawings here show which service an account is at. The names and marks belong to their
+owners, and being here doesn't mean they have anything to do with Inline.
+
+From Lobe Icons 1.107.0 (@lobehub/icons-static-svg), MIT:
+  adobe, aws, cohere, copilot, fal, fireworks, grok, groq, ideogram, lovable, luma, manus, microsoft, midjourney, openai, pika, runway, together, xai
+
+From Simple Icons 16.41.0, CC0 1.0 Universal: all the others.
+
+The files were cut down to their paths.
+
+Lobe Icons' licence:
+
+MIT License
+
+Copyright (c) 2023 LobeHub
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

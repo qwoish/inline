@@ -40,12 +40,14 @@ for p in sorted((packages[i] for i in used), key=lambda p: (p["name"], p["versio
         texts[text].append(name)
 
 out = ["Inline is free software under the GNU General Public License, version 3 or later (LICENSE).",
-       "It's built with the libraries below. Each keeps its own licence. The fonts' and brand marks' licences are",
-       "beside them in crates/inline-ui/assets.", "", *lines, ""]
+       "It's built with the libraries below. Each keeps its own licence. The fonts' licences are in OFL-Geist.txt and",
+       "FONTS-board.txt; the brand marks' are at the end.", "", *lines, ""]
 if missing:
     out += ["These came without a licence file of their own; the licence named above applies, and their makers are at the",
             "address beside it: " + ", ".join(missing) + ".", ""]
 for text, names in sorted(texts.items(), key=lambda t: (-len(t[1]), t[1][0])):
     out += ["=" * 100, ", ".join(dict.fromkeys(names)), "", text, ""]
+marks = (REPO / "crates/inline-ui/assets/brands/LICENCES.txt").read_text(encoding="utf8").strip()
+out += ["=" * 100, "Brand marks", "", marks, ""]
 (REPO / "THIRD-PARTY.txt").write_text("\n".join(out), encoding="utf8", newline="\n")
 print(f"{len(lines)} libraries, {len(texts)} licence texts, {len(missing)} without a file of their own")

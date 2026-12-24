@@ -121,7 +121,8 @@ fn simultaneous_creations_with_identical_titles_allocate_distinct_files() {
         );
     }
 
-    let notes = v.note_list(NoteFilter::All);
+    // The user's list: the agents' own notes are private.
+    let notes = v.clone().with_agent("app").note_list(NoteFilter::All);
     assert_eq!(notes.len(), workers);
     for w in 0..workers {
         let expected = format!("Note body from worker {w}.");

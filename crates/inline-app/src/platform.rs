@@ -1308,6 +1308,56 @@ pub fn clipboard_has_image() -> bool {
     }
 }
 
+/// Whether the program that copied this asked clipboard tools not to keep it, as password
+/// managers and private browser windows do.
+pub fn clipboard_is_private() -> bool {
+    use windows::Win32::Foundation::HGLOBAL;
+    use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    // SAFETY: format queries only; the clipboard isn't opened.
+    let there = |f: u32| unsafe { IsClipboardFormatAvailable(f).is_ok() };
+    if [
+        "ExcludeClipboardContentFromMonitorProcessing",
+        "Clipboard Viewer Ignore",
+    ]
+    .iter()
+    .any(|name| there(clipboard_format(name)))
+    {
+        return true;
+    }
+    let history = clipboard_format("CanIncludeInClipboardHistory");
+    if !there(history) {
+        return false;
+    }
+    // SAFETY: opened and closed here; the block stays the clipboard's, is locked while its
+    // first four bytes are read, and only when it has four.
+    unsafe {
+        // Another program may have it open for a moment.
+        let open = (0..10).any(|_| {
+            OpenClipboard(None).is_ok() || {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                false
+            }
+        });
+        if !open {
+            // It has the mark, and most programs only set it to say no.
+            return true;
+        }
+        let says = GetClipboardData(history).ok().and_then(|h| {
+            let h = HGLOBAL(h.0);
+            if GlobalSize(h) < 4 {
+                return None;
+            }
+            let at = GlobalLock(h).cast::<u32>();
+            let v = (!at.is_null()).then(|| at.read_unaligned());
+            let _ = GlobalUnlock(h);
+            v
+        });
+        let _ = CloseClipboard();
+        says == Some(0)
+    }
+}
+
 /// The number Windows gives a kind of clipboard data by its name.
 pub fn clipboard_format(name: &str) -> u32 {
     use windows::Win32::System::DataExchange::RegisterClipboardFormatW;

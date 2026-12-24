@@ -92,15 +92,38 @@ def payload_bytes(version, files):
     return bytes(made) + struct.pack("<Q", len(made)) + b"INLPAY01"
 
 
-def no_own_folders():
-    """Rust writes the folder each library was built in into a program, and so do a few written in C. This takes
+def stand_alone():
+    """The environment for programs that go to other people.
+
+    Microsoft's C library goes in them: a new Windows doesn't have the file for it, and then nothing starts. And
+    Rust writes the folder each library was built in into a program, and so do a few written in C. This takes
     yours out of it."""
     cargo = os.environ.get("CARGO_HOME") or Path.home() / ".cargo"
     flags = [f"--remap-path-prefix={Path.home()}=home", f"--remap-path-prefix={cargo}=cargo",
-             f"--remap-path-prefix={REPO}=inline"]
+             f"--remap-path-prefix={REPO}=inline", "-Ctarget-feature=+crt-static"]
     # In quotes, since a home folder can have a space in it.
     c = f"{os.environ.get('CFLAGS', '')} '/d1trimfile:{Path.home()}\\'".strip()
     return os.environ | {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags), "CFLAGS": c, "CC_SHELL_ESCAPED_FLAGS": "1"}
+
+
+def needs(data):
+    """The files a program can't start without, from its import table."""
+    pe, = struct.unpack_from("<I", data, 60)
+    count, = struct.unpack_from("<H", data, pe + 6)
+    head, = struct.unpack_from("<H", data, pe + 20)
+    parts = [struct.unpack_from("<IIII", data, pe + 24 + head + 40 * i + 8) for i in range(count)]
+    at = lambda rva: next(rva - va + raw for size, va, held, raw in parts if va <= rva < va + max(size, held))
+    row = at(struct.unpack_from("<I", data, pe + 24 + 112 + 8)[0])
+    found = []
+    while name := struct.unpack_from("<I", data, row + 12)[0]:
+        found.append(data[at(name):data.index(b"\0", at(name))].decode())
+        row += 20
+    return found
+
+
+def not_everywhere(data):
+    """What a program needs that some Windows doesn't have: Microsoft's C library, and the video parts."""
+    return [n for n in needs(data) if n.lower().startswith(("vcruntime", "msvcp", "api-ms-win-crt", "ucrtbase", "mf"))]
 
 
 def names_you(data):
@@ -115,7 +138,7 @@ def package(out=None):
     """Builds release programs and makes dist/: the setup, a portable zip and latest.json."""
     out = Path(out or REPO / "dist")
     if not run_step("build", ["cargo", "build", "--release", "--locked", "-p", "inline-app", "-p", "inl", "-p", "inline-setup"],
-                    no_own_folders()):
+                    stand_alone()):
         raise SystemExit(1)
     version = next(line.split('"')[1] for line in (REPO / "Cargo.toml").read_text(encoding="utf8").splitlines()
                    if line.startswith("version = "))
@@ -123,6 +146,8 @@ def package(out=None):
     programs = {n: (rel / n).read_bytes() for n in ("inline-app.exe", "inl.exe", "inline-setup.exe")}
     if told := [n for n, data in programs.items() if names_you(data)]:
         raise SystemExit(f"{', '.join(told)} would tell everyone your Windows user name; nothing was packaged.")
+    if missing := {n: m for n, data in programs.items() if (m := not_everywhere(data))}:
+        raise SystemExit(f"These wouldn't start on every Windows; nothing was packaged: {missing}")
     files = [
         ("Inline.exe", programs["inline-app.exe"]),
         ("inl.exe", programs["inl.exe"]),

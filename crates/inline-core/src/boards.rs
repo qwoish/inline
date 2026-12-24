@@ -29,10 +29,7 @@ const EXT: &str = "canvas";
 
 /// The user, the app, `inl` without `--agent` and SEED.md; everyone else is an agent.
 fn is_user(agent: &str) -> bool {
-    matches!(
-        agent.trim().to_ascii_lowercase().as_str(),
-        "" | "cli" | "you" | "user" | "app" | "seed"
-    )
+    crate::declined::is_the_user(agent)
 }
 
 pub(crate) fn caller_is_user_named(agent: &str) -> bool {
@@ -504,7 +501,10 @@ fn read_points(o: &Map<String, Value>) -> Vec<(f32, f32)> {
     list.as_chunks::<2>()
         .0
         .iter()
-        .filter_map(|[x, y]| Some((x.as_f64()? as f32, y.as_f64()? as f32)))
+        .filter_map(|[x, y]| {
+            let near = |v: &Value| Some(v.as_f64()?.clamp(-FAR as f64, FAR as f64) as f32);
+            Some((near(x)?, near(y)?))
+        })
         .collect()
 }
 
@@ -1058,8 +1058,14 @@ pub struct Thing {
 
 // ---- reading -------------------------------------------------------------------------
 
+/// As far from the middle as anything on a board can be, and as big. A file from somewhere else
+/// can say any number, and drawing between places that far apart never ends.
+const FAR: i64 = 10_000_000;
+
 fn num(v: &Value) -> Option<i64> {
-    v.as_i64().or_else(|| v.as_f64().map(|f| f.round() as i64))
+    v.as_i64()
+        .or_else(|| v.as_f64().map(|f| f.round() as i64))
+        .map(|n| n.clamp(-FAR, FAR))
 }
 
 fn str_of(o: &Map<String, Value>, k: &str) -> Option<String> {
@@ -1132,7 +1138,9 @@ fn read_node(v: &Value) -> Option<BoardNode> {
         h: o.get("height").and_then(num).unwrap_or(0).max(1),
         text,
         item: inline_str(o, "item"),
-        file,
+        // A board can come from someone else. A file outside the vault isn't theirs to show, and
+        // looking for one on another PC would tell that PC who's asking.
+        file: file.filter(|f| crate::util::inside_the_vault(f)),
         url: str_of(o, "url"),
         by: inline_str(o, "by"),
         preview: inline_str(o, "preview"),
@@ -1268,7 +1276,11 @@ impl Vault {
     fn newest_previews(&self, board: &mut Board) {
         for n in board.nodes.iter_mut() {
             let Some(id) = &n.preview else { continue };
-            if let Some(v) = self.read_preview(id).and_then(|p| p.latest().cloned()) {
+            if let Some(v) = self
+                .read_preview(id)
+                .and_then(|p| p.latest().cloned())
+                .filter(|v| crate::util::inside_the_vault(&v.file))
+            {
                 n.kind = ext_kind(&v.file);
                 n.file = Some(v.file);
             }
@@ -3757,5 +3769,24 @@ mod tests {
         assert!(b.nodes[0].holds(&b.nodes[1]));
         assert_eq!(b.edges[0].label, "this");
         assert!(!b.shared);
+    }
+
+    #[test]
+    fn a_board_from_elsewhere_stays_in_bounds() {
+        let file = |f: &str| json!({"id":"p","type":"file","x":1e300,"y":-1e300,"width":1e300,"height":0,"file":f});
+        for away in [
+            "../../outside.png",
+            "C:/Users/pic.png",
+            "//127.0.0.1/share/x.png",
+            r"\\127.0.0.1\share\x.png",
+            "/x.png",
+        ] {
+            let b = read_board("x", &json!({"nodes": [file(away)]}), None);
+            assert_eq!(b.nodes[0].file, None, "{away}");
+        }
+        let b = read_board("x", &json!({"nodes": [file("notes/a.png")]}), None);
+        let n = &b.nodes[0];
+        assert_eq!(n.file.as_deref(), Some("notes/a.png"));
+        assert_eq!((n.x, n.y, n.w, n.h), (FAR, -FAR, FAR, 1));
     }
 }

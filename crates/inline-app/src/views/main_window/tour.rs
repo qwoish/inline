@@ -17,7 +17,7 @@ use inline_core::updates::{self, Check, Release};
 use super::{INSTALL_INL_FIRST, MainWindow, find_stable_inl_exe};
 use crate::components::settings_page::UpdateLine;
 use crate::components::tour::{self, Area, ToolChoice, ToolChoices, TourCard};
-use crate::components::{Button, ButtonKind};
+use crate::components::{Button, ButtonKind, Segmented};
 use crate::notices::{Notice, Teller};
 use crate::tabs::Address;
 use crate::theme::{self, ThemeMode};
@@ -65,6 +65,8 @@ pub(super) struct TourUi {
     connecting: bool,
     /// Said under the list: what went wrong.
     problem: Option<String>,
+    /// Whether pictures you copy are kept, once the step that says so is past.
+    keep_copied: bool,
     /// The tools connected during this tour, for the end.
     connected: Vec<&'static str>,
     /// Where the lit part was last drawn, in design px.
@@ -157,6 +159,7 @@ impl MainWindow {
         self.tour = TourUi {
             step: Some(0),
             picks,
+            keep_copied: !self.settings.tour_seen || self.settings.keep_copied,
             ..TourUi::default()
         };
         tour::set_running(true);
@@ -179,6 +182,10 @@ impl MainWindow {
     }
 
     pub(super) fn tour_go(&mut self, step: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if step == 6 && self.tour.step == Some(5) {
+            self.keep_copied(self.tour.keep_copied);
+            self.persist_settings();
+        }
         self.tour.step = Some(step);
         self.tour.change = None;
         self.tour.problem = None;
@@ -197,6 +204,23 @@ impl MainWindow {
             self.go_to(&to, crate::components::How::Here, window, cx);
         }
         cx.notify();
+    }
+
+    /// Pictures you copy are kept from now on, or not.
+    pub(super) fn keep_copied(&mut self, on: bool) {
+        self.settings.keep_copied = on;
+        crate::first_party::clipboard_view::set_keeping(self.settings.keeps_copied());
+    }
+
+    /// Enter goes to the next step.
+    pub(super) fn tour_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.tour.step {
+            // Connecting writes in other tools' settings: that's for a click on its own button.
+            Some(2) => {}
+            Some(END) => self.end_tour(window, cx),
+            Some(step) => self.tour_go(step + 1, window, cx),
+            None => {}
+        }
     }
 
     fn toggle_pick(&mut self, i: usize, cx: &mut Context<Self>) {
@@ -474,7 +498,8 @@ impl MainWindow {
                 .right(next("Show me around")),
             1 => numbered(TourCard::new(pal, "Profiles hold your guidance"))
                 .line("Main is what every AI tool reads first, every session. The others, like UI, load when the work is about them.")
-                .line("When you tell an agent you like or dislike something, it lands here as a rule, in your words.")
+                .line("When you tell an agent you like or dislike something, it saves that as a rule, in your words. It counts once you accept it.")
+                .note("A few general rules are here already, and every tool you connect follows them. Change or remove any of them.")
                 .left(skip)
                 .right(back)
                 .right(next("Next")),
@@ -548,7 +573,7 @@ impl MainWindow {
                     .right(not_now);
                 if any { card.right(connect) } else { card }
             }
-            3 => numbered(TourCard::new(pal, "Catch things from anywhere"))
+            3 =>                 numbered(TourCard::new(pal, "Catch things from anywhere"))
                 .line("Write a note, paste a link or a picture here. From any other app, this brings Inline up:")
                 .body(tour::keys(
                     pal,
@@ -563,16 +588,36 @@ impl MainWindow {
                 .right(next("Next")),
             4 => numbered(TourCard::new(pal, "Knock"))
                 .line("Every agent that starts on this PC stands here as an animal, with what it's working on. When one asks you something, answer right here and it gets it straight away.")
-                .note("The bell at the top right counts what's waiting for you.")
+                .note("The inbox at the top right counts what's waiting for you.")
                 .left(skip)
                 .right(back)
                 .right(next("Next")),
-            5 => numbered(TourCard::new(pal, "Your library"))
-                .line("Notes to write in, Saved for links and pictures you kept, Boards to lay things out side by side, and Plugins for small jobs like colour codes and image sizes.")
-                .note("Plugins add more tools. Turn them on or off in Settings › Plugins.")
+            5 => {
+                let keep = Segmented::new(
+                    "tour-keep-copied",
+                    vec!["Off".into(), "On".into()],
+                    usize::from(self.tour.keep_copied),
+                    pal,
+                )
+                .on_select(cx.listener(|this, i: &usize, _, cx| {
+                    this.tour.keep_copied = *i == 1;
+                    cx.notify();
+                }))
+                .into_any_element();
+                numbered(TourCard::new(pal, "Your library"))
+                .line("Notes to write in, Saved for links and pictures, Boards to lay things out, and Plugins for small jobs.")
+                .body(tour::row(
+                    pal,
+                    false,
+                    "Pictures you copy",
+                    "Kept for 30 days on the Clipboard page. Copies a program marks as private are left out.",
+                    vec![keep],
+                    window,
+                ))
                 .left(skip)
                 .right(back)
-                .right(next("Next")),
+                .right(next("Next"))
+            }
             6 => {
                 let root = self.vault.root().to_path_buf();
                 let copies_dir = copies::default_copies_dir(&root);
@@ -690,9 +735,9 @@ impl MainWindow {
                         if quiet && view.updates.told.as_deref() != Some(v.as_str()) {
                             view.updates.told = Some(v.clone());
                             view.push_toast(
-                                format!("Inline {v} is ready to install, in Settings › About."),
-                                None,
-                                None,
+                                format!("Inline {v} is ready to install."),
+                                Some("Show".into()),
+                                Some(super::SHOW_ABOUT.into()),
                                 cx,
                             );
                         }
@@ -802,6 +847,19 @@ impl MainWindow {
             return;
         }
         self.persist_settings();
+        // Only for the vault these settings are about, not one named for a single start.
+        let usual = self
+            .settings
+            .vault
+            .as_ref()
+            .map_or_else(inline_core::Vault::default_root, PathBuf::from);
+        if self.settings.tour_seen
+            && inline_core::install::is_newer("0.27.0", &was)
+            && inline_core::setup::same_folder(&usual, self.vault.root())
+            && self.vault.plugins_kept_before().is_ok()
+        {
+            self.tools.plugins = self.vault.plugins();
+        }
         // Someone new gets the tour instead. Before 0.19 nothing was kept to compare with.
         self.updates.new_version =
             self.settings.tour_seen && crate::whats_new::in_version(VERSION).is_some();
@@ -811,9 +869,9 @@ impl MainWindow {
     pub(super) fn say_new_version(&mut self, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.updates.new_version) {
             self.push_toast(
-                format!("Inline is now {VERSION}. What's new is in Settings › About."),
-                None,
-                None,
+                format!("Inline is now {VERSION}."),
+                Some("What's new".into()),
+                Some(super::SHOW_ABOUT.into()),
                 cx,
             );
         }

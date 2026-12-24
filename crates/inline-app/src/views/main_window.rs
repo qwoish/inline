@@ -317,10 +317,14 @@ struct InboxRuleRow {
     profile_title: String,
     by: String,
     text: String,
+    said: Option<String>,
     is_proposed: bool,
     stance: Option<crate::components::inbox::Stance>,
     kind: inline_core::Kind,
 }
+
+/// What a toast's button carries when it goes to Settings › About instead of undoing.
+const SHOW_ABOUT: &str = "show:about";
 
 pub type AppearanceSyncCallback = Rc<dyn Fn(ThemeMode, f32, &mut App) + 'static>;
 pub type OpenCaptureCallback = Rc<dyn Fn(CaptureStart, &mut App) + 'static>;
@@ -446,6 +450,8 @@ pub struct MainWindow {
     make: make::MakeUi,
     copied: bool,
     toasts: Vec<ToastItem>,
+    /// Settings › About shows what older versions brought too.
+    earlier_versions: bool,
     toast_pointed: bool,
     /// Something being given another name.
     renaming: Option<places::Renaming>,
@@ -453,6 +459,7 @@ pub struct MainWindow {
     started_at: String,
     next_toast_id: u64,
     claude_connected: bool,
+    others_connected: Vec<setup::Tool>,
     claude_connecting: bool,
     claude_preview: Option<String>,
     claude_error: Option<String>,
@@ -835,11 +842,13 @@ impl MainWindow {
             make: Default::default(),
             copied: false,
             toasts: Vec::new(),
+            earlier_versions: false,
             toast_pointed: false,
             renaming: None,
             started_at: inline_core::new_change_id(),
             next_toast_id: 1,
             claude_connected,
+            others_connected: Vec::new(),
             claude_connecting: false,
             claude_preview: None,
             claude_error: None,
@@ -1047,6 +1056,7 @@ impl MainWindow {
                         .toasts
                         .iter()
                         .rev()
+                        .filter(|t| t.undo_op.as_deref() != Some(SHOW_ABOUT))
                         .find_map(|t| t.undo_op.clone().map(|op| (t.id, op)));
                     if let Some((id, op)) = last {
                         view.handle_toast_undo(id, &op, window, cx);
@@ -1519,6 +1529,22 @@ impl MainWindow {
             }
             Err(e) => self.push_toast(e.to_string(), None, None, cx),
         }
+        // Until this is done an agent gets such a rule twice, and it can't be removed.
+        match self.vault.sort_out_copied_items() {
+            Ok(0) => {}
+            Ok(n) => {
+                let what = if n == 1 {
+                    "A rule or reference was there twice, as a sync tool can do. An exact copy goes, a different one stays beside it."
+                        .to_string()
+                } else {
+                    format!(
+                        "{n} rules or references were there twice, as a sync tool can do. Exact copies go, different ones stay beside them."
+                    )
+                };
+                self.push_toast(what, None, None, cx);
+            }
+            Err(e) => self.push_toast(e.to_string(), None, None, cx),
+        }
     }
 
     /// Says once which note files couldn't be read, so a note damaged by a sync or an
@@ -1805,7 +1831,7 @@ impl MainWindow {
                         title: first.profile_title.clone(),
                         what: what_waits(group),
                         button: (
-                            format!("Keep all {}", group.len()),
+                            format!("Accept all {}", group.len()),
                             Box::new(cx.listener(move |this, _, _, cx| {
                                 let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
                                 let kept = this.vault.keep_these(&ids);
@@ -1835,16 +1861,17 @@ impl MainWindow {
                             format!("{kind}{} · {}", rule.by, rule.profile_title)
                         },
                         text: rule.text.clone(),
+                        said: rule.said.clone(),
                         extra: None,
                         buttons: vec![
                             (
-                                "Keep".into(),
+                                "Accept".into(),
                                 Box::new(
                                     cx.listener(move |this, _, _, cx| this.handle_keep(&keep, cx)),
                                 ),
                             ),
                             (
-                                "Discard".into(),
+                                "Decline".into(),
                                 Box::new(cx.listener(move |this, _, _, cx| {
                                     this.handle_discard(&second, cx)
                                 })),
@@ -1943,6 +1970,7 @@ impl MainWindow {
                     .map(|text| crate::components::saved::saved_text(text, pal))
             });
             rows.push(InboxLine::Row(InboxRow {
+                said: None,
                 stance: None,
                 label: item.heading.clone(),
                 text: if account {
@@ -2268,6 +2296,8 @@ impl MainWindow {
             start_at_login: self.settings.start_at_login,
             reopen_tabs: self.settings.reopen_tabs,
             attach_copied: self.settings.attach_copied,
+            keep_copied: self.settings.keep_copied,
+            earlier_versions: self.earlier_versions,
             snip_note: self.settings.snip_note,
             notices: self.settings.notices,
             note_size: self.settings.note_size,
@@ -2295,6 +2325,7 @@ impl MainWindow {
             settings_path: self.settings_path.clone(),
             themes_dir: crate::settings::themes_dir(&self.settings_path),
             claude_connected: self.claude_connected,
+            others_connected: self.others_connected.clone(),
             claude_connecting: self.claude_connecting,
             claude_preview: self.claude_preview.clone(),
             claude_error: self.claude_error.clone(),
@@ -2436,9 +2467,45 @@ impl MainWindow {
         }
         self.close_floats();
         self.settings_open = true;
-        self.claude_connected = check_claude_connected();
+        self.look_who_is_connected();
         self.reload_themes(cx);
         cx.notify();
+    }
+
+    fn look_who_is_connected(&mut self) {
+        self.claude_connected = check_claude_connected();
+        let home = inline_core::home();
+        self.others_connected = [setup::Tool::Codex, setup::Tool::Cursor]
+            .into_iter()
+            .filter(|t| t.connected(&home))
+            .collect();
+    }
+
+    /// Takes Inline out of an AI tool. `claude mcp remove` can take a while, so the window
+    /// doesn't wait for it.
+    fn disconnect_tool(&mut self, tool: setup::Tool, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let done = cx
+                .background_executor()
+                .spawn(async move { tool.remove(&inline_core::home()).and_then(|p| p.apply()) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.look_who_is_connected();
+                this.push_toast(
+                    match done {
+                        Ok(_) => format!(
+                            "{} is disconnected. The old files are in backups.",
+                            tool.name()
+                        ),
+                        Err(e) => format!("{} is still connected: {e}", tool.name()),
+                    },
+                    None,
+                    None,
+                    cx,
+                );
+            });
+        })
+        .detach();
     }
 
     /// One change made in Settings, saved at once.
@@ -2465,6 +2532,16 @@ impl MainWindow {
             Change::AttachCopied(on) => {
                 self.settings.attach_copied = on;
                 cx.set_global(capture_settings(&self.settings, &self.settings_path));
+            }
+            Change::Disconnect(tool) => {
+                self.disconnect_tool(tool, cx);
+                return;
+            }
+            Change::KeepCopied(on) => self.keep_copied(on),
+            Change::EarlierVersions(on) => {
+                self.earlier_versions = on;
+                cx.notify();
+                return;
             }
             Change::SnipNote(on) => {
                 self.settings.snip_note = on;
@@ -5651,6 +5728,12 @@ impl Render for MainWindow {
                 el.child(
                     ToastStack::new(pal, self.toasts.clone())
                         .on_action(cx.listener(|this, payload: &(u64, String), window, cx| {
+                            if payload.1 == SHOW_ABOUT {
+                                this.close_toast(payload.0, cx);
+                                this.settings_group = crate::settings::Group::About;
+                                this.open_settings(cx);
+                                return;
+                            }
                             this.handle_toast_undo(payload.0, &payload.1, window, cx);
                         }))
                         .on_close(cx.listener(|this, id: &u64, _, cx| {
@@ -5828,6 +5911,12 @@ fn inbox_rules(
                         inline_core::Kind::Rule => item.text(),
                         _ => item.title(),
                     },
+                    said: item
+                        .doc
+                        .get_str("user_said")
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .map(|s| format!("It says you said: \u{201c}{s}\u{201d}")),
                     stance: item.level().map(Into::into),
                     kind: item.kind,
                     is_proposed: item.is_proposed(),
@@ -6081,7 +6170,8 @@ mod tests {
                 screenshot: None,
             })
             .unwrap();
-        agent
+        // One from before 0.27, when an agent's rule with the user's words was live at once.
+        let live = agent
             .add_rule(inline_core::AddRule {
                 profile: "ui".into(),
                 level: inline_core::Level::Prefer,
@@ -6091,6 +6181,8 @@ mod tests {
                 screenshot: None,
             })
             .unwrap();
+        let text = std::fs::read_to_string(&live.path).unwrap();
+        std::fs::write(&live.path, text.replace("status: proposed\n", "")).unwrap();
         let (home, profiles, _) = HomeModel::load_with_data(&user, false, &[]);
         let rules = inbox_rules(&profiles);
         let ui_rows = rules.get("ui").expect("ui inbox rows");
@@ -6098,6 +6190,11 @@ mod tests {
         assert_eq!(ui_rows.iter().filter(|r| r.is_proposed).count(), 2);
         assert_eq!(ui_rows.iter().filter(|r| !r.is_proposed).count(), 1);
         assert!(ui_rows.iter().all(|r| r.profile_title == "UI"));
+        let said: Vec<&str> = ui_rows.iter().filter_map(|r| r.said.as_deref()).collect();
+        assert_eq!(
+            said,
+            ["It says you said: \u{201c}I like this spacing\u{201d}"]
+        );
         // Even though home.needs collapses UI rules into 1 NeedItem, inbox_row_count counts all 3 rows.
         assert_eq!(home.needs.len(), 1);
         assert_eq!(inbox_row_count(&home.needs, &rules), 3);

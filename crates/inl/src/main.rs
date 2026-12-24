@@ -811,6 +811,26 @@ enum SetupCmd {
         #[arg(long)]
         yes: bool,
     },
+    /// Take Inline out of a tool again.
+    Remove {
+        #[arg(value_enum)]
+        from: RemoveFrom,
+        /// The folder with AGENTS.md in it, for agents-md; without it, this one.
+        folder: Option<PathBuf>,
+        #[arg(long)]
+        yes: bool,
+        /// The home folder, if not yours (for testing).
+        #[arg(long, hide = true)]
+        home: Option<PathBuf>,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum RemoveFrom {
+    ClaudeCode,
+    Codex,
+    Cursor,
+    AgentsMd,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -938,14 +958,50 @@ fn read_stdin_or_file(path: &Path) -> Result<String, Error> {
     std::fs::read_to_string(path).map_err(|e| Error::Io(format!("{}: {e}", path.display())))
 }
 
+/// Whether the user is at the keyboard: there's a terminal, and no agent's tool runs it. A door,
+/// not a lock: an agent that can run programs can also open the vault's files.
+fn person_here() -> bool {
+    // The tests run without a terminal. Not in a release.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("INLINE_TEST_PERSON").is_some() {
+        return true;
+    }
+    let agents_tool = [
+        "CLAUDECODE",
+        "CLAUDE_CODE_SESSION_ID",
+        "CODEX_THREAD_ID",
+        "CODEX_SANDBOX",
+        "CURSOR_AGENT",
+        "GEMINI_CLI",
+    ]
+    .iter()
+    .any(|k| std::env::var_os(k).is_some());
+    let terminal = std::io::stdin().is_terminal()
+        || std::io::stdout().is_terminal()
+        || std::io::stderr().is_terminal();
+    terminal && !agents_tool
+}
+
+/// Who is calling. Only the user has the user's names, so an agent that takes one, or gives
+/// none, is `agent`.
+fn caller(name: Option<String>, person: bool) -> String {
+    match name {
+        Some(n) if !inline_core::is_the_user(&n) => n,
+        _ if !person => "agent".into(),
+        Some(n) => n,
+        None => "cli".into(),
+    }
+}
+
 /// Runs a command and returns its exit code (0, or a review's status code).
 fn run(cli: Cli) -> Result<i32, Error> {
     let root = cli.vault.clone().unwrap_or_else(Vault::default_root);
-    let agent = cli
-        .agent
-        .clone()
-        .or_else(|| std::env::var("INLINE_AGENT").ok())
-        .unwrap_or_else(|| "cli".into());
+    let agent = caller(
+        cli.agent
+            .clone()
+            .or_else(|| std::env::var("INLINE_AGENT").ok()),
+        person_here(),
+    );
     let json = cli.json;
     let open = || Vault::open(&root).map(|v| v.with_agent(agent.clone()));
 
@@ -1351,6 +1407,17 @@ fn run(cli: Cli) -> Result<i32, Error> {
                             println!("{what}: {}", names.join(", "));
                         }
                     }
+                    for (what, rules) in [
+                        ("Rules that would go", &plan.rules_out),
+                        ("Rules that would come", &plan.rules_in),
+                    ] {
+                        if !rules.is_empty() {
+                            println!("{what}:");
+                            for r in rules {
+                                println!("  {r}");
+                            }
+                        }
+                    }
                     println!(
                         "Nothing written yet. Run again with --yes to do it. Undo works as usual."
                     );
@@ -1520,12 +1587,6 @@ fn run(cli: Cli) -> Result<i32, Error> {
             of,
         } => {
             let v = open()?;
-            // As for messages: without `--agent` and without a terminal, it's `agent`.
-            let v = if v.agent() == "cli" && !std::io::stdin().is_terminal() {
-                v.with_agent("agent".to_string())
-            } else {
-                v
-            };
             let p = v.publish_preview(inline_core::NewPreview {
                 file,
                 project,
@@ -1662,6 +1723,27 @@ fn run(cli: Cli) -> Result<i32, Error> {
                 let plan = setup::agents_md(Path::new(&folder), &exe()?)?;
                 show_plan(&plan, yes)?;
             }
+            SetupCmd::Remove {
+                from,
+                folder,
+                yes,
+                home,
+            } => {
+                let home = home.unwrap_or_else(inline_core::home);
+                let plan = match from {
+                    RemoveFrom::ClaudeCode => setup::Tool::ClaudeCode.remove(&home)?,
+                    RemoveFrom::Codex => setup::Tool::Codex.remove(&home)?,
+                    RemoveFrom::Cursor => setup::Tool::Cursor.remove(&home)?,
+                    RemoveFrom::AgentsMd => {
+                        setup::agents_md_remove(&folder.unwrap_or_else(|| PathBuf::from(".")))?
+                    }
+                };
+                if plan.is_empty() {
+                    println!("Inline isn't in it.");
+                } else {
+                    show_plan(&plan, yes)?;
+                }
+            }
         },
     }
     Ok(0)
@@ -1728,13 +1810,7 @@ fn words(text: String) -> Result<String, Error> {
 }
 
 fn agent_cmd(v: Vault, cmd: AgentCmd, json: bool) -> Result<i32, Error> {
-    // As for messages: without `--agent` and without a terminal, it's `agent`.
-    let v = if v.agent() == "cli" && !std::io::stdin().is_terminal() {
-        v.with_agent("agent".to_string())
-    } else {
-        v
-    }
-    .with_caller(inline_core::Caller::of_this_process());
+    let v = v.with_caller(inline_core::Caller::of_this_process());
     let show = |a: &inline_core::AgentSession, said: String| -> Result<(), Error> {
         if json {
             print_json(&serde_json::json!({"agent": a, "message": said}))
@@ -1785,12 +1861,6 @@ fn agent_cmd(v: Vault, cmd: AgentCmd, json: bool) -> Result<i32, Error> {
 }
 
 fn msg(v: Vault, cmd: MsgCmd, json: bool) -> Result<i32, Error> {
-    // As for boards: without `--agent` and without a terminal, it's an agent called `agent`.
-    let v = if v.agent() == "cli" && !std::io::stdin().is_terminal() {
-        v.with_agent("agent".to_string())
-    } else {
-        v
-    };
     let line = |m: &inline_core::Message| {
         let to = if m.to == inline_core::ANYONE {
             "anyone".to_string()
@@ -1900,13 +1970,6 @@ fn msg(v: Vault, cmd: MsgCmd, json: bool) -> Result<i32, Error> {
 
 fn board(v: Vault, cmd: BoardCmd, json: bool) -> Result<i32, Error> {
     use inline_core::{BoardEdit, End, NewNode, What};
-    // `inl` without `--agent` is the user only at a terminal. Piped or run by a
-    // program, it's an agent that forgot its name, and gets an agent's rights.
-    let v = if v.agent() == "cli" && !std::io::stdin().is_terminal() {
-        v.with_agent("agent".to_string())
-    } else {
-        v
-    };
     match cmd {
         BoardCmd::New {
             title,
@@ -2606,15 +2669,8 @@ fn plugin_cmd(v: Vault, cmd: PluginCmd, json: bool) -> Result<i32, Error> {
                 } else {
                     println!("Built Inline with {list}.");
                     println!(
-                        "To use it, the user installs it in their own terminal (it asks them to quit Inline first):"
-                    );
-                    println!(
-                        "powershell -ExecutionPolicy Bypass -File \"{}\"",
-                        report
-                            .source
-                            .join("scripts")
-                            .join("install-local.ps1")
-                            .display()
+                        "To use it, the user packs and installs it: they run `python scripts/build.py package` in {}, then open the Inline-Setup in its dist folder.",
+                        report.source.display()
                     );
                 }
             }

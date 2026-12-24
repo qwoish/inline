@@ -27,13 +27,16 @@ fn forward(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")
 }
 
-/// The Inline source folder: `INLINE_SOURCE`, else the one this `inl` was built from.
+/// The Inline source folder: `INLINE_SOURCE`, else the folder it's run in, else the one this
+/// `inl` was built from.
 pub fn source_dir() -> Result<PathBuf> {
     let candidates = [
         std::env::var_os("INLINE_SOURCE")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from),
-        Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")),
+        std::env::current_dir().ok(),
+        // A release was built on another PC.
+        cfg!(debug_assertions).then(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")),
     ];
     for c in candidates.into_iter().flatten() {
         let c = crate::util::absolute(&c);
@@ -42,7 +45,7 @@ pub fn source_dir() -> Result<PathBuf> {
         }
     }
     Err(Error::NotFound(
-        "Tier 2 plugins are built into Inline from its source, and I can't find it. Set INLINE_SOURCE to the Inline source folder.".into(),
+        "Tier 2 plugins are built into Inline from its source, and I can't find it. Run this in Inline's source folder, or set INLINE_SOURCE to it.".into(),
     ))
 }
 

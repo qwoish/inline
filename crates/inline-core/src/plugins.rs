@@ -357,6 +357,16 @@ struct Decision {
     #[serde(default = "yes")]
     on: bool,
     time: String,
+    /// The PCs it was kept on. A vault can come from someone else, and what they kept isn't
+    /// kept here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pcs: Vec<String>,
+}
+
+impl Decision {
+    fn made_here(&self, id: &str) -> bool {
+        self.pcs.contains(&crate::this_pc::mark(&[id, &self.hash]))
+    }
 }
 
 fn yes() -> bool {
@@ -551,6 +561,24 @@ impl Vault {
         self.plugin(id)
     }
 
+    /// Before 0.27 a kept plugin didn't say on which PC. For the vault this PC already used:
+    /// what's kept in it was kept here, or on another PC of the user's.
+    pub fn plugins_kept_before(&self) -> Result<()> {
+        let lock = self.write_lock()?;
+        let (mut state, raw) = self.plugin_state_locked()?;
+        let mut any = false;
+        for (id, d) in &mut state.plugins {
+            if d.choice == "kept" && d.pcs.is_empty() {
+                d.pcs.push(crate::this_pc::mark(&[id, &d.hash]));
+                any = true;
+            }
+        }
+        if !any {
+            return Ok(());
+        }
+        self.write_plugin_state(&lock, &state, raw, "keep_plugin", "all")
+    }
+
     fn decide_plugin(&self, p: &Plugin, choice: &str, on: bool, action: &str) -> Result<()> {
         let lock = self.write_lock()?;
         let (mut state, raw) = self.plugin_state_locked()?;
@@ -559,9 +587,21 @@ impl Vault {
         if hash != p.hash {
             return Err(changed_meanwhile(&p.id));
         }
+        // The same decision on another PC stands.
+        let mut pcs = state
+            .plugins
+            .get(&p.id)
+            .filter(|d| d.choice == choice && d.hash == hash)
+            .map(|d| d.pcs.clone())
+            .unwrap_or_default();
+        let here = crate::this_pc::mark(&[&p.id, &hash]);
+        if !pcs.contains(&here) {
+            pcs.push(here);
+        }
         state.plugins.insert(
             p.id.clone(),
             Decision {
+                pcs,
                 choice: choice.to_string(),
                 hash,
                 on,
@@ -760,7 +800,9 @@ fn read_plugin(id: &str, dir: &Path, state: &StateFile) -> Plugin {
                 }
             }
             Some(d) if d.choice == "kept" => {
-                if d.on {
+                if !d.made_here(id) {
+                    PluginState::Waiting
+                } else if d.on {
                     PluginState::Live
                 } else {
                     PluginState::Off

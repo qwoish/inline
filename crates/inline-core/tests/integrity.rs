@@ -767,7 +767,7 @@ fn legacy_undo_preserves_external_changes_and_restores_proven_deletions() {
         log_bytes.extend_from_slice(format!("{legacy}\n").as_bytes());
         fs::write(&log, &log_bytes).unwrap();
 
-        let result = v.undo(Some(op));
+        let result = v.clone().with_agent("app").undo(Some(op));
         if should_undo {
             assert!(result.is_ok(), "{action} {changes:?}: {result:?}");
         } else {

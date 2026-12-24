@@ -861,7 +861,7 @@ impl MainWindow {
                 PluginState::Off => (Some(false), String::new()),
                 PluginState::Changed => (
                     None,
-                    " Off since its files changed: keep it again in the inbox.".to_string(),
+                    " Off since its files changed: accept it again in the inbox.".to_string(),
                 ),
                 _ => (None, " Waiting in the inbox.".to_string()),
             };
@@ -937,6 +937,7 @@ impl MainWindow {
     pub(super) fn knock_inbox_row(&self, cx: &mut Context<Self>) -> Option<InboxRow> {
         let line = self.tools.knock_waiting.clone()?;
         Some(InboxRow {
+            said: None,
             stance: None,
             label: "Knock's bar".into(),
             text: line,
@@ -996,9 +997,6 @@ impl MainWindow {
             .any(|r| r.info.id == id);
         if tier2 {
             self.settings.plugins_off.retain(|o| o != id);
-            if id == crate::first_party::clipboard_view::ID {
-                crate::first_party::clipboard_view::set_keeping(on);
-            }
             if !on {
                 self.settings.plugins_off.push(id.to_string());
                 self.stop_plugin_work(id, cx);
@@ -1006,6 +1004,7 @@ impl MainWindow {
                     self.go_home(cx);
                 }
             }
+            crate::first_party::clipboard_view::set_keeping(self.settings.keeps_copied());
             if on && id == crate::first_party::knock_tab::ID {
                 cx.set_global(crate::first_party::knock_tab::KnockPath(
                     inline_core::knock_exe(self.settings.knock_exe.as_deref()),
@@ -1064,7 +1063,7 @@ impl MainWindow {
             let mut buttons: Vec<(String, crate::components::ClickHandler)> = Vec::new();
             if p.problems.is_empty() {
                 buttons.push((
-                    if changed { "Keep again" } else { "Keep" }.into(),
+                    if changed { "Accept again" } else { "Accept" }.into(),
                     Box::new(cx.listener(move |this, _, _, cx| {
                         this.decide_plugin(&keep, Some(&seen), cx)
                     })),
@@ -1088,7 +1087,7 @@ impl MainWindow {
                 })),
             ));
             buttons.push((
-                "Discard".into(),
+                "Decline".into(),
                 Box::new(cx.listener(move |this, _, _, cx| this.decide_plugin(&discard, None, cx))),
             ));
             let mut lines: Vec<String> = Vec::new();
@@ -1115,6 +1114,7 @@ impl MainWindow {
                 extra = extra.child(crate::components::saved::saved_text(text, pal));
             }
             rows.push(InboxRow {
+                said: None,
                 stance: None,
                 label: if changed {
                     format!("{} changed since you kept it", p.name)
@@ -1145,7 +1145,7 @@ impl MainWindow {
                 let said = if seen.is_some() {
                     format!("Kept {}. It's in the Plugins menu.", p.name)
                 } else {
-                    format!("Discarded {}.", p.name)
+                    format!("Declined {}.", p.name)
                 };
                 self.push_toast(said, None, None, cx);
                 self.refresh_tools(cx);

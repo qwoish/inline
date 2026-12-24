@@ -59,6 +59,7 @@ pub enum Change {
     ReopenTabs(bool),
     SnipNote(bool),
     AttachCopied(bool),
+    KeepCopied(bool),
     Notices(bool),
     NoteSize(f32),
     NoteMarks(bool),
@@ -95,6 +96,10 @@ pub enum Change {
     WeeklyCopy(bool),
     /// Picks the folder the weekly copies go in.
     PickCopyFolder,
+    /// Takes Inline out of an AI tool.
+    Disconnect(inline_core::setup::Tool),
+    /// Shows what older versions brought too, or only this one.
+    EarlierVersions(bool),
     /// Copies "Inline 0.18.0", to tell someone which one you have.
     CopyVersion,
 }
@@ -124,7 +129,9 @@ pub struct SettingsViewData {
     pub start_at_login: bool,
     pub reopen_tabs: bool,
     pub attach_copied: bool,
+    pub keep_copied: bool,
     pub snip_note: bool,
+    pub earlier_versions: bool,
     pub notices: bool,
     pub note_size: f32,
     pub note_marks: bool,
@@ -145,6 +152,8 @@ pub struct SettingsViewData {
     pub settings_path: PathBuf,
     pub themes_dir: PathBuf,
     pub claude_connected: bool,
+    /// Codex and Cursor, when Inline is in them.
+    pub others_connected: Vec<inline_core::setup::Tool>,
     pub claude_connecting: bool,
     pub claude_preview: Option<String>,
     pub claude_error: Option<String>,
@@ -837,6 +846,13 @@ impl RenderOnce for SettingsPage {
                     on.clone(),
                     Change::AttachCopied,
                 ),
+                "keep_copied" => off_on(
+                    "set-keep-copied",
+                    pal,
+                    d.keep_copied,
+                    on.clone(),
+                    Change::KeepCopied,
+                ),
                 "notices" => off_on("set-notices", pal, d.notices, on.clone(), Change::Notices),
                 "note_marks" => off_on(
                     "set-marks",
@@ -881,6 +897,16 @@ impl RenderOnce for SettingsPage {
                                     .bg(pal.text),
                             )
                             .child("Connected")
+                            .child(
+                                change_button(
+                                    "set-claude-disconnect",
+                                    "Disconnect",
+                                    pal,
+                                    on.clone(),
+                                    Change::Disconnect(inline_core::setup::Tool::ClaudeCode),
+                                )
+                                .kind(ButtonKind::Quiet),
+                            )
                             .into_any_element()
                     } else if let Some(preview) = d.claude_preview.clone() {
                         sentence = "This is the exact change. Nothing is written until you apply it, and the old files are kept.".into();
@@ -934,6 +960,7 @@ impl RenderOnce for SettingsPage {
                 }
                 "other_tools" => div()
                     .flex()
+                    .flex_wrap()
                     .gap(theme::s8())
                     .child(
                         Button::new("set-copy-mcp", "Copy MCP snippet", pal)
@@ -943,6 +970,16 @@ impl RenderOnce for SettingsPage {
                         Button::new("set-copy-agents", "Copy AGENTS.md block", pal)
                             .on_click_opt(copy_agents.take()),
                     )
+                    .children(d.others_connected.iter().map(|t| {
+                        change_button(
+                            format!("set-disconnect-{}", t.name()),
+                            format!("Disconnect {}", t.name()),
+                            pal,
+                            on.clone(),
+                            Change::Disconnect(*t),
+                        )
+                        .kind(ButtonKind::Quiet)
+                    }))
                     .into_any_element(),
                 "keep_days" => {
                     let now = d.keep_days;
@@ -1293,7 +1330,8 @@ impl RenderOnce for SettingsPage {
                     )
                 }
                 "whats_new" => {
-                    let new = crate::whats_new::WHATS_NEW;
+                    let all = crate::whats_new::WHATS_NEW;
+                    let new = &all[..if d.earlier_versions { all.len() } else { 1 }];
                     div()
                         .w_full()
                         .flex()
@@ -1317,6 +1355,23 @@ impl RenderOnce for SettingsPage {
                                         .child(SharedString::from(*l))
                                 }))
                         }))
+                        .child(
+                            div().flex().child(
+                                change_button(
+                                    "set-earlier-versions",
+                                    if d.earlier_versions {
+                                        "Only the newest"
+                                    } else {
+                                        "Earlier versions"
+                                    },
+                                    pal,
+                                    on.clone(),
+                                    Change::EarlierVersions(!d.earlier_versions),
+                                )
+                                .kind(crate::components::ButtonKind::Quiet)
+                                .flush(true),
+                            ),
+                        )
                         .into_any_element()
                 }
                 "version" => {

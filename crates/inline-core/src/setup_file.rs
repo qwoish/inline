@@ -60,9 +60,21 @@ pub struct SetupFilePlan {
     pub replaced: Vec<String>,
     /// Profiles that are there and stay as they are.
     pub kept: Vec<String>,
+    /// Rules that would go, and rules that would come, each with its profile: `main: Never …`.
+    pub rules_out: Vec<String>,
+    pub rules_in: Vec<String>,
     pub files: usize,
     #[serde(skip)]
     changes: Vec<Change>,
+}
+
+/// `main: Never: Inflate plans.`, to say what goes and what comes.
+fn rule_line(profile: &str, doc: &crate::frontmatter::Doc) -> Option<String> {
+    let level = doc.get_str("level").unwrap_or_default();
+    let mut level = level.chars();
+    let level = level.next()?.to_uppercase().collect::<String>() + level.as_str();
+    let text = crate::util::one_line(&doc.body);
+    (!text.is_empty()).then(|| format!("{profile}: {level}: {text}"))
 }
 
 /// "rules" for people reading the list.
@@ -286,11 +298,33 @@ impl Vault {
             }
         }
         let count = files.len();
+        let mut coming: Vec<String> = files
+            .iter()
+            .filter(|(rel, _)| rel.contains("/rules/"))
+            .filter_map(|(rel, t)| {
+                let doc = crate::frontmatter::Doc::parse(t).ok()?;
+                rule_line(&profile_of(rel).ok()?, &doc)
+            })
+            .collect();
+        let mut going: Vec<String> = Vec::new();
+        for name in &replaced {
+            let there = self.load(name)?;
+            going.extend(there.rules.iter().filter_map(|r| rule_line(name, &r.doc)));
+        }
+        let both: Vec<String> = going
+            .iter()
+            .filter(|r| coming.contains(r))
+            .cloned()
+            .collect();
+        going.retain(|r| !both.contains(r));
+        coming.retain(|r| !both.contains(r));
         changes.extend(files.into_iter().map(|(rel, t)| Change::write(rel, t)));
         Ok(SetupFilePlan {
             kept: there.into_iter().filter(|n| !names.contains(n)).collect(),
             new,
             replaced,
+            rules_out: going,
+            rules_in: coming,
             files: count,
             changes,
         })
@@ -298,6 +332,7 @@ impl Vault {
 
     /// Sets this vault up from a setup file, as one step to undo.
     pub fn use_setup_file(&self, text: &str) -> Result<Saved> {
+        self.only_the_user("Setting up profiles from a file")?;
         let lock = self.write_lock()?;
         let plan = self.setup_file_plan(text)?;
         let mut names = plan.new;

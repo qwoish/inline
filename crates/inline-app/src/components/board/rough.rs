@@ -440,6 +440,8 @@ pub fn hatch_lines(polygon: &[Pt], gap: f32, degrees: f32) -> Vec<(Pt, Pt)> {
         .iter()
         .fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.1), b.max(p.1)));
     let mut out = Vec::new();
+    // More lines than anyone could see wouldn't be drawn in time.
+    let gap = gap.max((y1 - y0) / 4000.0);
     let mut y = y0 + gap / 2.0;
     let mut xs = Vec::new();
     while y < y1 {

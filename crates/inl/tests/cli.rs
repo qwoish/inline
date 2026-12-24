@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 fn inl(vault: &std::path::Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_inl"))
+    user_inl()
         .arg("--vault")
         .arg(vault)
         .args(args)
@@ -17,6 +17,8 @@ fn propose(vault: &std::path::Path, text: &str) -> String {
         vault,
         &[
             "--json",
+            "--agent",
+            "codex",
             "rule",
             "add",
             text,
@@ -78,7 +80,7 @@ fn keep_and_discard_proposed_rules() {
 
 /// `inl` with git and gh settings taken only from a scratch home and gh folder.
 fn inl_isolated(vault: &Path, home: &Path, cwd: &Path, args: &[&str]) -> Output {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_inl"));
+    let mut cmd = user_inl();
     cmd.arg("--vault").arg(vault).args(args).current_dir(cwd);
     for v in [
         "GIT_CONFIG_GLOBAL",
@@ -494,7 +496,7 @@ fn independent_cli_processes_append_and_create_without_data_loss() {
     // Spawn 6 independent `inl.exe` processes appending to the same note simultaneously.
     let mut children = Vec::new();
     for i in 0..6 {
-        let child = Command::new(env!("CARGO_BIN_EXE_inl"))
+        let child = user_inl()
             .arg("--vault")
             .arg(vault)
             .args([
@@ -531,7 +533,7 @@ fn independent_cli_processes_append_and_create_without_data_loss() {
     // Spawn 4 independent `inl.exe` processes creating notes with identical titles simultaneously.
     let mut creators = Vec::new();
     for i in 0..4 {
-        let child = Command::new(env!("CARGO_BIN_EXE_inl"))
+        let child = user_inl()
             .arg("--vault")
             .arg(vault)
             .args([
@@ -572,7 +574,7 @@ fn two_start_processes_agree_and_restart_recovers_an_interrupted_seed() {
     let scratch = tempfile::tempdir().unwrap();
     let cwd = scratch.path();
     let spawn_start = |path: &Path| {
-        Command::new(env!("CARGO_BIN_EXE_inl"))
+        user_inl()
             .env("INLINE_VAULT", path)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", cwd.join("gitconfig"))
@@ -951,10 +953,18 @@ fn boards_from_the_command_line() {
     assert!(out.contains("Waiting in To place"), "{out}");
     assert!(run(&["board", "show", "moods"]).contains("## To place"));
 
-    // Without --agent and without a terminal, inl is an agent too.
-    let nameless = inl(vault, &["board", "remove", "moods", &words]);
-    assert_eq!(nameless.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&nameless.stderr).contains("never move, change or remove"));
+    // Without a terminal inl is an agent too, with no name or with one of the user's.
+    for name in [&[][..], &["--agent", "you"], &["--agent", "app"]] {
+        let nameless = agents_inl()
+            .arg("--vault")
+            .arg(vault)
+            .args(name)
+            .args(["board", "remove", "moods", &words])
+            .output()
+            .unwrap();
+        assert_eq!(nameless.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&nameless.stderr).contains("never move, change or remove"));
+    }
 
     assert!(run(&["board", "remove", "moods", &words]).contains("still in Inline"));
     assert!(!run(&["board", "show", "moods"]).contains("Warm light"));
@@ -980,7 +990,12 @@ fn messages_survive_a_stopped_wait_and_a_running_one_hears_at_once() {
     let text = |o: &Output| String::from_utf8_lossy(&o.stdout).into_owned();
 
     // Without a terminal and without --agent, a caller is an agent called "agent".
-    let sent = run(&["msg", "send", "--to", "you", "Version 1 is up."]);
+    let sent = agents_inl()
+        .arg("--vault")
+        .arg(vault)
+        .args(["msg", "send", "--to", "you", "Version 1 is up."])
+        .output()
+        .unwrap();
     assert!(
         sent.status.success(),
         "{}",
@@ -995,7 +1010,7 @@ fn messages_survive_a_stopped_wait_and_a_running_one_hears_at_once() {
     assert_eq!(out.status.code(), Some(7));
 
     // The agent starts waiting, and is stopped before anything arrives.
-    let mut gone = Command::new(env!("CARGO_BIN_EXE_inl"))
+    let mut gone = user_inl()
         .args(["--vault"])
         .arg(vault)
         .args(["--agent", "agent", "msg", "wait"])
@@ -1027,7 +1042,7 @@ fn messages_survive_a_stopped_wait_and_a_running_one_hears_at_once() {
     // A running wait returns as soon as a message lands, from another process.
     let reply_id = text(&reply).lines().next().unwrap().to_string();
     run(&["--agent", "agent", "msg", "ack", &reply_id]);
-    let waiting = Command::new(env!("CARGO_BIN_EXE_inl"))
+    let waiting = user_inl()
         .arg("--vault")
         .arg(vault)
         .args(["--agent", "agent", "msg", "wait", "--timeout", "30"])
@@ -1140,4 +1155,19 @@ fn a_preview_is_published_versioned_and_answered_from_the_command_line() {
     let bad = run(&["--agent", "claude", "preview", &pic, "--state", "later"]);
     assert!(!bad.status.success());
     assert!(String::from_utf8_lossy(&bad.stderr).contains("wip, review or done"));
+}
+
+/// `inl` as the user runs it: a test has no terminal, so it says so.
+fn user_inl() -> Command {
+    let mut c = agents_inl();
+    c.env("INLINE_TEST_PERSON", "1");
+    c
+}
+
+/// `inl` as an agent's tool runs it, with no terminal.
+fn agents_inl() -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_inl"));
+    c.env_remove("INLINE_TEST_PERSON")
+        .env_remove("INLINE_AGENT");
+    c
 }

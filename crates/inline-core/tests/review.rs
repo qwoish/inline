@@ -55,7 +55,7 @@ fn submit_answer_undo() {
     );
 
     // Undo puts it back to pending, with no notes.
-    v.undo(Some(&op)).unwrap();
+    v.clone().with_agent("app").undo(Some(&op)).unwrap();
     let a = v.get_review(&s.id, None).unwrap();
     assert_eq!(a.status, ReviewStatus::Pending);
     assert_eq!(a.notes, None);

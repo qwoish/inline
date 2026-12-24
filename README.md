@@ -57,6 +57,8 @@ You need Windows 10 or 11.
 
 Don't want to install anything? The portable zip runs from any folder.
 
+To hear about new versions, choose **Watch › Custom › Releases** at the top of this page.
+
 ## Connect your tools
 
 The first start offers this too. In a terminal, each of these shows what it would change, and `--yes` makes the change:

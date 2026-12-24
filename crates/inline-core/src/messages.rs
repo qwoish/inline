@@ -49,10 +49,7 @@ pub const ANYONE: &str = "anyone";
 
 /// The user, the app, `inl` at a terminal and SEED.md are the user; everyone else is an agent.
 fn is_user(name: &str) -> bool {
-    matches!(
-        name.trim().to_ascii_lowercase().as_str(),
-        "" | "cli" | "you" | "user" | "app" | "seed"
-    )
+    crate::declined::is_the_user(name)
 }
 
 /// How a name is written in a message: `you` for the user, else the agent's own name.
@@ -995,8 +992,10 @@ fn message_block(vault: &Vault, m: &Message, agent: &str, mcp: bool) -> String {
     };
     let (reply, ack, _) = how(agent, mcp);
     let preview = preview_words(vault, m);
+    // Every line marked, so what an agent writes can't look like a message from someone else.
+    let text: String = text.lines().map(|l| format!("> {l}\n")).collect();
     format!(
-        "## From {}{place}{to} ({}{about})\n{text}\n{preview}Answer with {}, or {} if it needs no words.\n",
+        "## From {}{place}{to} ({}{about})\n{text}{preview}Answer with {}, or {} if it needs no words.\n",
         from_words(m),
         m.id,
         reply.replace("{id}", &m.id),

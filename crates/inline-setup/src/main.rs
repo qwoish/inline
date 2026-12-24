@@ -20,6 +20,7 @@ mod ui;
 use std::time::Duration;
 
 use inline_core::install::{self, Installed, Payload, Target};
+use inline_core::setup::Tool;
 
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Args {
@@ -144,10 +145,24 @@ pub(crate) fn install_now(
 pub(crate) fn uninstall_now(target: &Target) -> Result<bool, String> {
     // One that can't quit keeps its last files until it closes.
     system::quit_running(&target.app(), Duration::from_secs(5));
+    disconnect(target);
     let mut sys = system::WinSystem::new();
     let left = install::uninstall(target, &mut sys).map_err(|e| e.to_string())?;
     system::delete_after_exit(&left);
     Ok(install::still_running(&left))
+}
+
+/// The AI tools that start this Inline, which would call a program that's gone.
+pub(crate) fn connected(target: &Target) -> Vec<Tool> {
+    Tool::that_start_from(&target.dir, &inline_core::home())
+}
+
+/// Takes Inline out of them, with a backup of each file. One that can't be changed doesn't keep
+/// Inline here: the guide says where to look.
+fn disconnect(target: &Target) {
+    for tool in connected(target) {
+        let _ = tool.remove(&inline_core::home()).and_then(|p| p.apply());
+    }
 }
 
 pub(crate) fn launch(target: &Target) {

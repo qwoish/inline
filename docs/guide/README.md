@@ -196,14 +196,18 @@ it, named `<file>.inline-backup-<time>`.
 | Any MCP tool | `inl setup mcp-snippet` | Nothing: prints the block to paste into its MCP settings |
 | A project's agents | `inl setup agents-md <folder>` | A short "run inl start first" block in `<folder>\AGENTS.md` |
 
-Restart the tool afterwards so it reads its settings again.
+Restart the tool afterwards so it reads its settings again. To take Inline out of one, use **Disconnect** in Settings › Agents,
+or `inl setup remove claude-code`, `codex`, `cursor` or `agents-md <folder>`.
 
 From then on:
 
 - **What an agent saves** comes to you as a Windows notification with **Accept** and **Decline**; the agent doesn't ask in the
-  chat. Not at your PC? It waits in the Inbox. What you decline is gone, and agents can't save it again unless you say it
-  yourself. Several at once are one notification. The Inbox says **Do** or **Don't** on each and groups them by where they go;
-  **Keep all** takes a whole group. Settings › Agents › "Tell me when an agent saves something" turns them off.
+  chat. Not at your PC? It waits in the Inbox. Nothing counts before you accept it. When an agent says it heard
+  it from you, the Inbox shows the words it says you said. What you decline is gone. Several at once are one notification. The
+  Inbox says **Do** or **Don't** on each and groups them by where they go; **Accept all** takes a whole group. Agents can't
+  accept anything themselves, take your rules out or undo what you did. Settings › Agents › "Tell me when an agent saves something" turns them off.
+- **Private** on a note means Inline doesn't give it to agents. It's still a file in your vault, so a program that can read
+  your files can read it. Keep passwords somewhere else.
 - **In a folder Inline doesn't know,** the agent asks once whether to make it a project. Say yes and it fills in what the
   project is for; say no, or nothing, and it isn't asked again. `inl project draft <folder>` makes it one later.
 - **A new project comes with a board**, with frames for references, designs, work in progress and documents. Agents put what
@@ -245,7 +249,8 @@ They're under Plugins; Settings › Plugins turns each off.
   page, where a click copies it again. Name it, or give it to a project: its agents are told those colours when a chat starts.
 - **Clipboard:** the pictures you copied. Click one to see it big: the wheel zooms, dragging moves it, `←` and `→` go to the next. Press
   `Select` at the top (or hold `Shift` or `Ctrl`) to pick several, then copy them together, put them on a board or keep them
-  as references of a project or a profile, from the bar at the foot.
+  as references of a project or a profile, from the bar at the foot. They're kept in the vault for 30 days. Ones a program marks
+  as private, as password managers do, never are. Settings › Capture › "Keep pictures you copy" turns it off.
 
 ## Drag pictures into another app
 
@@ -260,7 +265,8 @@ internet.
 
 1. Put a release in the folder: `Inline-Setup-<version>.exe` and `latest.json`, both from [Releases](https://github.com/qwoish/inline/releases/latest),
    or from `dist\` when you build it yourself.
-2. In **Settings › About › Updates**, choose that folder.
+2. In **Settings › About › Updates**, choose that folder. Pick one only you can write to: whoever can change both files can
+   have Inline run their program.
 
 Inline looks there when it starts and once a day, and says once when a newer version is waiting. **Update to
 <version> and restart** copies the setup out of the folder, checks it against the SHA-256 in `latest.json`, makes a copy
@@ -326,5 +332,7 @@ version, the time and where in Inline's code it stopped. `inl --version` says wh
 ## Uninstall
 
 Use **Installed apps** in Windows Settings, or run `Uninstall Inline.exe` in `%LOCALAPPDATA%\Programs\Inline`. It takes
-away the programs, the Start menu entry, the PATH entry and the Installed apps entry. Your vault, its copies, your
-settings and what you connected in your AI tools stay; remove those yourself if you want them gone.
+away the programs, the Start menu entry, the PATH entry and the Installed apps entry. Claude Code, Codex and
+Cursor are disconnected too, with a copy of each file it changes beside it. Your vault, its copies and your settings
+stay; remove those yourself if you want them gone. So do blocks you had put in a project's `AGENTS.md`, and an entry you pasted
+into another tool: `inl setup remove agents-md <folder>` takes out the first, before you uninstall.

@@ -121,6 +121,8 @@ fn profile_line_lists_counts_and_ids_and_multi_get_returns_every_image() {
         .unwrap();
     // Proposed rule with screenshot: excluded from agent text line
     let proposed = v
+        .clone()
+        .with_agent("codex")
         .add_rule(AddRule {
             profile: "ui".into(),
             level: Level::Avoid,

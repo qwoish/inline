@@ -4,6 +4,18 @@
 /// A version, and what's new in it.
 pub const WHATS_NEW: &[(&str, &[&str])] = &[
     (
+        "0.27.0",
+        &[
+            "Nothing an agent saves counts before you accept it, also when it says it heard it from you. The Inbox shows the words it says you said, and only you can accept, undo your changes or share a private note.",
+            "Accept and Decline are called that everywhere now.",
+            "A plugin in a vault from someone else waits for you, whatever they accepted.",
+            "A picture isn't kept in the Clipboard when the program you copied it in asks for that, as password managers do. To keep none at all, there's a switch in Settings, Capture.",
+            "Disconnect, in Settings, Agents, takes Inline out of Claude Code, Codex or Cursor again.",
+            "Inline starts on a new Windows without anything else installed, and on the N editions.",
+            "Updates are near the top of About, and older versions fold away.",
+        ],
+    ),
+    (
         "0.26.1",
         &[
             "Keep as reference offers your projects too: in the Clipboard, in Saved and in Quick capture. Move to, on a profile's references, can put one in a project as well.",

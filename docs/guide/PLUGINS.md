@@ -460,8 +460,8 @@ which is fine. Finish with `--check`, which is the one that proves the plugin st
 draws.
 
 When it's done, `inl plugin build pixel-ruler` (no `--check`) writes it into Inline's
-build list and builds a release. The person installs that in their own terminal with the
-command it prints; the install asks them to quit Inline first. Never install it yourself.
+build list and builds a release. Run it in Inline's source folder. The person packs that with
+`python scripts/build.py package` and opens the Inline-Setup it makes. Never install it yourself.
 
 ### The folder
 

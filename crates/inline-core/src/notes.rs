@@ -24,7 +24,7 @@ pub(crate) use crate::notes_index::{
 };
 use crate::ops::{ImageInput, Names, item_doc};
 use crate::store::{Change, sha256_hex};
-use crate::util::{new_id, now_rfc3339, one_line, slug, truncate};
+use crate::util::{inside_the_vault, new_id, now_rfc3339, one_line, slug, truncate};
 use crate::{Error, Result, Saved, Vault};
 
 pub const NOTES_DIR: &str = "notes";
@@ -528,7 +528,7 @@ fn sound_rel(line: &str) -> Option<(&str, &str)> {
 fn sound_here(dir: &std::path::Path, line: &str) -> Option<NoteSound> {
     let (label, rel) = sound_rel(line)?;
     let path = dir.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
-    (safe_rel(rel) && path.is_file()).then(|| NoteSound {
+    (inside_the_vault(rel) && path.is_file()).then(|| NoteSound {
         label: label.to_string(),
         path,
     })
@@ -563,10 +563,6 @@ pub fn wav_seconds(path: &std::path::Path) -> Option<f64> {
         }
         at = at.checked_add(8 + size as usize + (size as usize & 1))?;
     }
-}
-
-fn safe_rel(rel: &str) -> bool {
-    !rel.contains("..") && !rel.contains(':') && !rel.starts_with(['/', '\\'])
 }
 
 /// One part of a note: the text at the top, or a dated quick-add entry.
@@ -677,7 +673,7 @@ fn part(
         if let Some(rel) = image_rel(line) {
             image_lines.push(line.trim().to_string());
             let path = dir.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
-            if safe_rel(rel) && path.is_file() {
+            if inside_the_vault(rel) && path.is_file() {
                 images.push(path);
             }
         } else if let Some(sound) = sound_here(dir, line) {
@@ -702,10 +698,7 @@ fn part(
 
 /// Agents and the app and SEED.md write as these; everything else is an agent.
 pub(crate) fn by_user(by: &str) -> bool {
-    matches!(
-        by.trim().to_ascii_lowercase().as_str(),
-        "" | "cli" | "you" | "user" | "app" | "seed"
-    )
+    crate::declined::is_the_user(by)
 }
 
 /// `YYYY-MM-DD` with a real month and day.
@@ -867,7 +860,7 @@ impl Vault {
         notes.min_by_key(|n| (self.file_made(&n.rel), n.rel.clone()))
     }
 
-    fn file_made(&self, rel: &str) -> Option<std::time::SystemTime> {
+    pub(crate) fn file_made(&self, rel: &str) -> Option<std::time::SystemTime> {
         std::fs::metadata(self.path(rel))
             .and_then(|m| m.created().or_else(|_| m.modified()))
             .ok()
@@ -1017,8 +1010,7 @@ impl Vault {
             let Some(rel) = image_rel(line) else {
                 continue;
             };
-            let safe = !rel.contains("..") && !rel.contains(':') && !rel.starts_with(['/', '\\']);
-            if !safe {
+            if !inside_the_vault(rel) {
                 continue;
             }
             let path = dir.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
@@ -1790,7 +1782,7 @@ impl Vault {
     /// own clock, or clears it with None.
     pub fn set_note_remind(&self, spec: &str, remind: Option<&str>) -> Result<Saved> {
         let lock = self.write_lock()?;
-        let mut n = self.find_note(spec)?;
+        let mut n = self.find_note_for_caller(spec)?;
         let original = self.current_doc_bytes(&n.rel, &n.doc)?;
         let remind = remind
             .map(str::trim)
@@ -1859,7 +1851,7 @@ impl Vault {
     /// every list, and agents no longer see it, letters included.
     pub fn archive_note(&self, spec: &str, archived: bool) -> Result<Saved> {
         let lock = self.write_lock()?;
-        let mut n = self.find_note(spec)?;
+        let mut n = self.find_note_for_caller(spec)?;
         let original = self.current_doc_bytes(&n.rel, &n.doc)?;
         if n.is_archived() == archived {
             return Ok(self.note_saved(&n, None, "Nothing to change.".into()));
@@ -1969,6 +1961,41 @@ impl Vault {
 
     /// Notes for people, oldest first. Archived notes only with [`NoteFilter::Archived`].
     pub fn note_list(&self, filter: NoteFilter) -> Vec<NoteSummary> {
+        let mut list = self.every_note(filter);
+        self.keep_what_caller_sees(&mut list);
+        list
+    }
+
+    /// Whether the caller may have this note: the user any, an agent what's shared with agents
+    /// and what it wrote itself. A door, not a lock: an agent that can read files can still
+    /// open the note's own.
+    fn caller_sees_note(&self, n: &Note) -> bool {
+        by_user(self.agent())
+            || self.agent_can_see_note(n)
+            || n.by().as_deref() == Some(self.agent())
+    }
+
+    fn keep_what_caller_sees(&self, list: &mut Vec<NoteSummary>) {
+        if !by_user(self.agent()) {
+            list.retain(|s| {
+                self.find_note(&format!("id:{}", s.id))
+                    .is_ok_and(|n| self.caller_sees_note(&n))
+            });
+        }
+    }
+
+    /// A note by its id or title, for whoever asks: a private one isn't there for an agent.
+    fn find_note_for_caller(&self, spec: &str) -> Result<Note> {
+        let n = self.find_note(spec)?;
+        if self.caller_sees_note(&n) {
+            return Ok(n);
+        }
+        Err(Error::NotFound(format!(
+            "No note {spec} that agents can see. The user's private notes stay theirs."
+        )))
+    }
+
+    fn every_note(&self, filter: NoteFilter) -> Vec<NoteSummary> {
         match filter {
             NoteFilter::Letters => {
                 let notes = self.notes_by_meta(|m| (m.flags & META_FLAG_FOR) != 0).0;
@@ -2019,7 +2046,9 @@ impl Vault {
 
     /// Notes whose `remind` date has come (today in UTC, or earlier).
     pub fn notes_due(&self) -> Vec<NoteSummary> {
-        self.notes_due_on(&today())
+        let mut list = self.notes_due_on(&today());
+        self.keep_what_caller_sees(&mut list);
+        list
     }
 
     /// Notes whose reminder is on `today` (`YYYY-MM-DD`) or earlier. With a time after it
@@ -2047,7 +2076,7 @@ impl Vault {
 
     /// A whole note, with its links checked and its backlinks.
     pub fn note_show(&self, spec: &str) -> Result<NoteView> {
-        let n = self.find_note(spec)?;
+        let n = self.find_note_for_caller(spec)?;
         Ok(NoteView {
             summary: self.summary(&n, &mut Labels::direct()),
             created: n.created(),
@@ -2296,6 +2325,7 @@ impl Vault {
     /// Shows an acknowledged letter again, or sends on a letter an agent proposed. It
     /// shows at every start until an agent acknowledges it.
     pub fn resend(&self, id: &str) -> Result<Saved> {
+        self.only_the_user("Sending a letter on")?;
         let lock = self.write_lock()?;
         let mut n = self.find_note(id)?;
         let original = self.current_doc_bytes(&n.rel, &n.doc)?;
@@ -2338,6 +2368,7 @@ impl Vault {
 
     /// Shares a note with agents, or makes it private again.
     pub fn set_note_share(&self, id: &str, share: bool) -> Result<Saved> {
+        self.only_the_user("Sharing a note with agents")?;
         let lock = self.write_lock()?;
         let mut n = self.find_note(id)?;
         let original = self.current_doc_bytes(&n.rel, &n.doc)?;

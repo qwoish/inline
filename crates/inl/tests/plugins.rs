@@ -10,7 +10,7 @@ fn repo() -> PathBuf {
 }
 
 fn inl(tmp: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_inl"))
+    user_inl()
         .env("INLINE_VAULT", tmp.join("vault"))
         .env("INLINE_CACHE", tmp.join("cache"))
         .env("TMP", tmp)
@@ -208,4 +208,11 @@ fn video_converts_when_ffmpeg_is_installed() {
         assert!(file.ends_with(ext), "{out}");
         assert!(Path::new(file).is_file(), "{out}");
     }
+}
+
+/// `inl` as the user runs it: a test has no terminal, so it says so.
+fn user_inl() -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_inl"));
+    c.env("INLINE_TEST_PERSON", "1");
+    c
 }

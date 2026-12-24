@@ -527,3 +527,41 @@ fn keeping_keeps_only_what_was_shown() {
     let p = v.keep_plugin_seen("seen", &shown).unwrap();
     assert_eq!(p.state, PluginState::Live);
 }
+
+#[test]
+fn what_someone_else_kept_waits_here() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = vault(tmp.path());
+    v.new_plugin("seen", None, 1).unwrap();
+    v.keep_plugin("seen").unwrap();
+    let state = v.root().join(".inline/plugins.json");
+    let here = fs::read_to_string(&state).unwrap();
+    let mark = serde_json::from_str::<serde_json::Value>(&here).unwrap()["plugins"]["seen"]["pcs"]
+        [0]
+    .as_str()
+    .unwrap()
+    .to_string();
+
+    // The same vault as another PC would have written it, and as versions before 0.27 did.
+    fs::write(&state, here.replace(&mark, "0123456789abcdef")).unwrap();
+    assert_eq!(v.plugin("seen").unwrap().state, PluginState::Waiting);
+    assert_eq!(v.plugins_waiting().len(), 1);
+    v.plugins_kept_before().unwrap();
+    assert_eq!(v.plugin("seen").unwrap().state, PluginState::Waiting);
+    // Kept here too, it goes on counting there.
+    v.keep_plugin("seen").unwrap();
+    assert_eq!(v.plugin("seen").unwrap().state, PluginState::Live);
+    let both = fs::read_to_string(&state).unwrap();
+    assert!(both.contains(&mark) && both.contains("0123456789abcdef"));
+
+    // From before 0.27, in the vault this PC already used.
+    let mut old: serde_json::Value = serde_json::from_str(&here).unwrap();
+    old["plugins"]["seen"]
+        .as_object_mut()
+        .unwrap()
+        .remove("pcs");
+    fs::write(&state, old.to_string()).unwrap();
+    assert_eq!(v.plugin("seen").unwrap().state, PluginState::Waiting);
+    v.plugins_kept_before().unwrap();
+    assert_eq!(v.plugin("seen").unwrap().state, PluginState::Live);
+}

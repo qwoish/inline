@@ -22,7 +22,7 @@ pub enum ReviewActions {
     Standard,
     /// An agent added it: Keep (main), Undo.
     ReviewNew,
-    /// An agent suggested it: Keep (main), Discard.
+    /// An agent suggested it: Accept (main), Decline.
     ReviewProposed,
 }
 
@@ -200,13 +200,13 @@ impl RenderOnce for OpenedRule {
                 let (second, second_cb) = if self.actions == ReviewActions::ReviewNew {
                     ("Undo", self.on_undo)
                 } else {
-                    ("Discard", self.on_discard)
+                    ("Decline", self.on_discard)
                 };
                 actions = actions
                     .child(
-                        Button::new(bid("keep"), "Keep", pal)
+                        Button::new(bid("keep"), "Accept", pal)
                             .kind(ButtonKind::Main)
-                            .tooltip("Keep", Some("Ctrl+Enter"))
+                            .tooltip("Accept", Some("Ctrl+Enter"))
                             .on_click_opt(self.on_keep),
                     )
                     .child(

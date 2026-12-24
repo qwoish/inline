@@ -45,6 +45,8 @@ struct Setup {
     /// Setup's own program and the Inline it carries, for installing.
     carried: Option<Arc<(Vec<u8>, Payload)>>,
     before: Option<String>,
+    /// For uninstalling: which AI tools it's taken out of.
+    tools: Option<String>,
     screen: Screen,
     focus: FocusHandle,
     day: Arc<Image>,
@@ -148,6 +150,22 @@ impl Setup {
                 Err(e) => screen = Screen::Failed(e),
             }
         }
+        let tools = target
+            .as_ref()
+            .filter(|_| job == Job::Uninstall)
+            .map(crate::connected)
+            .filter(|t| !t.is_empty())
+            .map(|t| {
+                let names: Vec<&str> = t.iter().map(|t| t.name()).collect();
+                let names = match names.split_last() {
+                    Some((last, rest)) if !rest.is_empty() => {
+                        format!("{} and {last}", rest.join(", "))
+                    }
+                    _ => names.concat(),
+                };
+                let are = if t.len() == 1 { "is" } else { "are" };
+                format!("{names} {are} disconnected too.")
+            });
         let before = target.as_ref().and_then(|t| t.installed_version());
         Setup {
             job,
@@ -155,6 +173,7 @@ impl Setup {
             target,
             carried,
             before,
+            tools,
             screen,
             focus: cx.focus_handle(),
             day: Arc::new(Image::from_bytes(ImageFormat::Jpeg, HOME_DAY.to_vec())),
@@ -259,9 +278,11 @@ impl Setup {
             (Screen::Ask, Job::Uninstall) => (
                 self.line_above(),
                 "Uninstall Inline".into(),
-                vec![format!(
+                std::iter::once(format!(
                     "Your vault stays in {vault}, with its copies and your settings."
-                )],
+                ))
+                .chain(self.tools.clone())
+                .collect(),
             ),
             (Screen::Ask, _) => match self.before.as_deref() {
                 None => (

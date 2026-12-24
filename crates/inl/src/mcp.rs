@@ -644,9 +644,11 @@ impl Server {
                         .iter()
                         .filter_map(|x| x.as_str())
                         .filter(|x| !x.trim().is_empty())
-                        .map(PathBuf::from)
-                        .collect(),
-                    Some(Value::String(s)) if !s.trim().is_empty() => vec![PathBuf::from(s)],
+                        .map(inline_core::file_here)
+                        .collect::<Result<_, _>>()?,
+                    Some(Value::String(s)) if !s.trim().is_empty() => {
+                        vec![inline_core::file_here(s)?]
+                    }
                     _ => Vec::new(),
                 };
                 let s = v.submit_review(SubmitReview {
@@ -807,7 +809,7 @@ impl Server {
                     })
                     .unwrap_or_default();
                 let p = v.publish_preview(inline_core::NewPreview {
-                    file: PathBuf::from(need(args, "file")?),
+                    file: inline_core::file_here(&need(args, "file")?)?,
                     project: arg(args, "project"),
                     title: arg(args, "title"),
                     caption: arg(args, "caption"),
