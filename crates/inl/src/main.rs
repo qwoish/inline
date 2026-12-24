@@ -1709,8 +1709,9 @@ fn agent_cmd(v: Vault, cmd: AgentCmd, json: bool) -> Result<i32, Error> {
         AgentCmd::Start { word, doing } => {
             let a = v.start_agent(&word, doing.as_deref().unwrap_or_default())?;
             let said = format!(
-                "You are {0}. Call inl with --agent {0} from now on, and use --chat {0} in Knock.",
-                a.name
+                "You are {0}. Call inl with --agent {0} from now on, and use --chat {0} in Knock.\n{1}",
+                a.name,
+                v.agent_hello(&a, false)
             );
             show(&a, said)?;
         }

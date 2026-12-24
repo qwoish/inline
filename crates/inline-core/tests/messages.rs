@@ -349,7 +349,7 @@ fn messages_show_at_session_start_after_letters_until_answered() {
     // The project says how to keep listening, in one line.
     assert!(
         s.text
-            .contains("keep `inl msg wait --agent claude-code` running")
+            .contains("keep `inl msg wait --agent <your name>` running")
     );
 
     w.agent("claude-code").ack_message(&ask.id).unwrap();
@@ -645,4 +645,28 @@ fn an_agents_file_keeps_keys_inline_does_not_know() {
     let after = fs::read_to_string(&file).unwrap();
     assert!(after.contains("color: blue"), "{after}");
     assert!(after.contains("doing: Still fixing"), "{after}");
+}
+
+#[test]
+fn taking_a_name_says_who_is_there_and_how_to_be_woken() {
+    let w = World::new();
+    // Two accounts of one tool: a name each, so each waits for its own messages.
+    let a = w
+        .agent("claude-code")
+        .start_agent("lead", "Leading")
+        .unwrap();
+    let alone = w.agent("claude-code").agent_hello(&a, false);
+    assert!(alone.contains("inl msg wait --agent LEAD-1"));
+    assert!(alone.contains("No other agent is working"));
+    let b = w
+        .agent("claude-code")
+        .start_agent("look", "Checking")
+        .unwrap();
+    assert_eq!((a.name.as_str(), b.name.as_str()), ("LEAD-1", "LOOK-1"));
+    let told = w.agent("LOOK-1").agent_hello(&b, false);
+    assert!(told.contains("- LEAD-1 (claude-code): Leading"), "{told}");
+    assert!(told.contains("--agent LOOK-1 --to LEAD-1"));
+    // One that's done isn't offered.
+    w.agent("LEAD-1").finish_agent("Led", None).unwrap();
+    assert!(!w.agent("LOOK-1").agent_hello(&b, false).contains("LEAD-1"));
 }

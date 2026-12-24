@@ -316,6 +316,57 @@ impl Vault {
     }
 }
 
+/// How many others an agent is told of when it takes its name.
+const OTHERS: usize = 6;
+
+impl Vault {
+    /// What an agent hears with its name: how to be woken by a message instead of looking for
+    /// one again and again, and who else is working, whatever tool or account they're in.
+    pub fn agent_hello(&self, a: &AgentSession, mcp: bool) -> String {
+        let me = &a.name;
+        let mut out = format!(
+            "Hear from the user and other agents: if your tool runs commands in the background, start `inl msg wait --agent {me}` there now, and end your turn when there's nothing left to do. It ends by itself when a message for you comes, which wakes you: answer, then start it again, and again if your tool stops it. No timers and no looking every minute.\n"
+        );
+        if mcp {
+            out.push_str(
+                "No commands? Use the message tool's wait at natural stops: it can't wake you.\n",
+            );
+        }
+        let now = now_ms();
+        let waiting: Vec<String> = self.listening().into_iter().map(|l| l.agent).collect();
+        let hears = |o: &AgentSession| waiting.iter().any(|w| w.eq_ignore_ascii_case(&o.name));
+        let mut others: Vec<AgentSession> = self
+            .agent_sessions()
+            .into_iter()
+            .filter(|o| o.name != *me)
+            .filter(|o| {
+                hears(o) || (!o.finished() && now.saturating_sub(o.updated_ms) < QUIET_AFTER_MS)
+            })
+            .collect();
+        others.sort_by_key(|o| (!hears(o), std::cmp::Reverse(o.updated_ms)));
+        if others.is_empty() {
+            out.push_str(
+                "No other agent is working now. `inl agent list` shows them when they are.",
+            );
+            return out;
+        }
+        out.push_str("Others working now:\n");
+        for o in others.iter().take(OTHERS) {
+            let hears = if hears(o) {
+                ", waiting for messages"
+            } else {
+                ""
+            };
+            out.push_str(&format!("- {} ({}{hears}): {}\n", o.name, o.tool, o.doing));
+        }
+        out.push_str(&format!(
+            "Write to one with `inl msg send --agent {me} --to {} \"…\"`. `inl agent list` shows them all.",
+            others[0].name
+        ));
+        out
+    }
+}
+
 /// How long an agent that took a name and stopped saying anything still counts as working.
 pub const QUIET_AFTER_MS: u64 = 6 * 60 * 60 * 1000;
 

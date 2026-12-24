@@ -668,8 +668,9 @@ impl Server {
                             *n = Some(a.name.clone());
                         }
                         text(format!(
-                            "You are {0}. Inline's tools call you {0} from now on. Use --chat {0} in Knock.",
-                            a.name
+                            "You are {0}. Inline's tools call you {0} from now on. Use --chat {0} in Knock.\n{1}",
+                            a.name,
+                            v.agent_hello(&a, true)
                         ))
                     }
                     "doing" => {

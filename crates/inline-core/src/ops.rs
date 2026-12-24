@@ -248,7 +248,7 @@ pub(crate) fn item_doc(id: &str) -> Doc {
 }
 
 /// Asks an agent to take a name for its session (Knock).
-const NAME_TEXT: &str = "# Your name\nTake a name for this session, so the user can tell you apart from other agents (you have one from before the chat was compacted? Keep it): `inl agent start <word> \"what you're doing\"`, or the agent tool's start, with one word for the work, such as fix. It gives you a name like FIX-3: after that call inl with `--agent FIX-3`, and use `--chat FIX-3` in Knock. Say what you're on with `inl agent doing`, and when you finish, `inl agent done \"what you did\"`.\n";
+const NAME_TEXT: &str = "# Your name\nTake a name for this session, so the user can tell you apart from other agents (you have one from before the chat was compacted? Keep it): `inl agent start <word> \"what you're doing\"`, or the agent tool's start, with one word for the work, such as fix. It gives you a name like FIX-3: after that call inl with `--agent FIX-3`, and use `--chat FIX-3` in Knock. With it you hear who else is working, how to write to them, and how to be woken when someone writes to you. Say what you're on with `inl agent doing`, and when you finish, `inl agent done \"what you did\"`.\n";
 
 impl Vault {
     /// Main, then the profiles linked to the current folder, then the folder's
