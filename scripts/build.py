@@ -93,11 +93,14 @@ def payload_bytes(version, files):
 
 
 def no_own_folders():
-    """Rust writes the folder each library was built in into a program. This takes yours out of it."""
+    """Rust writes the folder each library was built in into a program, and so do a few written in C. This takes
+    yours out of it."""
     cargo = os.environ.get("CARGO_HOME") or Path.home() / ".cargo"
     flags = [f"--remap-path-prefix={Path.home()}=home", f"--remap-path-prefix={cargo}=cargo",
              f"--remap-path-prefix={REPO}=inline"]
-    return os.environ | {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags)}
+    # In quotes, since a home folder can have a space in it.
+    c = f"{os.environ.get('CFLAGS', '')} '/d1trimfile:{Path.home()}\\'".strip()
+    return os.environ | {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags), "CFLAGS": c, "CC_SHELL_ESCAPED_FLAGS": "1"}
 
 
 def names_you(data):

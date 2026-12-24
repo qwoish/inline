@@ -22,7 +22,7 @@ It never calls an AI model and never goes online by itself.
 
 ## Install
 
-Run `Inline-Setup-<version>.exe` and say yes. Setup:
+Get `Inline-Setup-<version>.exe` from [Releases](https://github.com/qwoish/inline/releases/latest), run it and say yes. Setup:
 
 - puts Inline in `%LOCALAPPDATA%\Programs\Inline` (Inline, `inl`, the font licences and the uninstaller);
 - adds Inline to the Start menu;
@@ -258,8 +258,8 @@ take while you play, so that's the place to pick them from. The other app gets c
 Inline updates from a folder you pick, such as a shared folder or one OneDrive syncs. Nothing is downloaded from the
 internet.
 
-1. Put a release in the folder: `Inline-Setup-<version>.exe` and `latest.json`, as `python scripts/build.py package` writes them in
-   `dist\`.
+1. Put a release in the folder: `Inline-Setup-<version>.exe` and `latest.json`, both from [Releases](https://github.com/qwoish/inline/releases/latest),
+   or from `dist\` when you build it yourself.
 2. In **Settings › About › Updates**, choose that folder.
 
 Inline looks there when it starts and once a day, and says once when a newer version is waiting. **Update to
