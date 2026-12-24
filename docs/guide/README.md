@@ -258,7 +258,7 @@ take while you play, so that's the place to pick them from. The other app gets c
 Inline updates from a folder you pick, such as a shared folder or one OneDrive syncs. Nothing is downloaded from the
 internet.
 
-1. Put a release in the folder: `Inline-Setup-<version>.exe` and `latest.json`, as a release build writes them in
+1. Put a release in the folder: `Inline-Setup-<version>.exe` and `latest.json`, as `python scripts/build.py package` writes them in
    `dist\`.
 2. In **Settings › About › Updates**, choose that folder.
 
