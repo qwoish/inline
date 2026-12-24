@@ -119,20 +119,6 @@ fn showing(turning: Option<&Turning>, key: &str, pictures: usize) -> Option<(usi
     (n > 0).then(|| (n - 1, n % pictures, n))
 }
 
-/// None before the first turn: crossing the sidebar changes nothing under the mouse.
-fn marked_at(t: &Turning, key: &str, pictures: usize) -> Option<usize> {
-    let on = t.since.elapsed();
-    (t.key == key && t.left_at.is_none() && pictures > 1 && on >= FIRST)
-        .then(|| turned(on, pictures).0 % pictures)
-}
-
-/// Which of its pictures a pointed-at row is on, for the marks beside it.
-pub fn turning_at(moving: &SideMoves, key: &str, pictures: usize) -> Option<usize> {
-    let m = moving.borrow();
-    let t = m.turning.as_ref()?;
-    marked_at(t, key, pictures)
-}
-
 /// Its pictures, filling the box this is put in, which has the same corners.
 fn pictures(
     moving: &SideMoves,
@@ -160,27 +146,11 @@ fn pictures(
     vec![one(from).into_any_element(), over.into_any_element()]
 }
 
-/// A small mark for each picture, the one that shows lit.
-pub fn marks(at: usize, of: usize, lit: gpui::Hsla) -> AnyElement {
-    div()
-        .flex()
-        .items_center()
-        .gap(theme::r(3.0))
-        .children((0..of).map(|i| {
-            div()
-                .w(theme::r(12.0))
-                .h(theme::r(2.0))
-                .rounded(theme::r(1.0))
-                .bg(lit.opacity(if i == at { 1.0 } else { 0.35 }))
-        }))
-        .into_any_element()
-}
-
 /// The space round a wide cover, where the ring of the one you're in goes.
 const RING_PX: f32 = 3.0;
 
 /// A bookmarked place: its picture as wide as the sidebar, its kind and name on it, and at the right
-/// how many it has (or which one shows) and what else belongs there.
+/// how many it has and what else belongs there.
 #[allow(clippy::too_many_arguments)]
 pub fn wide(
     moving: &SideMoves,
@@ -196,14 +166,9 @@ pub fn wide(
     let corner = 10.0;
     let ring = theme::CORNER_RING_PX;
     let (under, ink) = pal.over_picture();
-    let of = cover.wide.len();
-    let count = match turning_at(moving, key, of) {
-        Some(at) => marks(at, of, ink),
-        None => div()
-            .text_token(theme::TINY)
-            .child(SharedString::from(cover.count.to_string()))
-            .into_any_element(),
-    };
+    let count = div()
+        .text_token(theme::TINY)
+        .child(SharedString::from(cover.count.to_string()));
     let face = div()
         .relative()
         .size_full()
@@ -326,9 +291,9 @@ mod tests {
             since: Instant::now() - Duration::from_millis(ago),
             left_at: None,
         };
-        assert_eq!(marked_at(&t(0), "profile:ui", 4), None);
-        assert_eq!(marked_at(&t(300), "profile:ui", 4), None);
-        assert_eq!(marked_at(&t(700), "profile:ui", 4), Some(1));
+        assert_eq!(showing(Some(&t(0)), "profile:ui", 4), None);
+        assert_eq!(showing(Some(&t(300)), "profile:ui", 4), None);
+        assert_eq!(showing(Some(&t(700)), "profile:ui", 4), Some((0, 1, 1)));
     }
 
     #[test]

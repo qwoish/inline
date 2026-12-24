@@ -1100,20 +1100,15 @@ impl Sidebar {
             theme::SMALL_MEDIUM
         };
         let title = theme::cut_to(&title, style, room, window);
-        // Under the name of a place with a cover: how many pictures, or which one this is.
+        // Under the name of a place with a cover: how many pictures.
         let under = match &lead {
-            Lead::Cover(c) => {
-                let of = c.pictures.len();
-                Some(match cover::turning_at(&self.moving, &key, of) {
-                    Some(at) => cover::marks(at, of, pal.text),
-                    None => div()
-                        .text_token(theme::SMALL_NOTE)
-                        .text_color(pal.muted)
-                        .whitespace_nowrap()
-                        .child(theme::cut_to(&c.says(), theme::SMALL_NOTE, room, window))
-                        .into_any_element(),
-                })
-            }
+            Lead::Cover(c) => Some(
+                div()
+                    .text_token(theme::SMALL_NOTE)
+                    .text_color(pal.muted)
+                    .whitespace_nowrap()
+                    .child(theme::cut_to(&c.says(), theme::SMALL_NOTE, room, window)),
+            ),
             _ => None,
         };
         let on_hover = self.pointed(&key, &lead, wide, on_hover);
