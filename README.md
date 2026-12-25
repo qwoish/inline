@@ -57,7 +57,8 @@ You need Windows 10 or 11.
 
 Don't want to install anything? The portable zip runs from any folder.
 
-To hear about new versions, choose **Watch › Custom › Releases** at the top of this page.
+Inline tells you when there's a newer version and updates itself when you say so. You can turn that off in
+**Settings › About**.
 
 ## Connect your tools
 
