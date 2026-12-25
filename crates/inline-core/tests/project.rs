@@ -514,8 +514,29 @@ fn a_projects_references_are_named_to_agents() {
     let id = keep("Harbour at dusk", true);
     keep("Mine alone", false);
     let text = w.start_in(&w.repo).text;
-    assert!(text.contains(&format!("Harbour at dusk ({id})")));
+    let code = |id: &str| id[id.len() - 4..].to_lowercase();
+    assert!(text.contains(&format!("Harbour at dusk ({}).", code(&id))));
     assert!(!text.contains("Mine alone"));
+
+    // More of them: the newest four, how many there are, and one place with all.
+    let more: Vec<String> = (1..=5).map(|i| keep(&format!("Pier {i}"), true)).collect();
+    let text = w.start_in(&w.repo).text;
+    let line = text
+        .lines()
+        .find(|l| l.starts_with("References the user"))
+        .unwrap();
+    assert!(
+        line.contains(&format!("Pier 5 ({})", code(&more[4]))),
+        "{line}"
+    );
+    assert!(line.contains("newest of 6; get references:current lists them all"));
+    assert!(!line.contains("Pier 1") && !line.contains("Harbour") && line.len() < 260);
+    let all = v.get("references:current").unwrap().text;
+    assert_eq!(all.lines().filter(|l| l.starts_with("- ")).count(), 6);
+    assert!(all.contains("Harbour at dusk") && !all.contains("Mine alone"));
+    let one = v.get(&code(&more[0])).unwrap();
+    assert!(one.text.contains("Pier 1") && one.image.is_some());
+    assert!(v.get("references:nothing").is_err());
 }
 
 #[test]

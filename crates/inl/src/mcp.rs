@@ -75,7 +75,7 @@ fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             "get",
-            "One or more references, pictures, rules, memories or notes by id, returning every item and image. When the user names one as #7k2m, that's its id: get it before anything else.",
+            "One or more references, pictures, rules, memories or notes by id, returning every item and image. When the user names one as #7k2m, that's its id: get it before anything else. references:<project> lists the pictures the user picked for that project.",
             schema(json!({
                 "type": "object",
                 "properties": {

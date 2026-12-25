@@ -1,9 +1,10 @@
-//! The first-start tour, updates from a folder and copies
+//! The first-start tour, updates and copies
 //! of the vault.
 
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
@@ -11,14 +12,16 @@ use gpui::{
     prelude::FluentBuilder,
 };
 use inline_core::copies;
+use inline_core::online::Download;
 use inline_core::setup::{self, ClaudePaths, Tool};
-use inline_core::updates::{self, Check, Release};
+use inline_core::updates::{self, Check, Release, Setup};
 
 use super::{INSTALL_INL_FIRST, MainWindow, find_stable_inl_exe};
-use crate::components::settings_page::UpdateLine;
+use crate::components::settings_page::{UPDATES_FROM, UpdateLine};
 use crate::components::tour::{self, Area, ToolChoice, ToolChoices, TourCard};
 use crate::components::{Button, ButtonKind, Segmented};
 use crate::notices::{Notice, Teller};
+use crate::settings::UpdateFrom;
 use crate::tabs::Address;
 use crate::theme::{self, ThemeMode};
 
@@ -79,8 +82,8 @@ pub(super) struct UpdateUi {
     release: Option<Release>,
     /// The version already said in a toast, so it's said once.
     told: Option<String>,
-    /// The hourly look is running.
-    watching: bool,
+    /// The setup being fetched, to say how far it is and to stop it.
+    download: Option<Arc<Download>>,
     /// This version runs for the first time, and that wasn't said yet.
     new_version: bool,
 }
@@ -90,6 +93,11 @@ fn now_secs() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+fn day_is_over(last: u64, now: u64) -> bool {
+    // A clock that was set back doesn't put it off.
+    now < last || now - last >= DAY_SECS
 }
 
 /// The weekly copy waits until the start is well over.
@@ -178,6 +186,7 @@ impl MainWindow {
         if finished {
             self.go_to(&Address::Home, crate::components::How::Here, window, cx);
         }
+        self.tell_about_updates(cx);
         cx.notify();
     }
 
@@ -185,6 +194,10 @@ impl MainWindow {
         if step == 6 && self.tour.step == Some(5) {
             self.keep_copied(self.tour.keep_copied);
             self.persist_settings();
+        }
+        if step == END {
+            // The step before it said that Inline asks GitHub, with the switch beside it.
+            self.updates_told();
         }
         self.tour.step = Some(step);
         self.tour.change = None;
@@ -362,9 +375,7 @@ impl MainWindow {
                     && let Some(folder) = folders.pop()
                 {
                     view.settings.update_folder = Some(folder.to_string_lossy().into_owned());
-                    view.persist_settings();
-                    view.check_updates(false, cx);
-                    view.watch_for_updates(cx);
+                    view.look_there(UpdateFrom::Folder, cx);
                 }
                 cx.notify();
             });
@@ -621,23 +632,34 @@ impl MainWindow {
             6 => {
                 let root = self.vault.root().to_path_buf();
                 let copies_dir = copies::default_copies_dir(&root);
-                let updates_body = match &self.settings.update_folder {
-                    None => vec![
-                        Button::new("tour-pick-updates", "Choose a folder…", pal)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.pick_update_folder(window, cx)
-                            }))
-                            .into_any_element(),
-                    ],
-                    Some(folder) => vec![
-                        tour::path(pal, folder.clone()),
-                        Button::new("tour-change-updates", "Change…", pal)
-                            .kind(ButtonKind::Quiet)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.pick_update_folder(window, cx)
-                            }))
-                            .into_any_element(),
-                    ],
+                let from = self.settings.updates_from();
+                let at = UPDATES_FROM.iter().position(|(_, f)| *f == from);
+                let choice = Segmented::new(
+                    "tour-updates-from",
+                    UPDATES_FROM.iter().map(|(l, _)| (*l).into()).collect(),
+                    at.unwrap_or(0),
+                    pal,
+                )
+                .on_select(cx.listener(|this, i: &usize, window, cx| {
+                    if let Some((_, from)) = UPDATES_FROM.get(*i) {
+                        this.set_updates_from(*from, window, cx);
+                    }
+                }));
+                let folder = self.settings.update_folder.clone();
+                let updates_body = match folder.filter(|_| from == UpdateFrom::Folder) {
+                    None => choice.into_any_element(),
+                    Some(folder) => tour::under(
+                        choice.into_any_element(),
+                        vec![
+                            tour::path(pal, folder),
+                            Button::new("tour-change-updates", "Change…", pal)
+                                .kind(ButtonKind::Quiet)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.pick_update_folder(window, cx)
+                                }))
+                                .into_any_element(),
+                        ],
+                    ),
                 };
                 numbered(TourCard::new(pal, "Your files stay yours"))
                     .wide()
@@ -661,8 +683,8 @@ impl MainWindow {
                         pal,
                         false,
                         "Updates",
-                        "Inline looks in a folder you pick for a newer version, and asks before it updates. Nothing goes online.",
-                        updates_body,
+                        from.says(),
+                        vec![updates_body],
                         window,
                     ))
                     .left(skip)
@@ -683,9 +705,12 @@ impl MainWindow {
                     None => (true, format!("{} brings Inline up", self.settings.hotkey)),
                     Some(e) => (false, e),
                 });
-                items.push(match &self.settings.update_folder {
-                    Some(f) => (true, format!("Updates come from {f}")),
-                    None => (false, "No update folder yet: Settings › About".into()),
+                items.push(match (self.settings.updates_from(), &self.settings.update_folder) {
+                    (UpdateFrom::Github, _) => {
+                        (true, "Looks on GitHub for a newer version once a day".into())
+                    }
+                    (UpdateFrom::Folder, Some(f)) => (true, format!("Updates come from {f}")),
+                    _ => (false, "Updates are off: Settings › About".into()),
                 });
                 TourCard::new(pal, "You're set")
                     .wide()
@@ -703,26 +728,99 @@ impl MainWindow {
 
     // --- updates -----------------------------------------------------------------------
 
-    /// Looks in the update folder off the window's thread. `quiet` checks only say
-    /// something when a newer version is there, and only once per version.
+    /// Another place to look for newer versions, or none. A folder is asked for when there isn't
+    /// one yet, and nothing changes until it's picked.
+    pub(super) fn set_updates_from(
+        &mut self,
+        from: UpdateFrom,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if from == UpdateFrom::Folder && self.settings.update_folder.is_none() {
+            self.pick_update_folder(window, cx);
+        } else {
+            self.look_there(from, cx);
+        }
+    }
+
+    fn look_there(&mut self, from: UpdateFrom, cx: &mut Context<Self>) {
+        if let Some(download) = self.updates.download.take() {
+            download.stop();
+        }
+        self.updates.line = None;
+        self.updates.release = None;
+        self.settings.update_from = Some(from);
+        self.settings.update_told |= from == UpdateFrom::Github;
+        self.persist_settings();
+        self.check_updates(false, cx);
+        cx.notify();
+    }
+
+    /// Inline goes online for nothing else, so it says so once before the first time, with the way
+    /// to turn it off beside it. That first time is a day later.
+    pub(super) fn tell_about_updates(&mut self, cx: &mut Context<Self>) {
+        if self.settings.updates_from() == UpdateFrom::Github
+            && !self.settings.update_told
+            && self.settings.tour_seen
+            && self.tour.step.is_none()
+        {
+            self.updates_told();
+            self.push_toast(
+                "Once a day Inline asks GitHub if there's a newer version.".into(),
+                Some("Settings".into()),
+                Some(super::SHOW_ABOUT.into()),
+                cx,
+            );
+        }
+    }
+
+    fn updates_told(&mut self) {
+        if !self.settings.update_told {
+            self.settings.update_told = true;
+            self.settings.update_checked = now_secs();
+            self.persist_settings();
+        }
+    }
+
+    /// Looks for a newer version off the window's thread. `quiet` checks only say something when
+    /// there is one, and only once per version.
     pub(super) fn check_updates(&mut self, quiet: bool, cx: &mut Context<Self>) {
-        let Some(folder) = self.settings.update_folder.clone().map(PathBuf::from) else {
-            self.updates.line = None;
-            return;
-        };
-        if self.updates.line == Some(UpdateLine::Updating) {
+        if matches!(
+            self.updates.line,
+            Some(UpdateLine::Updating | UpdateLine::Downloading(_))
+        ) {
             return;
         }
+        let from = self.settings.updates_from();
+        let folder = match (from, &self.settings.update_folder) {
+            (UpdateFrom::Github, _) => None,
+            (UpdateFrom::Folder, Some(folder)) => Some(PathBuf::from(folder)),
+            _ => {
+                self.updates.line = None;
+                return;
+            }
+        };
         self.updates.line = Some(UpdateLine::Looking);
-        self.settings.update_checked = now_secs();
+        let before = std::mem::replace(&mut self.settings.update_checked, now_secs());
         self.persist_settings();
         cx.notify();
         cx.spawn(async move |this, cx| {
+            let asked = folder.clone();
             let found = cx
                 .background_executor()
-                .spawn(async move { updates::check_folder(&folder, VERSION) })
+                .spawn(async move {
+                    match folder {
+                        Some(folder) => updates::check_folder(&folder, VERSION),
+                        None => updates::check_github(VERSION),
+                    }
+                })
                 .await;
             let _ = this.update(cx, |view, cx| {
+                // Another place was picked meanwhile, and that one is looked at now.
+                let folder = view.settings.update_folder.as_ref().map(PathBuf::from);
+                if view.settings.updates_from() != from || asked.is_some() && asked != folder {
+                    return;
+                }
                 match found {
                     Ok(Check::UpToDate { .. }) => {
                         view.updates.release = None;
@@ -742,6 +840,16 @@ impl MainWindow {
                             );
                         }
                     }
+                    // Offline is nothing to report when you didn't ask; it's tried again in an hour.
+                    Err(inline_core::Error::Io(_)) if quiet && from == UpdateFrom::Github => {
+                        view.updates.line = view
+                            .updates
+                            .release
+                            .as_ref()
+                            .map(|r| UpdateLine::Ready(r.version.clone()));
+                        view.settings.update_checked = before;
+                        view.persist_settings();
+                    }
                     Err(e) => {
                         view.updates.release = None;
                         view.updates.line = Some(UpdateLine::Problem(e.to_string()));
@@ -753,37 +861,44 @@ impl MainWindow {
         .detach();
     }
 
-    /// At start, then every hour: looks when a day has gone by since the last look.
+    /// At start, then every hour: looks when a day has gone by since the last look. A folder is
+    /// looked at on each start too.
     pub(super) fn watch_for_updates(&mut self, cx: &mut Context<Self>) {
-        // A portable copy can't take a setup, so it isn't told about one on its own; a
-        // look from Settings still says what's there.
-        if self.updates.watching
-            || self.settings.update_folder.is_none()
-            || inline_core::portable_root().is_some()
-        {
-            return;
-        }
-        self.updates.watching = true;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(3)).await;
-            let _ = this.update(cx, |view, cx| view.check_updates(true, cx));
+            let mut start = true;
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_secs(60 * 60))
-                    .await;
                 let Ok(()) = this.update(cx, |view, cx| {
-                    if now_secs().saturating_sub(view.settings.update_checked) >= DAY_SECS {
+                    let now = now_secs();
+                    let due = match view.settings.updates_from() {
+                        UpdateFrom::Off => false,
+                        UpdateFrom::Github => {
+                            view.settings.update_told
+                                && day_is_over(view.settings.update_checked, now)
+                        }
+                        // A portable copy can't take a setup, so it isn't told about one on its
+                        // own; a look from Settings still says what's there.
+                        UpdateFrom::Folder => {
+                            inline_core::portable_root().is_none()
+                                && (start || day_is_over(view.settings.update_checked, now))
+                        }
+                    };
+                    if due {
                         view.check_updates(true, cx);
                     }
                 }) else {
                     break;
                 };
+                start = false;
+                cx.background_executor()
+                    .timer(Duration::from_secs(60 * 60))
+                    .await;
             }
         })
         .detach();
     }
 
-    /// A copy of the vault, the checked setup, then Inline hands over and quits.
+    /// The checked setup and a copy of the vault, then Inline hands over and quits.
     pub(super) fn update_now(&mut self, cx: &mut Context<Self>) {
         let Some(release) = self.updates.release.clone() else {
             return;
@@ -796,43 +911,79 @@ impl MainWindow {
             cx.notify();
             return;
         }
-        self.updates.line = Some(UpdateLine::Updating);
+        let download = Arc::new(Download::default());
+        self.updates.download = Some(download.clone());
+        self.updates.line = Some(match release.setup {
+            Setup::Online(_) => UpdateLine::Downloading(None),
+            Setup::File(_) => UpdateLine::Updating,
+        });
         cx.notify();
         let vault = self.vault.root().to_path_buf();
         let copies_dir = copies::default_copies_dir(&vault);
         let cache = inline_core::cache_dir().join("updates");
+        let shown = download.clone();
         cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(200))
+                    .await;
+                let going = this.update(cx, |view, cx| {
+                    let going = !shown.stopped()
+                        && matches!(view.updates.line, Some(UpdateLine::Downloading(_)));
+                    if going {
+                        view.updates.line = Some(match shown.percent() {
+                            Some(100) => UpdateLine::Updating,
+                            so_far => UpdateLine::Downloading(so_far),
+                        });
+                        cx.notify();
+                    }
+                    going
+                });
+                if !matches!(going, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            let fetched = download.clone();
             let ready = cx
                 .background_executor()
                 .spawn(async move {
                     updates::tidy_cache(&cache);
-                    updates::prepare(&release, &cache, &vault, &copies_dir, now_secs())
+                    updates::prepare(&release, &cache, &vault, &copies_dir, now_secs(), &fetched)
                 })
                 .await;
-            let _ = this.update(cx, |view, cx| match ready {
-                Ok((setup, _copy)) => {
-                    let started = std::process::Command::new(&setup)
-                        .args(updates::update_args(std::process::id()))
-                        .spawn();
-                    match started {
-                        // Checked again when the window is asked: it says so if something
-                        // you're writing can't be kept, and the setup waits meanwhile.
-                        Ok(_) => {
-                            let _ = view
-                                .event_tx
-                                .try_send(crate::hotkey_tray::AppEvent::TrayQuit);
-                        }
-                        Err(e) => {
-                            view.updates.line =
-                                Some(UpdateLine::Problem(format!("The setup didn't start: {e}.")));
-                            cx.notify();
+            let _ = this.update(cx, |view, cx| {
+                // Turned off, or another place picked, while it was busy.
+                if download.stopped() {
+                    return;
+                }
+                view.updates.download = None;
+                match ready {
+                    Ok((setup, _copy)) => {
+                        let started = std::process::Command::new(&setup)
+                            .args(updates::update_args(std::process::id()))
+                            .spawn();
+                        match started {
+                            // Checked again when the window is asked: it says so if something
+                            // you're writing can't be kept, and the setup waits meanwhile.
+                            Ok(_) => {
+                                view.updates.line = Some(UpdateLine::Updating);
+                                let _ = view
+                                    .event_tx
+                                    .try_send(crate::hotkey_tray::AppEvent::TrayQuit);
+                            }
+                            Err(e) => {
+                                view.updates.line = Some(UpdateLine::Problem(format!(
+                                    "The setup didn't start: {e}."
+                                )));
+                            }
                         }
                     }
+                    Err(e) => view.updates.line = Some(UpdateLine::Problem(e.to_string())),
                 }
-                Err(e) => {
-                    view.updates.line = Some(UpdateLine::Problem(e.to_string()));
-                    cx.notify();
-                }
+                cx.notify();
             });
         })
         .detach();
@@ -875,6 +1026,7 @@ impl MainWindow {
                 cx,
             );
         }
+        self.tell_about_updates(cx);
     }
 
     // --- copies of the vault -----------------------------------------------------------
@@ -1039,6 +1191,14 @@ impl MainWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_day_goes_by_between_looks() {
+        assert!(day_is_over(0, 1_766_327_405));
+        assert!(!day_is_over(1_000_000, 1_000_000 + DAY_SECS - 1));
+        assert!(day_is_over(1_000_000, 1_000_000 + DAY_SECS));
+        assert!(day_is_over(2_000_000, 1_000_000), "the clock went back");
+    }
 
     #[test]
     fn a_week_goes_by_between_copies() {

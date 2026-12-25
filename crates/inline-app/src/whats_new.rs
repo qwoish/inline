@@ -4,6 +4,14 @@
 /// A version, and what's new in it.
 pub const WHATS_NEW: &[(&str, &[&str])] = &[
     (
+        "0.28.0",
+        &[
+            "Inline tells you when there's a newer version. Once a day it asks GitHub for the newest version number, and nothing about you or your vault goes along. Turn it off, or use a folder, in Settings, About.",
+            "Update downloads the setup for you, checks that it's really from Inline, makes a copy of your vault and restarts.",
+            "What an agent reads at its start names a project's four newest references and how many there are. It lists the others when it needs them.",
+        ],
+    ),
+    (
         "0.27.0",
         &[
             "Nothing an agent saves counts before you accept it, also when it says it heard it from you. The Inbox shows the words it says you said, and only you can accept, undo your changes or share a private note.",

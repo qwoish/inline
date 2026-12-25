@@ -2338,7 +2338,9 @@ impl MainWindow {
             program_dir: std::env::current_exe()
                 .ok()
                 .and_then(|p| p.parent().map(PathBuf::from)),
+            update_from: self.settings.updates_from(),
             update_folder: self.settings.update_folder.as_ref().map(PathBuf::from),
+            portable: inline_core::portable_root().is_some(),
             update: self
                 .updates
                 .line
@@ -2612,6 +2614,16 @@ impl MainWindow {
             Change::OpenFolder(path) => {
                 let _ = std::fs::create_dir_all(&path);
                 if let Err(e) = platform::reveal_in_explorer(&path) {
+                    self.push_toast(e, None, None, cx);
+                }
+                return;
+            }
+            Change::UpdateFrom(from) => {
+                self.set_updates_from(from, window, cx);
+                return;
+            }
+            Change::OpenReleases => {
+                if let Err(e) = platform::open_url(inline_core::updates::NEWEST_PAGE) {
                     self.push_toast(e, None, None, cx);
                 }
                 return;

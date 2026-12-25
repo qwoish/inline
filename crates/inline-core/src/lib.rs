@@ -38,6 +38,7 @@ mod my_accounts;
 mod needed;
 mod notes;
 mod notes_index;
+pub mod online;
 mod ops;
 mod places;
 pub mod plancheck;

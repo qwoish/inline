@@ -69,6 +69,32 @@ impl Motion {
     }
 }
 
+/// Where Inline looks for a newer version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateFrom {
+    Off,
+    Github,
+    Folder,
+}
+
+impl UpdateFrom {
+    /// What Inline does then, for Settings and the tour.
+    pub const fn says(self) -> &'static str {
+        match self {
+            UpdateFrom::Off => {
+                "Inline doesn't look for newer versions. They're on its page on GitHub."
+            }
+            UpdateFrom::Github => {
+                "Once a day Inline asks GitHub for the newest version number. Nothing about you or your vault goes along, and nothing is downloaded until you press Update."
+            }
+            UpdateFrom::Folder => {
+                "Inline looks in this folder when it starts and once a day, and asks before it updates."
+            }
+        }
+    }
+}
+
 /// The sizing `ui_scale` is measured against: 2 is the smaller look.
 pub const LOOK_VERSION: u32 = 2;
 
@@ -199,7 +225,11 @@ pub struct AppSettings {
     /// The first-start tour was seen (or skipped). A settings file from before the tour
     /// counts as seen; only a first start without one shows it.
     pub tour_seen: bool,
-    /// The folder Inline looks in for a newer version (`latest.json`). Unset: no updates.
+    /// Where a newer version is looked for. Unset until you pick: see [`AppSettings::updates_from`].
+    pub update_from: Option<UpdateFrom>,
+    /// You were told that Inline asks GitHub, so it may.
+    pub update_told: bool,
+    /// The folder Inline looks in for a newer version (`latest.json`), when that's what you picked.
     pub update_folder: Option<String>,
     /// A copy of the vault every week, in a folder you picked, and when the last one was made.
     pub weekly_copy: bool,
@@ -266,6 +296,8 @@ impl Default for AppSettings {
             earlier_after_hours: (inline_core::QUIET_AFTER_MS / 3_600_000) as u32,
             motion: Motion::FollowWindows,
             tour_seen: true,
+            update_from: None,
+            update_told: false,
             update_folder: None,
             weekly_copy: false,
             weekly_folder: None,
@@ -413,6 +445,17 @@ impl AppSettings {
         }
     }
 
+    /// Where a newer version is looked for: what you picked, a folder chosen before there was a
+    /// choice, or else GitHub. Nowhere while your settings can't be read, since they may say Off.
+    pub fn updates_from(&self) -> UpdateFrom {
+        match self.update_from {
+            _ if self.held => UpdateFrom::Off,
+            Some(from) => from,
+            None if self.update_folder.is_some() => UpdateFrom::Folder,
+            None => UpdateFrom::Github,
+        }
+    }
+
     /// Every setting in `table` that reads on its own, and the names of those that don't.
     fn salvage(table: toml::Table) -> (Self, Vec<String>) {
         let mut good = toml::Table::new();
@@ -426,7 +469,10 @@ impl AppSettings {
                 bad.push(k);
             }
         }
-        (toml::Value::Table(good).try_into().unwrap_or_default(), bad)
+        let mut kept: Self = toml::Value::Table(good).try_into().unwrap_or_default();
+        // It may have said Off, so you're told again before Inline asks GitHub.
+        kept.update_told &= !bad.iter().any(|k| k == "update_from");
+        (kept, bad)
     }
 
     /// Odd values back in range, empty ones unset.
@@ -1031,8 +1077,8 @@ pub const SETTINGS: &[SettingInfo] = &[
         "updates",
         Group::About,
         "Updates",
-        "Inline looks in a folder you pick for a newer version, when it starts and once a day, and asks before it updates. Nothing goes online.",
-        "update upgrade version new release install folder",
+        UpdateFrom::Github.says(),
+        "update upgrade version new release install folder github online internet check automatic",
     ),
     info(
         "whats_new",
@@ -1105,6 +1151,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn updates_come_from_where_you_said_and_an_unreadable_choice_is_asked_about_again() {
+        let s = |text: &str| {
+            let table = text.parse::<toml::Table>().unwrap();
+            AppSettings::salvage(table).0
+        };
+        assert_eq!(s("").updates_from(), UpdateFrom::Github);
+        assert!(!s("").update_told);
+        assert_eq!(
+            s("update_folder = 'C:\\R'").updates_from(),
+            UpdateFrom::Folder
+        );
+        assert_eq!(s("update_from = 'off'").updates_from(), UpdateFrom::Off);
+        assert!(s("update_from = 'off'\nupdate_told = true").update_told);
+        assert!(!s("update_from = 'no'\nupdate_told = true").update_told);
+        let held = AppSettings {
+            held: true,
+            ..AppSettings::default()
+        };
+        assert_eq!(held.updates_from(), UpdateFrom::Off);
+    }
+
+    #[test]
     fn settings_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
@@ -1159,6 +1227,8 @@ mod tests {
             earlier_after_hours: 24,
             motion: Motion::Less,
             tour_seen: true,
+            update_from: Some(UpdateFrom::Folder),
+            update_told: true,
             update_folder: Some(r"C:\Shared\Inline releases".into()),
             update_checked: 1_766_327_405,
             weekly_copy: true,
@@ -1335,6 +1405,7 @@ mod old_files {
         let (s, said) = AppSettings::load_reporting(&path);
         assert_eq!(s.hotkey, "Ctrl+Alt+K");
         assert_eq!(s.update_folder.as_deref(), Some(r"C:\Releases"));
+        assert_eq!(s.updates_from(), UpdateFrom::Folder);
         assert_eq!(s.keep_days, 30);
         let said = said.unwrap();
         assert!(said.contains("(keep_days)"), "{said}");

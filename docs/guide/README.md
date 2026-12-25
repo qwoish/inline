@@ -2,7 +2,8 @@
 
 Inline keeps one set of guidance that every AI tool you use follows, and a place beside it for your notes,
 pictures, boards and the agents working for you. It runs on Windows 10 and 11, for one user, without admin rights.
-It never calls an AI model and never goes online by itself.
+It never calls an AI model. It goes online by itself for one thing, to ask GitHub once a day for a newer version, and you
+can turn that off ([Updates](#updates)).
 
 - [Install](#install)
 - [The first start](#the-first-start)
@@ -264,18 +265,26 @@ take while you play, so that's the place to pick them from. The other app gets c
 
 ## Updates
 
-Inline updates from a folder you pick, such as a shared folder or one OneDrive syncs. Nothing is downloaded from the
-internet.
+Once a day Inline asks GitHub for the newest version number, and says once when there's a newer one. **Update to
+<version> and restart**, in **Settings › About › Updates**, downloads the setup, checks it, makes a copy of your vault, then
+hands over to the setup, which waits for Inline to close, updates it and opens it again.
+
+- **Before the first time,** Inline tells you, in the tour or in a line at the bottom right. It asks a day later at the earliest.
+- **What goes along** is the address of the file and the word "Inline": no version, no account, nothing from your vault. GitHub
+  sees your internet address, as every website does.
+- **Off** stops it. Pressed during a download, it stops that too.
+- **Only a signed release counts.** Its version, the setup's name and SHA-256 are signed with a key that isn't on GitHub, so
+  another file put on the page is refused and nothing changes.
+- A portable copy says there's a newer version and opens the download page.
+
+**From a folder** goes without the internet, for a shared folder or one OneDrive syncs:
 
 1. Put a release in the folder: `Inline-Setup-<version>.exe` and `latest.json`, both from [Releases](https://github.com/qwoish/inline/releases/latest),
    or from `dist\` when you build it yourself.
-2. In **Settings › About › Updates**, choose that folder. Pick one only you can write to: whoever can change both files can
-   have Inline run their program.
+2. Choose **From a folder** and pick it. Pick one only you can write to: a build of your own isn't signed, so whoever can change
+   both files can have Inline run their program.
 
-Inline looks there when it starts and once a day, and says once when a newer version is waiting. **Update to
-<version> and restart** copies the setup out of the folder, checks it against the SHA-256 in `latest.json`, makes a copy
-of your vault, then hands over to the setup, which waits for Inline to close, updates it and opens it again. A setup
-that doesn't match its SHA-256 is refused and nothing changes.
+Inline looks there when it starts and once a day. A setup that doesn't match the SHA-256 in `latest.json` is refused.
 
 ## A portable copy
 

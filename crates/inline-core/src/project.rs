@@ -12,11 +12,20 @@ use crate::gitconfig::{Config, GitEnv, Repo};
 use crate::notes::by_user;
 use crate::reach::folder_there;
 use crate::store::Change;
-use crate::util::{absolute, folder_contains, norm_folder, now_rfc3339, one_line, slug};
+use crate::util::{
+    absolute, folder_contains, norm_folder, now_rfc3339, one_line, short_code, slug,
+};
 use crate::vault::default_title;
 use crate::{Error, Result, Saved, Target, Vault};
 
 pub const PROJECTS_DIR: &str = "projects";
+/// `get references:<project>` lists what the user picked for it.
+pub(crate) const REFERENCES_OF: &str = "references:";
+
+/// The short id, as `get` takes it in any shell.
+fn code(id: &str) -> String {
+    short_code(id).trim_start_matches('#').to_string()
+}
 
 /// A value that may be written as "not set".
 fn set_value(doc: &Doc, key: &str) -> Option<String> {
@@ -576,27 +585,62 @@ impl Vault {
     }
 
     /// The pictures the user kept as this project's references, newest first.
-    fn references_line(&self, project: &Project) -> String {
-        const SHOWN: usize = 12;
+    fn project_references(&self, project: &Project) -> Vec<crate::Note> {
         let mut kept = self.saved_pictures_about(&Target::Project(project.name.clone()));
         kept.retain(|n| self.agent_can_see_note(n) && n.by().is_none_or(|b| by_user(&b)));
         kept.sort_by(|a, b| b.id.cmp(&a.id));
+        kept
+    }
+
+    /// The newest few and how to get the rest: every start carries this line.
+    fn references_line(&self, project: &Project) -> String {
+        const SHOWN: usize = 4;
+        let kept = self.project_references(project);
         if kept.is_empty() {
             return String::new();
         }
-        let more = match kept.len().saturating_sub(SHOWN) {
-            0 => String::new(),
-            n => format!(", and {n} more in its pictures"),
-        };
         let ids: Vec<String> = kept
             .iter()
             .take(SHOWN)
-            .map(|n| format!("{} ({})", n.title(), n.id))
+            .map(|n| format!("{} ({})", one_line(&n.title()), code(&n.id)))
             .collect();
+        let rest = if kept.len() > SHOWN {
+            format!(
+                ". These are the newest of {}; get {REFERENCES_OF}{} lists them all",
+                kept.len(),
+                project.name
+            )
+        } else {
+            String::new()
+        };
         format!(
-            "References the user picked for how it should look, to open with get: {}{more}.\n",
+            "References the user picked for how it should look, to open with get: {}{rest}.\n",
             ids.join(", ")
         )
+    }
+
+    /// Every one of them in a line, for `get references:<project>`.
+    pub(crate) fn references_text(&self, project: &Project) -> String {
+        let kept = self.project_references(project);
+        let mut out = format!("# References of {}\n", project.title());
+        if kept.is_empty() {
+            out.push_str("The user hasn't picked any yet.\n");
+            return out;
+        }
+        out.push_str("The user picked these, newest first. Open one with get and its id.\n");
+        for n in &kept {
+            out.push_str(&format!("- {} ({})", one_line(&n.title()), code(&n.id)));
+            if let Some(day) = n.created().as_deref().and_then(|c| c.get(..10)) {
+                out.push_str(&format!(", {day}"));
+            }
+            let body = self.agent_body(n);
+            if let Some(words) = body.lines().map(str::trim).find(|l| !l.is_empty()) {
+                let few: String = words.chars().take(140).collect();
+                out.push_str(&format!(": {few}"));
+            }
+            out.push('\n');
+        }
+        out
     }
 
     pub fn project_repositories(&self, project: &Project) -> Vec<ProjectRepository> {

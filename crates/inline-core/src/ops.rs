@@ -509,6 +509,18 @@ impl Vault {
     }
 
     fn get_one(&self, id: &str) -> Result<GetResult> {
+        if let Some(name) = id.trim().strip_prefix(crate::project::REFERENCES_OF) {
+            let project = self.project(name)?;
+            return Ok(GetResult {
+                id: id.trim().to_string(),
+                kind: "references".into(),
+                profile: String::new(),
+                text: self.references_text(&project),
+                image_path: None,
+                image: None,
+                mime: None,
+            });
+        }
         // Word for word what find_any says for an id nobody has.
         let shown = id.trim();
         let shown = shown

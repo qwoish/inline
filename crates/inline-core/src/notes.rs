@@ -2244,7 +2244,7 @@ impl Vault {
     }
 
     /// The note's body for agents: images point at their full path.
-    fn agent_body(&self, n: &Note) -> String {
+    pub(crate) fn agent_body(&self, n: &Note) -> String {
         let dir = self.path(&format!("{NOTES_DIR}/{}", n.name));
         n.body()
             .trim()

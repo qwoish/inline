@@ -431,6 +431,26 @@ pub fn row(
         .into_any_element()
 }
 
+/// A control with what belongs to it in a line under it.
+pub fn under(control: AnyElement, line: Vec<AnyElement>) -> AnyElement {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(theme::s8())
+        .child(control)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(theme::s12())
+                .children(line),
+        )
+        .into_any_element()
+}
+
 /// A path as the files step shows it.
 pub fn path(pal: Palette, text: String) -> AnyElement {
     div()

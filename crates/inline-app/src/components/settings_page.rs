@@ -12,7 +12,7 @@ use gpui::{
 
 use crate::components::{Button, ButtonKind, ClickHandler, Segmented, motion, tooltip_view};
 use crate::hotkey_tray::{HotkeySlot, SLOTS};
-use crate::settings::{Appearance, Group, Motion, SettingInfo};
+use crate::settings::{Appearance, Group, Motion, SettingInfo, UpdateFrom};
 use crate::theme::{self, Palette, TextStyled, tile};
 
 /// A sentence under a hotkey recorder: a warning in `text`, or an error in `danger`.
@@ -82,10 +82,14 @@ pub enum Change {
     OpenFolder(PathBuf),
     /// Copies the theme in use into a new file, to change.
     MakeTheme,
+    /// Where newer versions are looked for.
+    UpdateFrom(UpdateFrom),
     /// Picks the folder updates come from.
     PickUpdateFolder,
-    /// Looks in the update folder now.
+    /// Looks for a newer version now.
     CheckUpdates,
+    /// Opens the page with the newest release in the browser.
+    OpenReleases,
     /// Makes a copy of the vault, runs the newer setup and quits.
     UpdateNow,
     /// Shows the first-start tour again.
@@ -107,12 +111,14 @@ pub enum Change {
 /// What Settings says about updates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateLine {
-    /// Not looked yet, or no folder.
+    /// Not looked yet.
     Unknown,
     Looking,
     UpToDate,
-    /// A newer version is in the folder.
+    /// There's a newer version.
     Ready(String),
+    /// Fetching the setup: how far it is, once that's known.
+    Downloading(Option<u64>),
     /// Updating: the copy of the vault, then the setup.
     Updating,
     Problem(String),
@@ -166,7 +172,10 @@ pub struct SettingsViewData {
     pub installed: Option<String>,
     /// The folder Inline runs from.
     pub program_dir: Option<PathBuf>,
+    pub update_from: UpdateFrom,
     pub update_folder: Option<PathBuf>,
+    /// A portable copy can't take a setup.
+    pub portable: bool,
     pub update: UpdateLine,
     pub copies_dir: PathBuf,
     /// The newest copy of the vault, as "21 December at 14.30 UTC", if any.
@@ -223,6 +232,12 @@ const KEEP_DAYS: [(&str, u32); 4] = [
     ("Always", 0),
 ];
 const EARLIER: [(&str, u32); 3] = [("1 hour", 1), ("6 hours", 6), ("1 day", 24)];
+pub const UPDATES_FROM: [(&str, UpdateFrom); 3] = [
+    ("Off", UpdateFrom::Off),
+    ("From GitHub", UpdateFrom::Github),
+    ("From a folder", UpdateFrom::Folder),
+];
+
 const MOTIONS: [(&str, Motion); 3] = [
     ("Follow Windows", Motion::FollowWindows),
     ("Less", Motion::Less),
@@ -1417,61 +1432,41 @@ impl RenderOnce for SettingsPage {
                 },
                 "updates" => {
                     // The version is said above it, under Version.
-                    sentence = match (&d.update_folder, &d.update) {
-                        (None, _) => sentence,
-                        (Some(_), UpdateLine::Ready(new)) => format!(
-                            "Inline {new} is ready. A copy of your vault is made first, then Inline restarts."
-                        ),
-                        (Some(_), UpdateLine::Updating) => {
-                            "Making a copy of your vault, then Inline restarts.".to_string()
+                    sentence = update_sentence(&d);
+                    let mut buttons = Vec::new();
+                    match &d.update {
+                        _ if d.update_from == UpdateFrom::Off => {}
+                        UpdateLine::Updating | UpdateLine::Downloading(_) => {}
+                        UpdateLine::Ready(new) => {
+                            let (label, change) = if d.portable {
+                                ("Open the download page".into(), Change::OpenReleases)
+                            } else {
+                                (format!("Update to {new} and restart"), Change::UpdateNow)
+                            };
+                            buttons.push(
+                                change_button("set-update-now", label, pal, on.clone(), change)
+                                    .kind(crate::components::ButtonKind::Main)
+                                    .into_any_element(),
+                            );
                         }
-                        (Some(_), UpdateLine::Looking) => "Looking…".to_string(),
-                        (Some(_), UpdateLine::UpToDate) => {
-                            "You have the newest one in this folder.".to_string()
-                        }
-                        (Some(_), UpdateLine::Problem(why)) => why.clone(),
-                        (Some(_), UpdateLine::Unknown) => {
-                            "Inline looks in this folder when it starts and once a day.".to_string()
-                        }
-                    };
-                    match &d.update_folder {
-                        None => div()
-                            .child(change_button(
-                                "set-pick-updates",
-                                "Choose a folder…",
+                        _ => buttons.push(
+                            change_button(
+                                "set-check-updates",
+                                if d.update == UpdateLine::Looking {
+                                    "Looking…"
+                                } else {
+                                    "Check now"
+                                },
                                 pal,
                                 on.clone(),
-                                Change::PickUpdateFolder,
-                            ))
+                                Change::CheckUpdates,
+                            )
                             .into_any_element(),
+                        ),
+                    }
+                    let folder = d.update_folder.as_ref();
+                    let row = match folder.filter(|_| d.update_from == UpdateFrom::Folder) {
                         Some(folder) => {
-                            let mut buttons = Vec::new();
-                            if let UpdateLine::Ready(new) = &d.update {
-                                let label: SharedString =
-                                    format!("Update to {new} and restart").into();
-                                let cb = on.clone();
-                                buttons.push(
-                                    Button::new("set-update-now", label, pal)
-                                        .kind(crate::components::ButtonKind::Main)
-                                        .on_click(move |_, w, cx| {
-                                            if let Some(f) = cb.as_ref() {
-                                                f(&Change::UpdateNow, w, cx);
-                                            }
-                                        })
-                                        .into_any_element(),
-                                );
-                            } else if d.update != UpdateLine::Updating {
-                                buttons.push(
-                                    change_button(
-                                        "set-check-updates",
-                                        "Check now",
-                                        pal,
-                                        on.clone(),
-                                        Change::CheckUpdates,
-                                    )
-                                    .into_any_element(),
-                                );
-                            }
                             buttons.push(
                                 change_button(
                                     "set-change-updates",
@@ -1483,9 +1478,21 @@ impl RenderOnce for SettingsPage {
                                 .kind(crate::components::ButtonKind::Quiet)
                                 .into_any_element(),
                             );
-                            path_row(pal, folder, buttons)
+                            Some(path_row(pal, folder, buttons))
                         }
-                    }
+                        None if buttons.is_empty() => None,
+                        None => Some(div().flex().children(buttons).into_any_element()),
+                    };
+                    extra = row.map(|r| div().mt(theme::s12()).child(r).into_any_element());
+                    let now = d.update_from;
+                    choice(
+                        "set-updates-from",
+                        pal,
+                        &UPDATES_FROM,
+                        move |v| v == now,
+                        on.clone(),
+                        Change::UpdateFrom,
+                    )
                 }
                 "tour" => div()
                     .child(change_button(
@@ -1529,6 +1536,28 @@ impl RenderOnce for SettingsPage {
             col = col.child(setting(pal, label, &sentence, control, extra));
         }
         col
+    }
+}
+
+/// What's said under Updates.
+fn update_sentence(d: &SettingsViewData) -> String {
+    let here = d.update_from.says();
+    if d.update_from == UpdateFrom::Off {
+        return here.to_string();
+    }
+    match &d.update {
+        UpdateLine::Unknown | UpdateLine::Looking => here.to_string(),
+        UpdateLine::UpToDate => format!("You have the newest version. {here}"),
+        UpdateLine::Ready(new) if d.portable => format!(
+            "Inline {new} is out. This copy is portable: get the new portable zip and unzip it over this folder."
+        ),
+        UpdateLine::Ready(new) => format!(
+            "Inline {new} is ready. A copy of your vault is made first, then Inline restarts."
+        ),
+        UpdateLine::Downloading(Some(so_far)) => format!("Downloading, {so_far}%."),
+        UpdateLine::Downloading(None) => "Downloading…".to_string(),
+        UpdateLine::Updating => "Making a copy of your vault, then Inline restarts.".to_string(),
+        UpdateLine::Problem(why) => why.clone(),
     }
 }
 
