@@ -6,6 +6,7 @@
 //!
 //! It also gives each agent its figure, the little animal it's drawn as.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -112,6 +113,21 @@ pub struct Here {
     /// Messages it was handed and hasn't answered yet, so none comes twice.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub given: Vec<String>,
+    /// Its tool wakes it when a message comes, without the agent doing anything for that.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wakes: bool,
+    /// The agent ended its turn, for a chat that `wakes`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resting: bool,
+    /// When other agents' messages woke it, the last hour.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub woken: Vec<u64>,
+    /// Inline hears when this chat is compacted or cleared, so `read` is right.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keeps_track: bool,
+    /// What it was given since it last started over, each with a mark of its text.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub read: BTreeMap<String, String>,
 }
 
 impl Here {
@@ -156,6 +172,10 @@ pub fn tool_name(tool: &str) -> String {
 impl Vault {
     fn here_file(&self, key: &str) -> PathBuf {
         self.path(&format!("{HERE_DIR}/{key}.json"))
+    }
+
+    pub(crate) fn here_by_key(&self, key: &str) -> Option<Here> {
+        serde_json::from_slice(&fs::read(self.here_file(key)).ok()?).ok()
     }
 
     /// Every chat that checked in and isn't forgotten yet, the first one first.
@@ -257,6 +277,7 @@ impl Vault {
             }
             if h.name.is_none() || now.saturating_sub(h.seen_ms) > KEPT_MS {
                 let _ = fs::remove_file(self.here_file(&h.key));
+                let _ = fs::remove_file(self.here_file(&h.key).with_extension("lock"));
             } else if over {
                 let gone = Here {
                     process: Some((0, 0)),
@@ -303,11 +324,15 @@ impl Vault {
                     figure,
                     hears: false,
                     given: Vec::new(),
+                    wakes: false,
+                    resting: false,
+                    woken: Vec::new(),
+                    keeps_track: false,
+                    read: BTreeMap::new(),
                 }
             }
         };
-        self.write_here(&h)?;
-        Ok(Some(h))
+        Ok(Some(self.write_checked_in(&h)?))
     }
 
     pub(crate) fn write_here(&self, h: &Here) -> Result<()> {

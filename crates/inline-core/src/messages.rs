@@ -20,7 +20,7 @@ use crate::frontmatter::Doc;
 use crate::notes::START_CHARS;
 use crate::store::Change;
 use crate::util::{atomic_write, count_word, new_id, now_rfc3339, one_line, slug, truncate};
-use crate::{Error, Here, Result, Vault};
+use crate::{Error, Result, Vault};
 
 pub const ACTIVITY_DIR: &str = "activity";
 pub const MESSAGES_DIR: &str = "activity/messages";
@@ -30,7 +30,7 @@ pub const PREVIEWS_DIR: &str = "activity/previews";
 /// The longest message Inline takes.
 pub const MESSAGE_CHARS: usize = 8_000;
 /// About how long one message may be in `start` text.
-const START_MESSAGE_CHARS: usize = 1_500;
+pub(crate) const START_MESSAGE_CHARS: usize = 1_500;
 /// About how much an agent is handed at once between two of its steps; more comes after the next.
 const STEP_CHARS: usize = 6_000;
 /// A conversation everyone has answered is cleared this long after its last message.
@@ -63,7 +63,7 @@ pub fn who(name: &str) -> String {
     }
 }
 
-fn same(a: &str, b: &str) -> bool {
+pub(crate) fn same(a: &str, b: &str) -> bool {
     a.trim().eq_ignore_ascii_case(b.trim())
 }
 
@@ -208,10 +208,13 @@ pub struct Listener {
     pub project: Option<String>,
     pub since: String,
     pub pid: u32,
+    /// The chat it runs beside, when its tool started it and the agent didn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<String>,
 }
 
 /// Removes a listening file when the wait ends, however it ends short of the process dying.
-struct Listening(PathBuf);
+pub(crate) struct Listening(pub PathBuf);
 
 impl Drop for Listening {
     fn drop(&mut self) {
@@ -254,7 +257,7 @@ fn running(_pid: u32) -> bool {
     true
 }
 
-fn modified(path: &std::path::Path) -> Option<SystemTime> {
+pub(crate) fn modified(path: &std::path::Path) -> Option<SystemTime> {
     fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
@@ -669,7 +672,10 @@ impl Vault {
             a => a.to_string(),
         };
         let message = if to == YOU {
-            format!("Sent to the user as {id}. Their answer comes back to `inl msg wait`.")
+            format!(
+                "Sent to the user as {id}. Their answer {}.",
+                self.how_it_comes_back()
+            )
         } else if heard_now {
             format!("Sent to {whom} as {id}. It's listening now.")
         } else if between_steps() {
@@ -685,6 +691,15 @@ impl Vault {
             heard_now,
             message,
         })
+    }
+
+    /// How an answer reaches the caller.
+    pub(crate) fn how_it_comes_back(&self) -> &'static str {
+        if self.woken_by_itself() {
+            "comes to you by itself"
+        } else {
+            "comes back to `inl msg wait`"
+        }
     }
 
     /// Answers a message without words: it stops showing for the caller.
@@ -773,15 +788,10 @@ impl Vault {
         if new.is_empty() {
             return;
         }
-        let Some(mut h) = self.this_chat() else {
-            return;
-        };
-        new.retain(|id| !h.given.contains(id));
-        if !new.is_empty() {
+        self.change_here(|h| {
+            new.retain(|id| !h.given.contains(id));
             h.given.extend(new);
-            // Handing one over twice is better than an error where an agent works.
-            let _ = self.write_here(&h);
-        }
+        });
     }
 
     /// What came for the caller's chat since it last looked, for a tool that asks after each
@@ -793,10 +803,7 @@ impl Vault {
             return String::new();
         };
         if !h.hears {
-            let _ = self.write_here(&Here {
-                hears: true,
-                ..h.clone()
-            });
+            self.change_here(|h| h.hears = true);
         }
         let name = h
             .name
@@ -821,7 +828,7 @@ impl Vault {
         let mut out = String::new();
         let mut now = Vec::new();
         for m in open.iter().filter(|m| !h.given.contains(&m.id)) {
-            let block = message_block(&v, m, v.agent(), false);
+            let block = message_block(&v, m, v.agent(), false, START_MESSAGE_CHARS, false);
             if !out.is_empty() && out.chars().count() + block.chars().count() > STEP_CHARS {
                 break;
             }
@@ -882,6 +889,7 @@ impl Vault {
             project: project.clone(),
             since: now_rfc3339(),
             pid: std::process::id(),
+            chat: None,
         };
         let beat = serde_json::to_vec(&listener)
             .map_err(|e| Error::Invalid(format!("can't write the listening file: {e}")))?;
@@ -922,7 +930,12 @@ impl Vault {
     }
 
     /// Messages for this agent at session start, after letters, within what start may hold.
-    pub(crate) fn start_messages_text(&self, messages: &[Message], used: usize) -> String {
+    pub(crate) fn start_messages_text(
+        &self,
+        messages: &[Message],
+        used: usize,
+        each: usize,
+    ) -> String {
         let agent = self.agent();
         let flag = agent_flag(agent);
         let room = START_CHARS.saturating_sub(used + 1);
@@ -930,7 +943,7 @@ impl Vault {
             "# Messages for you\nAnswer each one as it says, or with the MCP tool message (action reply or ack, and its id).\n",
         );
         for (i, m) in messages.iter().enumerate() {
-            let block = format!("{}\n", message_block(self, m, agent, false));
+            let block = format!("{}\n", message_block(self, m, agent, false, each, false));
             let left = messages.len() - i;
             let tail = format!(
                 "And {} more: `inl msg wait{flag} --timeout 0` lists them.\n",
@@ -1070,8 +1083,16 @@ fn how(agent: &str, mcp: bool) -> (String, String, String) {
     )
 }
 
-/// One message as an agent reads it, ending in how to answer it.
-fn message_block(vault: &Vault, m: &Message, agent: &str, mcp: bool) -> String {
+/// One message as an agent reads it, `most` characters of it, ending in how to answer it. A
+/// `settled` one waits for nothing any more.
+pub(crate) fn message_block(
+    vault: &Vault,
+    m: &Message,
+    agent: &str,
+    mcp: bool,
+    most: usize,
+    settled: bool,
+) -> String {
     let place = m
         .project
         .as_deref()
@@ -1081,16 +1102,13 @@ fn message_block(vault: &Vault, m: &Message, agent: &str, mcp: bool) -> String {
         ANYONE => ", to any agent",
         _ => "",
     };
-    let text = if m.text.chars().count() > START_MESSAGE_CHARS {
+    let text = if m.text.chars().count() > most {
         let all = if mcp {
             format!("the message tool with action show, id {},", m.id)
         } else {
             format!("`inl msg show{} {}`", agent_flag(agent), m.id)
         };
-        format!(
-            "{}\n(Cut: {all} has all of it.)",
-            truncate(&m.text, START_MESSAGE_CHARS)
-        )
+        format!("{}\n(Cut: {all} has all of it.)", truncate(&m.text, most))
     } else {
         m.text.clone()
     };
@@ -1102,12 +1120,17 @@ fn message_block(vault: &Vault, m: &Message, agent: &str, mcp: bool) -> String {
     let preview = preview_words(vault, m);
     // Every line marked, so what an agent writes can't look like a message from someone else.
     let text: String = text.lines().map(|l| format!("> {l}\n")).collect();
+    let reply = reply.replace("{id}", &m.id);
+    let end = if settled {
+        format!("Nothing to send back, unless you have something to say: {reply}.")
+    } else {
+        let ack = ack.replace("{id}", &m.id);
+        format!("Answer with {reply}, or {ack} if it needs no words.")
+    };
     format!(
-        "## From {}{place}{to} ({}{about})\n{text}{preview}Answer with {}, or {} if it needs no words.\n",
+        "## From {}{place}{to} ({}{about})\n{text}{preview}{end}\n",
         from_words(m),
         m.id,
-        reply.replace("{id}", &m.id),
-        ack.replace("{id}", &m.id),
     )
 }
 
@@ -1148,10 +1171,12 @@ fn preview_words(vault: &Vault, m: &Message) -> String {
 pub fn messages_text(vault: &Vault, messages: &[Message], agent: &str, mcp: bool) -> String {
     let mut out = String::new();
     for m in messages {
-        out.push_str(&message_block(vault, m, agent, mcp));
+        out.push_str(&message_block(vault, m, agent, mcp, MESSAGE_CHARS, false));
         out.push('\n');
     }
-    if let Some(last) = messages.last() {
+    if let Some(last) = messages.last()
+        && !vault.woken_by_itself()
+    {
         let (_, _, again) = how(agent, mcp);
         out.push_str(&format!(
             "Then wait again with {}.\n",

@@ -401,27 +401,90 @@ pub fn is_cargo_target_path(path: &Path) -> bool {
     false
 }
 
-/// The event Claude Code runs a hook for after each of an agent's steps.
-const STEP_EVENT: &str = "PostToolBatch";
+/// One of Inline's commands in a Claude Code hook.
+struct OurHook {
+    args: &'static [&'static str],
+    /// It runs beside the chat, and wakes it when it says so.
+    wakes: bool,
+}
 
-/// Inline's hooks in Claude Code: the event, what `inl` is called with, and what it does.
-const OUR_HOOKS: [(&str, &[&str], &str); 2] = [
+/// How long Claude Code lets a listener run, in seconds: a week. The next step starts another.
+const LISTENS_SECS: u32 = 7 * 24 * 60 * 60;
+/// Runs beside a chat until a message for its agent comes.
+const LISTEN: OurHook = OurHook {
+    args: &["msg", "listen", "--hook", "--agent", "claude-code"],
+    wakes: true,
+};
+/// What an `inl` from before there were parts knows.
+const START_WHOLE: [OurHook; 1] = [OurHook {
+    args: &["start", "--hook", "--agent", "claude-code"],
+    wakes: false,
+}];
+
+/// Inline's hooks in Claude Code: the event, what `inl` is called with, and what it does. The
+/// start comes in two, as Claude Code takes only so much from each. The listener starts after a
+/// step, so it's there from the beginning of the work, and at the end of a turn in case the
+/// agent only talked.
+const OUR_HOOKS: [(&str, &[OurHook], &str); 3] = [
     (
         "SessionStart",
-        &["start", "--hook", "--agent", "claude-code"],
+        &[
+            OurHook {
+                args: &[
+                    "start",
+                    "--hook",
+                    "--part",
+                    "main",
+                    "--agent",
+                    "claude-code",
+                ],
+                wakes: false,
+            },
+            OurHook {
+                args: &[
+                    "start",
+                    "--hook",
+                    "--part",
+                    "rest",
+                    "--agent",
+                    "claude-code",
+                ],
+                wakes: false,
+            },
+        ],
         "puts Main into every new Claude Code session",
     ),
     (
-        STEP_EVENT,
-        &["msg", "new", "--hook", "--agent", "claude-code"],
-        "hands an agent new messages while it works",
+        "PostToolBatch",
+        &[LISTEN],
+        "lets messages reach an agent by themselves",
     ),
+    ("Stop", &[LISTEN], "keeps that up after its turn has ended"),
 ];
+
+fn hook_group(exe: &str, hooks: &[OurHook]) -> Value {
+    let hooks: Vec<Value> = hooks
+        .iter()
+        .map(|h| {
+            let mut v = json!({
+                "type": "command",
+                "command": exe,
+                "args": h.args,
+                "timeout": if h.wakes { LISTENS_SECS } else { 10 }
+            });
+            if h.wakes {
+                v["asyncRewake"] = json!(true);
+            }
+            v
+        })
+        .collect();
+    json!({ "hooks": hooks })
+}
 
 /// Whether this `inl` has the command the step hook calls. An older one would end with an
 /// error after every step, and Claude Code stops an agent for that. One that can't be run at
 /// all does no harm.
-fn knows_steps(exe: &Path) -> bool {
+fn knows_listening(exe: &Path) -> bool {
     let beside_us = std::env::current_exe()
         .ok()
         .is_some_and(|me| me.parent().is_some() && me.parent() == exe.parent());
@@ -429,7 +492,7 @@ fn knows_steps(exe: &Path) -> bool {
         return true;
     }
     let mut c = std::process::Command::new(exe);
-    c.args(["msg", "new", "--help"])
+    c.args(["msg", "listen", "--help"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -457,20 +520,18 @@ pub fn claude_code(paths: &ClaudePaths, exe: &Path, register_mcp: bool) -> Resul
         .as_object_mut()
         .ok_or_else(|| Error::Invalid("settings.json \"hooks\" isn't an object".into()))?;
     let mut added = Vec::new();
-    for (event, args, does) in OUR_HOOKS {
-        let ours = json!({
-            "hooks": [{
-                "type": "command",
-                "command": exe_s,
-                "args": args,
-                "timeout": 10
-            }]
-        });
+    let knows = knows_listening(exe);
+    for (event, ours, does) in OUR_HOOKS {
+        let ours = match (knows, event) {
+            (true, _) => hook_group(&exe_s, ours),
+            (false, "SessionStart") => hook_group(&exe_s, &START_WHOLE),
+            (false, _) => continue,
+        };
         let there = hooks
             .get(event)
             .and_then(Value::as_array)
             .is_some_and(|l| l.contains(&ours));
-        if there || (event == STEP_EVENT && !knows_steps(exe)) {
+        if there {
             continue;
         }
         let list = hooks.entry(event).or_insert_with(|| json!([]));
@@ -896,7 +957,7 @@ pub fn claude_code_remove(paths: &ClaudePaths) -> Result<Plan> {
             new: json_text(&settings, old.as_deref())?,
             path,
             old,
-            why: "Take out Inline's hooks: Main in every new Claude Code session, and new messages while an agent works.".into(),
+            why: "Take out Inline's hooks: Main in every new Claude Code session, and messages that reach an agent by themselves.".into(),
         });
     }
     let there = read_opt(&paths.json)?
@@ -1088,20 +1149,36 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
         assert_eq!(v["model"], "opus");
         assert_eq!(v["theme"], "dark");
+        // The user's own hook for the same moment stays, and comes first.
         assert_eq!(v["hooks"]["Stop"][0]["hooks"][0]["timeout"], 5);
+        assert_eq!(v["hooks"]["Stop"][1]["hooks"][0]["asyncRewake"], true);
         let hook = &v["hooks"]["SessionStart"][0]["hooks"][0];
         assert_eq!(hook["command"], r"C:\tools\inl.exe");
         assert_eq!(
             hook["args"],
-            json!(["start", "--hook", "--agent", "claude-code"])
+            json!([
+                "start",
+                "--hook",
+                "--part",
+                "main",
+                "--agent",
+                "claude-code"
+            ])
         );
+        assert_eq!(hook["timeout"], 10);
+        assert!(hook.get("asyncRewake").is_none());
+        assert_eq!(v["hooks"]["SessionStart"][0]["hooks"][1]["args"][3], "rest");
         // Keys stay in their order: the new hook goes after the existing ones.
         let keys: Vec<_> = v["hooks"].as_object().unwrap().keys().cloned().collect();
         assert_eq!(keys, ["Stop", "SessionStart", "PostToolBatch"]);
+        let step = &v["hooks"]["PostToolBatch"][0]["hooks"][0];
         assert_eq!(
-            v["hooks"]["PostToolBatch"][0]["hooks"][0]["args"],
-            json!(["msg", "new", "--hook", "--agent", "claude-code"])
+            step["args"],
+            json!(["msg", "listen", "--hook", "--agent", "claude-code"])
         );
+        // Without this Claude Code would wait for it, after every step.
+        assert_eq!(step["asyncRewake"], true);
+        assert_eq!(step["timeout"], 604_800);
         assert_eq!(fs::read_to_string(dir.join("CLAUDE.md")).unwrap(), "");
         let backups = fs::read_dir(&dir)
             .unwrap()
@@ -1124,33 +1201,40 @@ mod tests {
         assert_eq!(v["hooks"]["SessionStart"].as_array().unwrap().len(), 1);
         assert_eq!(v["hooks"]["PostToolBatch"].as_array().unwrap().len(), 1);
 
-        // Connected by a version that only had the first hook: the other one is added.
+        assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 2);
+
+        // Connected by a version that handed messages over after a step: that one goes.
         let mut older = v.clone();
-        older["hooks"]
-            .as_object_mut()
-            .unwrap()
-            .shift_remove("PostToolBatch");
+        older["hooks"]["PostToolBatch"] = json!([{"hooks": [{
+            "type": "command",
+            "command": r"D:\inl.exe",
+            "args": ["msg", "new", "--hook", "--agent", "claude-code"],
+            "timeout": 10
+        }]}]);
         fs::write(dir.join("settings.json"), older.to_string()).unwrap();
         let plan = claude_code(&paths, Path::new(r"D:\inl.exe"), false).unwrap();
         assert_eq!(plan.steps.len(), 1);
         assert!(!plan.describe().contains("SessionStart hook"));
         plan.apply().unwrap();
+        let text = fs::read_to_string(dir.join("settings.json")).unwrap();
+        assert!(!text.contains("\"new\"") && text.matches("\"listen\"").count() == 2);
         assert!(
             claude_code(&paths, Path::new(r"D:\inl.exe"), false)
                 .unwrap()
                 .is_empty()
         );
 
-        // Taken out, both go and what was there before stays.
+        // Taken out, all of them go and what was there before stays.
         claude_code_remove(&paths).unwrap().apply().unwrap();
         let v: Value =
             serde_json::from_str(&fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
         let keys: Vec<_> = v["hooks"].as_object().unwrap().keys().cloned().collect();
         assert_eq!(keys, ["Stop"]);
+        assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 1);
     }
 
     #[test]
-    fn an_older_inl_gets_no_step_hook() {
+    fn an_older_inl_gets_the_hook_it_knows() {
         // Any program that doesn't know the command stands in for one.
         let tmp = tempfile::tempdir().unwrap();
         let paths = ClaudePaths {
@@ -1165,6 +1249,7 @@ mod tests {
         claude_code(&paths, &old, false).unwrap().apply().unwrap();
         let text = fs::read_to_string(paths.dir.join("settings.json")).unwrap();
         assert!(text.contains("SessionStart") && !text.contains("PostToolBatch"));
+        assert!(!text.contains("--part") && !text.contains("\"Stop\""));
     }
 
     #[test]

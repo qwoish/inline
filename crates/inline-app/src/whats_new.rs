@@ -4,6 +4,15 @@
 /// A version, and what's new in it.
 pub const WHATS_NEW: &[(&str, &[&str])] = &[
     (
+        "0.29.0",
+        &[
+            "Messages wake an agent in Claude Code by themselves, also after its turn has ended. It has nothing to start or keep running, and spends nothing while it waits. Connected before? Press Update connection in Settings, Agents.",
+            "Messages reach an agent whole and together, so it wakes once instead of three times. Agents that keep waking each other are held back for a while. Your own messages never are.",
+            "All of Main reaches an agent at its start, up to about twice as long as before.",
+            "A chat you open again doesn't read Main a second time, and a profile it read before comes back as one line until something in it changes.",
+        ],
+    ),
+    (
         "0.28.0",
         &[
             "Inline tells you when there's a newer version. Once a day it asks GitHub for the newest version number, and nothing about you or your vault goes along. Turn it off, or use a folder, in Settings, About.",

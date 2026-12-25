@@ -56,7 +56,8 @@ fn tools() -> Vec<Tool> {
             schema(json!({
                 "type": "object",
                 "properties": {
-                    "name": {"type": "string"}
+                    "name": {"type": "string"},
+                    "again": {"type": "boolean", "description": "Also when this chat read it before and nothing changed."}
                 },
                 "required": ["name"]
             })),
@@ -438,7 +439,11 @@ impl Server {
             }
             "load_profile" => {
                 let v = vault()?;
-                text(v.load_profile(&need(args, "name")?)?)
+                text(v.load_for_chat(
+                    &need(args, "name")?,
+                    &[],
+                    bool_arg(args, "again")?.unwrap_or(false),
+                )?)
             }
             "search" => {
                 let v = vault()?;
@@ -719,7 +724,7 @@ impl Server {
                         m.id,
                         m.from,
                         m.to,
-                        inline_core::one_line(&m.text)
+                        inline_core::truncate(&m.text, 160)
                     )
                 };
                 match need(args, "action")?.as_str() {

@@ -44,15 +44,26 @@ pub struct StartResult {
     pub(crate) parts: StartParts,
 }
 
-/// What `start` is made of, for [`hook_text`] to choose from.
+/// What `start` is made of, for a hook to choose from.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StartParts {
-    /// This chat's own: its name, the project and what it keeps, letters and messages.
-    own: String,
+    /// This chat's own, each by what it is: its name, the project and what it keeps, letters
+    /// and messages.
+    own: Vec<(&'static str, String)>,
     /// Main and the linked profiles, by name.
     profiles: Vec<(String, String)>,
     /// ` --agent <name>`, for the commands it names.
     flag: String,
+}
+
+/// Which part of a start a hook gives. Claude Code measures what each hook prints by itself, so
+/// two of them give all of it where one had to leave something out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartPart {
+    All,
+    Main,
+    /// Everything that isn't Main: what's about this chat, and linked profiles.
+    Rest,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -276,13 +287,30 @@ pub(crate) fn item_doc(id: &str) -> Doc {
     doc
 }
 
-/// Asks an agent to take a name for its session (Knock).
-const NAME_TEXT: &str = "# Your name\nTake a name for this session, so the user can tell you apart from other agents (you have one from before the chat was compacted? Keep it): `inl agent start <word> \"what you're doing\"`, or the agent tool's start, with one word for the work, such as fix. It gives you a name like FIX-3: after that call inl with `--agent FIX-3`, and use `--chat FIX-3` in Knock. With it you hear who else is working, how to write to them, and how to be woken when someone writes to you. Say what you're on with `inl agent doing`, and when you finish, `inl agent done \"what you did\"`.\n";
+/// Asks an agent to take a name for its session (Knock). `wakes` says messages reach this chat
+/// by themselves.
+fn name_text(wakes: bool) -> String {
+    let hear = if wakes {
+        "Messages from the user and other agents then come to you by themselves, also after your turn has ended."
+    } else {
+        "With it you hear who else is working, how to write to them, and how to be woken when someone writes to you."
+    };
+    format!(
+        "# Your name\nTake a name for this session, so the user can tell you apart from other agents (you have one from before the chat was compacted? Keep it): `inl agent start <word> \"what you're doing\"`, or the agent tool's start, with one word for the work, such as fix. It gives you a name like FIX-3: after that call inl with `--agent FIX-3`, and use `--chat FIX-3` in Knock. {hear} Say what you're on with `inl agent doing`, and when you finish, `inl agent done \"what you did\"`.\n"
+    )
+}
 
 /// The same for a chat that took a name before it was compacted, or closed and opened again.
-fn still_called(name: &str) -> String {
+fn still_called(name: &str, wakes: bool) -> String {
+    let hear = if wakes {
+        "Messages come to you by themselves.".to_string()
+    } else {
+        format!(
+            "Were you waiting for messages? Start `inl msg wait --agent {name}` in the background again."
+        )
+    };
     format!(
-        "# Your name\nYou're {name} in this chat, as before. Go on calling inl with `--agent {name}`, and use `--chat {name}` in Knock. Were you waiting for messages? Start `inl msg wait --agent {name}` in the background again. Say what you're on with `inl agent doing`, and when you finish, `inl agent done \"what you did\"`.\n"
+        "# Your name\nYou're {name} in this chat, as before. Go on calling inl with `--agent {name}`, and use `--chat {name}` in Knock. {hear} Say what you're on with `inl agent doing`, and when you finish, `inl agent done \"what you did\"`.\n"
     )
 }
 
@@ -291,6 +319,12 @@ impl Vault {
     /// project and its account check. Main always comes first and is the same
     /// bytes everywhere, so prompt caching keeps working.
     pub fn start(&self) -> Result<StartResult> {
+        self.start_part(StartPart::All)
+    }
+
+    /// `start`, for a hook that gives `part` of it. Main's hook leaves letters and messages to
+    /// the other one, which has more room for them.
+    pub(crate) fn start_part(&self, part: StartPart) -> Result<StartResult> {
         let mut names = vec!["main".to_string()];
         for n in self.linked_profiles()? {
             if !names.contains(&n) && self.profile_exists(&n) && self.visible(&n) {
@@ -304,7 +338,10 @@ impl Vault {
             targets.push(Target::Project(p.clone()));
         }
         // Single note scan for both unacknowledged letters and shared saved pictures.
-        let (letters, shared_saved_pics) = self.start_notes(&targets, &names);
+        let (mut letters, shared_saved_pics) = self.start_notes(&targets, &names);
+        if part == StartPart::Main {
+            letters.clear();
+        }
         let mut texts = Vec::new();
         let mut problems = Vec::new();
         for n in &names {
@@ -313,6 +350,7 @@ impl Vault {
             texts.push(self.render_with_saved(&p, Some(&shared_saved_pics))?);
         }
         let guidance = texts.len();
+        let mut kinds: Vec<&'static str> = Vec::new();
         let mut account = None;
         if let Some(m) = &matched {
             let mut t = self.project_text(&m.project);
@@ -321,20 +359,24 @@ impl Vault {
                 account = Some(c.state);
             }
             texts.push(t);
+            kinds.push("project");
         } else {
             let offer = self.project_offer();
             if !offer.is_empty() {
                 texts.push(offer);
+                kinds.push("project");
             }
         }
         // Said for any folder that keeps some, a project here or not.
         let knowledge = crate::Knowledge::find(self.cwd());
         if let Some(k) = &knowledge {
             texts.push(k.text());
+            kinds.push("knowledge");
         }
         let accounts = self.start_accounts_text();
         if !accounts.is_empty() {
             texts.push(accounts);
+            kinds.push("accounts");
         }
         // An agent without a name for this session is asked to take one, after the project
         // and before letters, so what comes before keeps its bytes.
@@ -343,51 +385,73 @@ impl Vault {
         let mut named = None;
         if nameless {
             named = self.my_chats_name();
+            let wakes = self.woken_by_itself();
             texts.push(match &named {
-                Some(name) => still_called(name),
-                None => NAME_TEXT.to_string(),
+                Some(name) => still_called(name, wakes),
+                None => name_text(wakes),
             });
+            kinds.push("name");
         }
         // The name comes first where there's little room.
-        let mut own = texts[guidance..].to_vec();
+        let mut own: Vec<(&'static str, String)> = kinds
+            .into_iter()
+            .zip(texts[guidance..].iter().cloned())
+            .collect();
         own.rotate_right(usize::from(nameless));
         // Letters and messages leave Main at least this much of it.
-        let own_used = |own: &[String]| {
-            let used = own.join("\n").chars().count();
-            used.max(crate::notes::START_CHARS - OWN_CHARS)
+        let (least, each) = match part {
+            StartPart::Rest => (0, crate::messages::MESSAGE_CHARS),
+            _ => (
+                crate::notes::START_CHARS - OWN_CHARS,
+                crate::messages::START_MESSAGE_CHARS,
+            ),
+        };
+        let own_used = |own: &[(&'static str, String)]| {
+            joined(own.iter().map(|(_, t)| t))
+                .chars()
+                .count()
+                .max(least)
         };
         // Letters come last, so Main, the project and its check keep their bytes.
         if !letters.is_empty() {
             // Letters never push start past what Claude Code takes from a start hook.
             let used = texts.join("\n").chars().count();
             texts.push(self.start_letters_text(&letters, used));
-            own.push(self.start_letters_text(&letters, own_used(&own)));
+            own.push(("letters", self.start_letters_text(&letters, own_used(&own))));
         }
         // Then messages for this agent, within what start may still hold.
-        let messages = if self.me() == crate::YOU {
+        let messages = if self.me() == crate::YOU || part == StartPart::Main {
             Vec::new()
         } else {
             self.messages_for_me()
         };
         if !messages.is_empty() {
             let used = texts.join("\n").chars().count();
-            texts.push(self.start_messages_text(&messages, used));
-            let short = self.start_messages_text(&messages, own_used(&own));
+            texts.push(self.start_messages_text(
+                &messages,
+                used,
+                crate::messages::START_MESSAGE_CHARS,
+            ));
+            let short = self.start_messages_text(&messages, own_used(&own), each);
             // Those it reads here aren't handed over again between its steps.
             self.heard(
                 messages
                     .iter()
-                    .filter(|m| texts.last().is_some_and(|t| t.contains(&m.id)))
+                    .filter(|m| {
+                        part == StartPart::Rest || texts.last().is_some_and(|t| t.contains(&m.id))
+                    })
                     .filter(|m| short.contains(&m.id)),
             );
-            own.push(short);
+            own.push(("messages", short));
         }
         let mut items: Vec<String> = project.iter().cloned().collect();
         items.extend(letters.iter().map(|n| n.id.clone()));
         items.extend(messages.iter().map(|m| m.id.clone()));
-        self.log_read("start", names.clone(), items, None);
+        if part != StartPart::Rest {
+            self.log_read("start", names.clone(), items, None);
+        }
         let parts = StartParts {
-            own: own.join("\n"),
+            own,
             profiles: names
                 .iter()
                 .cloned()
@@ -1796,19 +1860,29 @@ fn parts_of(text: &str) -> Vec<(&str, &str)> {
         .collect()
 }
 
+/// Main in two: what its own hook gives, and the parts after that, for the hook with the rest.
+/// Cut between parts, so the order stays.
+fn main_in_two(text: &str) -> (String, String) {
+    /// Kept free for what's said over it.
+    const HEAD_CHARS: usize = 1_000;
+    let mut left = HOOK_CHARS - HEAD_CHARS;
+    let mut first = String::new();
+    let mut second = String::new();
+    for (_, part) in parts_of(text) {
+        if second.is_empty() && size(part) <= left {
+            left -= size(part);
+            first.push_str(part);
+        } else {
+            second.push_str(part);
+        }
+    }
+    (first, second)
+}
+
 /// `start` after `head`, in what a hook may print. When it doesn't all fit, the chat's own part
 /// comes first, then the parts of Main there's room for, and a last line says how to read the
 /// others.
-fn fitted(head: &str, start: &StartResult) -> String {
-    let whole = format!("{head}{}", start.text);
-    if size(&whole) <= HOOK_CHARS {
-        return whole;
-    }
-    let StartParts {
-        own,
-        profiles,
-        flag,
-    } = &start.parts;
+fn fitted(head: &str, own: &str, profiles: &[(String, String)], flag: &str) -> String {
     let mut out = format!("{head}{own}");
     let most = HOOK_CHARS - REST_CHARS;
     if size(&out) > most {
@@ -1883,15 +1957,126 @@ fn fitted(head: &str, start: &StartResult) -> String {
 const HOOK_HEAD: &str = "Inline: the user's shared guidance, loaded at session start. Follow it. \
 Load a profile listed under Profiles with the inline MCP tool load_profile (or `inl load <name>`) \
 before work in that area. start has already run for this chat, so don't run it again.\n\n";
+/// Over what isn't Main, when a hook of its own gives it.
+const REST_HEAD: &str = "Inline, for this chat:\n\n";
+
+fn joined<'a>(texts: impl Iterator<Item = &'a String>) -> String {
+    texts.map(String::as_str).collect::<Vec<_>>().join("\n")
+}
 
 /// The text a Claude Code SessionStart hook prints: a short preface, then `start`, never more
 /// than [`HOOK_CHARS`].
 pub fn hook_text(start: &StartResult) -> String {
-    fitted(HOOK_HEAD, start)
+    whole_hook(HOOK_HEAD, start)
 }
 
 /// The same after Claude Code compacted the chat: first what to read again.
 pub fn hook_text_compacted(start: &StartResult) -> String {
     let again = crate::Knowledge::after_compaction(start.knowledge.as_ref());
-    fitted(&format!("{again}{HOOK_HEAD}"), start)
+    whole_hook(&format!("{again}{HOOK_HEAD}"), start)
+}
+
+fn whole_hook(head: &str, start: &StartResult) -> String {
+    let whole = format!("{head}{}", start.text);
+    if size(&whole) <= HOOK_CHARS {
+        return whole;
+    }
+    let p = &start.parts;
+    let own = joined(p.own.iter().map(|(_, t)| t));
+    fitted(head, &own, &p.profiles, &p.flag)
+}
+
+impl Vault {
+    /// What a SessionStart hook that gives `part` prints, and what `start` found. `source` is why
+    /// the chat starts, in Claude Code's words: after `resume` it still has what it read before,
+    /// so only what's new comes.
+    pub fn hook_start(
+        &self,
+        part: StartPart,
+        source: Option<&str>,
+    ) -> Result<(String, StartResult)> {
+        let still_has = source == Some("resume") && self.this_chat().is_some_and(|h| h.keeps_track);
+        if !still_has {
+            if part != StartPart::Rest {
+                self.starts_over(false);
+            }
+            if part != StartPart::Main {
+                self.starts_over(true);
+            }
+        }
+        let start = self.start_part(part)?;
+        let p = &start.parts;
+        // Everything given is noted; what the chat has already is left out.
+        let new_own: Vec<&(&'static str, String)> = if part == StartPart::Main {
+            Vec::new()
+        } else {
+            p.own
+                .iter()
+                .filter(|(what, text)| !self.has_read(&format!("{}{what}", crate::wake::OWN), text))
+                .collect()
+        };
+        let mut new_profiles: Vec<(String, String)> = Vec::new();
+        for (name, text) in &p.profiles {
+            let main = name == "main";
+            let (given, what) = match part {
+                StartPart::All => (text.clone(), name.clone()),
+                StartPart::Main if main => (main_in_two(text).0, name.clone()),
+                StartPart::Main => continue,
+                StartPart::Rest if main => {
+                    (main_in_two(text).1, format!("{}main", crate::wake::OWN))
+                }
+                StartPart::Rest => (text.clone(), name.clone()),
+            };
+            // Noted as the whole of it, so loading it by hand says it's there.
+            if !given.is_empty() && !self.has_read(&what, text) {
+                new_profiles.push((name.clone(), given));
+            }
+        }
+        if new_own.is_empty() && new_profiles.is_empty() {
+            return Ok((String::new(), start));
+        }
+        let again = if source == Some("compact") && part != StartPart::Rest {
+            crate::Knowledge::after_compaction(start.knowledge.as_ref())
+        } else {
+            String::new()
+        };
+        let text = if part == StartPart::All && !still_has {
+            whole_hook(&format!("{again}{HOOK_HEAD}"), &start)
+        } else {
+            let head = if part != StartPart::Rest && new_profiles.iter().any(|(n, _)| n == "main") {
+                HOOK_HEAD
+            } else {
+                REST_HEAD
+            };
+            let head = format!("{again}{head}");
+            let own = joined(new_own.iter().map(|(_, t)| t));
+            let mut all: Vec<&String> = Vec::new();
+            if !own.is_empty() {
+                all.push(&own);
+            }
+            all.extend(new_profiles.iter().map(|(_, t)| t));
+            let whole = format!("{head}{}", joined(all.into_iter()));
+            if size(&whole) <= HOOK_CHARS {
+                whole
+            } else {
+                fitted(&head, &own, &new_profiles, &p.flag)
+            }
+        };
+        // A profile there was no room for is loaded by hand next, whole.
+        let cut: Vec<&String> = new_profiles
+            .iter()
+            .filter(|(_, t)| !text.contains(t.trim_end()))
+            .map(|(n, _)| n)
+            .collect();
+        if !cut.is_empty() {
+            let of_main = format!("{}main", crate::wake::OWN);
+            self.change_here(|h| {
+                h.read.retain(|k, _| {
+                    let k = if *k == of_main { "main" } else { k };
+                    !cut.iter().any(|c| *c == k)
+                });
+            });
+        }
+        Ok((text, start))
+    }
 }

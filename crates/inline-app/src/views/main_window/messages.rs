@@ -178,12 +178,7 @@ impl MainWindow {
             .into_iter()
             .map(|p| (p.id.clone(), p))
             .collect();
-        m.listening = self
-            .vault
-            .listening()
-            .into_iter()
-            .map(|l| l.agent)
-            .collect();
+        m.listening = self.vault.asleep().collect();
         m.words = m
             .previews
             .values()

@@ -867,3 +867,202 @@ fn a_running_wait_hands_the_message_over_itself() {
     fs::remove_file(&file).unwrap();
     assert!(v.between_steps().contains("> Hello."));
 }
+
+/// A chat its tool wakes by itself, `name` for its id.
+fn waking(w: &World, name: &str) -> Vault {
+    let v = w
+        .agent("claude-code")
+        .with_caller(inline_core::Caller::of_process(
+            Some(name),
+            std::process::id(),
+        ));
+    v.check_in(None, false).unwrap();
+    v
+}
+
+/// Runs the listener beside a chat and gives what it wakes the agent with.
+fn listen(v: &Vault, resting: bool) -> std::thread::JoinHandle<String> {
+    let v = v.clone();
+    std::thread::spawn(move || v.listen_beside(resting))
+}
+
+fn wait_until(what: &str, is: impl Fn() -> bool) {
+    for _ in 0..200 {
+        if is() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("never happened: {what}");
+}
+
+#[test]
+fn a_message_wakes_a_chat_without_the_agent_doing_anything() {
+    let w = World::new();
+    let v = waking(&w, "chat-a");
+    // A turn's end alone starts nothing: this may be a tool that would wait for it.
+    assert_eq!(v.listen_beside(true), "");
+    let ear = listen(&v, false);
+    wait_until("a listener", || w.user().listening().len() == 1);
+    // One is enough: whatever asks for another gets out of the way at once.
+    assert_eq!(v.listen_beside(false), "");
+    assert!(v.woken_by_itself());
+    // It took its name after the listener started. Working, it isn't shown as asleep.
+    let a = v.start_agent("fix", "Fixing").unwrap();
+    assert!(
+        v.agent_hello(&a, false)
+            .contains("come to you by themselves")
+    );
+    assert!(!v.agent_hello(&a, false).contains("msg wait"));
+    assert_eq!(w.user().asleep().count(), 0);
+    // Its turn ends.
+    assert_eq!(v.listen_beside(true), "");
+    wait_until("asleep under its name", || {
+        w.user().asleep().collect::<Vec<_>>() == ["FIX-1"]
+    });
+
+    // Two in a row wake it once, the long one whole.
+    let long = "The arch is too low. ".repeat(300);
+    w.user().send_message("FIX-1", None, "First.").unwrap();
+    let sent = w.user().send_message("FIX-1", None, &long).unwrap();
+    assert!(sent.message.contains("listening now"), "{}", sent.message);
+    let got = ear.join().unwrap();
+    assert!(
+        got.starts_with("Two messages for you from Inline."),
+        "{got}"
+    );
+    assert!(got.contains("> First.") && got.contains(long.trim_end()));
+    assert!(got.contains(&format!("inl msg reply --agent FIX-1 {}", sent.id)));
+    assert!(got.chars().count() < 10_000);
+    // Neither comes again, by another listener or a step.
+    let again = listen(&v, false);
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!again.is_finished());
+    // Its answer says it needn't wait for the next.
+    let me = v.clone().with_agent("FIX-1");
+    let asked = me.send_message("you", None, "Higher?").unwrap();
+    assert!(asked.message.contains("comes to you by itself"));
+    // Another agent's answer needs nothing back, so it's settled as it's read.
+    let q = me.send_message("LOOK-1", None, "Red or blue?").unwrap();
+    let r = w.agent("LOOK-1").reply_message(&q.id, "Blue.").unwrap();
+    let got = again.join().unwrap();
+    assert!(
+        got.contains("> Blue.") && got.contains("Nothing to send back"),
+        "{got}"
+    );
+    assert!(!got.contains("msg ack"));
+    assert!(w.user().message(&r.id).unwrap().answered_by("FIX-1"));
+    let again = listen(&v, false);
+    wait_until("another", || w.user().listening().len() == 1);
+    // Closed: the listener goes too.
+    fs::remove_file(w.vault.join("activity/here/chat-a.json")).unwrap();
+    assert_eq!(again.join().unwrap(), "");
+    assert!(w.user().listening().is_empty());
+}
+
+#[test]
+fn a_message_to_anyone_wakes_one_chat() {
+    let w = World::new();
+    let (a, b) = (waking(&w, "chat-a"), waking(&w, "chat-b"));
+    let ears = [listen(&a, false), listen(&b, false)];
+    wait_until("both", || w.user().listening().len() == 2);
+    w.user()
+        .send_message("anyone", None, "Who's free?")
+        .unwrap();
+    let [first, second] = ears;
+    assert!(first.join().unwrap().contains("> Who's free?"));
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!second.is_finished());
+    fs::remove_file(w.vault.join("activity/here/chat-b.json")).unwrap();
+    assert_eq!(second.join().unwrap(), "");
+}
+
+#[test]
+fn agents_that_keep_waking_each_other_are_held_back_but_the_user_never_is() {
+    let w = World::new();
+    let v = waking(&w, "chat-a");
+    v.start_agent("fix", "Fixing").unwrap();
+    // It was woken by agents all hour.
+    let file = w.vault.join("activity/here/chat-a.json");
+    let mut h: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    let now = h["seen_ms"].as_u64().unwrap();
+    h["woken"] = serde_json::json!(vec![now; 30]);
+    h["hears"] = serde_json::json!(true);
+    write(&file, &h.to_string());
+    let ear = listen(&v, true);
+    w.agent("LEAD-1")
+        .send_message("FIX-1", None, "Thanks!")
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(!ear.is_finished());
+    w.user().send_message("FIX-1", None, "Go on.").unwrap();
+    // The held one isn't lost: it comes along.
+    let got = ear.join().unwrap();
+    assert!(
+        got.contains("> Thanks!") && got.contains("> Go on."),
+        "{got}"
+    );
+}
+
+#[test]
+fn a_chat_reads_the_same_text_once() {
+    use inline_core::StartPart::{All, Main, Rest};
+    let w = World::new();
+    let v = waking(&w, "chat-a");
+    v.wakes_by_itself();
+    let hook = |part, source| v.hook_start(part, Some(source)).unwrap().0;
+    let (main, rest) = (hook(Main, "startup"), hook(Rest, "startup"));
+    assert!(main.contains("# Main\n") && !main.contains("# Your name"));
+    assert!(rest.contains("# Your name") && !rest.contains("# Main\n"));
+    assert!(rest.contains("come to you by themselves"));
+    // Together they give what one hook gives.
+    let all = v.start().unwrap().text;
+    for line in all.lines().filter(|l| !l.is_empty()) {
+        assert!(main.contains(line) || rest.contains(line), "{line}");
+    }
+    // Opened again, it still has all of that.
+    assert_eq!(hook(Main, "resume"), "");
+    assert_eq!(hook(Rest, "resume"), "");
+    // A name taken in the meantime is the only news.
+    v.start_agent("fix", "Fixing").unwrap();
+    let news = hook(Rest, "resume");
+    assert!(news.contains("You're FIX-1") && !news.contains("# Main"));
+
+    // A profile: whole, then a line, then whole again when asked, changed or forgotten.
+    let load = |again| v.load_for_chat("ui", &[], again).unwrap();
+    let whole = load(false);
+    assert!(whole.starts_with("# "));
+    assert!(load(false).contains("earlier in this chat"));
+    assert_eq!(load(true), whole);
+    v.clone()
+        .with_agent("you")
+        .add_rule(inline_core::AddRule {
+            profile: "ui".into(),
+            text: "Round the corners.".into(),
+            level: inline_core::Level::Always,
+            why: None,
+            user_said: Some("round the corners".into()),
+            screenshot: None,
+        })
+        .unwrap();
+    assert!(load(false).contains("Round the corners."));
+    assert!(load(false).contains("earlier in this chat"));
+    let main = hook(Main, "compact");
+    assert!(main.starts_with("This chat was just compacted") && main.contains("# Main\n"));
+    assert!(hook(Rest, "compact").contains("You're FIX-1"));
+    assert!(load(false).starts_with("# "));
+    // Connected the old way, with one hook for all of it.
+    assert!(hook(All, "compact").contains("# Main\n"));
+    assert!(!hook(All, "resume").contains("# Main\n"));
+    // Another chat, or one Inline never heard start, reads everything.
+    let other = waking(&w, "chat-b");
+    for _ in 0..2 {
+        assert!(
+            other
+                .load_for_chat("ui", &[], false)
+                .unwrap()
+                .starts_with("# ")
+        );
+    }
+}

@@ -355,10 +355,15 @@ impl Vault {
     /// one again and again, and who else is working, whatever tool or account they're in.
     pub fn agent_hello(&self, a: &AgentSession, mcp: bool) -> String {
         let me = &a.name;
-        let mut out = format!(
-            "Hear from the user and other agents: if your tool runs commands in the background, start `inl msg wait --agent {me}` there now, and end your turn when there's nothing left to do. It ends by itself when a message for you comes, which wakes you: answer, then start it again, and again if your tool stops it. No timers and no looking every minute.\n"
-        );
-        if mcp {
+        let wakes = self.woken_by_itself();
+        let mut out = if wakes {
+            "Messages from the user and other agents come to you by themselves, while you work and after your turn has ended: nothing to start or keep running for it.\n".to_string()
+        } else {
+            format!(
+                "Hear from the user and other agents: if your tool runs commands in the background, start `inl msg wait --agent {me}` there now, and end your turn when there's nothing left to do. It ends by itself when a message for you comes, which wakes you: answer, then start it again, and again if your tool stops it. No timers and no looking every minute.\n"
+            )
+        };
+        if mcp && !wakes {
             out.push_str(
                 "No commands? Use the message tool's wait at natural stops: it can't wake you.\n",
             );
@@ -376,18 +381,14 @@ impl Vault {
             .collect();
         others.sort_by_key(|o| (!hears(o), std::cmp::Reverse(o.updated_ms)));
         if others.is_empty() {
-            out.push_str(
-                "No other agent is working now. `inl agent list` shows them when they are.",
-            );
+            out.push_str(&format!(
+                "No other agent is working now. `inl agent list` shows them when they are, and `inl msg send --agent {me} --to <name> \"…\"` writes to one.",
+            ));
             return out;
         }
         out.push_str("Others working now:\n");
         for o in others.iter().take(OTHERS) {
-            let hears = if hears(o) {
-                ", waiting for messages"
-            } else {
-                ""
-            };
+            let hears = if hears(o) { ", hears you at once" } else { "" };
             out.push_str(&format!("- {} ({}{hears}): {}\n", o.name, o.tool, o.doing));
         }
         out.push_str(&format!(
@@ -747,11 +748,7 @@ impl Vault {
         agents_overview(
             &self.agent_sessions(),
             &self.chats(),
-            &self
-                .listening()
-                .into_iter()
-                .map(|l| l.agent)
-                .collect::<Vec<_>>(),
+            &self.asleep().collect::<Vec<_>>(),
             &self.conversations(),
             &self.reviews(),
             knock,

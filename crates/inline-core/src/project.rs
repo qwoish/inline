@@ -573,9 +573,11 @@ impl Vault {
             Ok(a) => a.name,
             Err(_) => "<your name>".into(),
         };
-        out.push_str(&format!(
+        if !self.woken_by_itself() {
+            out.push_str(&format!(
             "Messages: if you can run a command in the background, keep `inl msg wait --agent {named}` running; it returns when the user or another agent writes to you. Answer, then run it again.\n"
         ));
+        }
         let notes = project.notes();
         if !notes.is_empty() {
             out.push_str(&notes);

@@ -447,8 +447,9 @@ impl Vault {
         let path = self.path(&format!("{dir}/{file}"));
         let message = format!(
             "Published version {n} of “{title}” as {id} on {project}'s board. Inline keeps its own copy at {}. \
-             The user's feedback comes back to `inl msg wait`; publish the next version with --of {id}.",
-            path.display()
+             The user's feedback {}; publish the next version with --of {id}.",
+            path.display(),
+            self.how_it_comes_back()
         );
         Ok(Published {
             id,

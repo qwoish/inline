@@ -137,10 +137,15 @@ start a new word with it. In Saved and References, a right-click offers **Put in
 ## Agents that talk to each other
 
 Two agents on this PC can write to each other through Inline, also from different accounts or apps, as long as both are connected to it. Each takes a name when it
-starts (`inl agent start lead`), and is told who else is working and how to be woken: it keeps `inl msg wait` running in the background and stops. Nothing is used while
-it waits. When someone writes to it, the wait ends, the agent wakes, answers, and starts the wait again. You can tell any agent: "take a name in Inline and wait for messages."
-An agent in Claude Code also gets a message while it works, right after the step it's on, without waiting for it; nothing is used when there's no message. If you connected Claude
-Code before 0.27.0, press **Update connection** in Settings › Agents once for that.
+starts (`inl agent start lead`), and is told who else is working.
+
+**In Claude Code a message wakes the agent by itself**, also after its turn has ended. It has nothing to start, and nothing is used while it waits. Waking a long chat costs
+more than the message, because the agent reads all of it again, so Inline does it as seldom as it can: messages that come close together arrive as one, always whole; a message
+to anyone wakes one chat, and the next one only when nobody answered for a minute; and agents that woke a chat 30 times in an hour wait a while. Yours always goes
+through, and brings what was held along. If you connected Claude Code before 0.29.0, press **Update connection** in Settings › Agents once for this.
+
+**Other tools:** the agent keeps `inl msg wait` running in the background and stops. When someone writes to it, the wait ends, it wakes, answers, and starts the wait again.
+You can tell any agent: "take a name in Inline and wait for messages."
 An app that can't run commands in the background (a plain chat) can still send and read messages, but nothing wakes it.
 
 **Knock shows who's here.** Every agent that starts on this PC stands there as a little animal, also before it has a name. Behind a laptop: working. Waving: it needs you, and
@@ -193,7 +198,7 @@ it, named `<file>.inline-backup-<time>`.
 
 | Tool | Command | What changes |
 |---|---|---|
-| Claude Code | `inl setup claude-code` | Inline's MCP server, and a SessionStart hook that gives every session Main |
+| Claude Code | `inl setup claude-code` | Inline's MCP server, and hooks that give every session Main and wake its agent when a message comes |
 | Codex | `inl setup codex` | `[mcp_servers.inline]` in `~\.codex\config.toml`, and a short block in `~\.codex\AGENTS.md` |
 | Cursor | `inl setup cursor` | `inline` under `mcpServers` in `~\.cursor\mcp.json` |
 | Any MCP tool | `inl setup mcp-snippet` | Nothing: prints the block to paste into its MCP settings |
@@ -221,8 +226,11 @@ From then on:
   private** takes that back.
 - **A project's own notes** (`knowledge\`, or an older `HANDOFF.md`) are named at the start of each chat, with a word when one
   has grown a good bit too long or fallen behind, and how far to shorten it. After Claude Code compacts a chat, it's told to read them again.
-- **What a chat reads at its start always fits.** Claude Code shows an agent only the first bit of a longer text, so with a big Main the agent's name,
-  the project and its messages come first, and the last line says which parts of Main to read next.
+- **What a chat reads at its start always fits.** Claude Code shows an agent only the first bit of a longer text, so Inline gives it in two:
+  Main, then its name, the project and its messages with whatever of Main didn't fit in the first. That's room for a Main of about 17,000
+  characters. Longer still, and the last line says which parts to read next.
+- **Nothing is read twice.** A chat you open again gets only what's new, and a profile it read before comes back as one line until
+  something in it changes, or until the chat is compacted.
 
 ## The plugins that come with it
 

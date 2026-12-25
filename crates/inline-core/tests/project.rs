@@ -682,3 +682,56 @@ fn what_a_start_hook_prints_always_fits() {
     assert!(odd.to_string().contains("It has: "), "{odd}");
     let _ = fs::remove_dir_all(game);
 }
+
+#[test]
+fn two_start_hooks_give_a_long_main_whole() {
+    use inline_core::StartPart::{Main, Rest};
+    let w = World::new();
+    write(
+        &w.vault.join("profiles/main/profile.md"),
+        "---\ntitle: \"Main\"\n---\n## How to work\n- Look first.\n",
+    );
+    for i in 0..40 {
+        for level in ["always", "never"] {
+            write(
+                &w.vault.join(format!("profiles/main/rules/{level}-{i}.md")),
+                &format!(
+                    "---\nid: 01JF3C000000000000000{}{i:04}\nlevel: {level}\n---\n{level} {i}: {}\n",
+                    if level == "never" { 0 } else { 1 },
+                    "a rule that takes its room ".repeat(4)
+                ),
+            );
+        }
+    }
+    let me = std::process::id();
+    let v = w
+        .vault()
+        .with_agent("claude-code")
+        .with_caller(inline_core::Caller::of_process(Some("chat-long"), me));
+    v.check_in(None, true).unwrap();
+    w.vault()
+        .send_message("claude-code", None, "Look at the lamp.")
+        .unwrap();
+    let whole = v.load_profile("main").unwrap();
+    assert!(whole.chars().count() > inline_core::HOOK_CHARS);
+    for source in ["startup", "compact"] {
+        let [main, rest] = [Main, Rest].map(|p| v.hook_start(p, Some(source)).unwrap().0);
+        for text in [&main, &rest] {
+            assert!(text.encode_utf16().count() <= inline_core::HOOK_CHARS);
+            assert!(!text.contains("Not shown here"), "{text}");
+        }
+        assert!(main.contains("# Main\n") && rest.contains("> Look at the lamp."));
+        // Every line once, in one of them.
+        for line in whole.lines().filter(|l| l.starts_with("- ")) {
+            assert_ne!(main.contains(line), rest.contains(line), "{line}");
+        }
+    }
+    for p in [Main, Rest] {
+        assert_eq!(v.hook_start(p, Some("resume")).unwrap().0, "");
+    }
+    assert!(
+        v.load_for_chat("main", &[], false)
+            .unwrap()
+            .contains("earlier in this chat")
+    );
+}

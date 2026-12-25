@@ -43,6 +43,10 @@ enum Cmd {
         /// Format for a Claude Code SessionStart hook (reads the hook's JSON on stdin).
         #[arg(long)]
         hook: bool,
+        /// Only this part, for two hooks that give all of it: main, or rest for what's about
+        /// this chat.
+        #[arg(long, value_enum, requires = "hook")]
+        part: Option<Part>,
         /// The project folder, if not the current one.
         #[arg(long)]
         folder: Option<PathBuf>,
@@ -53,6 +57,9 @@ enum Cmd {
         /// Only this part of it, by its heading. Can be given more than once.
         #[arg(long)]
         section: Vec<String>,
+        /// Also when this chat read it before and it's the same.
+        #[arg(long)]
+        again: bool,
     },
     /// Search rules, references and memory.
     Search {
@@ -278,6 +285,19 @@ enum MsgCmd {
         #[arg(long)]
         hook: bool,
     },
+    /// Runs beside a chat and wakes it when a message comes. Claude Code starts it by itself.
+    Listen {
+        /// Format for a Claude Code hook with asyncRewake (reads the hook's JSON on stdin).
+        #[arg(long, required = true)]
+        hook: bool,
+    },
+}
+
+/// The parts of a start that two hooks share.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Part {
+    Main,
+    Rest,
 }
 
 #[derive(Subcommand)]
@@ -913,16 +933,15 @@ struct HookInput {
     source: Option<String>,
     #[serde(default)]
     session_id: Option<String>,
+    /// What just happened, such as `Stop`: the agent ended its turn.
+    #[serde(default)]
+    hook_event_name: Option<String>,
     /// Set when a helper the agent started is the one working.
     #[serde(default)]
     agent_id: Option<String>,
 }
 
 impl HookInput {
-    fn compacted(&self) -> bool {
-        self.source.as_deref() == Some("compact")
-    }
-
     fn chat(&self) -> Option<String> {
         self.session_id.clone().filter(|s| !s.trim().is_empty())
     }
@@ -1022,14 +1041,14 @@ fn run(cli: Cli) -> Result<i32, Error> {
     let open = || Vault::open(&root).map(|v| v.with_agent(agent.clone()));
 
     match cli.cmd {
-        Cmd::Start { hook, folder } => {
+        Cmd::Start { hook, part, folder } => {
             let mut v = open()?;
             let input = if hook {
                 hook_input(Duration::from_millis(300))
             } else {
                 None
             };
-            let compacted = input.as_ref().is_some_and(HookInput::compacted);
+            let source = input.as_ref().and_then(|i| i.source.clone());
             let mut caller = inline_core::Caller::of_this_process();
             if let Some(i) = input {
                 caller.chat = i.chat().or(caller.chat);
@@ -1041,14 +1060,25 @@ fn run(cli: Cli) -> Result<i32, Error> {
             v = v.with_caller(caller);
             // Who's here is only for looking at: it never stops a chat from starting.
             let _ = v.check_in(None, hook);
-            let r = v.start()?;
+            // Connected with the hooks that come with these parts, one of which listens.
+            if part.is_some() && claude_wakes_chats() {
+                v.wakes_by_itself();
+            }
+            let (text, r) = if hook {
+                let part = match part {
+                    None => inline_core::StartPart::All,
+                    Some(Part::Main) => inline_core::StartPart::Main,
+                    Some(Part::Rest) => inline_core::StartPart::Rest,
+                };
+                v.hook_start(part, source.as_deref())?
+            } else {
+                (String::new(), v.start()?)
+            };
             warn(&r.problems);
             if json {
                 print_json(&r)?;
-            } else if hook && compacted {
-                print!("{}", inline_core::hook_text_compacted(&r));
             } else if hook {
-                print!("{}", inline_core::hook_text(&r));
+                print!("{text}");
             } else {
                 print!("{}", r.text);
             }
@@ -1058,13 +1088,15 @@ fn run(cli: Cli) -> Result<i32, Error> {
                 );
             }
         }
-        Cmd::Load { profile, section } => {
-            let v = open()?;
-            let text = if section.is_empty() {
-                v.load_profile(&profile)?
-            } else {
-                v.load_sections(&profile, &section)?
-            };
+        Cmd::Load {
+            profile,
+            section,
+            again,
+        } => {
+            let v = open()?.with_caller(inline_core::Caller::of_this_process());
+            let text = v
+                .load_for_chat(&profile, &section, again || json)?
+                .replace("load it with again", "add --again");
             if json {
                 print_json(&serde_json::json!({"profile": profile, "text": text}))?;
             } else {
@@ -1609,6 +1641,13 @@ fn run(cli: Cli) -> Result<i32, Error> {
                 between_steps_hook(v);
             }
         }
+        Cmd::Msg {
+            cmd: MsgCmd::Listen { .. },
+        } => {
+            if let Ok(v) = open() {
+                return Ok(listen_hook(v));
+            }
+        }
         Cmd::Msg { cmd } => return msg(open()?, cmd, json),
         Cmd::Agent { cmd } => return agent_cmd(open()?, cmd, json),
         Cmd::Preview {
@@ -1906,7 +1945,7 @@ fn msg(v: Vault, cmd: MsgCmd, json: bool) -> Result<i32, Error> {
             "{} {} → {to}: {}",
             m.id,
             m.from,
-            inline_core::one_line(&m.text)
+            inline_core::truncate(&m.text, 160)
         )
     };
     match cmd {
@@ -1986,9 +2025,16 @@ fn msg(v: Vault, cmd: MsgCmd, json: bool) -> Result<i32, Error> {
             }
         }
         MsgCmd::Wait { timeout, after } => {
+            let by_itself = timeout.is_none() && v.woken_by_itself();
+            let timeout = if by_itself { Some(0) } else { timeout };
             let found = v.wait_messages(timeout.map(Duration::from_secs), after.as_deref())?;
             if json {
                 print_json(&found)?;
+            } else if found.is_empty() && by_itself {
+                println!(
+                    "Nothing yet, and no need to wait: a message comes to this chat by itself, also after your turn has ended. Go on, or end your turn."
+                );
+                return Ok(0);
             } else if found.is_empty() {
                 println!("Nothing yet. Run it again to keep listening.");
             } else {
@@ -2000,16 +2046,72 @@ fn msg(v: Vault, cmd: MsgCmd, json: bool) -> Result<i32, Error> {
             return Ok(if found.is_empty() { 7 } else { 0 });
         }
         MsgCmd::New { .. } => print!("{}", v.between_steps()),
+        MsgCmd::Listen { .. } => {}
     }
     Ok(0)
+}
+
+/// Whether the Claude Code that called this wakes a chat for a hook that runs beside it. It
+/// says which version it is, as in `claude-code_2-1-358_harness`.
+fn claude_wakes_chats() -> bool {
+    std::env::var("AI_AGENT").is_ok_and(|a| wakes_chats(&a))
+}
+
+fn wakes_chats(agent: &str) -> bool {
+    /// The first one tried in which a hook that wakes does so once.
+    const FROM: [u32; 3] = [2, 1, 287];
+    let mut parts = agent.split('_');
+    if parts.next() != Some("claude-code") {
+        return false;
+    }
+    let version: Vec<u32> = parts
+        .next()
+        .unwrap_or_default()
+        .split('-')
+        .map_while(|n| n.parse().ok())
+        .collect();
+    version.len() == 3 && version.as_slice() >= FROM.as_slice()
+}
+
+/// Runs beside a chat until a message for it comes. Claude Code wakes the chat for exit code 2
+/// and gives its agent what this wrote to stderr. Any other end goes unnoticed.
+fn listen_hook(v: Vault) -> i32 {
+    let Some(input) = hook_input(Duration::from_secs(5)) else {
+        return 0;
+    };
+    let resting = input.hook_event_name.as_deref() == Some("Stop");
+    if !claude_wakes_chats() {
+        // This one would wait for the command to end, so it only gets what's there already.
+        if !resting {
+            hand_over_now(v, input);
+        }
+        return 0;
+    }
+    if input.agent_id.is_some() {
+        return 0;
+    }
+    let mut caller = inline_core::Caller::of_this_process();
+    caller.chat = input.chat().or(caller.chat);
+    let text = v
+        .with_cwd(input.cwd)
+        .with_caller(caller)
+        .listen_beside(resting);
+    if text.is_empty() {
+        return 0;
+    }
+    eprint!("{text}");
+    2
 }
 
 /// Hands an agent what arrived while it was working, after a step it took. Prints nothing at
 /// all when there's nothing new.
 fn between_steps_hook(v: Vault) {
-    let Some(input) = hook_input(Duration::from_secs(5)) else {
-        return;
-    };
+    if let Some(input) = hook_input(Duration::from_secs(5)) {
+        hand_over_now(v, input);
+    }
+}
+
+fn hand_over_now(v: Vault, input: HookInput) {
     // A helper an agent started works on its own: messages are for the one that leads the chat.
     if input.agent_id.is_some() {
         return;
@@ -2884,4 +2986,25 @@ fn plugin_cmd(v: Vault, cmd: PluginCmd, json: bool) -> Result<i32, Error> {
         }
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wakes_chats;
+
+    #[test]
+    fn only_a_claude_code_that_wakes_chats_gets_a_listener() {
+        for (agent, wakes) in [
+            ("claude-code_2-1-287_harness", true),
+            ("claude-code_2-1-358_agent", true),
+            ("claude-code_3-0-0_harness", true),
+            ("claude-code_2-1-286_harness", false),
+            ("claude-code_2-1_harness", false),
+            ("claude-code", false),
+            ("another-tool_9-9-9", false),
+            ("", false),
+        ] {
+            assert_eq!(wakes_chats(agent), wakes, "{agent}");
+        }
+    }
 }

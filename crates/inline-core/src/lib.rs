@@ -73,6 +73,7 @@ mod unmade;
 pub mod updates;
 mod util;
 mod vault;
+mod wake;
 
 pub use account::{AccountCheck, AccountFacts, CheckState, Expected, PushSignIn};
 pub use agents::{
@@ -120,8 +121,8 @@ pub use notes::{
     SavedKind, note_text_as_saved, today, wav_seconds,
 };
 pub use ops::{
-    AddRule, GetResult, HOOK_CHARS, ImageInput, NewReference, ProfileSummary, Saved, StartResult,
-    UndoResult, file_here, hook_text, hook_text_compacted,
+    AddRule, GetResult, HOOK_CHARS, ImageInput, NewReference, ProfileSummary, Saved, StartPart,
+    StartResult, UndoResult, file_here, hook_text, hook_text_compacted,
 };
 pub use places::{
     PORTABLE_MARKER, cache_dir, default_vault, home, portable_data, portable_root,
